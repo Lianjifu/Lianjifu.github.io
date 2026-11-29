@@ -120,6 +120,13 @@ function buildBody(plan, src, chapterNo) {
         const body = sliceByMarkers(s.body, sec.from || [], sec.to || []);
         out.push(mdToHtml(body));
       }
+
+      /* 手写补充：源稿里没有、但这一节必须有的内容（如答题提纲）。
+       * 追加在本节末尾，格式与源稿正文一致（Markdown）。 */
+      if (sec.append) {
+        const add = Array.isArray(sec.append) ? sec.append : [sec.append];
+        out.push(mdToHtml(add));
+      }
     });
   });
 
@@ -216,6 +223,7 @@ function renderRoute(route) {
 
 /* ---------- 组装整页 ---------- */
 function buildPage(chapter, plan, body, toc, prev, next) {
+  const date = series.dateOf(chapter.no);
   const shell = fs.readFileSync(SHELL, 'utf8');
   const sprite = shell.slice(
     shell.indexOf('<svg\n      class="icon-definitions"'),
@@ -259,8 +267,8 @@ function buildPage(chapter, plan, body, toc, prev, next) {
   <meta property="og:description" content="${plan.desc}">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
-  <meta property="article:published_time" content="${series.DATE}T10:00:00.000Z">
-  <meta property="article:modified_time" content="${series.DATE}T12:00:00.000Z">
+  <meta property="article:published_time" content="${date}T10:00:00.000Z">
+  <meta property="article:modified_time" content="${date}T12:00:00.000Z">
   <meta property="article:author" content="JiFuLian">
   <meta property="article:tag" content="agent-design">
   <meta name="twitter:card" content="summary">
@@ -284,7 +292,7 @@ ${header}
       <span class="article-kicker">${chapter.kicker}</span>
       <h1 class="post-title" itemprop="name headline">${chapter.title}</h1>
       <div class="post-meta">
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="${series.DATE}T10:00:00+08:00">${series.DATE}</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="${date}T10:00:00+08:00">${date}</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/${series.CAT}/" itemprop="url" rel="index"><span itemprop="name">${series.SERIES}</span></a></span></span>
       </div>
     </header>
@@ -316,7 +324,7 @@ const prev = i > 0 ? { url: series.urlOf(order[i - 1]), title: series.byNo[order
 const next = i < order.length - 1 ? { url: series.urlOf(order[i + 1]), title: series.byNo[order[i + 1]].title } : null;
 
 const page = buildPage(chapter, plan, body, toc, prev, next);
-const outDir = path.join(ROOT, series.DATE.replace(/-/g, '/'), series.slugOf(no));
+const outDir = path.join(ROOT, series.dateOf(no).replace(/-/g, '/'), series.slugOf(no));
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'index.html'), page);
 

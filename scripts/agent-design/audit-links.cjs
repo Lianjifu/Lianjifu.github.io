@@ -21,7 +21,7 @@ const targets = nos.length ? nos : series.CHAPTERS.map((c) => c.no);
 
 let bad = 0;
 targets.forEach((no) => {
-  const dir = path.join(ROOT, series.DATE.replace(/-/g, '/'), series.slugOf(no));
+  const dir = path.join(ROOT, series.dateOf(no).replace(/-/g, '/'), series.slugOf(no));
   const file = path.join(dir, 'index.html');
   if (!fs.existsSync(file)) {
     console.log('— ' + no + ' 尚未生成');

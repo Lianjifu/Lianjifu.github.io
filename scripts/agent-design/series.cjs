@@ -14,8 +14,7 @@ const DATE = '2026-11-26';
 const SERIES = 'AI Agent 系统设计';
 const CAT = 'agent-design';
 
-const CHAPTERS = [
-  {
+const CHAPTERS = [  {
     no: '01',
     source: '23-text2sql',
     title: '问数 Agent——从模糊提问到可信结论',
@@ -81,10 +80,63 @@ const CHAPTERS = [
     title: '供应链 Agent——预测、补货与履约的约束求解',
     kicker: '第 11 章：供应链 Agent',
   },
+  {
+    no: '12',
+    source: '36-digital-lawyer',
+    date: '2026-11-29',
+    title: '虚拟数字律师——法律服务的 AI 数字员工',
+    kicker: '第 12 章：虚拟数字律师',
+  },
+  {
+    no: '13',
+    source: '37-digital-doctor',
+    date: '2026-11-29',
+    title: '虚拟数字医生——分诊、用药安全与健康服务',
+    kicker: '第 13 章：虚拟数字医生',
+  },
+  {
+    no: '14',
+    source: '38-digital-shopping-guide',
+    date: '2026-11-29',
+    title: '虚拟数字导购——跨品牌顾问式导购',
+    kicker: '第 14 章：虚拟数字导购',
+  },
+  {
+    no: '15',
+    source: '39-digital-tour-guide',
+    date: '2026-11-29',
+    title: '虚拟数字导游——讲解叙事与在场陪伴',
+    kicker: '第 15 章：虚拟数字导游',
+  },
+  {
+    no: '16',
+    source: '40-digital-teacher',
+    date: '2026-11-29',
+    title: '虚拟数字教师——引导式教学',
+    kicker: '第 16 章：虚拟数字教师',
+  },
+  {
+    no: '17',
+    source: '41-digital-hr',
+    date: '2026-11-29',
+    title: '虚拟数字 HR——员工服务台与雇佣关系',
+    kicker: '第 17 章：虚拟数字 HR',
+  },
+  {
+    no: '18',
+    source: '42-digital-finance',
+    date: '2026-11-29',
+    title: '虚拟数字财务——单据审核、对账与结账',
+    kicker: '第 18 章：虚拟数字财务',
+  },
 ];
 
 const byNo = Object.fromEntries(CHAPTERS.map((c) => [c.no, c]));
-const urlOf = (no) => '/2026/11/26/' + slugOf(no) + '/';
+
+/* 每篇的发布日期：默认用系列日期，单独指定的按自己的来 */
+const dateOf = (no) => byNo[no].date || DATE;
+
+const urlOf = (no) => '/' + dateOf(no).replace(/-/g, '/') + '/' + slugOf(no) + '/';
 const slugOf = (no) => 'agent-design-' + no + '-' + slugSuffix(byNo[no].source);
 
 function slugSuffix(source) {
@@ -96,4 +148,4 @@ function linkTo(no) {
   return '<a href="' + urlOf(no) + '">第 ' + no + ' 章 · ' + byNo[no].title + '</a>';
 }
 
-module.exports = { DATE, SERIES, CAT, CHAPTERS, byNo, urlOf, slugOf, linkTo };
+module.exports = { DATE, SERIES, CAT, CHAPTERS, byNo, dateOf, urlOf, slugOf, linkTo };

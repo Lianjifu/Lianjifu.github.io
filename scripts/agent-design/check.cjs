@@ -18,7 +18,7 @@ if (!no) throw new Error('用法：node scripts/agent-design/check.cjs <篇号>'
 const chapter = series.byNo[no];
 if (!chapter) throw new Error('没有这一篇：' + no);
 
-const file = path.join(ROOT, series.DATE.replace(/-/g, '/'), series.slugOf(no), 'index.html');
+const file = path.join(ROOT, series.dateOf(no).replace(/-/g, '/'), series.slugOf(no), 'index.html');
 const src = fs.readFileSync(file, 'utf8');
 const bodyStart = src.indexOf('<div class="post-body');
 const bodyEnd = src.indexOf('<aside class="article-toc-aside">');

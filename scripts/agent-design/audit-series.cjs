@@ -5,7 +5,7 @@ const path = require('path');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DATE_DIR = series.DATE.replace(/-/g, '/');
+const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
 
 function strip(html) {
   return html
@@ -18,7 +18,7 @@ function strip(html) {
 
 const rows = [];
 series.CHAPTERS.forEach((c) => {
-  const file = path.join(ROOT, DATE_DIR, series.slugOf(c.no), 'index.html');
+  const file = path.join(ROOT, dirOf(c.no), series.slugOf(c.no), 'index.html');
   if (!fs.existsSync(file)) return;
   const src = fs.readFileSync(file, 'utf8');
   const body = src.slice(src.indexOf('<div class="post-body'), src.indexOf('<aside class="article-toc-aside">'));

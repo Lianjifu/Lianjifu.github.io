@@ -11,7 +11,7 @@ const path = require('path');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const DATE_DIR = series.DATE.replace(/-/g, '/');
+const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
 
 /* 分篇：按博客篇号 */
 const PARTS = [
@@ -43,6 +43,13 @@ const PARTS = [
     desc: '供应链：把自然语言经营目标变成受约束的补货与履约决策。',
     nos: ['11'],
   },
+  {
+    id: 'chapter-5',
+    eyebrow: 'PART / 05',
+    title: '虚拟数字人',
+    desc: '七个岗位的数字员工：律师、医生、导购、导游、教师、HR、财务——难点都在「结论要由人签字」。',
+    nos: ['12', '13', '14', '15', '16', '17', '18'],
+  },
 ];
 
 /* 归档页上每篇的一句话 */
@@ -58,6 +65,13 @@ const ARCHIVE_DESC = {
   '09': '逐条可判定的审查结论：漏检与误报的代价并不对称。',
   '10': '文档、PPT 与周报的生成：模板、引用与事实一致性怎么守。',
   '11': '需求预测、安全库存与约束求解：错一次的代价 45 天后才兑现。',
+  '12': '时效一条不漏、引用一条不虚、意见一份能签：三道闸门与一块签字闸。',
+  '13': '红旗、分级、用药三条确定性判定链：模型只做归一与问诊组织。',
+  '14': '跨品牌口径对齐、参数与主观标签分离、断言检测：只给对比表，不代下单。',
+  '15': '讲解稿三审与注意力预算：讲得让人记得住，而不是讲得更多。',
+  '16': '提示层级、掌握度证据链与代做检测：不给答案，给一条可验证的学习路径。',
+  '17': '带出处的答复、可回放的假期口径、群体公平性闸门：决定谁被休几天假。',
+  '18': '依据链、差异定位与口径版本：判断依据与敢不敢自动放行是两件事。',
 };
 
 /* 归档页的分篇卡：类名 / 中英标题 / 一句话 */
@@ -90,6 +104,13 @@ const ARCHIVE_PARTS = [
     desc: '供应链：把经营目标变成受约束的补货与履约决策',
     nos: ['11'],
   },
+  {
+    id: 'part-agent-human',
+    title: 'Part 5 · 虚拟数字人',
+    sub: 'Digital Workers',
+    desc: '七个岗位的数字员工：律师、医生、导购、导游、教师、HR、财务',
+    nos: ['12', '13', '14', '15', '16', '17', '18'],
+  },
 ];
 
 /* ---------- 读源 ---------- */
@@ -102,7 +123,7 @@ function write(rel, s) {
 }
 
 /* ---------- 哪些篇目已经生成 ---------- */
-const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, DATE_DIR, series.slugOf(c.no), 'index.html')));
+const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, dirOf(c.no), series.slugOf(c.no), 'index.html')));
 if (!built.length) throw new Error('一篇都还没生成');
 
 const meta = {};
@@ -111,7 +132,7 @@ built.forEach((c) => {
   meta[c.no] = {
     no: c.no,
     url: series.urlOf(c.no),
-    file: DATE_DIR + '/' + series.slugOf(c.no) + '/index.html',
+    file: dirOf(c.no) + '/' + series.slugOf(c.no) + '/index.html',
     title: c.title,
     desc: plan.desc,
   };
@@ -296,7 +317,7 @@ ${items}
     if (re.test(s)) {
       s = s.replace(re, (_, a, b) => a + m.desc.replace(/&/g, '&amp;') + b);
     } else {
-      const entry = `<entry><title>${m.title}</title><link href="http://lianjifu.cn${m.url}"/><id>http://lianjifu.cn${m.url}</id><published>${series.DATE}T10:00:00.000Z</published><updated>${series.DATE}T12:00:00.000Z</updated><summary type="html">${m.desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="agent-design"/></entry>\n`;
+      const entry = `<entry><title>${m.title}</title><link href="http://lianjifu.cn${m.url}"/><id>http://lianjifu.cn${m.url}</id><published>${series.dateOf(m.no)}T10:00:00.000Z</published><updated>${series.dateOf(m.no)}T12:00:00.000Z</updated><summary type="html">${m.desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="agent-design"/></entry>\n`;
       if (!s.includes(anchor)) throw new Error('atom.xml 找不到锚点');
       s = s.replace(anchor, entry + anchor);
       added += 1;
