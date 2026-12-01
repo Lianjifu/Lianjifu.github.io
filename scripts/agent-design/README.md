@@ -5,7 +5,7 @@
 - **源稿**：`docs/agent-design-source/<source>.md`，从《系统设计知识点总纲》冻结下来的那一章。
 - **手写计划**：`scripts/agent-design/plan-<篇号>.cjs`，作者写的导语、引导思考表、全景表、路线图、每小节的要点与思考笔记、结尾四小节，以及源稿编号的改写规则。
 
-生成：`node scripts/agent-design/build.cjs <篇号>` → `2026/11/26/agent-design-<篇号>-<slug>/index.html`
+生成：`node scripts/agent-design/build.cjs <篇号>` → `2026/<发布月日>/agent-design-<篇号>-<slug>/index.html`（发布日期由 `series.cjs` 逐篇登记）
 自检：`node scripts/agent-design/check.cjs <篇号>`
 
 ## 目录
@@ -177,8 +177,22 @@ node scripts/agent-design/polish-targets.cjs 03 # 跨篇雷同检查
 ```
 
 `check.cjs` 管结构（目录条数、面板数量、残留编号），`audit-links.cjs` 管锚点（正文里的
-`#…` 链接有没有落空），`polish-targets.cjs` 查这一篇的文字有没有跟别的篇撞开头前八字。
+`#…` 链接有没有落空），`polish-targets.cjs` 查这一篇的文字有没有跟别的篇撞。
 三个都过才算这一篇做完。
+
+### polish-targets 怎么比
+
+它把每个 plan 字段拆出来，分两类比：
+
+- **普通正文**（导语、引导思考表、全景表、要点、思考笔记、结论、相关阅读）：比**开头前八个字**。
+- **骨架句式**（`route[0/2/3/5/6].v`、六段段标）：整句本来就是全站一样的，比前八个字没有意义。
+  这类字段走 `FRAME` 表——每个位置一个提取函数，从整句里挑出「本篇特有的那一截」再比。
+
+`FRAME` 的函数挑不出内容时返回 `null`，该字段**跳过**，并在结尾列进「跳过的骨架字段」。
+不列出来就会把「正则没匹配上」误读成「没有雷同」——改写提取函数时必须确认这一节是空的。
+
+段标比对前会剥掉「这一段回答：」前缀；前缀没写的话整句不会与其他篇相撞，也就查不出来，
+所以段标一律要带前缀。
 
 浏览器看一眼（本地服务 `python3 -m http.server 4000 --bind 127.0.0.1`）：
 
@@ -189,7 +203,7 @@ node scripts/agent-design/polish-targets.cjs 03 # 跨篇雷同检查
 
 ## 六、不要动的东西
 
-生成器只写 `2026/11/26/agent-design-<篇号>-<slug>/index.html`。下面这些由主会话统一处理，单篇任务不要碰：
+生成器只写 `2026/<发布月日>/agent-design-<篇号>-<slug>/index.html`（日期取自 `series.cjs`）。下面这些由主会话统一处理，单篇任务不要碰：
 
 `archives/index.html`、`categories/agent-design/index.html`、`search.xml`、`atom.xml`、`docs/article-manifest.json`、`index.html`、`css/`、`docs/agent-design-series.md`，以及 `scripts/agent-design/` 下不属于本篇的文件。
 
@@ -230,7 +244,7 @@ node scripts/agent-design/polish-targets.cjs 03 # 跨篇雷同检查
 ```bash
 node scripts/agent-design/integrate.cjs      # 接线（可重复执行，不会重复插入）
 node scripts/update-manifest.cjs --write     # 重算正文哈希与篇数
-node scripts/verify-articles.cjs             # 103 → 112 篇全绿
+node scripts/verify-articles.cjs             # 112 → 119 篇全绿
 ```
 
 `integrate.cjs` 只处理「页面已生成、还没接进全站」的篇目。

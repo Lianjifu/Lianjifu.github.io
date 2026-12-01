@@ -266,7 +266,10 @@ ${items}
     /(href="\/categories\/agent-design\/"[\s\S]{0,600}?>)\d+ 篇 <span aria-hidden="true">↗<\/span>/,
     '$1' + String(built.length).padStart(2, '0') + ' 篇 <span aria-hidden="true">↗</span>'
   );
-  s = s.replace(/十类业务场景的 Agent 系统设计/, '十一类业务场景的 Agent 系统设计');
+  s = s.replace(
+    /<p>[^<]*类业务场景的 Agent 系统设计<\/p>/,
+    '<p>十一类业务场景与七个岗位数字员工的 Agent 系统设计</p>'
+  );
   write(file, s);
 }
 

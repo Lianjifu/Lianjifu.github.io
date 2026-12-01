@@ -109,6 +109,31 @@ h2 章.段 总结
 - 不许用通用起手式：「它是什么、给谁用」「把方法论变成链路」「把这一章压成一页纸」「这一段最该带走的是」「这个案例最值得讲的是」。
 - 同一句话不要在两篇里出现。改写后先跑 `node scripts/agent-design/polish-targets.cjs <篇号>`，看开头前八个字是否还与别的篇撞。
 
+### 骨架句式里的槽位
+
+路线图七张卡与六段段标不是自由句式，是「同一副骨架 + 一处本篇特有的内容」。骨架不许动，槽位必须换：
+
+| 位置 | 槽位放什么 |
+| --- | --- |
+| `route[0].v` | 本篇与哪一类既有系统差在哪 |
+| `route[2].v` | 本篇的治法清单 |
+| `route[3].v` | 本篇的护栏清单 |
+| `route[5].v` | L0→L5 的起止、指标层数、误区条数 |
+| `route[6].v` | 本篇篇名 |
+| 第三段段标 | 本篇的治法 |
+| 第四段段标 | 本篇的护栏 |
+| 第五段段标 | 本篇的真实案例场景 |
+| 第六段段标 | 本篇篇名 |
+
+槽位写成「哪些依赖必须 fail-closed，哪些可以降级，降级时打什么标」这种通用话，
+等于五六篇共用一句话——`polish-targets.cjs` 会把它报出来。
+这个检查只对**整句相同**敏感：措辞相近但内容不同的两篇不会误报。
+
+### 段标的固定前缀
+
+六段段标一律以「这一段回答：」开头——它是骨架标签，十一篇旧稿与七篇新稿一视同仁。
+`polish-targets.cjs` 会把段标里这一层前缀剥掉再比对，剥不掉就说明前缀没写。
+
 ### 已知缺口
 
 - **答题提纲的档数不统一**。01、02、03、04、06、09、10、11 给的是「10 分钟速讲 + 35 分钟展开」两档，
@@ -160,7 +185,7 @@ node scripts/agent-design/audit-links.cjs 03 # 锚点体检
 1. 冻结源稿到 `docs/agent-design-source/`，记下 sha1。
 2. 在 `scripts/agent-design/series.cjs` 登记篇号、标题、slug、源章。
 3. 写 `scripts/agent-design/plan-<篇号>.cjs`（手写内容）与 `scripts/agent-design/fixups-<源章号>.cjs`（编号改写规则）。
-4. `node scripts/agent-design/build.cjs <篇号>` 生成 `2026/11/26/agent-design-<篇号>-<slug>/index.html`。
+4. `node scripts/agent-design/build.cjs <篇号>` 生成 `2026/<发布月日>/agent-design-<篇号>-<slug>/index.html`（日期取自 `series.cjs`）。
 5. `check.cjs` + `audit-links.cjs` 全绿，再浏览器看一眼 1440 / 390。
 6. 全站接线（由主会话统一做）：`categories/agent-design/index.html`、`archives/index.html`、首页篇数、`search.xml`、`atom.xml`、`docs/article-manifest.json`。
 7. `node scripts/update-manifest.cjs --write` 更新正文基准，再跑 `node scripts/verify-articles.cjs` 与浏览器回归。
