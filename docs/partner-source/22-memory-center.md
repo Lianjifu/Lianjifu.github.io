@@ -1,0 +1,367 @@
+# 模块 11 · 记忆中心
+
+> 本章拆解记忆中心：数字伙伴的运行记忆如何分成短时、工作与长期三层，又如何沿着一条受控的晋升链变成知识中心里的知识候选。
+
+---
+
+## 0. 目录
+
+| 序号 | 章节 | 核心内容 | 篇幅 |
+|---|---|---|---|
+| 1 | 模块定位与边界 | 记忆在五中心里的位置；记忆不是知识 | 2 节 |
+| 2 | 核心概念与数据模型 | 三层记忆、策略、候选与自进化候选 | 3 节 |
+| 3 | 关键调用链 | 写入、召回、动作、审批、提炼 | 3 节 |
+| 4 | 界面与操作路径 | 四个 Tab 与统一请求层 | 2 节 |
+| 5 | 接口与落库 | 接口清单与落库集合总表 | 2 节 |
+| 6 | 关键机制详解 | 容量与 TTL、晋升链、审批与职责分离 | 3 节 |
+| 7 | 护栏与异常处理 | 双闸写路径、错误码与软删 | 2 节 |
+| 8 | 量化指标 | 有效期、容量与召回口径 | 2 节 |
+| 9 | 与其它模块的关系 | 记忆回流知识与运行时注入 | 2 节 |
+| 10 | 本章小结 | 关键要点与延伸阅读 | 2 节 |
+
+### 0.1 章节导航
+
+```mermaid
+flowchart LR
+    A["1 定位与边界"] --> B["2 概念与数据模型"]
+    B --> C["3 关键调用链"]
+    C --> D["4 界面与操作路径"]
+    D --> E["5 接口与落库"]
+    E --> F["6 关键机制详解"]
+    F --> G["7 护栏与异常处理"]
+    G --> H["8 量化指标"]
+    H --> I["9 与其它模块的关系"]
+    I --> J["10 本章小结"]
+
+    style A fill:#f7efe6
+    style F fill:#f7efe6
+    style J fill:#f7efe6
+```
+
+### 0.2 文档结构图
+
+```mermaid
+flowchart TB
+    subgraph FE["前端 features/memory"]
+        F1["MemoryPage 壳"]
+        F2["Overview 与 Records"]
+        F3["Candidates 与 Governance"]
+        F4["MemoryDetail"]
+    end
+    subgraph API["后端 internal/memory"]
+        A1["handlers 概览、列表、写入"]
+        A2["handlers_candidates 候选审批"]
+        A3["handlers_refinement 提炼压缩"]
+        A4["vectorstore 与 identity"]
+    end
+    subgraph EV["自进化"]
+        E1["internal/copilot/copilot_evolve"]
+    end
+    subgraph STORE["落库"]
+        S1["memory_records"]
+        S2["memory_candidates"]
+        S3["evolve_candidates"]
+        S4["memory_vectors pgvector"]
+    end
+
+    FE --> API
+    API --> E1
+    API --> STORE
+```
+
+### 0.3 阅读路径建议
+
+先读第 1 章与第 2.1 节，把「三层记忆」和「晋升链」这两条主线握住；关心记忆会不会变成不可控的真相来源，读第 6.2 节与第 7 章；要做记忆治理策略配置，直接进第 3.5 节与第 5 章。
+
+## 1. 模块定位与边界
+
+### 1.1 记忆在五中心里的位置
+
+记忆中心是五中心之一，负责**数字伙伴的运行记忆**的分层治理，并向知识中心输送候选。它提供的是「这个伙伴在运行中学到的东西」，而不是「这家公司的事实」。
+
+这个区分是整个记忆模块的设计起点：
+
+| 记忆 | 知识 |
+| --- | --- |
+| 运行期的观察与结论 | 企业的事实与制度 |
+| 有时效，会过期 | 有出处，要审核 |
+| 按层自动晋升 | 不自动晋升，必须过审核与评测 |
+| 服务于这个伙伴的判断 | 服务于所有引用它的岗位 |
+
+### 1.2 记忆中心不做什么
+
+- **不做权威知识。** 长期记忆只形成**知识候选**，不直通权威知识；要在知识中心审核入库才算数。
+- **不做向量数据库。** 记忆中心的语义召回落 pgvector（`memory_vectors` 表），但向量只是索引，记忆本体在 `memory_records`。
+- **不做自进化决策。** Evolve 产出的候选是**提案**，生效范围仅限工作记忆或 draft，要生效仍受审批与零信任约束。
+- **不做权限体系。** 记忆读写的权限判定来自访问控制与持续验证，记忆中心只负责按 `memoryCanRead` / `memoryCanChange` 过滤。
+
+## 2. 核心概念与数据模型
+
+### 2.1 三层记忆
+
+记忆按生命周期分三层，层与层的差别体现在**容量、有效期与是否需要审批**上：
+
+| 层 | 存什么 | 有效期口径 | 写入要求 |
+|---|---|---|---|
+| `short_term` | 本次会话与近期交互的原始痕迹 | 按**小时** TTL | 标题 / 内容 / 层非空 |
+| `working` | 伙伴在工作中形成的中间结论 | 按**天** TTL | 同上 |
+| `long_term` | 跨会话需要保留的稳定偏好与经验 | 策略指定 | 额外需要 `longTermWriteApproval` |
+
+写长期记忆比写短时记忆多一道闸，这是有意的：越持久的东西越难回收，门槛应当随层数上升。
+
+### 2.2 记录、策略与审计
+
+| store 集合 | collection | 装什么 |
+|---|---|---|
+| `MemoryRecords` | `memory_records` | 三层记忆记录本体 |
+| `MemoryCands` | `memory_candidates` | 待审的知识候选 |
+| `EvolveCands` | `evolve_candidates` | 自进化候选 |
+| `MemoryAudits` | `memory_audits` | 记忆治理审计流水 |
+| `MemoryPolicies` | `memory_policies` | 分层策略，按 `workspaceId` 索引 |
+| （向量） | — | `memory_vectors` 表，pgvector，独立于 KV 表 |
+
+记忆记录本身有状态：正常、`expired`（过期）、`revoked`（撤销）。**删除走的是软删**——把状态置为 `revoked` 并同步删掉向量，而不是硬删记录行。
+
+### 2.3 记忆策略的字段
+
+策略是每个工作区一份的 `memory_policies` 文档。它至少决定三件事：
+
+- **容量**：`longTermCapacity` 与运行中统计出来的 `usedCapacity`，后者在每次写入后由 `recountLongTermCapacityLocked` 重新统计。
+- **有效期**：短时按小时、工作按天，由 `memoryPolicyFor` 计算出 `expiresAt`。
+- **审批**：`longTermWriteApproval` 开关，决定写长期记忆是否需要额外授权。
+
+策略合并时**跳过 `workspaceId` 与 `usedCapacity` 两个字段**——前者是索引键，后者是统计值，都不接受外部修改。
+
+## 3. 关键调用链
+
+### 3.1 写入一条记忆
+
+```text
+POST /api/memory/records
+  → 校验一：title / content / layer 非空
+  → 校验二：long_term 层须 longTermWriteApproval
+  → 校验三：容量 usedCapacity >= longTermCapacity 则拒绝
+  → 按 memoryPolicyFor 算 expiresAt（短时按小时、工作按天）
+  → 写 Store.MemoryRecords
+  → recountLongTermCapacityLocked 重新统计容量
+  → appendMemoryAuditLocked → Store.MemoryAudits
+  → go s.persistMemory()
+```
+
+容量校验放在写入前，因此不会出现「先写进去再发现超了」的事后修正。
+
+### 3.2 列表与语义召回
+
+`GET /api/memory/records` 不带 `?q=` 时是普通列表；带上 `?q=` 时先 `s.Embedder` 生成向量，再 `s.VectorSearch` 走 pgvector。
+
+这里有一条容易忽略的设计：**召回失败静默回退 list-all，不报错**。向量库不可用时，接口仍返回记录列表，只是不做语义排序。这与知识中心的做法不同——知识中心会标 `degraded: true`，记忆中心直接回退。两种做法各有代价：前者要求读响应的人记得看标记，后者让调用方永远拿得到东西但可能误以为语义召回生效了。
+
+### 3.3 记录动作
+
+`POST /api/memory/records/{id}/expire`、`POST /api/memory/records/{id}/candidate`、`DELETE /api/memory/records/{id}` 三个动作走同一个入口 `MemoryRecordAction`，先校验工作区归属与 `memoryCanChange`：
+
+- `expire` → 状态置 `expired`。
+- `candidate` → **仅长期层可用**，写 `Store.MemoryCands`，状态 `pending_review`。
+- `DELETE` → 状态置 `revoked`，并同步删除向量。
+
+### 3.4 候选审批
+
+```text
+POST /api/memory/candidates/{id}/approve | reject
+  → requireMemoryGovernance
+      ├─ 先判 id.Role != "admin" → RoleForbidden
+      └─ 再跑 EvaluateZeroTrust(id, "memory", "write")
+           decision = deny → MemoryWriteForbidden
+  → 置 Store.MemoryCands 状态
+  → approve 时生成 kpv 知识包版本（knowledge_package id）供知识中心入库
+```
+
+**角色判断在零信任判断之前**，这是一个刻意的顺序：先确认「你有没有资格管这件事」，再问「此刻这个动作允不允许」。两者的语义不同——前者是长期的身份属性，后者是当下的环境与数据敏感度。
+
+### 3.5 策略、提炼与自进化
+
+- `GET/PATCH /api/memory/policy`：读与改分层策略，写侧走 `requireMemoryGovernance`。
+- `POST /api/memory/refinement/run`：记忆提炼，产出**短时 → 工作、工作 → 长期**的晋升，并生成候选。
+- `POST /api/evolve/dream/run`：自进化的批量处理，落 `Store.EvolveCands`。
+
+Evolve 候选的动作分档：
+
+| 动作 | 签名要求 | 生效范围 |
+|---|---|---|
+| `memory_promote` | 单签即可 | 工作记忆 |
+| `skill_patch` | admin 首签 + auditor 会签 | draft |
+| `routing_hint` | admin 首签 + auditor 会签 | draft |
+
+## 4. 界面与操作路径
+
+### 4.1 四个 Tab
+
+`MemoryPage.tsx` 是壳，四个 Tab 分别是 `MemoryTab.Overview`、`MemoryTab.Records`、`MemoryTab.Candidates`、`MemoryTab.Governance`，详情看 `MemoryDetail.tsx`。
+
+- **概览**：总量与策略摘要，接口 `GET /api/memory/overview`。
+- **记录**：三层记忆列表，带 `?q=` 进入语义召回。
+- **候选**：待审知识候选，审批入口。
+- **治理**：策略配置、提炼与自进化。
+
+### 4.2 统一请求层与工作区头
+
+前端所有请求经 `frontend/web/src/services/query.ts` 的 `useApiQuery` 与 `useApiMutation` 发出，这一层自动注入 `currentWorkspaceId`（默认 `w1`）到 `x-workspace-id` 头。
+
+**这是一个安全设计而不是便利设计**：工作区头由前端统一注入，后端 `requireWorkspaceAccess` 再校验它是否在身份的成员集合内。显式传入未授权工作区返回 403 `E_WORKSPACE_SCOPE`。手动改浏览器请求头改不出越权。
+
+## 5. 接口与落库
+
+### 5.1 接口清单
+
+| 组 | 接口 |
+|---|---|
+| 概览与记录 | `GET /api/memory/overview` · `GET /api/memory/records` · `POST /api/memory/records` |
+| 记录动作 | `POST /api/memory/records/{id}/expire` · `/candidate` · `DELETE /api/memory/records/{id}` |
+| 候选 | `GET /api/memory/candidates` · `POST /api/memory/candidates/{id}/{approve\|reject\|promote}` |
+| 策略 | `GET /api/memory/policy` · `PATCH /api/memory/policy` |
+| 提炼与进化 | `POST /api/memory/refinement/run` · `POST /api/evolve/dream/run` · `GET /api/evolve/candidates` · `POST /api/evolve/candidates/{id}/{action}` |
+
+### 5.2 落库集合
+
+| store 集合 | collection | PG 表 | 用途 |
+|---|---|---|---|
+| `MemoryRecords` | `memory_records` | `platform.kv_documents` | 三层记忆记录 |
+| `MemoryCands` | `memory_candidates` | `platform.kv_documents` | 待审知识候选 |
+| `EvolveCands` | `evolve_candidates` | `platform.kv_documents` | 自进化候选 |
+| `MemoryAudits` | `memory_audits` | `platform.kv_documents` | 记忆治理审计流水 |
+| `MemoryPolicies` | `memory_policies` | `platform.kv_documents` | 分层策略，按工作区索引 |
+| （向量） | — | `memory_vectors` | pgvector，语义召回 |
+
+记忆审计是一条**旁路**：它不写 `audit.events`，而是写自己的 `memory_audits` 集合。审计中心聚合时会一并读取。
+
+## 6. 关键机制详解
+
+### 6.1 晋升链：三级台阶
+
+记忆的晋升不是一步到位的：
+
+```mermaid
+flowchart LR
+    S["short_term\n按小时 TTL"] -->|"提炼 run"| W["working\n按天 TTL"]
+    W -->|"提炼 run"| L["long_term\n需 longTermWriteApproval"]
+    L -->|"转候选 candidate\n仅 long_term 层"| C["知识候选\npending_review"]
+    C -->|"管理员审批 + 零信任放行"| K["知识中心\nkpv 知识包版本"]
+    K -->|"入库 + 评测 + 发布"| U["已发布知识\n可被伙伴引用"]
+
+    style L fill:#f7efe6
+    style C fill:#f7efe6
+    style K fill:#f7efe6
+```
+
+台阶之间各有一道门：提炼要过治理审批，长期写入要过 `longTermWriteApproval`，转候选只对长期层开放，候选入库要过 admin + 零信任双闸，最后入库的知识还要过知识中心自己的召回率门禁才能发布。
+
+**值得强调的是最后一跳**：记忆晋升成候选不等于变成知识，知识候选审批通过只是拿到入库资格。
+
+### 6.2 容量、TTL 与淘汰
+
+长期记忆有容量上限 `longTermCapacity`，运行中的实际占用由 `usedCapacity` 统计。容量打满时新建长期记忆被拒绝（`E_MEMORY_CAPACITY`），而不是静默淘汰。
+
+TTL 由 `memoryPolicyFor` 按层计算：短时按小时、工作按天。过期不靠定时任务删，而是把状态置 `expired`；硬删另有专门路径并同步删向量。
+
+**「容量打满就拒绝」是一个值得肯定的取舍**：自动淘汰意味着平台替用户决定「哪条记忆不重要」，而记忆的价值恰恰在于它是否被记住。
+
+### 6.3 审批与会签的分工
+
+Evolve 候选的三档签名要求，反映了三种不同的影响面：
+
+- `memory_promote` 只改记忆层，影响面局限于这个伙伴的记忆，**单签即可**。
+- `skill_patch` 与 `routing_hint` 会改变技能行为或路由行为，影响面越过伙伴边界，因此要 **admin 首签 + auditor 会签**。
+
+`promote` 动作出现在记忆候选接口里，与 `approve` / `reject` 并列，但 `requireMemoryGovernance` 明确**只允许 approve 与 reject 两个动作**——`promote` 属于另一个语义（把候选提升为正式记忆），走的是不同的路径。
+
+## 7. 护栏与异常处理
+
+### 7.1 写路径的双闸
+
+记忆的写路径要求同时满足两个条件：
+
+1. **角色**：必须是 admin。非 admin 一律 `E_MEMORY_WRITE_FORBIDDEN`。
+2. **零信任**：`EvaluateZeroTrust(id, "memory", "write")` 必须放行；`decision = deny` 时同样拒绝。
+
+这两道闸是叠加的，不是二选一。零信任的判定顺序里有一条专门针对记忆：`user` 角色 + `memory` + `write` → `deny`（`zt-memory-governance`）。
+
+### 7.2 错误码与软删
+
+| 错误码 | 触发条件 |
+|---|---|
+| `E_MEMORY_INVALID` | 标题 / 内容为空 |
+| `E_MEMORY_LAYER_INVALID` | 层取值非法 |
+| `E_MEMORY_APPROVAL_REQUIRED` | 写长期记忆但未获 `longTermWriteApproval` |
+| `E_MEMORY_CAPACITY` | 长期记忆容量已满 |
+| `E_MEMORY_WRITE_FORBIDDEN` | 非 admin 写入 |
+| `E_MEMORY_OWNER_SCOPE` | 操作了不属于当前作用域的记录 |
+| `E_WORKSPACE_SCOPE` | 工作区越权 |
+| `apperr.RoleForbidden` | 非 admin 执行候选审批 |
+
+删除一律走软删（`status = revoked`）+ 删向量。这样做的代价是存储不会自动回收，收益是**记忆的删除本身可审计**——谁在什么时候抹掉了哪条记忆，能查到。
+
+## 8. 量化指标
+
+### 8.1 有效期与容量
+
+| 指标 | 口径 | 来源 |
+|---|---|---|
+| 短时记忆 TTL | 按**小时** | `memoryPolicyFor` |
+| 工作记忆 TTL | 按**天** | `memoryPolicyFor` |
+| 长期记忆容量 | `longTermCapacity`，写前校验 | 策略与 `recountLongTermCapacityLocked` |
+| 长期记忆审批 | `longTermWriteApproval` 开关 | 策略 |
+
+### 8.2 召回口径
+
+语义召回依赖 pgvector，`vectorstore.go` 的头注释里给了一条工程判断：**记录数小于 5k 时顺序扫描足够**。这条口径解释了为什么记忆中心没有引入更重的索引结构——在目标规模下，顺序扫描的性价比高于维护复杂度。
+
+| 指标 | 含义 |
+|---|---|
+| 语义召回规模阈值 | 5k 条记录以下顺序扫描即可 |
+| 向量表 | `memory_vectors`，独立于 KV 表 |
+
+## 9. 与其它模块的关系
+
+### 9.1 向知识中心回流
+
+记忆中心与知识中心是单向回流的上下游。长期记忆 → 知识候选 → 审批 → `kpv` 知识包版本 → 知识中心入库 → 评测 → 发布 → 伙伴可引用。
+
+这条链上记忆中心只负责**前半段**：把运行经验整理成候选。后半段由知识中心按它自己的门禁完成。**跨过候选这一步，记忆就不再是记忆，而是待审的知识材料。**
+
+### 9.2 在协作链路上的注入
+
+```mermaid
+flowchart LR
+    M["记忆中心 M10\n三层记忆 + 策略"] --> R["memory.recall 工具"]
+    R --> C["专家协作 M02\n运行时注入"]
+    C --> T["任务中心 M03"]
+    P["数字伙伴 M05\nmemoryPolicy 策略来源"] --> M
+    A["访问控制 M13\n候选审批"] --> M
+    Z["持续验证 M14\n写路径零信任闸"] --> M
+
+    style M fill:#f7efe6
+```
+
+三条关系值得单列：
+
+- **策略来源是伙伴**。伙伴配置里的 `memoryPolicy` 决定这个岗位的记忆边界——不同的岗位该记不同的东西。
+- **运行时注入是工具**。`memory.recall` 是协作时用的工具，与 `knowledge.retrieve` 并列，但取数源不同。
+- **审批与放行在外部**。候选审批看访问控制，写入放行看持续验证，记忆中心自己不做这两个判断。
+
+## 10. 本章小结
+
+### 10.1 关键要点
+
+- 三层记忆的差别在**有效期、容量与审批**，不只在存放位置。
+- 晋升链有四级台阶：提炼 → 长期 → 知识候选 → 知识中心入库 → 发布，**每级都有门**。
+- 长期记忆只形成**知识候选**，不直通权威知识。
+- 写路径是**角色 + 零信任双闸**，且角色判断排在零信任判断之前。
+- 删除走软删（`revoked`）+ 删向量，删除本身可审计。
+- 语义召回失败静默回退 list-all，**与知识中心显式标 `degraded` 的做法不同**，读数时要知道这个差别。
+
+### 10.2 延伸阅读
+
+- 模块 09 · 知识中心 —— 知识候选入库后的评测与发布门禁。
+- 模块 14 · 访问控制 —— 候选审批的权限与职责分离。
+- 模块 15 · 持续验证 —— 写路径上的零信任判定顺序。
+- 参考 03 · 记忆与知识分层 —— 晋升链的完整模型与污染治理。
