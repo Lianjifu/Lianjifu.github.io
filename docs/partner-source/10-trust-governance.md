@@ -292,10 +292,6 @@ sequenceDiagram
     else admin 自批
         P->>W: 放行执行
     end
-
-    style S fill:#f7efe6
-    style P fill:#f7efe6
-    style W fill:#f7efe6
 ```
 
 ### 6.3 谁需要会签

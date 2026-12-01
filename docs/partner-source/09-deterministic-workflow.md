@@ -339,11 +339,6 @@ sequenceDiagram
     N-->>W: 节点状态更新
     W->>W: 推进后续节点
     W-->>T: 回写运行结果
-
-    style W fill:#f7efe6
-    style N fill:#f7efe6
-    style T fill:#f7efe6
-    style H fill:#f7efe6
 ```
 
 回写的双向性值得注意：流程把节点变成任务，任务把人的处理结果变成流程的输入，人不需要打开流程引擎就能处理这件事。
