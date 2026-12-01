@@ -173,7 +173,7 @@ sequenceDiagram
 ### 3.3 出站投递与死信
 
 ```text
-POST /api/channel-outbound（server.go:1276 → s.channelOutbound）
+POST /api/channels/outbound（server.go:1290 → s.channelOutbound）
   → 按降级链选主渠道
   → 投递
       ├─ 成功 → 写 ChannelAudit
@@ -242,10 +242,10 @@ POST /api/channel-control/policies/{id}/simulate    模拟
 
 | 组 | 接口 |
 |---|---|
-| 读模型 | `GET /api/channel-control/deployments` · `/policies` · `/overview` · `/dead-letters` · `/audit` · `/health` · `/deliveries` |
+| 读模型 | `GET /api/channel-control/deployments` · `/policies` · `/overview` · `/dead-letters` · `/audit` · `/health` · `GET /api/channel-control/inbound` · `GET /api/channels` · `GET /api/channels/deployments` · `GET /api/channels/dlq` |
 | 部署写 | `POST /api/channel-control/deployments` · `PATCH /api/channel-control/deployments/{id}` · `POST .../verify` · `POST .../disable` · `DELETE /api/channel-control/deployments/{id}` |
 | 策略 | `GET /api/channel-control/policies/{id}/versions` · `POST .../validate` · `/publish` · `/simulate` |
-| 死信 | `POST /api/channel-control/dead-letters/{id}/replay` |
+| 投递与死信 | `POST /api/channels/outbound` · `POST /api/channel-control/deliveries` · `POST /api/channel-control/dead-letters/{id}/replay` · `POST /api/channels/dlq/{id}/replay` |
 | 模板与黑名单 | `GET/POST /api/channel-templates` · `GET/POST /api/channel-blacklist` |
 | 入站 webhook | `POST /api/channel/feishu/events/{deploymentId}` · `/wecom/events/{deploymentId}` · `/dingtalk/events/{deploymentId}` |
 

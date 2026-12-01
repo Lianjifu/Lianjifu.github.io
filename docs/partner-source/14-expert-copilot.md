@@ -140,7 +140,7 @@ ReAct 路径（`copilot_react.go:118`）的内部机制：
 | 步数上限 | `reactMaxSteps = 10`；到达上限再喂一次 system 提醒，逼出最终回答 |
 | bootstrap retrieve | 首轮自动跑 `knowledge.retrieve`，不依赖 LLM 主动调用；主路径已预检索时跳过 |
 | 工具解析 | 支持 `<<<TOOL>>>…<<<END>>>` 与 `<name>{…}</name>` 两种块格式 |
-| 工具注册 | `buildToolRegistry`（`copilot_tools.go:154`）：员工已装配能力 ∩ 边界策略允许 ∩ 本次会话勾选；`prohibited` 直接丢弃；`approval_required` 强制置 `RequiresApproval` |
+| 工具注册 | `buildToolRegistry`（`copilot_tools.go:154`）：伙伴已装配能力 ∩ 边界策略允许 ∩ 本次会话勾选；`prohibited` 直接丢弃；`approval_required` 强制置 `RequiresApproval` |
 | 观察注入 | 上限 `reactToolObservationMaxRunes = 800` |
 | 自动续跑 | 写工具成功后自动接一次 run 工具，避免「只写不跑」 |
 
@@ -381,8 +381,6 @@ sequenceDiagram
         Cop-->>UI: done
         Cop--)Store: 回合后记忆写入
     end
-
-    style Cop fill:#f7efe6
 ```
 
 ---
