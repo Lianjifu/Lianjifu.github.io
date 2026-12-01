@@ -100,33 +100,51 @@ h2  2. 行业背景
 - 标题编号：`章.节`，锚点 `partner-1-产品定位` / `partner-1-1-产品命名`（可观测专题用的是 `ops-1-…` 同款写法）。
 - 模块篇在正文前加「0 目录」章节导航表与文档结构图；业务篇与参考篇不加。
 - 图示：概念关系用 `flowchart`，时序用 `sequenceDiagram`，与可观测专题同一套。
-- 每篇末尾：核心要点小结 + 下一章导航 + 相关阅读（站内链接）。
+- 每篇末尾不强制加「下一章 / 相关阅读」——专题页的篇目导航承担了这个职责。
 - 术语与可观测专题不共用专有名词，但**句子骨架**共用（「…是什么、给谁用、边界划在哪里」这类句式对齐）。
 
-## 四、落地方式
+## 四、生成流水线
 
-参照可观测专题与刚做完的「AI Agent 系统设计」两套先例：
-
-| 做法 | 特点 | 本系列取法 |
-| --- | --- | --- |
-| 可观测专题 | 直接写在输出仓库 `2026/`，一篇一 HTML，CSS 用 `css/ops-series.css` | 沿用：直接写在输出仓库，系列 CSS 用 `css/partner-series.css`，分类页用 `css/partner-index.css` |
-| AI Agent 系统设计 | 源稿 + 手写 plan + fixups 三段式生成器，可重跑可校验 | 沿用其**流水线思路**：先把项目侧文档冻结成源稿，再写生成脚本，避免 33 篇手写 HTML 漂移 |
-
-工作流：
+参照可观测专题与「AI Agent 系统设计」两套先例，取「AI Agent 系统设计」的做法：
+**手写的是源稿 Markdown，HTML 由生成器出**，改一次源稿重跑即可，33 篇不会前后漂移。
 
 ```text
-冻结项目文档 → 每篇一份源稿与写作计划 → 生成 2026/12/XX/partner-NN-<slug>/index.html
-→ 结构自检 + 锚点体检 → 专题页第五段接线 → 搜索索引 / 订阅 / 正文基准重算 → 浏览器回归
+docs/partner-source/<source>.md   手写源稿（段落、表格、mermaid、引用、列表）
+        ↓  node scripts/partner/build.cjs <篇号>
+2026/12/DD/partner-NN-<slug>/index.html
+        ↓  node scripts/partner/check.cjs <篇号>       结构自检
+        ↓  node scripts/partner/audit-links.cjs <篇号> 锚点体检
+        ↓  node scripts/partner/integrate.cjs           全站接线
+专题页 / 博客面板 / 归档 / 首页 / search.xml / atom.xml / 正文基准
 ```
 
 产物清单：
 
-- `docs/partner-series.md`（本文，正式版）
-- `docs/partner-source/<no>.md`（冻结源稿，带 sha1）
-- `scripts/partner/`（build / check / audit-links / integrate）
-- `2026/12/XX/partner-NN-<slug>/index.html` × 33
-- `categories/digital-partner/index.html`
-- `css/partner-series.css`、`css/partner-index.css`（可先复用 `ops-series.css` 再按需分家）
+| 路径 | 说明 |
+| --- | --- |
+| `docs/partner-source/<source>.md` | 每篇的源稿，33 篇 |
+| `scripts/partner/series.cjs` | 篇号 ↔ 标题 ↔ URL ↔ 发布日期 ↔ 源稿名 |
+| `scripts/partner/md.cjs` | Markdown → HTML |
+| `scripts/partner/build.cjs` | 生成器（页面壳 + 目录 + 锚点） |
+| `scripts/partner/check.cjs` | 结构自检：目录条数、章节编号连续、每章有小节、图不为空、无残留编号 |
+| `scripts/partner/audit-links.cjs` | 锚点体检 |
+| `scripts/partner/integrate.cjs` | 全站接线（可重复执行，不会重复插入） |
+| `2026/12/DD/partner-NN-<slug>/index.html` | 生成物，33 篇 |
+| `categories/digital-partner/index.html` | 专题入口页（生成物） |
+| `css/partner-series.css`、`css/partner-index.css` | 陶土色系列配色（文章层 / 入口页层） |
+
+**源稿格式与写作要求见 `scripts/partner/README.md`**，那是写新篇时唯一要读的那份规范。
+
+### 锚点 id 怎么算
+
+标题上印的「章.节」不是锚点 id，id 由生成器按标题自动生成：
+
+| 层级 | 锚点 | 例 |
+| --- | --- | --- |
+| 章（h2） | `partner-<章号>-<标题>` | `## 1. 产品定位` → `partner-1-产品定位` |
+| 节（h3） | `partner-<章号>-<节号>-<标题>` | `### 1.1 产品命名` → `partner-1-1-产品命名` |
+
+编号不参与 id。同一篇里小节标题不能重名。
 
 ## 五、分批与发布
 
@@ -145,15 +163,48 @@ h2  2. 行业背景
 
 每批之间做一次全量回归：结构自检 → 锚点体检 → 正文基准重算 → `verify-articles` → 浏览器 1440/390。
 
-## 六、已定的口径
+## 六、术语口径
+
+十八篇写的是同一套产品，术语必须统一，否则读者跨篇读会觉得在读好几套说法。
+
+| 概念 | 统一写法 | 不要写成 |
+| --- | --- | --- |
+| 平台 | 企智搭（QIZHIDA） | 企智搭平台 / QIZHIDA 平台（正文首次可带全称） |
+| 产物 | 数字伙伴（Digital Partner）/ 岗位数字伙伴 | 数字员工机器人 / AI 员工助手 |
+| 岗位 | 岗位；伙伴的权限与边界跟随岗位 | 角色（与 RBAC 的角色区分） |
+| 能力供给 | 五中心：模型服务 / 知识中心 / 技能中心 / 记忆中心 / 消息渠道 | 能力中心 / 资产中心 |
+| 版本状态 | 已发布版本（伙伴只引用已发布版本） | 上线版本 / 正式版 |
+| 决策枚举 | `allow` / `mask` / `approval_required` / `deny` | 放行 / 脱敏 / 需审批 / 拒绝（枚举值本身用英文原词） |
+| 双签 | 双签 / 会签 | 二次审批 / 多级审批 |
+| 职责分离 | SoD / 职责分离 | 权限隔离 |
+| 交接 | 交接（转人工并拦截写操作） | 转接 / 升级 |
+| 记忆分层 | 短时 / 工作 / 长期三层 | 短期 / 中期 / 长期 |
+| 流程引擎 | 本地引擎 / Temporal 引擎 | 轻量引擎 / 分布式引擎 |
+| 评测 | 轨迹评测 | 人工打分 / 模型打分 |
+| 状态未知 | 状态「未知」（没有真实轨迹时不给分） | 未评测 / 零分 |
+
+## 七、已定的口径
 
 | 项 | 定论 |
 | --- | --- |
 | 体量 | 33 篇全量（业务 11 + 模块 17 + 参考 5） |
 | 图表 | 全部 mermaid 重画，不引用项目 `docs/images/` 的位图资产 |
-| 产出方式 | 建生成流水线：冻结源稿 → 手写计划 → 生成器出页 → 自检 → 接线 |
+| 产出方式 | 建生成流水线：手写源稿 Markdown → 生成器出页 → 自检 → 接线 |
 | 章节命名 | `模块 NN · 模块名`（与可观测专题一致），正文里给出对应的 `Mxx` 编号 |
 | 专题页 | `/categories/digital-partner/`，页面 `data-series="digital-partner"` |
 | 文章路径 | `/2026/12/DD/partner-NN-<slug>/` |
-| 锚点 | `partner-<章>-<小节标题>`，由标题自动生成，不手写 |
+| 锚点 | `partner-<章>-<标题>` / `partner-<章>-<节>-<标题>`，由标题自动生成，不手写 |
+| 主色 | 陶土色 `#b06f3d`（文章层 `css/partner-series.css`，入口页层 `css/partner-index.css`） |
 
+## 八、内容来源
+
+项目仓库 `Lianjifu/QiZhiDaPartnerPlatform`（本机 `/Users/LIANJIFU/ops/QiZhiDaPartnerPlatform`）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `README.md` | 项目介绍、产品价值、模块一览、架构原则、部署拓扑、数据流时序、仓库结构、演进边界 |
+| `docs/M01…M16-*.md` | 十六个一级模块的调用链、数据模型、落库集合、接口清单、边界 |
+| `docs/附录A-跨模块底座.md` | 请求链路、认证与角色门、写路径策略闸、双签与职责分离、持久化模型、审计写回、技能沙箱、凭据与密钥 |
+| `docs/附录B-运行模式与本地起停.md` | 三套环境、`QZDA_MODE`、部署拓扑、冷启动行为、工作区 Header 纪律 |
+
+写某篇时先读对应的模块文档，再回到 README 找定位与口径。
