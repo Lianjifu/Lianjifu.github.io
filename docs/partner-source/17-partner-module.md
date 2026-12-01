@@ -191,7 +191,7 @@ flowchart TB
 3. **Web 渠道恒定可装配**（`ch-web`）；
 4. 另附 `platformTools` 与 `runtimeTools` 两组清单。
 
-平台工具是 Go Harness 内置的（`knowledge.retrieve` 等），冷启动即用，无需岗位包安装，因此**不出现在 installed 列表**，只在 `platformTools` 清单里。
+内置工具随运行时一起提供，不需要岗位包安装，所以在已启用清单里看不到它们。
 
 ---
 

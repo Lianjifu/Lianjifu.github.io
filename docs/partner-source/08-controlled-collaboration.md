@@ -63,13 +63,13 @@
 flowchart TB
     A["用户消息"] --> B["content 非空"]
     B --> C["补 correlationId"]
-    C --> D{"岗位硬拒?"}
+    C --> D{"岗位硬拒？"}
     D -->|"是"| R["SSE status=refused"]
     D -->|"否"| E["限流"]
     E --> F["内容安全"]
     F --> G["零信任判定"]
     G --> H["预算检查"]
-    H --> I{"幂等命中?"}
+    H --> I{"幂等命中？"}
     I -->|"是"| P["回放上一轮"]
     I -->|"否"| J["进入回合执行"]
     J --> K["回写证据与任务态"]
@@ -385,7 +385,7 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["提交消息<br/>带 correlationId"] --> B{"已有幂等记录?"}
+    A["提交消息<br/>带 correlationId"] --> B{"已有幂等记录？"}
     B -->|"有"| C["LoadIdempotentTurn<br/>回放上一轮"]
     B -->|"无"| D["正常执行回合"]
     D --> E["写幂等记录"]

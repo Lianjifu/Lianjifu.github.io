@@ -252,7 +252,7 @@ POST /api/skills/execute
 
 ### 6.1 vetter：七类危险规则
 
-包导入前的扫描由 `internal/skills/vetter/` 完成，共七类规则：
+包导入前的扫描由 `internal/skills/vetter/` 完成。分册记的规则数是七类，按名称列出的是下面六类：
 
 | 规则类 | 抓什么 |
 |---|---|

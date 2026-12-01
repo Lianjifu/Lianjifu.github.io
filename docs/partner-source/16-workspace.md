@@ -144,7 +144,7 @@ M04 文档里写得很明确：**不重复建设权限 / 零信任 / 审计面**
 | 校验 | `requireWorkspaceAccess` → 非 `workspace.write` 且 action 非 report / impact → `E_WORKSPACE_WRITE_FORBIDDEN`；`freeze` / `archive` 先查 `Store.Bindings` 中 status=active → `E_WORKSPACE_IN_USE`（除非 `body.force == true`）；`transfer` 要求 `ownerId` → `E_WORKSPACE_OWNER_REQUIRED` |
 | 落库 | 改 `ws["status"]` 为 frozen / archived，或移交 ownerId → `AppendAudit` → `PersistCollection("workspaces", Store.Workspaces)`（`:275` / `:283`） |
 
-`runtime` 分支是个例外：它**只生成治理事件 + 审计，不改工作区**。也就是说，「对某个工作区跑一次运行时治理检查」是一次不改变工作区状态的动作。
+`runtime` 分支是个例外：它**只生成治理事件 + 审计，不改工作区**。「对某个工作区跑一次运行时治理检查」因此是一次不改变工作区状态的动作。
 
 ---
 

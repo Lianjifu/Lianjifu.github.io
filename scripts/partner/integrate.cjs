@@ -275,11 +275,17 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
             ></a
           >`;
-  if (!s.includes('/categories/digital-partner/"')) {
+  if (!s.includes('class="series-card" href="/categories/digital-partner/"')) {
     const anchor = '<a class="series-card" href="/categories/observable-ops/"';
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('首页找不到专题卡锚点');
     s = s.slice(0, at) + card + s.slice(at);
+  }
+  {
+    const rows = JSON.parse(read('docs/article-manifest.json'));
+    const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
+    s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total + ' 篇文章');
+    s = s.replace(/六条路径，持续探索。/, '七条路径，持续探索。');
   }
   write('index.html', s);
 }
@@ -295,7 +301,26 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
     s = s.replace(re, (m) => m + link);
   }
-  if (!s.includes('id="series-partner"')) {
+  /* 篇数与专题数：总数 = 现有文章数 + 本专题篇数 */
+  {
+    const rows = JSON.parse(read('docs/article-manifest.json'));
+    const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
+    s = s.replace(
+      /content="[^"]*、\d+ 篇文章：[^"]*"/,
+      'content="七大专题、' + total + ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性与数字伙伴的完整阅读目录。"'
+    );
+    s = s.replace(
+      /<span>06 <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
+      '<span>07 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
+    );
+    /* 品类小节里的本专题篇数 */
+    s = s.replace(
+      new RegExp('(<a href="#series-partner" class="topic-link"\\s*><span>数字伙伴<\\/span><small>)\\d+(<\\/small>)', 'g'),
+      '$1' + String(built.length).padStart(2, '0') + '$2'
+    );
+  }
+  /* 分篇卡每次都重建：段落下只有一篇时插入，之后逐批补篇，不能只在缺失时插一次 */
+  {
     const cards = PARTS.map((p, pi) => {
       const items = listOfPart(p.part)
         .map(
@@ -344,9 +369,16 @@ ${items}
 ${cards}
         </section>
 `;
-    const at = s.indexOf('      </div>\n    </main>');
-    if (at < 0) throw new Error('归档页找不到正文末尾');
-    s = s.slice(0, at) + section + s.slice(at);
+    const start = s.indexOf('        <section\n          class="archive-series-section archive-series-section--partner"');
+    if (start >= 0) {
+      const end = s.indexOf('        </section>\n', start);
+      if (end < 0) throw new Error('归档页找不到数字伙伴段的结尾');
+      s = s.slice(0, start) + section + s.slice(end + '        </section>\n'.length);
+    } else {
+      const at = s.indexOf('      </div>\n    </main>');
+      if (at < 0) throw new Error('归档页找不到正文末尾');
+      s = s.slice(0, at) + section + s.slice(at);
+    }
   }
   write('archives/index.html', s);
 }

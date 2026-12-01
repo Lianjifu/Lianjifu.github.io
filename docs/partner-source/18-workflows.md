@@ -152,7 +152,7 @@ Temporal 是**可选依赖**。设置 `QZDA_TEMPORAL_HOST` 后走 Temporal；不
 | 校验 | `Deps.RequireSkillWrite` → 校验 workspace（`E_WORKSPACE_SCOPE`）→ 已发布直接返回 → 生产环境仅允许从 `pending_approval` 发布 → `Deps.RequireProductionDualApproval` → `Deps.MaybeHoldForCountersign`（→ `pending_countersign`） |
 | 落库 | 置 `status=published` / `lifecycleStatus=enabled` → `enableWorkflowSkillCatalogLocked` → `Persist("workflow_skills")` + `Deps.ApplyWorkflowSkillCatalog` |
 
-这条链路的关键在于它复用了**技能中心**（M09）的发布语义：流程技能和普通技能走同一套 `RequireSkillWrite`、同一套双签与 SoD。也就是说，「流程可以被发布成技能」不是另开一条特权通道，而是流程接入技能中心这个已有体系。
+这条链路的关键在于它复用了**技能中心**（M09）的发布语义：流程技能和普通技能走同一套 `RequireSkillWrite`、同一套双签与 SoD。「流程可以被发布成技能」因此不是另开一条特权通道，而是流程接入技能中心这个已有体系。
 
 ### 3.4 版本与模板
 
@@ -274,7 +274,7 @@ flowchart TB
 | 已设但不可达 | 由 `temporalFailClosed()` 决定失败或回退本地 |
 | 本地引擎 | 能编排，但**不是分布式持久化执行** |
 
-这里的关键不是「Temporal 更好」，而是**形态切换不改变接口**：同一个 `StartTrial` 入口，两种实现。切换执行引擎不应该让上游模块改代码。
+选择哪种引擎不是重点，**形态切换不改变接口**：同一个 `StartTrial` 入口，两种实现。切换执行引擎不应该让上游模块改代码。
 
 ### 6.3 试运行时的 sidecar 探测
 

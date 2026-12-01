@@ -37,10 +37,10 @@ flowchart TB
     D -->|"auditor 写 / user 写"| X["403 拒绝"]
     D -->|"通过"| E["模块 Service"]
     E --> F["evaluateWriteLocked<br/>写路径策略闸"]
-    F --> G{"allow?"}
+    F --> G{"allow？"}
     G -->|"deny"| Y["403 并写审计"]
     G -->|"allow"| H["业务侧 EvaluateZeroTrust<br/>动态零信任"]
-    H --> I{"放行?"}
+    H --> I{"放行？"}
     I -->|"deny"| Y
     I -->|"approval"| J["挂起待审"]
     I -->|"allow"| K["落库"]
@@ -142,7 +142,7 @@ evaluateWriteLocked
 
 ### 3.4 远端 OPA
 
-设了 `QZDA_OPA_URL` 时，判定改为请求远端：`POST {url}/v1/data/de/authz/result`，2 秒超时，**失败静默回退本地规则**。
+接入远端策略引擎后，判定改为一次远端请求，超时即回退本地基线（细节见「参考 02 · 零信任决策模型」）。
 
 回退不是降级为放行，而是降级为本地六条基线——本地基线更严格还是更宽松取决于具体策略，但至少不会变成「没人管」。
 
@@ -166,21 +166,21 @@ evaluateWriteLocked
 | 静态基线 | 每次写路径进闸时**无条件**评估 | 覆盖广、规则写死 |
 | 动态零信任 | 由业务侧**显式**调用 | 按上下文细判 |
 
-两层互不替代：动态层可以拒绝静态层放行的请求，静态层也可以拒绝动态层放行的请求。**两者都要求放行才算放行**。
+两层互不替代：任一层的拒绝都成立，放行必须两层一致。**两者都要求放行才算放行**。
 
 ### 4.3 动态零信任的判定顺序
 
 ```mermaid
 flowchart TB
-    A["EvaluateZeroTrust<br/>身份 + 资源 + 动作 + 上下文"] --> B{"user 角色<br/>且 action=publish?"}
+    A["EvaluateZeroTrust<br/>身份 + 资源 + 动作 + 上下文"] --> B{"user 角色<br/>且 action=publish？"}
     B -->|"是"| C["approval_required<br/>zt-user-production"]
-    B -->|"否"| D{"classification=restricted<br/>且外部出口或 model+run?"}
+    B -->|"否"| D{"classification=restricted<br/>且外部出口或 model+run？"}
     D -->|"是"| E["deny<br/>zt-restricted-egress"]
-    D -->|"否"| F{"user 角色<br/>memory + write?"}
+    D -->|"否"| F{"user 角色<br/>memory + write？"}
     F -->|"是"| G["deny<br/>zt-memory-governance"]
-    F -->|"否"| H{"存在启用的<br/>session+write+deny 策略?"}
+    F -->|"否"| H{"存在启用的<br/>session+write+deny 策略？"}
     H -->|"是"| I["deny"]
-    H -->|"否"| J{"存在未过期且匹配的<br/>临时授权?"}
+    H -->|"否"| J{"存在未过期且匹配的<br/>临时授权？"}
     J -->|"是"| K["allow"]
     J -->|"否"| L["按默认判定"]
 
@@ -514,7 +514,7 @@ sequenceDiagram
 
 平台把「谁在岗、能否托付、如何协同」变成可配置、可审批、可审计的对象，但签字的始终是人，出事时承担责任的还是人和组织。
 
-### 11.4 收口
+### 11.4 治理不是把能力关起来
 
 信任治理这一章可以用一句话收口：**治理不是把能力关起来，而是把能力放开的同时把边界、责任和证据一起做实。**
 

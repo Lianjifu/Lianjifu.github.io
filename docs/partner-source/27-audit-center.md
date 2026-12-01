@@ -275,7 +275,7 @@ flowchart TB
 
 证据包导出这一步有两处设计值得单独讲。
 
-**第一，导出行为本身记审计。** `auditExport` 在返回前调 `AppendAudit("登记导出脱敏审计证据")`。也就是说，**导出证据这个动作本身也留下了证据**——谁在什么时候导出了什么，是可查的。
+**第一，导出行为本身记审计。** `auditExport` 在返回前调 `AppendAudit("登记导出脱敏审计证据")`。**导出证据这个动作本身也留下了证据**——谁在什么时候导出了什么，是可查的。
 
 **第二，返回值把「没做成」说清楚。** `registered: true` 与 `downloadAvailable: false` 并存，含义是「这次导出已被登记并计入统计，但文件尚未产出」。它没有返回一个 404 或者一个空字段，而是给出了一个明确的「已登记但不可下载」状态。
 
@@ -349,7 +349,7 @@ flowchart LR
     style AU fill:#f7efe6
 ```
 
-值得注意的是**策略判定本身也是审计的写入方**。策略引擎在判定时调 `AppendAudit("policy:"+action, resource, result, reason)`，这让「谁被拒绝了什么」有了第一手记录。
+**策略判定本身也是审计的写入方**。策略引擎在判定时调 `AppendAudit("policy:"+action, resource, result, reason)`，这让「谁被拒绝了什么」有了第一手记录。
 
 ### 9.2 审计如何被消费
 

@@ -219,7 +219,7 @@ POST /api/knowledge/retrieve
 
 - **01 基本信息** → `POST /api/knowledge/packages`，包落在 `packages` 键，状态 `draft`。
 - **02 添加内容** → `POST /api/knowledge/docs` 与 `POST /api/knowledge/sources`。
-- **03 加工处理** → `POST /api/knowledge/processing-jobs/{id}/retry` 与 `POST /api/knowledge/reindex`。
+- **03 加工处理** → 推进加工任务；失败的任务可以重试，也可以重建索引后重跑。
 - **04 检索验证** → `POST /api/knowledge/retrieve` 与 `POST /api/knowledge/evaluations/run`。
 - **05 知识图谱** → `GET /api/knowledge/citation-trace` 与 `GET/PATCH /api/knowledge/governance`。
 - **06 发布上线** → `POST /api/knowledge/packages/{id}/publish`，版本置 `published`。
@@ -265,7 +265,7 @@ POST /api/knowledge/retrieve
 
 在 `pending_approval` 分支里，平台把 submitter 与 approver 拆开处理，目的是**避开职责分离（SoD）的误判**。如果把提交人同时填进两个字段，策略引擎会认为「提交人自批」，于是永远卡在待审。
 
-这里有一个容易被忽略的细节：在写路径策略闸 `evaluateWriteLocked` 里，**只有 action 为 `approve` 时才会把当前用户填进 `ApproverID`**。如果对 `submit` / `release` 也默认填，就会与 `SubmitterID` 相同而误触发「提交人不可自批」。知识中心的发布恰好是这类「不是 approve 但需要审批」的动作，所以它必须走单独的分离逻辑。
+这里有一个容易被忽略的细节：在写路径策略闸 `evaluateWriteLocked` 里，**只有 action 为 `approve` 时才会把当前用户填进 `ApproverID`**。若在提交与发布时也填审批人，审批人等于提交人，会误触发职责分离。知识中心的发布恰好是这类「不是 approve 但需要审批」的动作，所以它必须走单独的分离逻辑。
 
 ### 6.3 引用治理与知识图谱
 
@@ -351,7 +351,7 @@ flowchart LR
 - 知识中心以**知识包**为组织单元，包有六步向导生命周期与五态状态机。
 - 草稿态与加工中的包不能被伙伴引用，**引用只认已发布版本**。
 - 发布要过两道闸：治理审批（含提交人与审批人分离）与**召回率门禁（recall < 50 拒绝）**。
-- 语义检索依赖 `qzda-rag:8092` sidecar；不可达时回退关键词匹配并标 `degraded: true`。
+- 检索回退只保功能不保质量：sidecar 不在时召回变宽，故障被掩盖，所以召回质量要单独观测。
 - 知识图谱是**展示视图**不是图数据库；引用追踪才是治理手段。
 - 长期记忆只能晋升为**知识候选**，进知识中心后仍需审核与评测才能发布。
 
