@@ -194,7 +194,7 @@ list.forEach((no) => {
 
   totals.tells += tellHits.length;
   totals.dup += dup.length;
-  totals.opener += openers.length;
+  totals.opener += openerBad.length;
 
   rows.push({ no, title: c.title, tellHits, dup, openers, openerBad });
 });

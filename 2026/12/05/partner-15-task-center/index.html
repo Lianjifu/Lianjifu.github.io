@@ -23,7 +23,7 @@
   <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="/css/2026.css?v=2">
-  <link rel="stylesheet" href="/css/portal.css?v=13">
+  <link rel="stylesheet" href="/css/portal.css?v=14">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/partner-series.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
@@ -194,7 +194,7 @@
       <tr><td>7</td><td>护栏与异常处理</td><td>角色写门、锁契约、错误码</td><td>3 节</td></tr>
       <tr><td>8</td><td>量化指标</td><td>任务级指标与规模口径</td><td>2 节</td></tr>
       <tr><td>9</td><td>与其它模块的关系</td><td>依赖矩阵与生命周期状态机</td><td>2 节</td></tr>
-      <tr><td>10</td><td>本章小结</td><td>核心要点与阅读导航</td><td>2 节</td></tr>
+      <tr><td>10</td><td>不做的事与已知限制</td><td>越界清单、已知限制与阅读导航</td><td>3 节</td></tr>
   </tbody>
 </table>
 
@@ -210,7 +210,7 @@ flowchart LR
     F --> G["7 护栏与异常处理"]
     G --> H["8 量化指标"]
     H --> I["9 与其它模块的关系"]
-    I --> J["10 本章小结"]
+    I --> J["10 不做的事与已知限制"]
 </div>
 
 <h3 id="partner-0-2-阅读路径建议">0.2 阅读路径建议</h3>
@@ -578,22 +578,38 @@ stateDiagram-v2
 </div>
 <hr>
 
-<h2 id="partner-10-本章小结">10. 本章小结</h2>
+<h2 id="partner-10-不做的事与已知限制">10. 不做的事与已知限制</h2>
 
-<h3 id="partner-10-1-核心要点">10.1 核心要点</h3>
+<h3 id="partner-10-1-有意不做的事">10.1 有意不做的事</h3>
 
-<ul>
-<li>任务中心是业务用户唯一会主动打开的模块：会话结论、渠道事件、定时触发统一落成任务。</li>
-<li>定时作业每次运行<strong>新建一条任务</strong>，因此与人工任务共享同一套治理能力。</li>
-<li>校验顺序一律「权限先于内容」：写权限 → 工作区 → 内容合法性。</li>
-<li>乐观锁用 <code>CheckTaskVersion</code> 拦住静默覆盖，冲突明确返回 <code>E_TASK_VERSION</code>。</li>
-<li>审批过两道关：仅 admin（<code>E_ADMIN_REQUIRED</code>）+ 四眼策略（<code>E_TASK_APPROVAL</code>）。</li>
-<li>完成与评审会写工作记忆——任务被做完，也被记住。</li>
-<li>锁契约：<code>…Locked</code> 后缀的方法不取锁，<code>Store.mu</code> 不可重入，混用会自锁死。</li>
-<li>变更后 <code>go Store.Persist(...)</code> 是异步的：内存先可见，落库后跟上。</li>
-</ul>
+<table>
+  <thead>
+    <tr><th scope="col">不做什么</th><th scope="col">由谁接</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>不做执行：定时作业只同步建单</td><td>消费 <code>Store.Tasks</code> 的 worker</td><td>「任务已创建」不等于「活儿已开干」，两者之间有时延</td></tr>
+      <tr><td>不做权限模型：写权限与审批资格都问别处</td><td>M13 访问控制</td><td>任务模块自己说不清谁能改，只能转述判定结果</td></tr>
+      <tr><td>不做流程编排：任务到流程的映射由流程模块定义</td><td>M06 工作流程</td><td>同一条任务在不同流程下表现不同，排查要先看绑了哪条</td></tr>
+      <tr><td>不做通知：任务变化推给谁不在本模块</td><td>M11 消息渠道</td><td>任务卡住时系统不会主动催，靠人回来看</td></tr>
+  </tbody>
+</table>
 
-<h3 id="partner-10-2-阅读导航">10.2 阅读导航</h3>
+<h3 id="partner-10-2-已知限制">10.2 已知限制</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>异步落库</td><td>变更后 <code>go Store.Persist(...)</code></td><td>接口返回成功时数据可能还没写进 PG</td></tr>
+      <tr><td>乐观锁只防覆盖</td><td><code>CheckTaskVersion</code> 拦住版本冲突</td><td>同一条业务事实被建两次任务，它管不了</td></tr>
+      <tr><td>锁契约靠命名</td><td><code>…Locked</code> 方法不取锁，<code>Store.mu</code> 不可重入</td><td>混用会自锁死并阻塞整个后端，历史上真发生过</td></tr>
+      <tr><td>审批只有 admin</td><td>普通 user 无法自批，也没有部门负责人这一层</td><td>系统里只剩一名管理员时，四眼策略只能靠外部流程补位</td></tr>
+  </tbody>
+</table>
+<p>最后一条是权限模型粒度带来的直接后果：制度要求两个人，系统却只认一个角色。<strong>当角色只有一种时，四眼就只能靠组织纪律去凑，而不是靠平台去保证。</strong></p>
+
+<h3 id="partner-10-3-阅读导航">10.3 阅读导航</h3>
 
 <p>下一章进入 <strong>模块 05 · 工作区</strong>，讲业务域隔离是怎么做的、<code>x-workspace-id</code> 为什么不可伪造，以及工作区自己的配额与生命周期。本章所有「工作区范围」校验，根都在那一章。</p>
 <p>相关阅读：</p>
@@ -602,7 +618,7 @@ stateDiagram-v2
 <li><a href="/2026/12/04/partner-09-deterministic-workflow/">业务 09 · 确定性路径</a>——流程与任务的分工</li>
 <li><a href="/2026/12/05/partner-12-overall-architecture/">模块 01 · 总体架构</a>——写路径策略闸</li>
 </ul>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#partner-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-3" href="#partner-0-2-阅读路径建议">0.2 阅读路径建议</a><a class="reading-toc-link level-2" href="#partner-1-模块定位与边界">1. 模块定位与边界</a><a class="reading-toc-link level-3" href="#partner-1-1-任务中心管什么">1.1 任务中心管什么</a><a class="reading-toc-link level-3" href="#partner-1-2-两个-tab-的分工">1.2 两个 Tab 的分工</a><a class="reading-toc-link level-3" href="#partner-1-3-角色可见性">1.3 角色可见性</a><a class="reading-toc-link level-2" href="#partner-2-核心概念与数据模型">2. 核心概念与数据模型</a><a class="reading-toc-link level-3" href="#partner-2-1-任务生命周期">2.1 任务生命周期</a><a class="reading-toc-link level-3" href="#partner-2-2-来源与派发形态">2.2 来源与派发形态</a><a class="reading-toc-link level-3" href="#partner-2-3-定时作业">2.3 定时作业</a><a class="reading-toc-link level-2" href="#partner-3-关键调用链">3. 关键调用链</a><a class="reading-toc-link level-3" href="#partner-3-1-列表与过滤">3.1 列表与过滤</a><a class="reading-toc-link level-3" href="#partner-3-2-创建的校验顺序">3.2 创建的校验顺序</a><a class="reading-toc-link level-3" href="#partner-3-3-动作子路由">3.3 动作子路由</a><a class="reading-toc-link level-2" href="#partner-4-界面与操作路径">4. 界面与操作路径</a><a class="reading-toc-link level-3" href="#partner-4-1-看板与抽屉">4.1 看板与抽屉</a><a class="reading-toc-link level-3" href="#partner-4-2-团队协助线程">4.2 团队协助线程</a><a class="reading-toc-link level-3" href="#partner-4-3-操作路径">4.3 操作路径</a><a class="reading-toc-link level-2" href="#partner-5-接口与落库">5. 接口与落库</a><a class="reading-toc-link level-3" href="#partner-5-1-接口清单">5.1 接口清单</a><a class="reading-toc-link level-3" href="#partner-5-2-落库集合">5.2 落库集合</a><a class="reading-toc-link level-2" href="#partner-6-关键机制详解">6. 关键机制详解</a><a class="reading-toc-link level-3" href="#partner-6-1-乐观锁-版本冲突不覆盖">6.1 乐观锁：版本冲突不覆盖</a><a class="reading-toc-link level-3" href="#partner-6-2-审批的四眼策略">6.2 审批的四眼策略</a><a class="reading-toc-link level-3" href="#partner-6-3-完成即沉淀-工作记忆">6.3 完成即沉淀：工作记忆</a><a class="reading-toc-link level-2" href="#partner-7-护栏与异常处理">7. 护栏与异常处理</a><a class="reading-toc-link level-3" href="#partner-7-1-角色写门">7.1 角色写门</a><a class="reading-toc-link level-3" href="#partner-7-2-锁契约-一个真实踩过的坑">7.2 锁契约：一个真实踩过的坑</a><a class="reading-toc-link level-3" href="#partner-7-3-异步持久化的语义">7.3 异步持久化的语义</a><a class="reading-toc-link level-2" href="#partner-8-量化指标">8. 量化指标</a><a class="reading-toc-link level-3" href="#partner-8-1-任务级指标">8.1 任务级指标</a><a class="reading-toc-link level-3" href="#partner-8-2-规模口径">8.2 规模口径</a><a class="reading-toc-link level-2" href="#partner-9-与其它模块的关系">9. 与其它模块的关系</a><a class="reading-toc-link level-3" href="#partner-9-1-依赖矩阵">9.1 依赖矩阵</a><a class="reading-toc-link level-3" href="#partner-9-2-生命周期状态机">9.2 生命周期状态机</a><a class="reading-toc-link level-2" href="#partner-10-本章小结">10. 本章小结</a><a class="reading-toc-link level-3" href="#partner-10-1-核心要点">10.1 核心要点</a><a class="reading-toc-link level-3" href="#partner-10-2-阅读导航">10.2 阅读导航</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#partner-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-3" href="#partner-0-2-阅读路径建议">0.2 阅读路径建议</a><a class="reading-toc-link level-2" href="#partner-1-模块定位与边界">1. 模块定位与边界</a><a class="reading-toc-link level-3" href="#partner-1-1-任务中心管什么">1.1 任务中心管什么</a><a class="reading-toc-link level-3" href="#partner-1-2-两个-tab-的分工">1.2 两个 Tab 的分工</a><a class="reading-toc-link level-3" href="#partner-1-3-角色可见性">1.3 角色可见性</a><a class="reading-toc-link level-2" href="#partner-2-核心概念与数据模型">2. 核心概念与数据模型</a><a class="reading-toc-link level-3" href="#partner-2-1-任务生命周期">2.1 任务生命周期</a><a class="reading-toc-link level-3" href="#partner-2-2-来源与派发形态">2.2 来源与派发形态</a><a class="reading-toc-link level-3" href="#partner-2-3-定时作业">2.3 定时作业</a><a class="reading-toc-link level-2" href="#partner-3-关键调用链">3. 关键调用链</a><a class="reading-toc-link level-3" href="#partner-3-1-列表与过滤">3.1 列表与过滤</a><a class="reading-toc-link level-3" href="#partner-3-2-创建的校验顺序">3.2 创建的校验顺序</a><a class="reading-toc-link level-3" href="#partner-3-3-动作子路由">3.3 动作子路由</a><a class="reading-toc-link level-2" href="#partner-4-界面与操作路径">4. 界面与操作路径</a><a class="reading-toc-link level-3" href="#partner-4-1-看板与抽屉">4.1 看板与抽屉</a><a class="reading-toc-link level-3" href="#partner-4-2-团队协助线程">4.2 团队协助线程</a><a class="reading-toc-link level-3" href="#partner-4-3-操作路径">4.3 操作路径</a><a class="reading-toc-link level-2" href="#partner-5-接口与落库">5. 接口与落库</a><a class="reading-toc-link level-3" href="#partner-5-1-接口清单">5.1 接口清单</a><a class="reading-toc-link level-3" href="#partner-5-2-落库集合">5.2 落库集合</a><a class="reading-toc-link level-2" href="#partner-6-关键机制详解">6. 关键机制详解</a><a class="reading-toc-link level-3" href="#partner-6-1-乐观锁-版本冲突不覆盖">6.1 乐观锁：版本冲突不覆盖</a><a class="reading-toc-link level-3" href="#partner-6-2-审批的四眼策略">6.2 审批的四眼策略</a><a class="reading-toc-link level-3" href="#partner-6-3-完成即沉淀-工作记忆">6.3 完成即沉淀：工作记忆</a><a class="reading-toc-link level-2" href="#partner-7-护栏与异常处理">7. 护栏与异常处理</a><a class="reading-toc-link level-3" href="#partner-7-1-角色写门">7.1 角色写门</a><a class="reading-toc-link level-3" href="#partner-7-2-锁契约-一个真实踩过的坑">7.2 锁契约：一个真实踩过的坑</a><a class="reading-toc-link level-3" href="#partner-7-3-异步持久化的语义">7.3 异步持久化的语义</a><a class="reading-toc-link level-2" href="#partner-8-量化指标">8. 量化指标</a><a class="reading-toc-link level-3" href="#partner-8-1-任务级指标">8.1 任务级指标</a><a class="reading-toc-link level-3" href="#partner-8-2-规模口径">8.2 规模口径</a><a class="reading-toc-link level-2" href="#partner-9-与其它模块的关系">9. 与其它模块的关系</a><a class="reading-toc-link level-3" href="#partner-9-1-依赖矩阵">9.1 依赖矩阵</a><a class="reading-toc-link level-3" href="#partner-9-2-生命周期状态机">9.2 生命周期状态机</a><a class="reading-toc-link level-2" href="#partner-10-不做的事与已知限制">10. 不做的事与已知限制</a><a class="reading-toc-link level-3" href="#partner-10-1-有意不做的事">10.1 有意不做的事</a><a class="reading-toc-link level-3" href="#partner-10-2-已知限制">10.2 已知限制</a><a class="reading-toc-link level-3" href="#partner-10-3-阅读导航">10.3 阅读导航</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/05/partner-14-expert-copilot/"><small>← 上一篇</small><span>专家协作</span></a></div><div><a href="/2026/12/05/partner-16-workspace/"><small>下一篇 →</small><span>工作区</span></a></div><a class="article-series-return" href="/categories/digital-partner/">返回数字伙伴 ↗</a></nav>
   </article>

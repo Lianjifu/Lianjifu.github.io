@@ -73,6 +73,25 @@ list.forEach((no) => {
     if (v !== want) problems.push('章节编号不连续：第 ' + (i + 1) + ' 章写成了 ' + v + '（应为 ' + want + '）');
   });
 
+  /* 小节编号连续：每章的节号从 1 开始逐个加一 */
+  let curChap = null;
+  let wantSec = 1;
+  heads
+    .filter((m) => m[1] === '3')
+    .forEach((m) => {
+      const text = m[3].replace(/<[^>]+>/g, '').trim();
+      const hit = text.match(/^(\d+)\.(\d+)/);
+      if (!hit) return;
+      const c = Number(hit[1]);
+      const s = Number(hit[2]);
+      if (c !== curChap) {
+        curChap = c;
+        wantSec = 1;
+      }
+      if (s !== wantSec) problems.push('小节编号不连续：' + c + '.' + s + '（应为 ' + c + '.' + wantSec + '）');
+      wantSec = s + 1;
+    });
+
   if (problems.length) {
     failed++;
     console.log('✗ ' + no + ' ' + series.byNo[no].title + ' · ' + problems.join('；'));
