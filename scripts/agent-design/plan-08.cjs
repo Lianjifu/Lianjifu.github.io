@@ -140,7 +140,7 @@ module.exports = {
             key:
               '11 个服务里关键是 Case Service 产出 case_id、Entity Graph 关联账号主机 IP 与进程、Threat Intel Service 带缓存与置信度、Containment Gateway 强制幂等与 TTL 与审批、Policy Engine 独立于 LLM、Audit Service 走 WORM 与哈希链、Playbook Service 版本化与灰度。数据模型把案件与遏制记录放 MySQL、实体关系放图数据库、证据放对象存储加索引、审计放 WORM 或哈希链、Playbook 放 Git 或配置中心。案件状态机从 OPEN 走到 REVIEWED，含 SUPPRESSED、WAITING_FOR_HUMAN 与 REOPENED。总体推荐五层：安全遥测接入与降噪、门控路由、威胁调查与上下文治理、受控遏制与安全护栏、审计与样本闭环。',
             note:
-              '案件状态机比运维那篇多出一条约束，而这条约束藏在字段里：遏制记录必须带 TTL，而状态机本身不管理过期。也就是说，「遏制已过期」不是案件的一个状态，而是遏制记录的一个属性，案件仍在 CONTAINING 或 MONITORING。这提醒了一件事：TTL 到期解除不等于事件结束——解除只表示动作失效，案件要等复核确认异常不再复发才能进 REVIEWED。',
+              '案件状态机比运维那篇多出一条约束，而这条约束藏在字段里：遏制记录必须带 TTL，而状态机本身不管理过期。「遏制已过期」因此不是案件的一个状态，而是遏制记录的一个属性，案件仍在 CONTAINING 或 MONITORING。这提醒了一件事：TTL 到期解除不等于事件结束——解除只表示动作失效，案件要等复核确认异常不再复发才能进 REVIEWED。',
             subs: ['30.3.3', '30.3.4', '30.3.5', '30.3.6'],
           },
           {

@@ -59,8 +59,8 @@ module.exports = [
   ],
   // 源稿第 25 行
   [
-    "第 25 章问数 Agent、第 28 章合同审查、第 27 章办公文档写作的边界对照**（本章最关键的一张表）：",
-    "<a href=\"/2026/11/26/agent-design-01-text2sql/\">第 1 章 · 问数 Agent</a>、<a href=\"/2026/11/26/agent-design-09-contract-review/\">第 9 章 · 合同审查 Agent</a>、<a href=\"/2026/11/26/agent-design-10-office-writing/\">第 10 章 · 办公写作 Agent</a> 的边界对照**（本章最关键的一张表）：",
+    "第 25 章问数 Agent、第 28 章合同审查、第 27 章办公文档写作的边界对照**（本章的关键对照表）：",
+    "<a href=\"/2026/11/26/agent-design-01-text2sql/\">第 1 章 · 问数 Agent</a>、<a href=\"/2026/11/26/agent-design-09-contract-review/\">第 9 章 · 合同审查 Agent</a>、<a href=\"/2026/11/26/agent-design-10-office-writing/\">第 10 章 · 办公写作 Agent</a> 的边界对照**（本章的关键对照表）：",
   ],
   // 源稿第 27 行
   [
@@ -701,5 +701,10 @@ module.exports = [
   [
     " 外部查验配额 → OCR 产能**（§42.5.7",
     " 外部查验配额 → OCR 产能**（<a href=\"#sec-5.4.7\">扩容 10 倍，哪里先坏？</a>",
+  ],
+  // 去 AI 味：直接陈述
+  [
+    '> **路由是本章最容易被低估的一环**：它不出现在任何一张「AI 能力」清单上，但它决定了',
+    '> **路由不在一张「AI 能力」清单上，却决定了**',
   ],
 ];

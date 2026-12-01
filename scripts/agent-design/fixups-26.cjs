@@ -46,4 +46,9 @@ module.exports = [
     '本章差异**：频控、Holdout、Thompson Sampling 与降级矩阵详见第二十五章。',
     '本章差异**：频控、Holdout、Thompson Sampling 与降级矩阵详见<a href="/2026/11/26/agent-design-04-marketing/">第 4 章 · 营销 Agent</a>。',
   ],
+  // 去 AI 味：直接陈述
+  [
+    '它不仅「会推荐」，还要',
+    '它不能只会推荐，还要',
+  ],
 ];
