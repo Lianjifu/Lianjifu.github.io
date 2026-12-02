@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-188-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-190-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-8-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -52,7 +52,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 188 篇文章、8 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 190 篇文章、8 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -130,14 +130,14 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
 ├── categories/                   # 八个专题入口
-├── 2026/                         # 188 篇文章页面
+├── 2026/                         # 190 篇文章页面
 │   ├── 05/21/                    # Claude Code 源码手记（28 篇）
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
 │   ├── 08/06–08/10/              # AI 编程工程实践手记（5 篇）
 │   ├── 11/07/                    # OpenClaw 源码手记（10 篇）
 │   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
-│   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（33 篇）
+│   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   └── 12/10–12/21/              # 企智搭 · 智能中台产品设计手记（36 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
@@ -148,8 +148,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
 ├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
 ├── output/playwright/            # 浏览器检查留存的截图
-├── search.xml                    # 旧搜索页面使用的搜索索引（188 条）
-├── atom.xml                      # Atom 订阅文件（188 条）
+├── search.xml                    # 旧搜索页面使用的搜索索引（190 条）
+├── atom.xml                      # Atom 订阅文件（190 条）
 ├── tags/                         # 旧标签页
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md

@@ -103,8 +103,7 @@ function buildBody(src) {
   const out = [];
   const toc = [];
 
-  /* 题名与导语 */
-  if (src.title) out.push('<h1>' + src.title + '</h1>');
+  /* 题名与导语：题名由页面壳的 kicker + post-title 承担，正文不再重复一个 h1 */
   const leadHtml = mdToHtml(src.lead);
   if (leadHtml.trim()) out.push(leadHtml);
 

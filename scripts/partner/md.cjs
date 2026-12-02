@@ -32,12 +32,33 @@ const isTableSep = (l) => /^\|[\s:|-]+\|$/.test(l.trim());
 const isTableRow = (l) => l.trim().startsWith('|') && l.trim().endsWith('|') && l.includes('|');
 
 function splitRow(line) {
-  return line
-    .trim()
-    .replace(/^\|/, '')
-    .replace(/\|$/, '')
-    .split('|')
-    .map((c) => c.trim());
+  /* 行内代码里的竖线不是列分隔符：`{id}/pause|resume|run` 是一格，不该被拆开。
+   * 代码里写 `\|` 时还原成 `|`——反斜杠只是为了在 Markdown 源里活过切分。 */
+  const s = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  const cells = [];
+  let buf = '';
+  let inCode = false;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '`') {
+      inCode = !inCode;
+      buf += ch;
+      continue;
+    }
+    if (ch === '\\' && inCode && s[i + 1] === '|') {
+      buf += '|';
+      i++;
+      continue;
+    }
+    if (ch === '|' && !inCode) {
+      cells.push(buf.trim());
+      buf = '';
+      continue;
+    }
+    buf += ch;
+  }
+  cells.push(buf.trim());
+  return cells;
 }
 
 function renderTable(header, rows) {

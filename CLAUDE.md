@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 188 篇文章、8 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（33）、企智搭 · 智能中台产品设计手记（36）。
+这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 190 篇文章、8 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（36）。
 
 本仓库不包含 Hexo 源文和构建配置，不要在这里运行生成命令或引入应用依赖。Markdown、模板和 `_config.yml` 位于独立的 Hexo 源仓库；这里的 HTML、CSS、JavaScript 与资源是可部署产物，并包含已同步的页面定制。
 
@@ -10,10 +10,10 @@
 
 - `index.html`：首页；`about/`：关于页；`archives/`：八专题完整目录。
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`：专题页。`categories/index.html` 当前不存在。
-- `2026/`：188 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
+- `2026/`：190 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式；`images/`、`uploads/`、`lib/`：站点资源。
 - `docs/`：页面及系列维护文档、专题源稿；`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是八个专题名称与顺序的唯一事实源。
-- `search.xml`：188 条搜索索引；`atom.xml`：188 条 Atom 订阅；`CNAME`：自定义域名。
+- `search.xml`：190 条搜索索引；`atom.xml`：190 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
 
@@ -41,7 +41,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 
 ```bash
 # 正文基准
-node scripts/verify-articles.cjs           # 188 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 190 篇正文哈希与页面外壳
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
 node scripts/update-manifest.cjs --write    # 复核后重写基准
 
@@ -74,6 +74,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-series-order.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-articles-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/agent-platform/verify-mermaid.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/partner/verify-mermaid.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
@@ -81,12 +82,12 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 
 | 脚本 | 通过标准 |
 | --- | --- |
-| `verify-articles.cjs` | 输出 `188 exact article-body hashes and modern shells verified` |
+| `verify-articles.cjs` | 输出 `190 exact article-body hashes and modern shells verified` |
 | `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含八个专题」 |
 | `verify-series-order.js` | `passed` 44 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致 |
-| `verify-articles-browser.js` | `pages` 188，`failures` 与 `errors` 均为空 |
-| `agent-platform/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
+| `verify-articles-browser.js` | `pages` 190，`failures` 与 `errors` 均为空 |
+| `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
 

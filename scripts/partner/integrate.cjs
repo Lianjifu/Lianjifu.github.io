@@ -22,7 +22,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
 const PARTS = [
-  { id: 'chapter-1', no: '1', title: '业务流程', desc: '从产品定位到运营度量：数字伙伴是什么、怎么上岗、怎么被托付、怎么被度量。', part: '业务' },
+  { id: 'chapter-1', no: '1', title: '业务流程', desc: '从产品定位到企业级底座：数字伙伴是什么、企业怎么按业务场景自己建、怎么上岗、怎么被托付、怎么被度量。', part: '业务' },
   { id: 'chapter-2', no: '2', title: '功能逻辑', desc: '总体架构 + 十六个一级模块：控制面怎么管可信与编排，执行面怎么跑推理与工具。', part: '模块' },
   { id: 'chapter-3', no: '3', title: '参考资料', desc: '数字员工、零信任决策、记忆分层、流程编排与上岗评测的理论与判据。', part: '参考' },
 ];
@@ -32,7 +32,7 @@ const HERO = {
   title1: '从装好一个机器人，',
   title2: '到有一个岗位真的在值班。',
   intro:
-    '从产品定位、岗位定义、能力供给到信任治理与运营度量，拆开「岗位数字伙伴」这套产品怎么搭、怎么上岗、怎么被托付、怎么被度量。全系列三段：业务流程、功能逻辑、参考资料。',
+    '面向企业级数字员工平台的岗位化设计：拆开「岗位数字伙伴」是什么、企业怎么按具体业务场景自己建一个、怎么上岗、怎么被托付、怎么被度量，再逐模块讲清控制面与执行面怎么落地。全系列三段：业务流程、功能逻辑、参考资料。',
   count: (n) => n,
 };
 
@@ -258,7 +258,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
             ><span class="series-symbol clay" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4a3.4 3.4 0 0 1 3.4 3.4v.5a2.8 2.8 0 0 1 1.7 2.6v4.2a3.4 3.4 0 0 1-3.4 3.4h-1.4v2.1M12 3.4A3.4 3.4 0 0 0 8.6 6.8v.5a2.8 2.8 0 0 0-1.7 2.6v4.2a3.4 3.4 0 0 0 3.4 3.4h1.4v2.1M9.6 10.6h4.8M9.6 13.4h3"/></svg></span>
             <div class="series-body">
               <h4>企智搭 · 数字伙伴产品设计手记</h4>
-              <p>岗位数字员工的产品设计</p>
+              <p>企业级数字员工平台的岗位化设计</p>
             </div>
             <span class="series-count"
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
@@ -278,7 +278,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const rows = JSON.parse(read('docs/article-manifest.json'));
     const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total + ' 篇文章');
-    s = s.replace(/六条路径，持续探索。/, '七条路径，持续探索。');
+    s = s.replace(/[五六七]条路径，持续探索。/, '八条路径，持续探索。');
   }
   write('index.html', s);
 }
