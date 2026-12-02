@@ -10,7 +10,13 @@ async(page)=>{
   const total=await page.locator('.mermaid').count();
   /* 按需加载：真实滚轮滚到底，逼出 IntersectionObserver 的绘制 */
   for(let i=0;i<16;i++){await page.mouse.wheel(0,600);await page.waitForTimeout(150);}
-  await page.waitForTimeout(2500);
+  /* Mermaid 走 CDN 优先、本地资源回退：CDN 慢的时候图示会晚些才画出来，
+     等它画完再统计，别用固定等待，否则慢网下会误判成没画出来 */
+  await page.waitForFunction(
+   t=>document.querySelectorAll('.mermaid svg').length>=t,
+   total,
+   {timeout:90000}
+  ).catch(()=>{});
   const drawn=await page.locator('.mermaid svg').count();
   const errored=await page.locator('.mermaid-error').count();
   const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);

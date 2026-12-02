@@ -37,27 +37,60 @@ python3 -m http.server 4000 --bind 127.0.0.1
 
 ## 验证命令
 
-无需安装 npm 依赖即可执行正文和语法检查：
+无需安装 npm 依赖即可执行正文、结构、语法与 XML 检查：
 
 ```bash
-node scripts/verify-articles.cjs
-node scripts/update-manifest.cjs
+# 正文基准
+node scripts/verify-articles.cjs           # 188 篇正文哈希与页面外壳
+node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
+node scripts/update-manifest.cjs --write    # 复核后重写基准
+
+# 两个专题的结构、文字与锚点体检
+node scripts/partner/check.cjs
+node scripts/partner/audit-prose.cjs
+node scripts/partner/audit-links.cjs
+node scripts/agent-platform/check.cjs
+node scripts/agent-platform/audit-prose.cjs
+node scripts/agent-platform/audit-links.cjs
+
+# 语法
 node --check js/portal.js
 node --check js/article-reader.js
 node --check js/article-diagrams.js
+for f in scripts/*.cjs scripts/partner/*.cjs scripts/agent-platform/*.cjs; do node --check "$f"; done
+
+# 索引与订阅
+xmllint --noout search.xml atom.xml
 git diff --check
 ```
 
-浏览器检查需使用 Playwright CLI：
+浏览器检查需使用 Playwright CLI，先在仓库根目录起预览服务：
 
 ```bash
+python3 -m http.server 4000 --bind 127.0.0.1
 mkdir -p output/playwright
 npx --yes --package @playwright/cli playwright-cli -s=blog-check open http://127.0.0.1:4000/ --headed
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-homepage.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-series-order.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-articles-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/agent-platform/verify-mermaid.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
-浏览器脚本是 Playwright CLI 的函数表达式，不能直接用 `node` 执行。文章检查应返回空的 `failures` 和 `errors`。布局通过不代表所有 Mermaid 源图均无解析错误。
+浏览器脚本是 Playwright CLI 的函数表达式，不能直接用 `node` 执行。各脚本的通过标准：
+
+| 脚本 | 通过标准 |
+| --- | --- |
+| `verify-articles.cjs` | 输出 `188 exact article-body hashes and modern shells verified` |
+| `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
+| `verify-homepage.js` | `passed` 46 项，含「博客面板含八个专题」 |
+| `verify-series-order.js` | `passed` 44 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致 |
+| `verify-articles-browser.js` | `pages` 188，`failures` 与 `errors` 均为空 |
+| `agent-platform/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
+
+布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
+
+`scripts/series-catalog.cjs` 是八个专题名称与顺序的唯一事实源。改专题名或顺序后，先重跑两个 integrate 脚本，再用 `verify-series-order.js` 核对四处是否已经一致。
 
 ## 内容与发布工作流
 
@@ -69,7 +102,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 
 ## 已知限制
 
-Mermaid 使用 CDN 优先、本地资源回退，网络不可用时可能保持源文本。`atom.xml` 曾因 `ATT&CK` 未转义导致严格 XML 解析失败，已于 2026-11-26 转义修复，`atom.xml` 与 `search.xml` 现可通过 `xmllint --noout`。
+Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本地回退只在 CDN 加载**失败**时触发；CDN 只是慢时，页面会一直等它，短时间内保持 Mermaid 源文本。`atom.xml` 曾因 `ATT&CK` 未转义导致严格 XML 解析失败，已于 2026-11-26 转义修复，`atom.xml` 与 `search.xml` 现可通过 `xmllint --noout`。
 
 更多细节见：
 
