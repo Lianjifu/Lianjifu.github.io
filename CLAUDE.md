@@ -12,8 +12,8 @@
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：188 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式；`images/`、`uploads/`、`lib/`：站点资源。
-- `docs/`：页面及系列维护文档；`scripts/`：迁移、正文校验和浏览器检查脚本。
-- `search.xml`：188 条搜索索引；`atom.xml`：订阅文件；`CNAME`：自定义域名。
+- `docs/`：页面及系列维护文档、专题源稿；`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是八个专题名称与顺序的唯一事实源。
+- `search.xml`：188 条搜索索引；`atom.xml`：188 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
 

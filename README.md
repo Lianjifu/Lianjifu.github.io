@@ -4,7 +4,7 @@
 
 # JiFu Lian · 个人技术博客
 
-**一个记录 AI 编程、Claude Code、OpenClaw 与智能系统工程实践的静态博客。**
+**一个记录 AI 编程、智能体系统设计、源码阅读与企业级智能体平台工程的静态博客。**
 
 从问题出发，写清原理、实现路径和验证方法。
 
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存 Hexo 生成后的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性的长期研究。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存 Hexo 生成后的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性，以及企智搭数字伙伴与智能中台两套产品的长期研究。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -70,6 +70,8 @@
 - [博客首页](https://lianjifu.cn/)：个人介绍、项目、精选文章和专题入口。
 - [关于我](https://lianjifu.cn/about/)：技术方向、项目经历和公开资料。
 - [博客目录](https://lianjifu.cn/archives/)：按专题和阅读顺序查看全部文章。
+
+八个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再重跑 `node scripts/partner/integrate.cjs` 与 `node scripts/agent-platform/integrate.cjs` 即可四处同步。
 
 ## ✦ 页面能力
 
@@ -127,22 +129,28 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── index.html                    # 首页
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
-├── categories/                   # 六个专题入口
-├── 2026/                         # 101 篇文章页面
-│   ├── 05/21/                    # Claude Code 源码手记
-│   ├── 06/10/                    # 智能安全运营产品设计手记
-│   ├── 06/13/                    # 智能系统运维产品设计手记
-│   ├── 08/                       # AI 编程工程实践手记
-│   └── 11/07/                    # OpenClaw 源码手记
+├── categories/                   # 八个专题入口
+├── 2026/                         # 188 篇文章页面
+│   ├── 05/21/                    # Claude Code 源码手记（28 篇）
+│   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
+│   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
+│   ├── 08/06–08/10/              # AI 编程工程实践手记（5 篇）
+│   ├── 11/07/                    # OpenClaw 源码手记（10 篇）
+│   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
+│   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（33 篇）
+│   └── 12/10–12/21/              # 企智搭 · 智能中台产品设计手记（36 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
 ├── images/                       # Logo、静态背景和文章配图
 ├── uploads/                      # 头像等上传资源
 ├── lib/                          # Three.js、Mermaid 等第三方资源
-├── docs/                         # 页面维护文档、系列约束和文章清单
-├── scripts/                      # 迁移、正文基准重算、校验和浏览器检查脚本
-├── search.xml                    # 旧搜索页面使用的搜索索引（101 条）
-├── atom.xml                      # Atom 订阅文件
+├── live2dw/                      # 旧标签页使用的 Live2D 资源
+├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
+├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
+├── output/playwright/            # 浏览器检查留存的截图
+├── search.xml                    # 旧搜索页面使用的搜索索引（188 条）
+├── atom.xml                      # Atom 订阅文件（188 条）
+├── tags/                         # 旧标签页
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md
 ~~~
@@ -156,6 +164,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [js/reading-index.js](./js/reading-index.js) | 博客目录交互 |
 | [js/article-reader.js](./js/article-reader.js) | 文章目录高亮、移动折叠和代码复制 |
 | [js/article-diagrams.js](./js/article-diagrams.js) | Mermaid 图示、放大和引导表折叠 |
+| [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 八个专题的名称、顺序与副标题的唯一事实源 |
 
 ## ✦ 文档索引
 
@@ -165,13 +174,16 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/article-pages.md](./docs/article-pages.md) | 文章页迁移、正文基准、目录和专题导航 |
 | [docs/ai-agent-series.md](./docs/ai-agent-series.md) | AI 编程工程实践手记五篇系列的顺序、定位和写作约束 |
 | [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码手记十篇系列的顺序、图示和写作约束 |
+| [docs/agent-design-series.md](./docs/agent-design-series.md) | AI 智能体系统设计手记十八篇系列的骨架、生成流水线与写作约束 |
+| [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十三篇系列的定位、篇目结构与术语口径 |
+| [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记三十六篇系列的两层视角划分与写作约束 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
 
 ## ✦ 已知限制
 
 - atom.xml 的历史 XML 转义问题（`ATT&CK` 未写成 `ATT&amp;CK`）已于 2026-11-26 修复，`atom.xml` 与 `search.xml` 现可通过 `xmllint --noout` 严格解析。
-- /categories/ 没有分类总览页，请使用六个专题入口或 [/archives/](https://lianjifu.cn/archives/)。
+- /categories/ 没有分类总览页，请使用八个专题入口或 [/archives/](https://lianjifu.cn/archives/)。
 - Mermaid 使用 CDN 优先、本地资源回退，并在图示接近视口时才加载；网络不可用时，页面可能保留 Mermaid 源文本。
 
 ## ✦ 作者
