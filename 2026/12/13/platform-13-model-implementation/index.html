@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>模块 13 · 模型接入实现 | 企智搭平台</title>
+  <meta name="description" content="模型接入这一块要同时满足三件事：凭据不能明文落库、上游抖动不能拖垮对话、成本必须能算清。这一篇讲凭据怎么加密、失败怎么重试、路由怎么选、额度在哪里扣。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="模块 13 · 模型接入实现">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/13/platform-13-model-implementation/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="模型接入这一块要同时满足三件事：凭据不能明文落库、上游抖动不能拖垮对话、成本必须能算清。这一篇讲凭据怎么加密、失败怎么重试、路由怎么选、额度在哪里扣。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-13T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-13T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="agent-platform">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" content="https://www.lianjifu.cn/2026/12/13/platform-13-model-implementation/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/agent-platform-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="agent-platform"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI Agent 系统设计</strong
+                    ><small>十类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+<a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>安全运营可观测性</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>数字伙伴</strong
+                    ><small>岗位数字员工的控制面</small></span
+                  ></a
+                ><a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭平台</strong
+                    ><small>十五个能力域的边界与实现</small></span
+                  ></a
+                ><a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>系统运维可观测性</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-platform/">企智搭平台</a></div>
+      <span class="article-kicker">模块 13 ·</span>
+      <h1 class="post-title" itemprop="name headline">模型接入实现</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-13T10:00:00+08:00">2026-12-13</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-platform/" itemprop="url" rel="index"><span itemprop="name">企智搭平台</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<h1>模块 13 · 模型接入实现</h1>
+
+<blockquote>
+  <p>模型接入这一块要同时满足三件事：凭据不能明文落库、上游抖动不能拖垮对话、成本必须能算清。这一篇讲凭据怎么加密、失败怎么重试、路由怎么选、额度在哪里扣。</p>
+</blockquote>
+<hr>
+
+<h2 id="platform-0-目录">0. 目录</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>供应商与凭据</td><td>六张表 · 加密实现 · 附加认证数据 · 主密钥的三种来源</td><td>4 节</td></tr>
+      <tr><td>2</td><td>模型接入</td><td>目录探测 · 连通性测试 · 重试策略 · 流式之后为什么不重试</td><td>4 节</td></tr>
+      <tr><td>3</td><td>路由</td><td>六种策略 · 失败转移链曾经是空的 · 预览与实际决策不在一处</td><td>3 节</td></tr>
+      <tr><td>4</td><td>额度与成本</td><td>硬闸门的位置 · 归属维度 · 成本双写</td><td>3 节</td></tr>
+      <tr><td>5</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
+  </tbody>
+</table>
+
+<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+
+<div class="mermaid">
+flowchart LR
+    A["1 供应商与凭据"] --> B["2 模型接入"]
+    B --> C["3 路由"]
+    C --> D["4 额度与成本"]
+    D --> E["5 已知限制"]
+</div>
+<hr>
+
+<h2 id="platform-1-供应商与凭据">1. 供应商与凭据</h2>
+
+<h3 id="platform-1-1-六张表">1.1 六张表</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">职责</th><th scope="col">关键列</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>admin_model_providers</code></td><td>供应商</td><td>id / name / protocol / base_url / <strong>encrypted_payload</strong>(LargeBinary) / api_key_masked / error_rate / avg_latency_ms / qps</td></tr>
+      <tr><td><code>admin_models</code></td><td>模型</td><td>id / provider_id / model_name / context_window / price_in / price_out / status</td></tr>
+      <tr><td><code>admin_model_routes</code></td><td>路由策略</td><td>id / strategy / primary_model_id / fallback_model_ids / priority / enabled</td></tr>
+      <tr><td><code>admin_model_health</code></td><td>健康事件</td><td>id / model_id / status / latency_ms / error / at</td></tr>
+      <tr><td><code>model_quotas</code></td><td>额度定义</td><td>id / tenant_id / workspace_id / period / limit_value</td></tr>
+      <tr><td><code>model_quota_usage</code></td><td>用量计数</td><td>id / quota_id / used / period</td></tr>
+  </tbody>
+</table>
+<p>凭据与元数据分开放：<code>encrypted_payload</code> 存密文，<code>api_key_masked</code> 存一个掩码版本供界面显示。掩码只是给人看的，界面不回显明文。</p>
+
+<h3 id="platform-1-2-加密实现">1.2 加密实现</h3>
+
+<p>密文由 <code>adapter/crypto/credential_cipher.py</code> 的 <code>build_cipher_from_env</code> 构造，返回一个 AES-GCM 加密器。</p>
+<p>主密钥有三种来源：</p>
+<table>
+  <thead>
+    <tr><th scope="col">来源</th><th scope="col">处理方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>原始字节</td><td>直接用</td></tr>
+      <tr><td>十六进制字符串</td><td>解码后用，解出来的长度必须是 16、24 或 32 字节</td></tr>
+      <tr><td>口令加盐</td><td>用口令派生</td></tr>
+  </tbody>
+</table>
+<p>密文上会打一个 <code>key_version</code>。这个字段是为将来轮换主密钥预留的——轮换时按版本区分新旧密文，不必一次性全量重加密。</p>
+
+<h3 id="platform-1-3-附加认证数据绑定地址">1.3 附加认证数据绑定地址</h3>
+
+<p>加密时传入的附加认证数据是 <code>protocol|base_url</code> 的拼接。</p>
+<p>附加认证数据在 AES-GCM 里是<strong>参与认证但不加密</strong>的部分。它不改变密文长度，但解密时必须一模一样才能通过认证。</p>
+<p>绑定的效果是：<strong>把一段密文搬到另一个地址或改成另一个协议，解不开</strong>。没有这一层，攻击者拿到数据库后可以把密文原样搬到自己控制的地址上解密。</p>
+
+<h3 id="platform-1-4-主密钥缺失是显式失败">1.4 主密钥缺失是显式失败</h3>
+
+<p>主密钥来自环境变量 <code>QZDAP_MODEL_MASTER_KEY</code>，要求是 32 字节的十六进制字符串。</p>
+<p><strong>为空或非法时，容器启动直接抛错</strong>，代码在 <code>composition/qzdap_app/src/qzdap/composition/container.py:488-497</code> 附近。</p>
+<p>判断写在代码注释里：空主密钥会让凭据退化成明文，显式失败比静默降级好。</p>
+<p>这条与「启动闸门改成健康检查」并不冲突——健康检查覆盖的是非安全类配置，模型凭据的主密钥属于安全类，仍然硬失败。</p>
+
+<h2 id="platform-2-模型接入">2. 模型接入</h2>
+
+<h3 id="platform-2-1-目录探测按协议分">2.1 目录探测按协议分</h3>
+
+<p><code>adapter/llm/prober.py</code> 里的目录探测器按协议分派，支持四种：OpenAI 兼容、Anthropic、Google、Qwen。</p>
+<p>不是所有供应商都提供标准的模型列表接口。<strong>没有标准列表接口的供应商，探测会抛一个明确的异常</strong>，而不是返回空列表。</p>
+<p>Qwen 就是这种供应商——它没有标准的模型列表端点，探测直接失败。管理员要手工登记模型。</p>
+<p>返回空列表和抛异常的区别在于：空列表会被理解成「这个供应商没有模型」，从而走重新配置；抛异常才会告诉管理员「这个协议不支持自动探测」。</p>
+
+<h3 id="platform-2-2-连通性测试要防内网">2.2 连通性测试要防内网</h3>
+
+<p><code>adapter/llm/connectivity_tester.py</code> 用一个专门的传输层做连通性测试，三道限制：</p>
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">作用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>阻断内网地址</td><td>管理员填的地址不能指向内网</td></tr>
+      <tr><td>响应体限流</td><td>上游返回超大响应时不全部读入</td></tr>
+      <tr><td>密钥脱敏</td><td>错误信息里的密钥被抹掉</td></tr>
+  </tbody>
+</table>
+<p>阻断内网这一条防的是<strong>服务端请求伪造</strong>：管理员（或拿到管理接口的人）填一个内网地址，平台替他去访问，把内网服务暴露出去，或者探测到内网拓扑。</p>
+
+<h3 id="platform-2-3-重试只针对瞬时失败">2.3 重试只针对瞬时失败</h3>
+
+<p>重试策略在 <code>backend/libs/llm/src/qzdap_llm/retry.py</code> 的 <code>RetryPolicy</code> 里。分类规则是：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失败类型</th><th scope="col">重试</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>限流</td><td>重试</td></tr>
+      <tr><td>服务端错误（5xx）</td><td>重试</td></tr>
+      <tr><td>连接错误</td><td>重试</td></tr>
+      <tr><td>超时</td><td>重试</td></tr>
+      <tr><td>客户端错误（4xx）</td><td>不重试</td></tr>
+      <tr><td>鉴权错误</td><td>不重试</td></tr>
+  </tbody>
+</table>
+<p>退避是指数的，带随机抖动——抖动的作用是让并发的重试不在同一时刻发生。</p>
+
+<h3 id="platform-2-4-流式吐过第一个块之后不重试">2.4 流式吐过第一个块之后不重试</h3>
+
+<p>这是一条独立于分类表的规则：<strong>流式请求一旦吐出第一个块，就不再重试</strong>。</p>
+<p>原因是重放会产生重复输出。已经吐出去的内容用户看到了，重试之后新的内容会接在后面，同一句话可能出现两遍。</p>
+<p>这条规则比「按错误类型决定重试」优先级更高——即使失败类型是可重试的，流式已经开始就不再重试。</p>
+
+<h3 id="platform-2-5-连通性探测不重试">2.5 连通性探测不重试</h3>
+
+<p>探测请求的重试次数固定为一次。</p>
+<p>理由是探测要的是<strong>当下的真实状态码</strong>。如果一个上游返回 503，重试三次后才失败，管理侧看到的是「等了三次才失败」，而不是「现在就是不可用」。</p>
+
+<h3 id="platform-2-6-客户端的可用性">2.6 客户端的可用性</h3>
+
+<p><code>libs/llm</code> 里有五个供应商适配：OpenAI 兼容、Anthropic、Azure、Google，以及一个 mock 实现。</p>
+<p>没有配置真实供应商时装的是 <code>UnavailableLLMClient</code>——目录与数据库接口照常启动，任何对话调用返回 503。<strong>不返回假数据</strong>。</p>
+
+<h2 id="platform-3-路由">3. 路由</h2>
+
+<h3 id="platform-3-1-六种策略">3.1 六种策略</h3>
+
+<p>路由策略有六种：故障转移、质量优先、成本优先、延迟优先、轮询、加权。</p>
+<p>每条路由有一条主模型和一串备选，外加一个优先级与启用开关。</p>
+<div class="mermaid">
+flowchart LR
+    REQ["一次调用"] --> STRAT{"路由策略"}
+    STRAT -->|故障转移| P["主模型"]
+    P -->|失败| F1["备选一"]
+    F1 -->|失败| F2["备选二"]
+    STRAT -->|成本优先| C["按价格选模型"]
+    STRAT -->|延迟优先| L["按延迟选模型"]
+    STRAT -->|轮询 / 加权| W["按策略分摊"]
+</div>
+<p>只有故障转移那条是多级的，其余四种都是选一个就结束。备选链能不能真的走起来，取决于建路由时有没有把备选模型配进去——这一段历史上一直是空的。</p>
+<p>路由绑在智能体上而不是每轮现传。<code>admin_agents</code> 表多了路由标识与路由策略两列（迁移 0066 加的）。</p>
+<p>优先级规则是：<strong>请求里显式传的路由优先，没传就用智能体自己绑的</strong>。路由策略一路传到选链函数，可以覆盖路由自带的策略——同一条路由在不同智能体上可以有不同取舍。</p>
+
+<h3 id="platform-3-2-失败转移链曾经是空的">3.2 失败转移链曾经是空的</h3>
+
+<p>故障转移策略要靠备选模型列表才能工作。而在这条链路修好之前，<code>fallback_model_ids</code> <strong>恒为空数组</strong>，故障转移策略下的链只有主模型一个。</p>
+<p>那段时间里配置了故障转移策略的用户，得到的是「配了但不生效」——主模型失败就直接失败，没有任何转移。</p>
+<p>修复之后建路由的接口接收备选模型标识，每个都要是本租户本工作区的模型。这条校验防止把别的租户的模型配进自己的故障转移链。</p>
+
+<h3 id="platform-3-3-预览与实际决策不在一处">3.3 预览与实际决策不在一处</h3>
+
+<p>管理侧有一个「预览故障转移链」的接口，它返回的是<strong>静态预览</strong>——按当前配置算出链的样子。</p>
+<p>实际的故障转移决策发生在内核侧：<code>backend/libs/llm/src/qzdap_llm/router.py</code> 的 <code>LLMRouter</code>。这个类持有一个主客户端和一串备选客户端，在调用失败时依次尝试。</p>
+<p>预览与决策分处两地，是一个已知的认知负担：管理员在界面上看到的链顺序，未必等于运行时实际尝试的顺序。</p>
+
+<h3 id="platform-3-4-故障转移对流式的限制">3.4 故障转移对流式的限制</h3>
+
+<p><code>LLMRouter</code> 的 <code>stream</code> 方法与 <code>chat</code> 方法的失败转移行为不同。流式一旦开始输出，转移就没有意义了——和 2.4 节是同一个道理。</p>
+
+<h2 id="platform-4-额度与成本">4. 额度与成本</h2>
+
+<h3 id="platform-4-1-硬闸门在调用之前">4.1 硬闸门在调用之前</h3>
+
+<p>额度服务是 <code>application/quota_service.py</code> 的 <code>QuotaService</code>，两个核心方法：<code>check_and_consume</code> 与 <code>upsert_quota</code>。</p>
+<p><code>check_and_consume</code> 在调用发生前检查并扣减，超额直接拒绝。</p>
+<p><strong>先检查后扣减</strong>的顺序意味着额度是硬闸门，不是事后统计。超额时不会发生「先花了再报错」，也不会降级成更便宜的模型。</p>
+
+<h3 id="platform-4-2-按工作区计">4.2 按工作区计</h3>
+
+<p>额度记录带租户标识、工作区标识、周期与上限值。用量计数挂在额度记录上，带已用量与周期。</p>
+<p>按工作区而不是按人计，和业务篇讲的一致：成本的发生单位是工作。</p>
+
+<h3 id="platform-4-3-成本的六个归属维度">4.3 成本的六个归属维度</h3>
+
+<p>用量数据带六个归属维度：租户、工作区、用户、智能体、智能体版本、模型版本。</p>
+<p>这六个维度与可观测侧的成本记录口径一致，所以成本明细能直接回溯到具体哪一次运行。</p>
+<p>成本同时<strong>双写</strong>：一份进可观测的成本记录，一份落在轮次记录上。</p>
+<p>双写的意义是查询路径不同。轮次上的那一份可以直接回答「这次对话花了多少钱」，不用按明细聚合；可观测那一份用来做跨轮次、跨工作区的分析。</p>
+
+<h3 id="platform-4-4-策略上的额度字段是死的">4.4 策略上的额度字段是死的</h3>
+
+<p>治理侧的策略规则上有一个额度字段，可以在界面上配，也能在策略的增删改查里存取。</p>
+<p><strong>判定器从不读它。</strong> 真正的额度实现在模型侧。</p>
+<p>这是一个界面上看起来能用、实际上不生效的字段。知道这一点很重要——配它不会有任何效果。</p>
+
+<h2 id="platform-5-已知限制">5. 已知限制</h2>
+
+<h3 id="platform-5-1-五处">5.1 五处</h3>
+
+<p><strong>健康检查靠事件累积，没有主动探活。</strong> <code>admin_model_health</code> 只在真实调用之后追加记录，没有定时探活调度器。一个配置好但长期没人用的模型，健康状态是过期的。</p>
+<p><strong>重试次数全局一套。</strong> 重试参数是三个全局设置项，没有按供应商分别配置。某个供应商需要单独调整，只能改代码。</p>
+<p><strong>审计只落事件，不做合规分析。</strong> 模型侧的审计服务把调用记成流水，没有基于这些流水做进一步的分析。</p>
+<p><strong>预览与实际决策分处两地。</strong> 详见 3.3 节。</p>
+<p><strong>未配置供应商时装的是不可用客户端。</strong> 目录与配置接口照常工作，任何对话调用返回 503。这是刻意的，不是缺陷——但排查「对话没反应」时，第一步应该确认供应商配没配。</p>
+
+<h3 id="platform-5-2-没覆盖的部分">5.2 没覆盖的部分</h3>
+
+<p>这一篇讲的是模型侧。智能体侧的路由绑定、发布时路由的搬运，归模块 14。额度在对话循环里的扣减点与成本上限闸门，归模块 16。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-供应商与凭据">1. 供应商与凭据</a><a class="reading-toc-link level-3" href="#platform-1-1-六张表">1.1 六张表</a><a class="reading-toc-link level-3" href="#platform-1-2-加密实现">1.2 加密实现</a><a class="reading-toc-link level-3" href="#platform-1-3-附加认证数据绑定地址">1.3 附加认证数据绑定地址</a><a class="reading-toc-link level-3" href="#platform-1-4-主密钥缺失是显式失败">1.4 主密钥缺失是显式失败</a><a class="reading-toc-link level-2" href="#platform-2-模型接入">2. 模型接入</a><a class="reading-toc-link level-3" href="#platform-2-1-目录探测按协议分">2.1 目录探测按协议分</a><a class="reading-toc-link level-3" href="#platform-2-2-连通性测试要防内网">2.2 连通性测试要防内网</a><a class="reading-toc-link level-3" href="#platform-2-3-重试只针对瞬时失败">2.3 重试只针对瞬时失败</a><a class="reading-toc-link level-3" href="#platform-2-4-流式吐过第一个块之后不重试">2.4 流式吐过第一个块之后不重试</a><a class="reading-toc-link level-3" href="#platform-2-5-连通性探测不重试">2.5 连通性探测不重试</a><a class="reading-toc-link level-3" href="#platform-2-6-客户端的可用性">2.6 客户端的可用性</a><a class="reading-toc-link level-2" href="#platform-3-路由">3. 路由</a><a class="reading-toc-link level-3" href="#platform-3-1-六种策略">3.1 六种策略</a><a class="reading-toc-link level-3" href="#platform-3-2-失败转移链曾经是空的">3.2 失败转移链曾经是空的</a><a class="reading-toc-link level-3" href="#platform-3-3-预览与实际决策不在一处">3.3 预览与实际决策不在一处</a><a class="reading-toc-link level-3" href="#platform-3-4-故障转移对流式的限制">3.4 故障转移对流式的限制</a><a class="reading-toc-link level-2" href="#platform-4-额度与成本">4. 额度与成本</a><a class="reading-toc-link level-3" href="#platform-4-1-硬闸门在调用之前">4.1 硬闸门在调用之前</a><a class="reading-toc-link level-3" href="#platform-4-2-按工作区计">4.2 按工作区计</a><a class="reading-toc-link level-3" href="#platform-4-3-成本的六个归属维度">4.3 成本的六个归属维度</a><a class="reading-toc-link level-3" href="#platform-4-4-策略上的额度字段是死的">4.4 策略上的额度字段是死的</a><a class="reading-toc-link level-2" href="#platform-5-已知限制">5. 已知限制</a><a class="reading-toc-link level-3" href="#platform-5-1-五处">5.1 五处</a><a class="reading-toc-link level-3" href="#platform-5-2-没覆盖的部分">5.2 没覆盖的部分</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/13/platform-12-identity-implementation/"><small>← 上一篇</small><span>身份链路实现</span></a></div><div><a href="/2026/12/14/platform-14-agent-factory-implementation/"><small>下一篇 →</small><span>智能体工厂实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭平台 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
