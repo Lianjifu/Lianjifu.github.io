@@ -237,9 +237,9 @@ ${items}
 
   /* 整段分篇卡：连同原来那张 Part 1 卡一起换掉，重复执行不会重复插入 */
   const partStart = s.indexOf('          <div class="archive-card archive-card--part-agent-model">');
-  const sectionEnd = s.indexOf(
-    '        </section>\n        <section\n          class="archive-series-section archive-series-section--agent"\n          id="series-agent"'
-  );
+  /* 段尾要按本段自己的 id 定位：后面还接着别的专题段，按「下一段是谁」来猜会切错段 */
+  const sectionStart = s.indexOf('          id="series-agent-design"');
+  const sectionEnd = sectionStart < 0 ? -1 : s.indexOf('        </section>\n', sectionStart);
   if (partStart < 0 || sectionEnd < 0 || sectionEnd < partStart) throw new Error('归档页找不到分篇卡区');
   s = s.slice(0, partStart) + cards + '\n' + s.slice(sectionEnd);
 

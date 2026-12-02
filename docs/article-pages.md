@@ -1,6 +1,6 @@
 # 文章页维护
 
-190 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」三十六篇另加 `css/agent-platform-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
+195 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」四十一篇另加 `css/agent-platform-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
 
 站点 Logo 与 favicon 统一使用 `images/jifu-mark.svg` 的六边形 JL 标记，避免继续显示 NexT 默认 N 图标。
 
@@ -20,7 +20,7 @@
 
 ## 博客面板文案
 
-全站每一页右上角的「博客」折叠面板里，八个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 201 个文件里（190 篇文章 + 归档、首页、关于、8 个专题页）。改文案要全量替换，不要只改专题页：
+全站每一页右上角的「博客」折叠面板里，八个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 206 个文件里（195 篇文章 + 归档、首页、关于、8 个专题页）。改文案要全量替换，不要只改专题页：
 
 ```bash
 grep -rl "旧文案" --include="*.html" . | xargs sed -i '' 's/旧文案/新文案/g'
@@ -59,7 +59,7 @@ node scripts/agent-platform/integrate.cjs
 - OpenClaw 十篇：在 `css/openclaw.css` 里定义。
 - AI 智能体系统设计手记十八篇：在 `css/agent-design.css` 里定义。
 - 「企智搭 · 数字伙伴产品设计手记」三十五篇：在 `css/partner-series.css` 里定义；专题入口页另用 `css/partner-index.css`。
-- 「企智搭 · 智能中台产品设计手记」三十六篇：在 `css/agent-platform-series.css` 里定义；专题入口页另用 `css/agent-platform-index.css`。
+- 「企智搭 · 智能中台产品设计手记」四十一篇：在 `css/agent-platform-series.css` 里定义；专题入口页另用 `css/agent-platform-index.css`。
 
 展示性段落用类名排除，不参与缩进：文末的修订说明统一标记为 `note-meta`，AI 编程工程实践手记的分节摘要为 `section-summary`，OpenClaw 与 AI 智能体系统设计手记的导语、指标行、提示面板首行分别是 `oc-lead`、`oc-metric`、`oc-callout-lead`。
 

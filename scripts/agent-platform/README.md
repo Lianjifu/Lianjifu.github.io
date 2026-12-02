@@ -11,6 +11,14 @@ node scripts/agent-platform/audit-prose.cjs 01 # 文字体检（AI 味、同篇�
 node scripts/agent-platform/integrate.cjs      # 全站接线（专题页、面板、归档、首页、索引、基准）
 ```
 
+浏览器里看图示要另外跑一遍（本地服务 `python3 -m http.server 4000 --bind 127.0.0.1` 起在仓库根目录）：
+
+```bash
+npx --yes --package @playwright/cli playwright-cli -s=blog-check open http://127.0.0.1:4000/ --headed
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/agent-platform/verify-mermaid.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check close
+```
+
 专题名称与全站八专题的展示顺序来自 `scripts/series-catalog.cjs`，那里是唯一事实源：
 博客面板、首页专题卡、归档目录、专题页「探索其他专题」都由它生成，改那里再重跑
 `node scripts/<series>/integrate.cjs` 即可全站对齐。
@@ -30,10 +38,13 @@ node scripts/agent-platform/integrate.cjs      # 全站接线（专题页、面�
 ## 一、专题的三段结构
 
 ```
-业务 01–10   产品模块设计：这个模块为什么这样设计、边界在哪、不管什么
-模块 11–28   功能具体实现：这段能力在代码里由哪些表、端点、类兑现
-参考 29–36   方法论与理论基础
+业务 01–11   产品模块设计：这个模块为什么这样设计、边界在哪、不管什么
+模块 12–30   功能具体实现：这段能力在代码里由哪些表、端点、类兑现
+参考 31–41   方法论与理论基础
 ```
+
+**三段各有收口篇**：业务 11 是企业自助创建智能体的完整路径，模块 30 是扩展点与插件化的统一口径，
+参考 39–41 讲执行内核与中台整体形态。
 
 **业务篇与模块篇是同一批能力的两层视角，刻意不一一对应。**
 
@@ -107,9 +118,9 @@ flowchart LR
 
 | 段 | 篇数 | 章数 | 每章节数 |
 | --- | --- | --- | --- |
-| 业务 01–10 | 10 | 5–7 章 | 3–5 节 |
-| 模块 11–28 | 18 | 6–8 章 | 2–4 节 |
-| 参考 29–36 | 8 | 4–6 章 | 2–4 节 |
+| 业务 01–11 | 11 | 5–8 章 | 3–5 节 |
+| 模块 12–30 | 19 | 6–9 章 | 2–6 节 |
+| 参考 31–41 | 11 | 4–7 章 | 2–6 节 |
 
 模块篇前面多一节「0 目录」：一张章节导航表 + 一张文档结构图。
 
@@ -159,7 +170,7 @@ flowchart LR
 
 ### 5.3 跨篇不重复
 
-同一句话不要在三十六篇里出现两次。共享的机制在它所属的那一篇里讲完整，其它篇出现时只写一句指回。
+同一句话不要在四十一篇里出现两次。共享的机制在它所属的那一篇里讲完整，其它篇出现时只写一句指回。
 导航条目（相关阅读的链接行）是骨架，不计入重复。
 
 ### 5.4 数字必须有出处
@@ -184,6 +195,7 @@ node scripts/agent-platform/build.cjs 01
 node scripts/agent-platform/check.cjs 01
 node scripts/agent-platform/audit-links.cjs 01
 node scripts/agent-platform/audit-prose.cjs 01
+node scripts/agent-platform/verify-mermaid.js  # 浏览器里跑，验图示全部绘制
 ```
 
 四个都过才算这一篇做完。`audit-prose.cjs` 的五项输出都要看：
@@ -231,5 +243,6 @@ node scripts/agent-platform/audit-prose.cjs 01
 | `docs/architecture/data-separation.md` | 单环境口径、认证边界、历史清理记录 |
 | `backend/.importlinter.ini` | 架构契约：3 条生效、3 条待启用 |
 | `backend/libs/schema/dtos/turn.py` | 17 种 chunk kind 的定义 |
+| `backend/runtimes/agent_runtime/src/qzdap_agent_runtime/` | 运行时契约：循环本体、上下文装配、会话状态机、端口协议（参考 39–41 的材料） |
 
 写某篇时先读对应的模块文档，再回到 `README.md` 找定位与口径。

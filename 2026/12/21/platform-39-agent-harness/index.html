@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>参考 39 · 智能体 Harness 与可插拔执行内核 | 企智搭 · 智能中台产品设计手记</title>
+  <meta name="description" content="Agent Harness 是把模型包起来的那层运行时。它决定上下文怎么装配、动作怎么交出去、执行前问谁、什么时候停、过程怎么摊给调用方。这一篇讲这层运行时的形状、它的构造面、哪些部分可以换，以及换的时候必须守住的规则。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="参考 39 · 智能体 Harness 与可插拔执行内核">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/21/platform-39-agent-harness/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="Agent Harness 是把模型包起来的那层运行时。它决定上下文怎么装配、动作怎么交出去、执行前问谁、什么时候停、过程怎么摊给调用方。这一篇讲这层运行时的形状、它的构造面、哪些部分可以换，以及换的时候必须守住的规则。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-21T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-21T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="agent-platform">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" content="https://www.lianjifu.cn/2026/12/21/platform-39-agent-harness/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/agent-platform-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="agent-platform"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-platform/">企智搭 · 智能中台产品设计手记</a></div>
+      <span class="article-kicker">参考 39 ·</span>
+      <h1 class="post-title" itemprop="name headline">智能体 Harness 与可插拔执行内核</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-21T10:00:00+08:00">2026-12-21</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-platform/" itemprop="url" rel="index"><span itemprop="name">企智搭 · 智能中台产品设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<h1>参考 39 · 智能体 Harness 与可插拔执行内核</h1>
+
+<blockquote>
+  <p>Agent Harness 是把模型包起来的那层运行时。它决定上下文怎么装配、动作怎么交出去、执行前问谁、什么时候停、过程怎么摊给调用方。这一篇讲这层运行时的形状、它的构造面、哪些部分可以换，以及换的时候必须守住的规则。</p>
+</blockquote>
+<hr>
+
+<h2 id="platform-0-目录">0. 目录</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>Harness 是什么</td><td>这个词指什么 · 循环本体与外围 · 独立成包的原因 · 一次循环的形状</td><td>4 节</td></tr>
+      <tr><td>2</td><td>构造面</td><td>注入五组 · 端口协议四类职责 · 取消与超时的两个探测</td><td>3 节</td></tr>
+      <tr><td>3</td><td>可插拔的三个层次</td><td>换推理器 · 换工具集 · 换执行者</td><td>3 节</td></tr>
+      <tr><td>4</td><td>Harness 与扩展点的分工</td><td>两个方向的问题 · 契约交接的那一处 · 一条纪律</td><td>3 节</td></tr>
+      <tr><td>5</td><td>旁路</td><td>前后步钩子 · 事件流 · 成本与用量</td><td>3 节</td></tr>
+      <tr><td>6</td><td>换掉 Harness 要守住的六条</td><td>治理在执行前 · 身份必须真实 · 判定收在一点 · 失败可见 · 审批可关 · 取消双探测</td><td>6 节</td></tr>
+      <tr><td>7</td><td>可迁移的经验</td><td>能搬的 · 不能搬的 · 判据</td><td>3 节</td></tr>
+  </tbody>
+</table>
+
+<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+
+<div class="mermaid">
+flowchart LR
+    A["1 Harness 是什么"] --> B["2 构造面"]
+    B --> C["3 可插拔的三个层次"]
+    C --> D["4 与扩展点的分工"]
+    D --> E["5 旁路"]
+    E --> F["6 六条不变量"]
+    F --> G["7 可迁移的经验"]
+</div>
+
+<h3 id="platform-0-2-阅读路径建议">0.2 阅读路径建议</h3>
+
+<p>适合在读完 模块 17（Agent Loop 与工具回路）之后读。只想知道「换一套运行时的时候哪些不能动」，直接看第 6 章；想理解为什么要把运行时拆成独立包，看第 1、2 章；做平台接入的，第 4 章是接口面所在。</p>
+<hr>
+
+<h2 id="platform-1-harness-是什么">1. Harness 是什么</h2>
+
+<h3 id="platform-1-1-这个词指什么">1.1 这个词指什么</h3>
+
+<p>Harness 在两个语境里被混用：一类指「把模型包起来的那层运行时」，另一类指「压测用的那层架子」。这一篇说的是前一类。</p>
+<p>它通常包含五块东西：</p>
+<table>
+  <thead>
+    <tr><th scope="col">组成</th><th scope="col">回答什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>循环本体</td><td>推理、判定、执行、回灌的顺序</td></tr>
+      <tr><td>上下文装配</td><td>这一轮给模型看什么</td></tr>
+      <tr><td>动作契约与执行</td><td>模型能调什么，调用怎么落地</td></tr>
+      <tr><td>终止条件</td><td>什么时候停，为什么停</td></tr>
+      <tr><td>旁路</td><td>过程怎么摊给调用方，成本怎么记</td></tr>
+  </tbody>
+</table>
+<p>用一句话概括：<strong>Harness 是模型与业务之间那层可替换的执行代码。</strong> 它的边界很容易验证——业务给它的是「这一次要做什么、能用什么」，它还给业务的是「发生了什么、花了多少」。</p>
+
+<h3 id="platform-1-2-循环本体与外围">1.2 循环本体与外围</h3>
+
+<p>一个 Harness 由两部分组成，界线很清楚：</p>
+<table>
+  <thead>
+    <tr><th scope="col">部分</th><th scope="col">是什么</th><th scope="col">不做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>循环本体</td><td>推理 → 判定 → 审批 → 调用 → 观察</td><td>不碰业务、不碰存储、不算钱</td></tr>
+      <tr><td>外围</td><td>上下文压缩、落库、成本结算、旁路事件</td><td>不参与循环决策</td></tr>
+  </tbody>
+</table>
+<p>这条界线是 Harness 设计里最值钱的一条。<strong>循环本体不碰业务</strong>，意味着换掉推理器、换掉动作集合、换掉执行者，循环的骨架不用动；而上下文压缩、落库、算成本这些各自演化很快的东西，挂在钩子上，改动不波及循环。</p>
+<p>反过来也成立：循环本体的改动会波及所有挂上去的东西，所以它要尽量小。</p>
+
+<h3 id="platform-1-3-运行时为什么独立成包">1.3 运行时为什么独立成包</h3>
+
+<p>实现上，运行时不是一个模块，是<strong>一个独立可安装的工作区包</strong>。模块依赖运行时，运行时反过来不依赖任何模块。</p>
+<p>这条依赖方向带来三个后果：</p>
+<table>
+  <thead>
+    <tr><th scope="col">后果</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>运行时可以被替换</td><td>换一套运行时只需要换掉装配处的那一行</td></tr>
+      <tr><td>运行时可以被单独测</td><td>不启服务也能跑循环</td></tr>
+      <tr><td>模块不能反向污染运行时</td><td>运行时向上只暴露门面与一组端口协议</td></tr>
+  </tbody>
+</table>
+<p>「不启服务也能跑循环」这一条最实用。循环的测试不需要数据库、不需要网关、不需要消息总线——把端口协议的实现换成假的就能跑。平台的循环测试正是这么做的：一个假 harness 驱动循环，断言产出的事件序列。</p>
+
+<h3 id="platform-1-4-一次循环的形状">1.4 一次循环的形状</h3>
+
+<p>循环本体的形状是五步：</p>
+<div class="mermaid">
+flowchart TB
+    R["1 推理<br/>流式产出"] --> E{"2 判定<br/>八条终止条件"}
+    E -->|"挂起"| S["3 审批<br/>等人放行"]
+    S -->|"放行后恢复"| X
+    E -->|"继续"| X["4 调用<br/>动作"]
+    X --> O["5 观察<br/>结果回灌"]
+    O --> E
+    E -->|"终止"| F["收尾"]
+
+    style E fill:#eef3f7
+</div>
+<p>判定与审批是两个动作，不是同一个。<strong>判定回答「还继续吗」，审批回答「这一步允许做吗」。</strong> 前者是运行逻辑，后者是治理动作，两者混在一起之后，治理就会被当成一种可选的终止理由。</p>
+<p>判定点只有一处，八条终止条件在这里汇合。分散判定的问题在 参考 32 讲过，这里只记结论：<strong>判定收在一处，才谈得上「这一轮为什么停」。</strong></p>
+<hr>
+
+<h2 id="platform-2-构造面">2. 构造面</h2>
+
+<h3 id="platform-2-1-注入什么">2.1 注入什么</h3>
+
+<p>Harness 是一个构造出来的东西，所有依赖都从构造参数进去，没有隐式获取。构造面大致分五组：</p>
+<table>
+  <thead>
+    <tr><th scope="col">组</th><th scope="col">注入什么</th><th scope="col">缺了会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>推理</td><td>推理器</td><td>循环跑不起来</td></tr>
+      <tr><td>判定</td><td>判定器</td><td>用默认判定，条件写死</td></tr>
+      <tr><td>治理</td><td>治理守卫</td><td>动作执行前没人问</td></tr>
+      <tr><td>身份</td><td>调用者上下文</td><td>执行权限没有归属</td></tr>
+      <tr><td>旁路</td><td>钩子、事件、成本函数</td><td>压缩与结算无处安放</td></tr>
+  </tbody>
+</table>
+<p>还有两组是行为开关：<strong>是否允许挂起审批</strong>，以及<strong>单步超时秒数</strong>。</p>
+<p>「是否允许挂起审批」这一项值得单说。它存在的理由是一个具体的坑：<strong>在即时通讯渠道上挂起一次审批，等于挂起一个永远不会被批准的审批，这一轮就卡死了。</strong> 所以渠道侧把它关掉，而不是让审批在无人可批的地方堆积。</p>
+
+<h3 id="platform-2-2-端口协议的四类职责">2.2 端口协议的四类职责</h3>
+
+<p>运行时向上暴露一组端口协议。这组协议按职责分四类，分清楚这四类，是理解整套设计的关键：</p>
+<table>
+  <thead>
+    <tr><th scope="col">职责</th><th scope="col">端口</th><th scope="col">它做什么</th><th scope="col">它不做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调</td><td>模型端口</td><td>调用模型、流式产出</td><td>不选模型</td></tr>
+      <tr><td>选</td><td>路由端口</td><td>决定这一步交给谁</td><td>不做绑定过滤</td></tr>
+      <tr><td>取</td><td>绑定端口</td><td>取当前配置里声明的动作集合</td><td>不挑选</td></tr>
+      <tr><td>判</td><td>治理端口</td><td>判定这次能不能执行</td><td>不执行</td></tr>
+  </tbody>
+</table>
+<p>这四类的边界是这份设计里最讲究的一处。<strong>「选」与「取」分开，是两种完全不同的语义</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">选</th><th scope="col">取</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>输入</td><td>任务类型、置信度、动作名</td><td>租户、工作区、智能体、版本</td></tr>
+      <tr><td>输出</td><td>这一步的执行者</td><td>配置里声明的动作集合</td></tr>
+      <tr><td>找不到时</td><td>落回当前的执行者</td><td>返回空集合</td></tr>
+  </tbody>
+</table>
+<p>「选」的兜底是落回，「取」的兜底是空。落回意味着继续用当前配置跑下去，空集合意味着这一步没有动作可用——两者的失败语义不同。</p>
+<p>同样重要的是「调」不选模型这件事：模型是谁，由一张表查出来，查不到就回退环境默认。<strong>按任务难度挑模型这个概念在当前实现里不存在</strong>，因此也不存在「路由策略该在哪一层生效」的争论。</p>
+
+<h3 id="platform-2-3-取消与超时的两个探测">2.3 取消与超时的两个探测</h3>
+
+<p>取消有两个来源，一个同步一个异步：</p>
+<table>
+  <thead>
+    <tr><th scope="col">探测</th><th scope="col">用途</th><th scope="col">失败时</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>同步回调</td><td>兼容同进程内的取消标记</td><td>记警告，当作未取消</td></tr>
+      <tr><td>异步探测</td><td>跨进程的取消标记要查库</td><td>记警告，当作未取消</td></tr>
+  </tbody>
+</table>
+<p>两个都传，同步的给兼容，异步的更准。<strong>探测失败不当成取消</strong>这个取法是有意的：误杀比漏杀更糟——把还在正常跑的轮次掐掉，用户看到的是无故失败，而且没有任何线索。</p>
+<p>超时的粒度在步：单步推理或单次模型调用超过设定秒数就掐掉。上游挂住时，轮次不会永远占着连接。</p>
+<hr>
+
+<h2 id="platform-3-可插拔的三个层次">3. 可插拔的三个层次</h2>
+
+<h3 id="platform-3-1-换推理器">3.1 换推理器</h3>
+
+<p>最浅的一层。换掉推理器意味着换模型、换推理参数、换流式实现。</p>
+<p>这一层可插拔，是因为循环只依赖「推理器」这一个抽象。<strong>换完之后，判定、执行、观察三步完全不受影响</strong>——它们不知道刚才那一步是哪个模型出的。</p>
+
+<h3 id="platform-3-2-换动作集合">3.2 换动作集合</h3>
+
+<p>中间一层。动作集合在一次循环内可以整体替换，换的是「这一步暴露给模型的动作集合」。</p>
+<p>集合是被过滤过的：作用域外的、未受保护的副作用动作，在装配时就被剔除了。<strong>模型看到的是过滤后的集合，所以它不会产生一个注定被拒的调用。</strong></p>
+
+<h3 id="platform-3-3-换执行者">3.3 换执行者</h3>
+
+<p>最深的一层。每一步都可以换一个执行者——新的推理器、新的动作集合、新的指令片段。</p>
+<p>这一层的存在理由是：<strong>一个会话里不同步骤要做的事不一样。</strong> 先查数据、再写报告，这两步需要的动作与指令不同。让整个会话用一套配置，是把步骤差异抹平。</p>
+<p>换执行者不改变会话归属。会话仍然属于它绑定的那个智能体，换的是这一步谁在执行。</p>
+<p>「换执行者」的兜底规则是<strong>没有可换的就落回当前执行者</strong>，而不是报错。路由端口的输出里带着一个「是否落回」的标记，调用方能知道这一步是不是换了人。</p>
+<hr>
+
+<h2 id="platform-4-harness-与扩展点的分工">4. Harness 与扩展点的分工</h2>
+
+<h3 id="platform-4-1-两个方向的问题">4.1 两个方向的问题</h3>
+
+<p>Harness 与扩展点解决的是两个方向的问题，很容易混在一起：</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">回答什么</th><th scope="col">产物</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>扩展点</td><td>平台上一共有哪些能力可以被调</td><td>一张元数据表</td></tr>
+      <tr><td>Harness</td><td>这一轮怎么推理、怎么用这些能力</td><td>一条事件流</td></tr>
+  </tbody>
+</table>
+<p>扩展点管的是<strong>供给</strong>，Harness 管的是<strong>执行</strong>。模块 30 讲过平台一共开了九个口子、每个口子怎么登记，那一章的产物是一份登记记录；这一篇讲的产物是一次执行。</p>
+<p>两者的交接面只有一处：装配。</p>
+
+<h3 id="platform-4-2-契约交接的那一处">4.2 契约交接的那一处</h3>
+
+<p>装配这一步上，扩展点的元数据被转成模型能用的东西：</p>
+<div class="mermaid">
+flowchart LR
+    E["扩展点登记表<br/>名称 / 参数 / 风险 / 可靠性"] --> F["装配期过滤<br/>作用域 · 副作用 · 保护标记"]
+    F --> S["动作规格<br/>模型看到的参数契约"]
+    S --> H["Harness 的取端口<br/>这一步可用的集合"]
+    H --> M["模型"]
+
+    style F fill:#eef3f7
+</div>
+<p>过滤发生在装配期，不发生在调用期。这一条决定了模型看到什么：作用域外的动作在装配时就被剔掉，模型根本不知道它们存在。<strong>在调用期才过滤，模型照样会生成注定被拒的调用，然后看到一次没有来由的失败。</strong></p>
+<p>同一条链上还有第二处交接：治理端口读的是同一张元数据表的风险字段。装配回答「这一步能看到什么」，治理回答「这一步允许做什么」，两者读的是同一份声明，所以风险标注错一次，两个地方一起错。</p>
+
+<h3 id="platform-4-3-一条纪律">4.3 一条纪律</h3>
+
+<p>扩展点不直接回调循环本体。</p>
+<p>一条动作被调用时，走的是 Harness 提供的调用口，而不是动作自己反手去驱动循环。一旦动作能回调循环，它就能绕过判定点与治理判定——<strong>执行前问谁这件事，就由动作自己决定要不要问了。</strong></p>
+<hr>
+
+<h2 id="platform-5-旁路">5. 旁路</h2>
+
+<h3 id="platform-5-1-前后步钩子">5.1 前后步钩子</h3>
+
+<p>循环给调用方留了两个位置：</p>
+<table>
+  <thead>
+    <tr><th scope="col">钩子</th><th scope="col">时机</th><th scope="col">能做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>步前</td><td>推理之前</td><td>压缩上下文、就地改消息</td></tr>
+      <tr><td>步后</td><td>推理之后</td><td>落库、算成本、发旁路事件</td></tr>
+  </tbody>
+</table>
+<p>步前钩子能就地改消息这件事，是上下文压缩能放在外面的原因。压缩不是一个「压缩完再传进去」的中间步骤，它就是一次步前改写。</p>
+
+<h3 id="platform-5-2-事件流">5.2 事件流</h3>
+
+<p>循环产出的是一条事件流，不是最终结果。事件有八种：</p>
+<table>
+  <thead>
+    <tr><th scope="col">事件</th><th scope="col">装什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>文本</td><td>增量文本</td></tr>
+      <tr><td>工具调用</td><td>这次要调什么</td></tr>
+      <tr><td>工具结果</td><td>调用返回了什么</td></tr>
+      <tr><td>待审批</td><td>挂起了，等人</td></tr>
+      <tr><td>最终</td><td>收尾结果</td></tr>
+      <tr><td>错误</td><td>明确的失败</td></tr>
+      <tr><td>用量</td><td>token 与成本</td></tr>
+      <tr><td>旁路载荷</td><td>钩子带出来的东西</td></tr>
+  </tbody>
+</table>
+<p>八种里有两种是「不解释」的：<strong>旁路载荷循环本体不解释它</strong>，它只是带出来给人用。用量同理——循环把用量算出来，但归属到哪个租户、哪个工作区，是调用方的事。</p>
+<p>事件流是循环与模块之间唯一的接口。<strong>模块把事件翻译成流式分片发给前端，循环本身不知道有前端这回事。</strong></p>
+
+<h3 id="platform-5-3-成本与用量">5.3 成本与用量</h3>
+
+<p>成本计算是一个注入进来的函数，签名是「输入 token 与输出 token，输出金额」。循环调用它，不关心金额怎么算。</p>
+<p>这个设计的价值是<strong>口径在调用方</strong>。同一个循环，跑在不同的计费策略下，换一个函数就行。</p>
+<hr>
+
+<h2 id="platform-6-换掉-harness-要守住的六条">6. 换掉 Harness 要守住的六条</h2>
+
+<h3 id="platform-6-1-治理在执行之前">6.1 治理在执行之前</h3>
+
+<p>工具执行前必须过一次治理判定。判定结果有三种：放行、挂起、拒绝。</p>
+<p>这一条的位置没有商量余地。<strong>治理判定放在执行之后，等于没有。</strong> 副作用动作已经落地，再去问要不要审批没有意义。</p>
+
+<h3 id="platform-6-2-身份必须真实">6.2 身份必须真实</h3>
+
+<p>调用者上下文取不到时，<strong>拒绝执行工具</strong>，不许用假身份继续。</p>
+<p>这条是从一个具体的洞长出来的：用一个假的调用者身份继续跑，工具执行就会以错误的权限发生，而审计记的又是另一个身份。宁可这一轮失败，也不要在权限归属不明的情况下动数据。</p>
+
+<h3 id="platform-6-3-判定收在一点">6.3 判定收在一点</h3>
+
+<p>八条终止条件在一处求值。判定散开之后，「这一轮为什么停」就变成了一个需要排查的问题。</p>
+<p>判定器要能被替换，但<strong>替换之后仍然只能有一个判定点</strong>。两个判定器各判一半，与只有一个判定器是一样的复杂度，但没有单点的可解释性。</p>
+
+<h3 id="platform-6-4-失败要可见">6.4 失败要可见</h3>
+
+<p>工具执行失败不向上抛穿，返回带错误码的结果，错误信息拼回去给模型，模型可以自己纠正。</p>
+<p>这一条对换 Harness 的人最容易被忽略：<strong>新实现如果直接抛异常，模型就看不到失败原因，只能把这一轮当成死路。</strong></p>
+
+<h3 id="platform-6-5-审批可关-但要有理由">6.5 审批可关，但要有理由</h3>
+
+<p>渠道侧可以关掉挂起审批，因为那里没有人能批。但关掉的是「挂起」这个动作，不是「治理判定」这个动作——判定仍然要做，仍然要判成拒绝。</p>
+<p><strong>关掉挂起不等于关掉治理。</strong> 这两件事混在一起，渠道侧就变成了绕过审批的口子。</p>
+
+<h3 id="platform-6-6-取消要双探测">6.6 取消要双探测</h3>
+
+<p>同步回调与异步探测都留着，且探测失败不当成取消。</p>
+<p>换 Harness 时只保留一个探测，会在跨进程部署下失效：同步回调看到的是本进程的标记，而真正的取消写在库里。</p>
+<hr>
+
+<h2 id="platform-7-可迁移的经验">7. 可迁移的经验</h2>
+
+<h3 id="platform-7-1-能搬的">7.1 能搬的</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">做法</th><th scope="col">搬过去要改什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>判定收在一点</td><td>换掉终止条件的集合</td></tr>
+      <tr><td>治理在执行之前</td><td>换一个治理端口实现</td></tr>
+      <tr><td>失败带错误码返回</td><td>换错误码的命名空间</td></tr>
+      <tr><td>钩子承载业务</td><td>写新的前后步钩子</td></tr>
+      <tr><td>端口而非具体类</td><td>换端口的实现</td></tr>
+      <tr><td>身份缺失即拒绝</td><td>换身份的解析方式</td></tr>
+  </tbody>
+</table>
+<p>这六条的共同点是<strong>它们约束的是顺序和位置，不是具体实现</strong>。换平台时改的是实现，不改的是顺序。</p>
+
+<h3 id="platform-7-2-不能搬的">7.2 不能搬的</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">做法</th><th scope="col">为什么搬不动</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事件流的八种事件</td><td>事件是给前端渲染用的，换前端就要换事件</td></tr>
+      <tr><td>端口的具体命名</td><td>命名跟随所在代码库的习惯</td></tr>
+      <tr><td>成本函数的签名</td><td>取决于计费维度</td></tr>
+      <tr><td>幂等键的派生方式</td><td>取决于幂等记录的存储</td></tr>
+      <tr><td>渠道的适配方式</td><td>取决于渠道厂商</td></tr>
+  </tbody>
+</table>
+<p>不能搬的这五条有一个共同点：<strong>它们绑定了某个具体世界的约定。</strong> 事件绑定前端，幂等键绑定存储，渠道适配绑定厂商。</p>
+
+<h3 id="platform-7-3-判据">7.3 判据</h3>
+
+<p>判断一个 Harness 改造得对不对，看三件事：</p>
+<table>
+  <thead>
+    <tr><th scope="col">判据</th><th scope="col">观察方法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>循环本体的依赖没有增加</td><td>看构造参数与端口清单</td></tr>
+      <tr><td>业务逻辑没有进循环</td><td>看循环里有没有出现存储、计费、压缩的调用</td></tr>
+      <tr><td>判定仍然只有一处</td><td>看终止条件的求值点有几个</td></tr>
+  </tbody>
+</table>
+<p>第一条最容易被违反。<strong>每加一个构造参数，循环就知道了一件它本不该知道的事。</strong> 参数看着无害——加到第十个的时候，循环已经没法被替换了。</p>
+<p>第二条在赶进度时最容易被违反：把落库顺手写进循环，比写钩子快。代价是循环与存储耦合，之后每次换存储都要动循环。</p>
+<p>第三条最容易在赶进度时被绕过：某个新情况「特殊处理一下」，直接在执行完动作之后加一个提前返回。这种改法绕过了判定点，终止条件就散开了。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-3" href="#platform-0-2-阅读路径建议">0.2 阅读路径建议</a><a class="reading-toc-link level-2" href="#platform-1-harness-是什么">1. Harness 是什么</a><a class="reading-toc-link level-3" href="#platform-1-1-这个词指什么">1.1 这个词指什么</a><a class="reading-toc-link level-3" href="#platform-1-2-循环本体与外围">1.2 循环本体与外围</a><a class="reading-toc-link level-3" href="#platform-1-3-运行时为什么独立成包">1.3 运行时为什么独立成包</a><a class="reading-toc-link level-3" href="#platform-1-4-一次循环的形状">1.4 一次循环的形状</a><a class="reading-toc-link level-2" href="#platform-2-构造面">2. 构造面</a><a class="reading-toc-link level-3" href="#platform-2-1-注入什么">2.1 注入什么</a><a class="reading-toc-link level-3" href="#platform-2-2-端口协议的四类职责">2.2 端口协议的四类职责</a><a class="reading-toc-link level-3" href="#platform-2-3-取消与超时的两个探测">2.3 取消与超时的两个探测</a><a class="reading-toc-link level-2" href="#platform-3-可插拔的三个层次">3. 可插拔的三个层次</a><a class="reading-toc-link level-3" href="#platform-3-1-换推理器">3.1 换推理器</a><a class="reading-toc-link level-3" href="#platform-3-2-换动作集合">3.2 换动作集合</a><a class="reading-toc-link level-3" href="#platform-3-3-换执行者">3.3 换执行者</a><a class="reading-toc-link level-2" href="#platform-4-harness-与扩展点的分工">4. Harness 与扩展点的分工</a><a class="reading-toc-link level-3" href="#platform-4-1-两个方向的问题">4.1 两个方向的问题</a><a class="reading-toc-link level-3" href="#platform-4-2-契约交接的那一处">4.2 契约交接的那一处</a><a class="reading-toc-link level-3" href="#platform-4-3-一条纪律">4.3 一条纪律</a><a class="reading-toc-link level-2" href="#platform-5-旁路">5. 旁路</a><a class="reading-toc-link level-3" href="#platform-5-1-前后步钩子">5.1 前后步钩子</a><a class="reading-toc-link level-3" href="#platform-5-2-事件流">5.2 事件流</a><a class="reading-toc-link level-3" href="#platform-5-3-成本与用量">5.3 成本与用量</a><a class="reading-toc-link level-2" href="#platform-6-换掉-harness-要守住的六条">6. 换掉 Harness 要守住的六条</a><a class="reading-toc-link level-3" href="#platform-6-1-治理在执行之前">6.1 治理在执行之前</a><a class="reading-toc-link level-3" href="#platform-6-2-身份必须真实">6.2 身份必须真实</a><a class="reading-toc-link level-3" href="#platform-6-3-判定收在一点">6.3 判定收在一点</a><a class="reading-toc-link level-3" href="#platform-6-4-失败要可见">6.4 失败要可见</a><a class="reading-toc-link level-3" href="#platform-6-5-审批可关-但要有理由">6.5 审批可关，但要有理由</a><a class="reading-toc-link level-3" href="#platform-6-6-取消要双探测">6.6 取消要双探测</a><a class="reading-toc-link level-2" href="#platform-7-可迁移的经验">7. 可迁移的经验</a><a class="reading-toc-link level-3" href="#platform-7-1-能搬的">7.1 能搬的</a><a class="reading-toc-link level-3" href="#platform-7-2-不能搬的">7.2 不能搬的</a><a class="reading-toc-link level-3" href="#platform-7-3-判据">7.3 判据</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/21/platform-38-platform-engineering/"><small>← 上一篇</small><span>平台工程化</span></a></div><div><a href="/2026/12/21/platform-40-event-driven-agent-os/"><small>下一篇 →</small><span>事件驱动 Agent OS 与长任务平台</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

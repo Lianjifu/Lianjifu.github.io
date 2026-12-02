@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-190-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-195-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-8-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -52,7 +52,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 190 篇文章、8 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 195 篇文章、8 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -130,7 +130,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
 ├── categories/                   # 八个专题入口
-├── 2026/                         # 190 篇文章页面
+├── 2026/                         # 195 篇文章页面
 │   ├── 05/21/                    # Claude Code 源码手记（28 篇）
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
@@ -138,7 +138,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 11/07/                    # OpenClaw 源码手记（10 篇）
 │   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
-│   └── 12/10–12/21/              # 企智搭 · 智能中台产品设计手记（36 篇）
+│   └── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
 ├── images/                       # Logo、静态背景和文章配图
@@ -148,8 +148,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
 ├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
 ├── output/playwright/            # 浏览器检查留存的截图
-├── search.xml                    # 旧搜索页面使用的搜索索引（190 条）
-├── atom.xml                      # Atom 订阅文件（190 条）
+├── search.xml                    # 旧搜索页面使用的搜索索引（195 条）
+├── atom.xml                      # Atom 订阅文件（195 条）
 ├── tags/                         # 旧标签页
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md
@@ -176,7 +176,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码手记十篇系列的顺序、图示和写作约束 |
 | [docs/agent-design-series.md](./docs/agent-design-series.md) | AI 智能体系统设计手记十八篇系列的骨架、生成流水线与写作约束 |
 | [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十三篇系列的定位、篇目结构与术语口径 |
-| [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记三十六篇系列的两层视角划分与写作约束 |
+| [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
 

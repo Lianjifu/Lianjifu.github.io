@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>模块 17 · Agent Loop 与工具回路 | 企智搭 · 智能中台产品设计手记</title>
+  <meta name="description" content="循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="模块 17 · Agent Loop 与工具回路">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/14/platform-17-agent-loop/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-14T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-14T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="agent-platform">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" content="https://www.lianjifu.cn/2026/12/14/platform-17-agent-loop/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/agent-platform-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="agent-platform"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-platform/">企智搭 · 智能中台产品设计手记</a></div>
+      <span class="article-kicker">模块 17 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent Loop 与工具回路</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-14T10:00:00+08:00">2026-12-14</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-platform/" itemprop="url" rel="index"><span itemprop="name">企智搭 · 智能中台产品设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<h1>模块 17 · Agent Loop 与工具回路</h1>
+
+<blockquote>
+  <p>循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。</p>
+</blockquote>
+<hr>
+
+<h2 id="platform-0-目录">0. 目录</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>循环的五个动作</td><td>推理 → 判定 → 审批 → 调用 → 观察 · 状态对象</td><td>2 节</td></tr>
+      <tr><td>2</td><td>终止判定收在一点</td><td>八条判定 · 判定器的参数 · 分散判定的代价</td><td>3 节</td></tr>
+      <tr><td>3</td><td>三道时间闸门</td><td>单步 / 整轮 / 调用失败 · 超时卡在哪</td><td>2 节</td></tr>
+      <tr><td>4</td><td>上下文装配</td><td>六级优先级 · 预算口径同源 · 丢弃顺序</td><td>3 节</td></tr>
+      <tr><td>5</td><td>工具回路</td><td>执行顺序 · 并行与串行 · 审批判定</td><td>3 节</td></tr>
+      <tr><td>6</td><td>三道资源闸门</td><td>会话级成本闸 · 工具配额数的是请求 · 步数上限</td><td>3 节</td></tr>
+      <tr><td>7</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
+  </tbody>
+</table>
+
+<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+
+<div class="mermaid">
+flowchart LR
+    A["1 循环的五个动作"] --> B["2 终止判定"]
+    B --> C["3 时间闸门"]
+    C --> D["4 上下文装配"]
+    D --> E["5 工具回路"]
+    E --> F["6 资源闸门"]
+    F --> G["7 已知限制"]
+</div>
+<hr>
+
+<h2 id="platform-1-循环的五个动作">1. 循环的五个动作</h2>
+
+<h3 id="platform-1-1-五个动作">1.1 五个动作</h3>
+
+<p>循环本体在 <code>backend/runtimes/agent_runtime/src/qzdap_agent_runtime/agent_loop/</code>，五个文件对应五个动作：</p>
+<table>
+  <thead>
+    <tr><th scope="col">文件</th><th scope="col">动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>reason.py</code></td><td>推理：调模型，拿到文本与工具调用请求</td></tr>
+      <tr><td><code>evaluate.py</code></td><td>判定：决定继续、退出还是中止</td></tr>
+      <tr><td><code>runner.py</code></td><td>执行：审批判定、调用工具、观察结果</td></tr>
+      <tr><td><code>observe.py</code></td><td>观察：把工具结果转成下一轮可见的内容</td></tr>
+      <tr><td><code>expert.py</code></td><td>专家：每步之前的执行者选择</td></tr>
+      <tr><td><code>state.py</code></td><td>状态：贯穿整个循环的可变状态</td></tr>
+  </tbody>
+</table>
+<p>一轮循环的形状是固定的：<strong>推理 → 判定 → 审批判定 → 调用 → 观察</strong>。</p>
+
+<h3 id="platform-1-2-状态对象贯穿全程">1.2 状态对象贯穿全程</h3>
+
+<p>循环的状态放在 <code>state.py</code> 的 <code>LoopState</code> 里。它在整轮内累积：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">记什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>步数</td><td>已经走了几步</td></tr>
+      <tr><td>本轮成本</td><td>这次循环累计花的钱</td></tr>
+      <tr><td>致命错误</td><td>不可恢复的错误</td></tr>
+      <tr><td>待审批</td><td>挂起的审批信息</td></tr>
+      <tr><td>空转计数</td><td>连续调用同一个工具的次数</td></tr>
+      <tr><td>任务清单</td><td>模型规划出来的待办</td></tr>
+      <tr><td>已产出的内容</td><td>累积的文本与工具结果</td></tr>
+  </tbody>
+</table>
+<p>判定器读这个状态，执行器写这个状态。这是「判定收在一点」能成立的前提——所有可能终止循环的信息都在同一个对象上。</p>
+<div class="mermaid">
+flowchart LR
+    R["推理"] --> E{"判定"}
+    E -->|继续| AP{"需要审批?"}
+    AP -->|是| HANG["挂起"]
+    AP -->|否| INV["调用工具"]
+    INV --> O["观察结果"]
+    O --> R
+    E -->|退出| DONE["结束"]
+    E -->|中止| ABORT["中止 · 错误事件"]
+</div>
+<p>推理与调用之间夹着判定点，判定点读的是同一个状态对象。退出与中止走两条不同的出口——退出是正常的收尾，中止要发错误事件并且照样结算用量。</p>
+
+<h2 id="platform-2-终止判定收在一点">2. 终止判定收在一点</h2>
+
+<h3 id="platform-2-1-八条判定">2.1 八条判定</h3>
+
+<p><code>agent_loop/evaluate.py</code> 的 <code>Evaluator.evaluate</code> 一次性判八条：</p>
+<table>
+  <thead>
+    <tr><th scope="col">判定</th><th scope="col">依据</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>用户取消</td><td><code>session_turns.cancel_requested</code></td><td>中止，产出部分结果</td></tr>
+      <tr><td>致命错误</td><td><code>state.fatal_error</code></td><td>中止</td></tr>
+      <tr><td>步数上限</td><td><code>state.step &gt; max_steps</code></td><td>中止</td></tr>
+      <tr><td>成本上限</td><td>会话累计成本 &gt; 上限</td><td>中止</td></tr>
+      <tr><td>工具调用配额</td><td>模型请求的工具调用数</td><td>中止，错误码 <code>AGENT_TOOL_QUOTA_EXCEEDED</code></td></tr>
+      <tr><td>上下文超限</td><td><code>context_overflow</code> 参数</td><td>中止</td></tr>
+      <tr><td>审批挂起</td><td><code>state.pending_approval</code></td><td>挂起</td></tr>
+      <tr><td>工具空转</td><td><code>state.stall_count &gt;= stall_limit</code></td><td>退出，带明确错误</td></tr>
+  </tbody>
+</table>
+<p>文件头的注释里有一张表，逐条列出了判定依据与结果动作。这张表是这份代码的说明书。</p>
+
+<h3 id="platform-2-2-判定器的参数">2.2 判定器的参数</h3>
+
+<p>判定器的构造参数决定了默认行为：</p>
+<table>
+  <thead>
+    <tr><th scope="col">参数</th><th scope="col">默认</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>max_steps</code></td><td>8</td><td>最大步数</td></tr>
+      <tr><td><code>max_cost_usd</code></td><td>0</td><td>成本上限，0 表示不限</td></tr>
+      <tr><td><code>base_cost_usd</code></td><td>0</td><td>本轮之前已经花掉的成本</td></tr>
+      <tr><td><code>stall_limit</code></td><td>2</td><td>连续空转几次算空转</td></tr>
+  </tbody>
+</table>
+<p><code>base_cost_usd</code> 是这一组参数里最容易被忽略的一个。它的存在让成本闸门从「单轮预算」变成「会话预算」。</p>
+
+<h3 id="platform-2-3-为什么不能分散">2.3 为什么不能分散</h3>
+
+<p>代码注释里明确写了为什么八条判定要收在一个地方：<strong>分散正是上一次重构失败的模式</strong>。</p>
+<p>分散的后果不是「多写几行」，而是<strong>同一个终止条件在不同分支下行为不一致</strong>。比如步数上限在工具调用之后检查和在推理之后检查，差一次工具调用，结果就不同。这类问题在测试里很难被覆盖，因为触发路径不一样。</p>
+<p>收在一点之后，任何终止都从同一个函数出来，轮次终态、用量结算、错误事件都跟着统一处理。</p>
+
+<h2 id="platform-3-三道时间闸门">3. 三道时间闸门</h2>
+
+<h3 id="platform-3-1-三个位置">3.1 三个位置</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">闸门</th><th scope="col">位置</th><th scope="col">默认</th><th scope="col">错误码</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>单步超时</td><td><code>agent_loop/runner.py</code> 等下一片模型输出时</td><td>120 秒</td><td><code>AGENT_STEP_TIMEOUT</code></td></tr>
+      <tr><td>整轮超时</td><td><code>session/turn_runner.py</code> 等下一个块时</td><td>300 秒</td><td><code>AGENT_TURN_TIMEOUT</code></td></tr>
+      <tr><td>模型调用失败</td><td><code>agent_loop/runner.py</code></td><td>—</td><td><code>LLM_CALL_FAILED</code></td></tr>
+  </tbody>
+</table>
+<p>两个超时值在 <code>composition/qzdap_app/src/qzdap/composition/settings.py</code> 里配置：</p>
+<pre><code class="language-python">agent_turn_timeout_seconds: float = 300.0
+agent_step_timeout_seconds: float = 120.0</code></pre>
+
+<h3 id="platform-3-2-超时卡在等下一片上">3.2 超时卡在等下一片上</h3>
+
+<p>单步超时的计时口径是<strong>等待下一段输出的时间</strong>，不是整段生成的总时长。</p>
+<p>消费者（客户端）处理已经收到的内容所花的时间不计入。这个口径的差别在流式场景里很要紧——一个慢速客户端接一份长回答，如果不按这个口径算，客户端越慢越容易被误杀。</p>
+<p>整轮超时是兜底。它防的是循环因为反复重试而无限延长。</p>
+
+<h3 id="platform-3-3-模型调用失败不当场判死">3.3 模型调用失败不当场判死</h3>
+
+<p><code>reason.py</code> 之前的版本没有异常处理，上游一抖异常就穿透、整轮死掉。现在的规则分两种情况：</p>
+<table>
+  <thead>
+    <tr><th scope="col">情况</th><th scope="col">处理</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一个块都没吐过</td><td>异常照旧抛出去</td></tr>
+      <tr><td>已经吐过东西</td><td>就地收尾</td></tr>
+  </tbody>
+</table>
+<p><strong>没吐过就抛出去</strong>，是因为传输层需要能用状态码表达失败。返回一个 200 再在里面塞一个错误事件，对客户端是骗人的——很多客户端只看状态码。</p>
+<p><strong>已经吐过就就地收尾</strong>，是因为内容已经出去了。异常穿透会让已产生的内容丢失，用户看到的是「什么都没有」，而服务端其实已经算过了。</p>
+<p>就地收尾的具体动作是：错误进 <code>state.fatal_error</code> → 判定器中止 → 发错误事件 → <strong>这一轮的用量、滚动摘要、记忆写入照常落库</strong>。</p>
+<p>最后半句是关键。之前异常穿透会把落库步骤全跳过，成本根本没记上，对话上下文里也少了该留的部分。</p>
+<p>轮次终态也跟着改：收到过错误事件的轮次落 <code>failed</code>，不再落 <code>succeeded</code>。改之前的现象是用户看到报错、后台记成功，排查时两边对不上。</p>
+
+<h2 id="platform-4-上下文装配">4. 上下文装配</h2>
+
+<h3 id="platform-4-1-六级优先级">4.1 六级优先级</h3>
+
+<p><code>context/builder.py</code> 的装配按固定优先级排六级：</p>
+<table>
+  <thead>
+    <tr><th scope="col">级</th><th scope="col">内容</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>安全提示与治理约束</td></tr>
+      <tr><td>2</td><td>智能体版本与工具白名单</td></tr>
+      <tr><td>3</td><td>租户与用户上下文</td></tr>
+      <tr><td>4</td><td>会话摘要与最近消息</td></tr>
+      <tr><td>5</td><td>记忆与知识召回</td></tr>
+      <tr><td>6</td><td>本轮输入与工具结果</td></tr>
+  </tbody>
+</table>
+<p>第 1、2、6 级<strong>永不降级</strong>。第 6 级最重要——工具结果丢了，模型就是在编。</p>
+<p>专家的指令单独成段，来源标记为 <code>expert</code>，与智能体的五段提示词分开溯源。这样看上下文时能分清哪一段是智能体本身的设定、哪一段是每步选出来的专家的设定。</p>
+
+<h3 id="platform-4-2-预算口径同源">4.2 预算口径同源</h3>
+
+<p>预算比例是模型上下文窗口的七成：</p>
+<pre><code class="language-python">BUDGET_RATIO = 0.70</code></pre>
+<p>注释里记着这段的历史：<strong>之前这里是硬编码 8000</strong>，与压缩器按窗口乘 0.7 是两套口径。同一段内容在装配环节和压缩环节按不同标准判断，会出现「装配时放过了、压缩时判定超限」这类不一致。</p>
+<p>现在装配与压缩共用同一个比例常量，两个环节对「超没超」的判断一致。</p>
+
+<h3 id="platform-4-3-丢弃顺序">4.3 丢弃顺序</h3>
+
+<p>超预算时按固定顺序丢：</p>
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">丢什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>知识召回片段</td></tr>
+      <tr><td>2</td><td>记忆事实</td></tr>
+      <tr><td>3</td><td>会话摘要</td></tr>
+      <tr><td>4</td><td>租户与用户上下文</td></tr>
+  </tbody>
+</table>
+<p>丢弃时带上原因标记（<code>filtered_reason="over_budget"</code>），这样能查清一段内容是被裁掉的还是本来就没有。</p>
+<p>顺序的依据是可再生性：知识片段丢了这次答不全，下次还能再召回；租户上下文丢了，模型不知道在替谁办事。</p>
+
+<h3 id="platform-4-4-降级标记">4.4 降级标记</h3>
+
+<p>召回失败时给这次回复打降级标记，透传到流式输出的每一块上。</p>
+<p>降级标记与错误码是<strong>分开的两个概念</strong>。错误码是错误，进了错误码枚举；降级标记是「这次回答可能不完整」，不进错误码枚举，前端按策略折叠或提示。</p>
+<p>混在一起会有一个实际问题：前端按错误码做统一的错误处理，而降级不是错误——用户仍然拿到了回答，只是可能不完整。把它当错误处理会让一段可用的回答变成一片红。</p>
+
+<h2 id="platform-5-工具回路">5. 工具回路</h2>
+
+<h3 id="platform-5-1-执行顺序固定">5.1 执行顺序固定</h3>
+
+<p>工具执行走 <code>adapter/graph/tools.py</code> 的 <code>ModuleToolRuntime</code>，顺序是：</p>
+<pre><code class="language-text">技能 → 沙箱 → 目录工具</code></pre>
+<p><strong>同名时技能先执行。</strong> 这个顺序在业务篇讲过：管理员特意上传的东西比平台自带的东西更能代表工作区的意图。</p>
+<p>落到工具模块时只有<strong>一个执行口</strong>。所有风险判定、审计、幂等都发生在这个口上，不因为走了哪个分支而绕过。</p>
+
+<h3 id="platform-5-2-并行与串行">5.2 并行与串行</h3>
+
+<p>一轮里模型返回多个工具调用时：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">处理</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>审批判定</td><td>逐个判定，不并行</td></tr>
+      <tr><td>只读工具</td><td>并行执行</td></tr>
+      <tr><td>有副作用 / 高风险 / 需审批</td><td>串行执行</td></tr>
+  </tbody>
+</table>
+<p>结果按<strong>模型请求的顺序</strong>还原，不是按完成顺序——模型可能按请求里的先后关系理解结果。</p>
+<p>只读的判据是三条同时成立：无副作用、风险等级为低、不需要审批。<strong>判不出来就串行。</strong></p>
+
+<h3 id="platform-5-3-审批判定">5.3 审批判定</h3>
+
+<p>审批的判定在 <code>agent_loop/runner.py</code> 的 <code>_approval_for</code>，走策略守卫得出结论。</p>
+<p>需要审批的绑定由 <code>adapter/tools/tool_binding_adapter.py:161</code> 标注——两个条件满足其一：绑定声明了需要确认，或者风险等级不是低。</p>
+
+<h3 id="platform-5-4-挂起与恢复">5.4 挂起与恢复</h3>
+
+<p>挂起路径：<code>graph/runner.py:566</code> → <code>_request_approval</code> → 发审批事件 → 写 <code>session_turns.pending_approval</code>。</p>
+<p>恢复路径：<code>session_router.py:525/546</code> → <code>CopilotSessionService.decide_approval</code> → 四项校验 → 带续跑标记重跑 → <code>_finish_pending</code> 执行被批的那次调用。</p>
+<p>四项校验是：</p>
+<table>
+  <thead>
+    <tr><th scope="col">校验</th><th scope="col">防什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>审批归属</td><td>别人批的不能用来恢复自己的请求</td></tr>
+      <tr><td>会话归属</td><td>审批与轮次要对得上</td></tr>
+      <tr><td>未过期</td><td>过期的审批不执行</td></tr>
+      <tr><td>参数摘要一致</td><td>参数被改过的不执行</td></tr>
+  </tbody>
+</table>
+<p>最后一项在业务篇讲过：挂起与恢复之间隔着时间，参数可能被改过。指纹挡住了执行的不是用户批准的那次调用。</p>
+
+<h3 id="platform-5-5-渠道下不挂起">5.5 渠道下不挂起</h3>
+
+<p>消息渠道里，需要审批的工具<strong>不暴露给模型</strong>。</p>
+<p>这条判断在工具绑定那层做——绑定读取时就把这类工具滤掉，模型看不到就不会请求。</p>
+
+<h2 id="platform-6-三道资源闸门">6. 三道资源闸门</h2>
+
+<h3 id="platform-6-1-成本闸门是会话级的">6.1 成本闸门是会话级的</h3>
+
+<p>成本上限来自智能体配置里的 <code>profile.maxCostUsd</code>。这个字段在配置画像里，是一个自由格式的 JSONB 字段，没有单独的表列。</p>
+<p>判定时用的是会话累计成本：</p>
+<pre><code class="language-python">session_cost = self._base_cost_usd + state.cost_usd</code></pre>
+<p><code>base_cost_usd</code> 是<strong>之前那些轮次</strong>已经花掉的，由会话成本存储对 <code>session_turns.cost_usd</code> 求和得到。</p>
+<p>改成会话级之前，只看单轮。一个会话可以烧掉预算是单轮预算的 N 倍，而没有任何一处拦住它。</p>
+<p>计价回调在循环内按「本步用量」结算，累积进 <code>state.cost_usd</code>。</p>
+<p>上限为零表示不限。判定器与成本闸门用同一个口径。</p>
+
+<h3 id="platform-6-2-工具配额数的是请求">6.2 工具配额数的是请求</h3>
+
+<p>工具调用配额来自 <code>profile.maxToolCalls</code>，默认 24。</p>
+<p>它数的是<strong>模型请求的</strong>调用数，不是执行数。模型一次吐一百个调用，全部执行的话成本与副作用都放大一百倍。所以数请求数是对的。</p>
+<p>超了直接中止，错误码 <code>AGENT_TOOL_QUOTA_EXCEEDED</code>。这个错误码在两处出现：判定器里，以及 <code>session/turn_runner.py</code> 的另一处检查。</p>
+
+<h3 id="platform-6-3-步数上限">6.3 步数上限</h3>
+
+<p><code>max_steps</code> 默认 8。超过就中止，理由写进错误信息里。</p>
+<p>步数上限与工具配额是两个不同的闸：步数限制的是「循环走了多少轮」，工具配额限制的是「累计请求了多少次工具调用」。一个智能体可能步数不多但每步请求很多工具，也可能步数很多但每步都不调工具。</p>
+
+<h2 id="platform-7-已知限制">7. 已知限制</h2>
+
+<h3 id="platform-7-1-五处">7.1 五处</h3>
+
+<p><strong>成本上限只能通过配置画像配。</strong> 前端的智能体表单没有这个字段，只能通过接口更新智能体配置时传。</p>
+<p><strong>上下文超限这条判定在循环内实际不可达。</strong> 判定器有 <code>context_overflow</code> 参数，但压缩器自己处理超限——走的是「压缩后仍超限就抛 <code>CONTEXT_TOO_LARGE</code>」，不是循环的终止条件。</p>
+<p><strong>没有反思与自我修正机制。</strong> 工具失败时只是把错误文本回灌给模型，让它自己决定换不换策略。平台只在「同样的工具连续空转」时插一句提示。</p>
+<p><strong>空转守卫只在连续调用完全相同的工具时触发。</strong> 换了工具但同样失败，不算空转。</p>
+<p><strong>专家重选每一步都做。</strong> 第一步沿用已装好的专家，之后每步重选。装配失败时沿用当前专家。</p>
+
+<h3 id="platform-7-2-没覆盖的部分">7.2 没覆盖的部分</h3>
+
+<p>这一篇讲循环本体。事件种类与帧格式的细节在下一篇。委派的深度校验与子会话创建，归模块 19。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-循环的五个动作">1. 循环的五个动作</a><a class="reading-toc-link level-3" href="#platform-1-1-五个动作">1.1 五个动作</a><a class="reading-toc-link level-3" href="#platform-1-2-状态对象贯穿全程">1.2 状态对象贯穿全程</a><a class="reading-toc-link level-2" href="#platform-2-终止判定收在一点">2. 终止判定收在一点</a><a class="reading-toc-link level-3" href="#platform-2-1-八条判定">2.1 八条判定</a><a class="reading-toc-link level-3" href="#platform-2-2-判定器的参数">2.2 判定器的参数</a><a class="reading-toc-link level-3" href="#platform-2-3-为什么不能分散">2.3 为什么不能分散</a><a class="reading-toc-link level-2" href="#platform-3-三道时间闸门">3. 三道时间闸门</a><a class="reading-toc-link level-3" href="#platform-3-1-三个位置">3.1 三个位置</a><a class="reading-toc-link level-3" href="#platform-3-2-超时卡在等下一片上">3.2 超时卡在等下一片上</a><a class="reading-toc-link level-3" href="#platform-3-3-模型调用失败不当场判死">3.3 模型调用失败不当场判死</a><a class="reading-toc-link level-2" href="#platform-4-上下文装配">4. 上下文装配</a><a class="reading-toc-link level-3" href="#platform-4-1-六级优先级">4.1 六级优先级</a><a class="reading-toc-link level-3" href="#platform-4-2-预算口径同源">4.2 预算口径同源</a><a class="reading-toc-link level-3" href="#platform-4-3-丢弃顺序">4.3 丢弃顺序</a><a class="reading-toc-link level-3" href="#platform-4-4-降级标记">4.4 降级标记</a><a class="reading-toc-link level-2" href="#platform-5-工具回路">5. 工具回路</a><a class="reading-toc-link level-3" href="#platform-5-1-执行顺序固定">5.1 执行顺序固定</a><a class="reading-toc-link level-3" href="#platform-5-2-并行与串行">5.2 并行与串行</a><a class="reading-toc-link level-3" href="#platform-5-3-审批判定">5.3 审批判定</a><a class="reading-toc-link level-3" href="#platform-5-4-挂起与恢复">5.4 挂起与恢复</a><a class="reading-toc-link level-3" href="#platform-5-5-渠道下不挂起">5.5 渠道下不挂起</a><a class="reading-toc-link level-2" href="#platform-6-三道资源闸门">6. 三道资源闸门</a><a class="reading-toc-link level-3" href="#platform-6-1-成本闸门是会话级的">6.1 成本闸门是会话级的</a><a class="reading-toc-link level-3" href="#platform-6-2-工具配额数的是请求">6.2 工具配额数的是请求</a><a class="reading-toc-link level-3" href="#platform-6-3-步数上限">6.3 步数上限</a><a class="reading-toc-link level-2" href="#platform-7-已知限制">7. 已知限制</a><a class="reading-toc-link level-3" href="#platform-7-1-五处">7.1 五处</a><a class="reading-toc-link level-3" href="#platform-7-2-没覆盖的部分">7.2 没覆盖的部分</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/14/platform-16-turn-orchestration/"><small>← 上一篇</small><span>会话与轮次编排实现</span></a></div><div><a href="/2026/12/15/platform-18-sse-protocol/"><small>下一篇 →</small><span>SSE 流式协议</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

@@ -8,8 +8,12 @@ async(page)=>{
   await page.goto(base+url,{waitUntil:'load'});
   await page.setViewportSize({width:1440,height:900});
   const total=await page.locator('.mermaid').count();
-  /* 按需加载：真实滚轮滚到底，逼出 IntersectionObserver 的绘制 */
-  for(let i=0;i<16;i++){await page.mouse.wheel(0,600);await page.waitForTimeout(150);}
+  /* 按需加载：图示靠 IntersectionObserver 触发，滚过视口才画。
+     逐张图滚进视口，而不是滚固定像素数——长文里靠后的图会被漏掉。 */
+  for(let i=0;i<total;i++){
+   await page.locator('.mermaid').nth(i).scrollIntoViewIfNeeded();
+   await page.waitForTimeout(400);
+  }
   /* Mermaid 走 CDN 优先、本地资源回退：CDN 慢的时候图示会晚些才画出来，
      等它画完再统计，别用固定等待，否则慢网下会误判成没画出来 */
   await page.waitForFunction(

@@ -20,7 +20,7 @@ const SERIES = [
   { cat: 'observable-security', name: '智能安全运营产品设计手记',     short: '感知、研判与响应',            dot: 'amber' },
   { cat: 'observable-ops',      name: '智能系统运维产品设计手记',     short: '故障诊断与自动化执行',        dot: 'teal' },
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
-  { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '十五个能力域的边界与实现',   dot: 'moss' },
+  { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
 ];
 
 const byCat = {};

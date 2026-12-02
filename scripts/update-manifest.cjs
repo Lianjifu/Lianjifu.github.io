@@ -16,7 +16,7 @@ const crypto = require('crypto');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANIFEST = path.join(ROOT, 'docs/article-manifest.json');
-const EXPECTED = 190;
+const EXPECTED = 195;
 
 /** The post-body element: from its opening tag to the close before the TOC aside. */
 function measureBody(source) {

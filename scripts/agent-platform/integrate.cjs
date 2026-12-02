@@ -279,7 +279,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
             ><span class="series-symbol moss" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.4 12 4l8 4.4v7.2L12 20l-8-4.4z"/><path d="M12 12v8M4 8.4 12 12l8-3.6"/></svg></span>
             <div class="series-body">
               <h4>企智搭 · 智能中台产品设计手记</h4>
-              <p>十五个能力域的边界与实现</p>
+              <p>${catalog.byCat[series.CAT].short}</p>
             </div>
             <span class="series-count"
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
