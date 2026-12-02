@@ -402,6 +402,6 @@ stateDiagram-v2
 
 相关阅读：
 
-- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴产品设计手记](/categories/digital-partner/)
 - [业务 09 · 确定性路径](/2026/12/04/partner-09-deterministic-workflow/)——流程与 Agent 的分工的业务视角
 - [模块 06 · 数字伙伴](/2026/12/06/partner-17-partner-module/)——伙伴如何引用流程技能

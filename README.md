@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存 Hexo 生成后的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营和系统运维可观测性的长期研究。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存 Hexo 生成后的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性的长期研究。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -56,14 +56,14 @@
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
-| AI 编程工程实践 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
-| Claude Code 源码笔记 | 28 | 启动、类型系统、工具、MCP、Agent 运行时、权限与工程实践 | [章节目录](https://lianjifu.cn/categories/claude-code/) |
-| OpenClaw 源码笔记 | 10 | 网关与信任边界、通道协议、模型与会话、工具与钩子、端到端链路、性能与降级 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
-| 智能安全运营可观测性 | 31 | 安全感知、事件研判、攻击溯源、影响评估与 SOC 运营 | [安全运营专题](https://lianjifu.cn/categories/observable-security/) |
-| 智能系统运维可观测性 | 27 | 拓扑感知、故障诊断、根因分析、决策、自动执行与 SRE Agent | [系统运维专题](https://lianjifu.cn/categories/observable-ops/) |
-| AI Agent 系统设计 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
-| 企智搭 · 数字伙伴 | 33 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
-| 企智搭 · 智能中台 | 36 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
+| AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
+| AI 智能体系统设计手记 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
+| OpenClaw 源码手记 | 10 | 网关与信任边界、通道协议、模型与会话、工具与钩子、端到端链路、性能与降级 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
+| Claude Code 源码手记 | 28 | 启动、类型系统、工具、MCP、Agent 运行时、权限与工程实践 | [章节目录](https://lianjifu.cn/categories/claude-code/) |
+| 智能安全运营产品设计手记 | 31 | 安全感知、事件研判、攻击溯源、影响评估与 SOC 运营 | [安全运营专题](https://lianjifu.cn/categories/observable-security/) |
+| 智能系统运维产品设计手记 | 27 | 拓扑感知、故障诊断、根因分析、决策、自动执行与 SRE Agent | [系统运维专题](https://lianjifu.cn/categories/observable-ops/) |
+| 企智搭 · 数字伙伴产品设计手记 | 33 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
+| 企智搭 · 智能中台产品设计手记 | 36 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 
 完整阅读入口：
 
@@ -129,11 +129,11 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── archives/                     # 完整目录、年度与月份归档
 ├── categories/                   # 六个专题入口
 ├── 2026/                         # 101 篇文章页面
-│   ├── 05/21/                    # Claude Code 源码笔记
-│   ├── 06/10/                    # 智能安全运营可观测性
-│   ├── 06/13/                    # 智能系统运维可观测性
-│   ├── 08/                       # AI 编程工程实践
-│   └── 11/07/                    # OpenClaw 源码笔记
+│   ├── 05/21/                    # Claude Code 源码手记
+│   ├── 06/10/                    # 智能安全运营产品设计手记
+│   ├── 06/13/                    # 智能系统运维产品设计手记
+│   ├── 08/                       # AI 编程工程实践手记
+│   └── 11/07/                    # OpenClaw 源码手记
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
 ├── images/                       # Logo、静态背景和文章配图
@@ -163,8 +163,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | --- | --- |
 | [docs/homepage.md](./docs/homepage.md) | 首页资源边界、动效降级和页面检查 |
 | [docs/article-pages.md](./docs/article-pages.md) | 文章页迁移、正文基准、目录和专题导航 |
-| [docs/ai-agent-series.md](./docs/ai-agent-series.md) | AI 编程工程实践五篇系列的顺序、定位和写作约束 |
-| [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码笔记十篇系列的顺序、图示和写作约束 |
+| [docs/ai-agent-series.md](./docs/ai-agent-series.md) | AI 编程工程实践手记五篇系列的顺序、定位和写作约束 |
+| [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码手记十篇系列的顺序、图示和写作约束 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
 

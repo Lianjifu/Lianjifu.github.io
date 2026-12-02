@@ -16,6 +16,7 @@
 const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
+const catalog = require('../series-catalog.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
@@ -27,7 +28,7 @@ const PARTS = [
 ];
 
 const HERO = {
-  eyebrow: '企智搭 · 数字伙伴',
+  eyebrow: '企智搭 · 数字伙伴产品设计手记',
   title1: '从装好一个机器人，',
   title2: '到有一个岗位真的在值班。',
   intro:
@@ -102,19 +103,11 @@ ${items}
           </section>`;
   }).join('\n');
 
-  const others = [
-    { href: '/categories/ai-agent/', small: '从个人交付到数字员工平台', title: 'AI 编程工程实践' },
-    { href: '/categories/agent-design/', small: '十八类 Agent 的系统设计', title: 'AI Agent 系统设计' },
-    { href: '/categories/claude-code/', small: 'Agent 源码与运行机制', title: 'Claude Code 源码笔记' },
-    { href: '/categories/openclaw/', small: '个人 AI 网关的完整链路', title: 'OpenClaw 源码笔记' },
-    { href: '/categories/observable-security/', small: '感知、研判与响应', title: '安全运营可观测性' },
-    { href: '/categories/observable-ops/', small: '故障诊断与自动化执行', title: '系统运维可观测性' },
-    { href: '/categories/agent-platform/', small: '十五个能力域的边界与实现', title: '企智搭 · 智能中台' },
-  ]
+  const others = catalog.SERIES.filter((o) => o.cat !== series.CAT)
     .map(
-      (o) => `          <a href="${o.href}"
-            ><small>${o.small}</small>
-            <h3>${o.title} <span aria-hidden="true">↗</span></h3></a
+      (o) => `          <a href="/categories/${o.cat}/"
+            ><small>${o.short}</small>
+            <h3>${o.name} <span aria-hidden="true">↗</span></h3></a
           >`
     )
     .join('\n');
@@ -128,10 +121,10 @@ ${items}
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>企智搭 · 数字伙伴 | LianJiFu'blogs</title>
+  <title>企智搭 · 数字伙伴产品设计手记 | LianJiFu'blogs</title>
   <meta name="description" content="${esc(HERO.intro)}">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="企智搭 · 数字伙伴">
+  <meta property="og:title" content="企智搭 · 数字伙伴产品设计手记">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="${esc(HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
@@ -218,23 +211,18 @@ ${others}
 write('categories/digital-partner/index.html', buildCategoryPage());
 
 /* ---------- 2. 全站博客面板：加入本专题入口 ---------- */
-const PANEL_ENTRY = `<a href="/categories/digital-partner/"
-                  ><span class="series-dot clay"></span
-                  ><span
-                    ><strong>企智搭 · 数字伙伴</strong
-                    ><small>岗位数字员工的产品设计</small></span
-                  ></a
-                >`;
-
+/* 博客面板：八个入口整块重建，名称与顺序跟着专题清单走 */
 function syncPanel(file) {
-  let s = fs.readFileSync(file, 'utf8');
-  if (!s.includes('class="blog-panel-grid"')) return false;
-  if (s.includes('/categories/digital-partner/"')) return false;
-  const anchor = '<a href="/categories/observable-ops/"';
-  const at = s.indexOf(anchor);
-  if (at < 0) throw new Error('找不到博客面板锚点：' + path.relative(ROOT, file));
-  s = s.slice(0, at) + PANEL_ENTRY + s.slice(at);
-  fs.writeFileSync(file, s);
+  const s = fs.readFileSync(file, 'utf8');
+  const open = '<div class="blog-panel-grid">';
+  const start = s.indexOf(open);
+  if (start < 0) return false;
+  const from = start + open.length;
+  const to = s.indexOf('</div>', from);
+  if (to < 0) throw new Error('博客面板没有闭合：' + path.relative(ROOT, file));
+  const out = s.slice(0, from) + '\n' + catalog.panelGrid() + '\n              ' + s.slice(to);
+  if (out === s) return false;
+  fs.writeFileSync(file, out);
   return true;
 }
 
@@ -261,7 +249,7 @@ fs.readdirSync(path.join(ROOT, 'categories')).forEach((d) => {
 panelFiles.forEach((f) => {
   if (syncPanel(f)) panelHits++;
 });
-console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
+console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
 
 /* ---------- 3. 首页 ---------- */
 {
@@ -269,7 +257,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   const card = `<a class="series-card" href="/categories/digital-partner/"
             ><span class="series-symbol clay" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4a3.4 3.4 0 0 1 3.4 3.4v.5a2.8 2.8 0 0 1 1.7 2.6v4.2a3.4 3.4 0 0 1-3.4 3.4h-1.4v2.1M12 3.4A3.4 3.4 0 0 0 8.6 6.8v.5a2.8 2.8 0 0 0-1.7 2.6v4.2a3.4 3.4 0 0 0 3.4 3.4h1.4v2.1M9.6 10.6h4.8M9.6 13.4h3"/></svg></span>
             <div class="series-body">
-              <h4>企智搭 · 数字伙伴</h4>
+              <h4>企智搭 · 数字伙伴产品设计手记</h4>
               <p>岗位数字员工的产品设计</p>
             </div>
             <span class="series-count"
@@ -300,7 +288,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   let s = read('archives/index.html');
   if (!s.includes('#series-partner')) {
     const link = `<a href="#series-partner" class="topic-link"
-            ><span>企智搭 · 数字伙伴</span><small>${String(built.length).padStart(2, '0')}</small></a
+            ><span>企智搭 · 数字伙伴产品设计手记</span><small>${String(built.length).padStart(2, '0')}</small></a
           >`;
     const re = /<a href="#series-ops" class="topic-link"\s*><span>[^<]*<\/span><small>\d+<\/small><\/a\s*>/g;
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
@@ -312,7 +300,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
     const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="八大专题、' + total + ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性、企智搭 · 数字伙伴与企智搭 · 智能中台的完整阅读目录。"'
+      'content="八大专题、' + total + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
       /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
@@ -320,7 +308,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
     );
     /* 品类小节里的本专题篇数 */
     s = s.replace(
-      new RegExp('(<a href="#series-partner" class="topic-link"\\s*><span>企智搭 · 数字伙伴<\\/span><small>)\\d+(<\\/small>)', 'g'),
+      new RegExp('(<a href="#series-partner" class="topic-link"\\s*><span>企智搭 · 数字伙伴产品设计手记<\\/span><small>)\\d+(<\\/small>)', 'g'),
       '$1' + String(built.length).padStart(2, '0') + '$2'
     );
   }
@@ -359,12 +347,12 @@ ${items}
     const section = `        <section
           class="archive-series-section archive-series-section--partner"
           id="series-partner"
-          aria-label="企智搭 · 数字伙伴系列"
+          aria-label="企智搭 · 数字伙伴产品设计手记系列"
         >
           <header class="reading-section-head">
             <div>
               <span class="section-index">07 / READING PATH</span>
-              <h2>企智搭 · 数字伙伴</h2>
+              <h2>企智搭 · 数字伙伴产品设计手记</h2>
               <p>从装好一个机器人，到有一个岗位真的在值班。</p>
             </div>
             <a class="text-link" href="${series.urlOf(first.no)}"

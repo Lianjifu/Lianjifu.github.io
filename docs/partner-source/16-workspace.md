@@ -367,6 +367,6 @@ flowchart LR
 
 相关阅读：
 
-- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴产品设计手记](/categories/digital-partner/)
 - [业务 06 · 岗位数字伙伴](/2026/12/03/partner-06-digital-partner/)——岗位边界与版本化的业务视角
 - [模块 01 · 总体架构](/2026/12/05/partner-12-overall-architecture/)——写路径策略闸与工作区硬隔离

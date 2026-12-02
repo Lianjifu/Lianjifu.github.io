@@ -1,0 +1,52 @@
+'use strict';
+/* 全站八个专题的名称、顺序与一句话简介：唯一事实源。
+ *
+ * 这一份清单决定三处必须一致的界面：
+ *   1. 首页「八条路径，持续探索」专题卡
+ *   2. 每页右上角的博客面板
+ *   3. 归档页的品类链接与「探索其他专题」
+ *
+ * 名称与顺序一旦改动，三个地方要一起改；改这里，再跑
+ *   node scripts/partner/integrate.cjs
+ *   node scripts/agent-platform/integrate.cjs
+ * 即可把全站对齐。
+ */
+
+const SERIES = [
+  { cat: 'ai-agent',            name: 'AI 编程工程实践手记',         short: '从个人交付到数字员工平台',   dot: 'violet' },
+  { cat: 'agent-design',        name: 'AI 智能体系统设计手记',       short: '十八类 Agent 的系统设计',    dot: 'slate' },
+  { cat: 'openclaw',            name: 'OpenClaw 源码手记',           short: '个人 AI 网关的完整链路',      dot: 'rose' },
+  { cat: 'claude-code',         name: 'Claude Code 源码手记',        short: 'Agent 源码与运行机制',        dot: 'blue' },
+  { cat: 'observable-security', name: '智能安全运营产品设计手记',     short: '感知、研判与响应',            dot: 'amber' },
+  { cat: 'observable-ops',      name: '智能系统运维产品设计手记',     short: '故障诊断与自动化执行',        dot: 'teal' },
+  { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '岗位数字员工的产品设计',     dot: 'clay' },
+  { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '十五个能力域的边界与实现',   dot: 'moss' },
+];
+
+const byCat = {};
+SERIES.forEach((s) => {
+  byCat[s.cat] = s;
+});
+
+/* 博客面板的八条入口，顺序与上面一致 */
+const panelGrid = () =>
+  SERIES.map(
+    (s) =>
+      `                <a href="/categories/${s.cat}/"
+                  ><span class="series-dot ${s.dot}"></span
+                  ><span
+                    ><strong>${s.name}</strong
+                    ><small>${s.short}</small></span
+                  ></a
+                >`
+  ).join('\n');
+
+/* 归档页与搜索索引里的专题顺序串 */
+const namesInOrder = () => SERIES.map((s) => s.name).join('、');
+
+module.exports = {
+  SERIES,
+  byCat,
+  panelGrid,
+  namesInOrder,
+};

@@ -499,6 +499,6 @@ flowchart LR
 
 相关阅读：
 
-- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴产品设计手记](/categories/digital-partner/)
 - [业务 01 · 产品定位](/2026/12/02/partner-01-product-positioning/)——产品架构总览与价值流转链
 - [业务 07 · 五中心能力供给](/2026/12/03/partner-07-capability-supply/)——供给与引用分离的详细口径

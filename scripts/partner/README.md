@@ -1,6 +1,6 @@
-# 企智搭 · 数字伙伴 · 生成规范
+# 企智搭 · 数字伙伴产品设计手记 · 生成规范
 
-本目录是「企智搭 · 数字伙伴」专题的文章页生成器。每一篇由一份**源稿 Markdown** 生成，
+本目录是「企智搭 · 数字伙伴产品设计手记」专题的文章页生成器。每一篇由一份**源稿 Markdown** 生成，
 手写内容与排版分离，改一次源稿重跑即可，不会像手写 HTML 那样前后漂移。
 
 ```bash
@@ -9,6 +9,10 @@ node scripts/partner/check.cjs 01       # 结构自检（目录条数、章节�
 node scripts/partner/audit-links.cjs 01 # 锚点体检（正文里的 #链接 是否都落得到）
 node scripts/partner/integrate.cjs      # 全站接线（专题页、面板、归档、首页、索引、基准）
 ```
+
+专题名称与全站八专题的展示顺序来自 `scripts/series-catalog.cjs`，那里是唯一事实源：
+博客面板、首页专题卡、归档目录、专题页「探索其他专题」都由它生成，改那里再重跑
+`node scripts/<series>/integrate.cjs` 即可全站对齐。
 
 ## 目录
 
