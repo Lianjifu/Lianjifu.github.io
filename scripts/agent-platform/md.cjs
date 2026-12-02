@@ -1,5 +1,5 @@
 'use strict';
-/* Markdown → HTML（「数字伙伴」专题）。
+/* Markdown → HTML（「企智搭 · 智能中台」专题）。
  *
  * 源稿是干净的 Markdown：段落、表格、代码块、mermaid 图、引用、列表、
  * 粗体、行内代码与 Markdown 链接。标题由 build.cjs 单独处理（要生成锚点 id）。

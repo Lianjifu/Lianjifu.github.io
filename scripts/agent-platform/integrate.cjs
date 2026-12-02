@@ -1,5 +1,5 @@
 'use strict';
-/* 把「企智搭平台」专题接进全站。
+/* 把「企智搭 · 智能中台」专题接进全站。
  *
  * 用法：node scripts/agent-platform/integrate.cjs
  *
@@ -48,7 +48,7 @@ const PARTS = [
 ];
 
 const HERO = {
-  eyebrow: '企智搭 · 企业级智能体中台',
+  eyebrow: '企智搭 · 智能中台',
   title1: '十五个能力域，',
   title2: '一个部署产物。',
   intro:
@@ -128,7 +128,7 @@ ${items}
     { href: '/categories/agent-design/', small: '十八类 Agent 的系统设计', title: 'AI Agent 系统设计' },
     { href: '/categories/claude-code/', small: 'Agent 源码与运行机制', title: 'Claude Code 源码笔记' },
     { href: '/categories/openclaw/', small: '个人 AI 网关的完整链路', title: 'OpenClaw 源码笔记' },
-    { href: '/categories/digital-partner/', small: '岗位数字员工的控制面', title: '数字伙伴' },
+    { href: '/categories/digital-partner/', small: '岗位数字员工的产品设计', title: '企智搭 · 数字伙伴' },
     { href: '/categories/observable-security/', small: '感知、研判与响应', title: '安全运营可观测性' },
     { href: '/categories/observable-ops/', small: '故障诊断与自动化执行', title: '系统运维可观测性' },
   ]
@@ -149,10 +149,10 @@ ${items}
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>企智搭平台 · 企业级智能体中台 | LianJiFu'blogs</title>
+  <title>企智搭 · 智能中台 | LianJiFu'blogs</title>
   <meta name="description" content="${esc(HERO.intro)}">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="企智搭平台 · 企业级智能体中台">
+  <meta property="og:title" content="企智搭 · 智能中台">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="${esc(HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
@@ -242,7 +242,7 @@ write('categories/agent-platform/index.html', buildCategoryPage());
 const PANEL_ENTRY = `<a href="/categories/agent-platform/"
                   ><span class="series-dot moss"></span
                   ><span
-                    ><strong>企智搭平台</strong
+                    ><strong>企智搭 · 智能中台</strong
                     ><small>十五个能力域的边界与实现</small></span
                   ></a
                 >`;
@@ -290,14 +290,18 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   const card = `<a class="series-card" href="/categories/agent-platform/"
             ><span class="series-symbol moss" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.4 12 4l8 4.4v7.2L12 20l-8-4.4z"/><path d="M12 12v8M4 8.4 12 12l8-3.6"/></svg></span>
             <div class="series-body">
-              <h4>企智搭平台</h4>
+              <h4>企智搭 · 智能中台</h4>
               <p>十五个能力域的边界与实现</p>
             </div>
             <span class="series-count"
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
             ></a
           >`;
-  if (!s.includes('class="series-card" href="/categories/agent-platform/"')) {
+  const cardRe = new RegExp('<a class="series-card" href="/categories/' + series.CAT + '/"[\\s\\S]*?</a\\s*>');
+  if (cardRe.test(s)) {
+    /* 专题卡已存在：整体重建，保证名称、简介、篇数跟着改 */
+    s = s.replace(cardRe, card);
+  } else {
     const anchor = '<a class="series-card" href="/categories/observable-ops/"';
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('首页找不到专题卡锚点');
@@ -318,7 +322,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   let s = read('archives/index.html');
   if (!s.includes('#series-platform')) {
     const link = `<a href="#series-platform" class="topic-link"
-            ><span>企智搭平台</span><small>${String(built.length).padStart(2, '0')}</small></a
+            ><span>企智搭 · 智能中台</span><small>${(built.length).padStart(2, '0')}</small></a
           >`;
     const re = /<a href="#series-partner" class="topic-link"\s*><span>[^<]*<\/span><small>\d+<\/small><\/a\s*>/g;
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
@@ -333,14 +337,14 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
       'content="八大专题、' +
         total +
-        ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性、数字伙伴与企智搭平台的完整阅读目录。"'
+        ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性、企智搭 · 数字伙伴与企智搭 · 智能中台的完整阅读目录。"'
     );
     s = s.replace(
       /<span>07 <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
       '<span>08 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
     );
     s = s.replace(
-      new RegExp('(<a href="#series-platform" class="topic-link"\\s*><span>企智搭平台<\\/span><small>)\\d+(<\\/small>)', 'g'),
+      new RegExp('(<a href="#series-platform" class="topic-link"\\s*><span>企智搭 · 智能中台<\\/span><small>)\\d+(<\\/small>)', 'g'),
       '$1' + String(built.length).padStart(2, '0') + '$2'
     );
   }
@@ -379,12 +383,12 @@ ${items}
     const section = `        <section
           class="archive-series-section archive-series-section--platform"
           id="series-platform"
-          aria-label="企智搭平台系列"
+          aria-label="企智搭 · 智能中台系列"
         >
           <header class="reading-section-head">
             <div>
               <span class="section-index">08 / READING PATH</span>
-              <h2>企智搭平台</h2>
+              <h2>企智搭 · 智能中台</h2>
               <p>十五个能力域，一个部署产物。</p>
             </div>
             <a class="text-link" href="${series.urlOf(first.no)}"

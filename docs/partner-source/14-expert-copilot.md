@@ -414,6 +414,6 @@ sequenceDiagram
 
 相关阅读：
 
-- [数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
 - [业务 08 · 受控协同](/2026/12/03/partner-08-controlled-collaboration/)——协作段的业务视角
 - [模块 01 · 总体架构](/2026/12/05/partner-12-overall-architecture/)——统一入口与写路径约定

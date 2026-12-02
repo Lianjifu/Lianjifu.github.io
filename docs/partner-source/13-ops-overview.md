@@ -361,6 +361,6 @@ flowchart LR
 
 相关阅读：
 
-- [数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
 - [业务 11 · 运营与成本](/2026/12/04/partner-11-operations-and-cost/)——成本口径与 ROI 视角
 - [模块 01 · 总体架构](/2026/12/05/partner-12-overall-architecture/)——全局分层与统一入口

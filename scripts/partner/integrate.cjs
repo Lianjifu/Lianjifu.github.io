@@ -1,5 +1,5 @@
 'use strict';
-/* 把「数字伙伴」专题接进全站。
+/* 把「企智搭 · 数字伙伴」专题接进全站。
  *
  * 用法：node scripts/partner/integrate.cjs
  *
@@ -27,7 +27,7 @@ const PARTS = [
 ];
 
 const HERO = {
-  eyebrow: '数字伙伴 · 岗位数字员工',
+  eyebrow: '企智搭 · 数字伙伴',
   title1: '从装好一个机器人，',
   title2: '到有一个岗位真的在值班。',
   intro:
@@ -109,6 +109,7 @@ ${items}
     { href: '/categories/openclaw/', small: '个人 AI 网关的完整链路', title: 'OpenClaw 源码笔记' },
     { href: '/categories/observable-security/', small: '感知、研判与响应', title: '安全运营可观测性' },
     { href: '/categories/observable-ops/', small: '故障诊断与自动化执行', title: '系统运维可观测性' },
+    { href: '/categories/agent-platform/', small: '十五个能力域的边界与实现', title: '企智搭 · 智能中台' },
   ]
     .map(
       (o) => `          <a href="${o.href}"
@@ -127,15 +128,15 @@ ${items}
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>数字伙伴 · 岗位数字员工 | LianJiFu'blogs</title>
+  <title>企智搭 · 数字伙伴 | LianJiFu'blogs</title>
   <meta name="description" content="${esc(HERO.intro)}">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="数字伙伴 · 岗位数字员工">
+  <meta property="og:title" content="企智搭 · 数字伙伴">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="${esc(HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/digital-partner/">
-  <link rel="stylesheet" href="/css/portal.css?v=14">
+  <link rel="stylesheet" href="/css/portal.css?v=15">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/partner-index.css?v=1">
@@ -220,8 +221,8 @@ write('categories/digital-partner/index.html', buildCategoryPage());
 const PANEL_ENTRY = `<a href="/categories/digital-partner/"
                   ><span class="series-dot clay"></span
                   ><span
-                    ><strong>数字伙伴</strong
-                    ><small>岗位数字员工的控制面</small></span
+                    ><strong>企智搭 · 数字伙伴</strong
+                    ><small>岗位数字员工的产品设计</small></span
                   ></a
                 >`;
 
@@ -268,14 +269,18 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   const card = `<a class="series-card" href="/categories/digital-partner/"
             ><span class="series-symbol clay" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4a3.4 3.4 0 0 1 3.4 3.4v.5a2.8 2.8 0 0 1 1.7 2.6v4.2a3.4 3.4 0 0 1-3.4 3.4h-1.4v2.1M12 3.4A3.4 3.4 0 0 0 8.6 6.8v.5a2.8 2.8 0 0 0-1.7 2.6v4.2a3.4 3.4 0 0 0 3.4 3.4h1.4v2.1M9.6 10.6h4.8M9.6 13.4h3"/></svg></span>
             <div class="series-body">
-              <h4>数字伙伴</h4>
-              <p>岗位数字员工的控制面</p>
+              <h4>企智搭 · 数字伙伴</h4>
+              <p>岗位数字员工的产品设计</p>
             </div>
             <span class="series-count"
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
             ></a
           >`;
-  if (!s.includes('class="series-card" href="/categories/digital-partner/"')) {
+  const cardRe = new RegExp('<a class="series-card" href="/categories/' + series.CAT + '/"[\\s\\S]*?</a\\s*>');
+  if (cardRe.test(s)) {
+    /* 专题卡已存在：整体重建，保证名称、简介、篇数跟着改 */
+    s = s.replace(cardRe, card);
+  } else {
     const anchor = '<a class="series-card" href="/categories/observable-ops/"';
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('首页找不到专题卡锚点');
@@ -295,7 +300,7 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
   let s = read('archives/index.html');
   if (!s.includes('#series-partner')) {
     const link = `<a href="#series-partner" class="topic-link"
-            ><span>数字伙伴</span><small>${String(built.length).padStart(2, '0')}</small></a
+            ><span>企智搭 · 数字伙伴</span><small>${String(built.length).padStart(2, '0')}</small></a
           >`;
     const re = /<a href="#series-ops" class="topic-link"\s*><span>[^<]*<\/span><small>\d+<\/small><\/a\s*>/g;
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
@@ -307,15 +312,15 @@ console.log('  博客面板：' + panelHits + ' 个页面加入专题入口');
     const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="七大专题、' + total + ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性与数字伙伴的完整阅读目录。"'
+      'content="八大专题、' + total + ' 篇文章：AI 编程工程实践、AI Agent 系统设计、Claude Code、OpenClaw、安全运营可观测性、系统运维可观测性、企智搭 · 数字伙伴与企智搭 · 智能中台的完整阅读目录。"'
     );
     s = s.replace(
-      /<span>06 <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>07 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
+      /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
+      '<span>08 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
     );
     /* 品类小节里的本专题篇数 */
     s = s.replace(
-      new RegExp('(<a href="#series-partner" class="topic-link"\\s*><span>数字伙伴<\\/span><small>)\\d+(<\\/small>)', 'g'),
+      new RegExp('(<a href="#series-partner" class="topic-link"\\s*><span>企智搭 · 数字伙伴<\\/span><small>)\\d+(<\\/small>)', 'g'),
       '$1' + String(built.length).padStart(2, '0') + '$2'
     );
   }
@@ -354,12 +359,12 @@ ${items}
     const section = `        <section
           class="archive-series-section archive-series-section--partner"
           id="series-partner"
-          aria-label="数字伙伴系列"
+          aria-label="企智搭 · 数字伙伴系列"
         >
           <header class="reading-section-head">
             <div>
               <span class="section-index">07 / READING PATH</span>
-              <h2>数字伙伴</h2>
+              <h2>企智搭 · 数字伙伴</h2>
               <p>从装好一个机器人，到有一个岗位真的在值班。</p>
             </div>
             <a class="text-link" href="${series.urlOf(first.no)}"
@@ -396,7 +401,7 @@ ${cards}
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=14');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=15');
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;
@@ -405,7 +410,7 @@ ${cards}
   panelFiles.forEach((f) => bump(f));
   const home = path.join(ROOT, 'index.html');
   bump(home);
-  console.log('  portal.css 版本号升到 v=14（' + bumped + ' 个页面）');
+  console.log('  portal.css 版本号升到 v=15（' + bumped + ' 个页面）');
 }
 
 /* ---------- 5. 搜索索引 ---------- */

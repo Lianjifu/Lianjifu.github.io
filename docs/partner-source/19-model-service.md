@@ -404,6 +404,6 @@ flowchart LR
 
 相关阅读：
 
-- [数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
 - [业务 07 · 五中心能力供给](/2026/12/03/partner-07-capability-supply/)——供给与引用分离的业务视角
 - [模块 03 · 专家协作](/2026/12/05/partner-14-expert-copilot/)——推理调用在回合里的位置

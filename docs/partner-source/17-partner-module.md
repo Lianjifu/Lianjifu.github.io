@@ -431,6 +431,6 @@ stateDiagram-v2
 
 相关阅读：
 
-- [数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
 - [业务 06 · 岗位数字伙伴](/2026/12/03/partner-06-digital-partner/)——岗位边界与版本化的业务视角
 - [模块 02 · 运营总览](/2026/12/05/partner-13-ops-overview/)——在岗伙伴在首页怎么被计量

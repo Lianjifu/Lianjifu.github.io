@@ -384,6 +384,6 @@ stateDiagram-v2
 
 相关阅读：
 
-- [数字伙伴专题](/categories/digital-partner/)
+- [企智搭 · 数字伙伴专题](/categories/digital-partner/)
 - [业务 09 · 确定性路径](/2026/12/04/partner-09-deterministic-workflow/)——流程与任务的分工
 - [模块 01 · 总体架构](/2026/12/05/partner-12-overall-architecture/)——写路径策略闸
