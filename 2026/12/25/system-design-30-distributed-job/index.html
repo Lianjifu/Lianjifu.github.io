@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 30 · 分布式任务 | 软件系统设计笔记</title>
+  <meta name="description" content="到点触发从进程内的一次调用变成需要裁决的分布式决策之后，触发权归谁、这一轮谁执行、漏掉的轮次怎么算，以及怎么在运行期证明它成立。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 30 · 分布式任务">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-30-distributed-job/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="到点触发从进程内的一次调用变成需要裁决的分布式决策之后，触发权归谁、这一轮谁执行、漏掉的轮次怎么算，以及怎么在运行期证明它成立。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-30-distributed-job/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 30 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式任务</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>单机上的定时任务是一次函数调用：进程里的定时器到点，调用一个方法，没有任何一方需要同意。</p>
+  <p>同一个应用部署成 N 个副本之后，「到点了」这件事就得有人裁决——谁宣布触发、这一轮谁执行、漏掉的轮次算不算数。裁决权放在哪，决定了这套系统是简单还是难；而裁决错了的表现通常不是报错，是数据悄悄少了一段，或者被多算了一遍。</p>
+</blockquote>
+
+<h2 id="sd-30-1-一-到点那一刻-没有仲裁者">一、到点那一刻，没有仲裁者</h2>
+
+<p>触发与执行在单机上是同一次调用，搬到多副本之后必须拆成两个独立的决定。</p>
+<p>crontab 或 <code>@Scheduled</code> 的全部机制就是：进程内的一个定时器到点，调用一个方法。触发和执行由同一个进程完成，没有第三方参与，也不记录「这一轮做过没有」。副本数变成 3 之后这个假设立刻失效，三件事同时发生。</p>
+<table>
+  <thead>
+    <tr><th scope="col">多副本下的后果</th><th scope="col">具体现象</th><th scope="col">缺的那件东西</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>被调用 N 次</td><td>订单日结在 3 个 Pod 上各跑一遍：重复扣款、重复发券、统计被累加三次</td><td>一个能裁决「这一轮已经有人做了」的仲裁者</td></tr>
+      <tr><td>没人调用</td><td>触发时刻进程正在滚动发布或被 OOM kill，这一轮永久丢失，没有报错</td><td>一份「这一轮执行过没有」的持久记录</td></tr>
+      <tr><td>加机器不提速</td><td>数据量涨十倍，实例从 3 个加到 30 个，整体吞吐原地不动</td><td>把数据切开、让每个实例只干一片的分配机制</td></tr>
+  </tbody>
+</table>
+<p>第三行最容易被拖到最后才处理。前两行会立刻造成资损，第三行只会让容量问题慢慢浮现；而它一旦被处理，就会把前两行的难度一起抬高——分片意味着「谁干哪一片」变成一个必须被回答的问题，而答案错了的表现同样是数据错：一部分被处理两遍，另一部分没人处理。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>触发与执行必须拆成两个决定。混在一起（每个副本各自触发、各自执行）就是重复执行的定义；拆开之后，触发权可以集中也可以分散，执行权可以广播也可以抢占，两者独立选择、互不绑定。</p>
+</aside>
+<p>这一篇按这个顺序往下走：先给任务分类（分类决定后面每一环的口径），再定触发权归谁，然后是执行权归谁、分片边界怎么切、重复执行怎么兜、漏掉的轮次怎么算，以及运行期怎么证明它成立。</p>
+
+<h2 id="sd-30-2-二-先给任务分类-模型不同-正确性口径不同">二、先给任务分类：模型不同，正确性口径不同</h2>
+
+<p>选调度方案之前先确定自己调度的是哪一种任务。同一个框架用错模型照样出错，而且错的方式往往不报错。</p>
+<table>
+  <thead>
+    <tr><th scope="col">任务模型</th><th scope="col">触发依据</th><th scope="col">漏掉一轮的后果</th><th scope="col">失败之后</th><th scope="col">是否需要业务键</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>cron 定时</td><td>墙钟对齐，03:00 就是 03:00</td><td>业务看得出来：日报少一天、对账差一行</td><td>按周期补跑或跳过</td><td>一般不需要</td></tr>
+      <tr><td>固定间隔 fixedDelay</td><td>上一次<strong>执行完成</strong>后隔 N 毫秒</td><td>下一次自己就补上了，通常无感</td><td>通常重试</td><td>不需要</td></tr>
+      <tr><td>固定频率 fixedRate</td><td>上一次<strong>开始</strong>后推 N 毫秒</td><td>积压时并发直接堆上去</td><td>通常重试</td><td>不需要</td></tr>
+      <tr><td>一次性 / API 触发</td><td>人点或事件触发，立即跑</td><td>没人会主动发现</td><td>按业务键决定重不重跑</td><td>必须有</td></tr>
+      <tr><td>编排型工作流</td><td>依赖图上的上游完成</td><td>下游全部跟着错</td><td>补偿或人工决策</td><td>每个节点各有入参</td></tr>
+  </tbody>
+</table>
+<p>JDK 的 <code>schedule</code> 与 <code>scheduleAtFixedRate</code> 经常被记混，差别在积压时才显现：前者保证的是<strong>两次执行之间的间隔</strong>，任务跑得慢，间隔自然被拉长；后者保证的是<strong>总时间窗内的执行次数</strong>，无论上一次是否结束，到点就发起。单机上这个差别只是线程池里多几个任务；分布式环境下积压是常态，<code>fixedRate</code> 会把并发一路堆上去，直到把执行器打满。</p>
+<p>分类的价值在于它直接推出三条判据：</p>
+<ol>
+<li><strong>漏一轮会不会被发现。</strong> 每天 03:00 的汇总漏一次，报表上少一天；每 5 分钟的缓存刷新漏一次，下一轮自己就好了。这一条决定第七节的补跑策略。</li>
+<li><strong>需不需要业务键。</strong> 「给某个订单重跑一次对账」这种任务，天然要按业务键设计，而不是「跑一次就完」。这一条决定第六节幂等键怎么取。</li>
+<li><strong>失败之后谁来处理。</strong> 自动重试要求任务幂等；人工介入要求参数可指定、执行历史可查。这一条决定第九节要留什么。</li>
+</ol>
+<p>这三条定完，「要不要上 XXL-JOB」这类问题通常自己就消解了——答案取决于「我需要几个执行器同时跑」和「我需不需要在界面上手动触发」，而不是哪个框架名气大。</p>
+
+<h2 id="sd-30-3-三-触发权归谁-中心-无中心-还是交给平台">三、触发权归谁：中心、无中心，还是交给平台</h2>
+
+<p>触发权的三种归属没有优劣之分，区别在于你把「只触发一次」这件事交给谁保证，以及那个「谁」自己挂了会怎样。</p>
+<figure class="sd-figure"><img src="/images/system-design/coord-job-evolution-flow.svg" alt="定时任务方案从单机到分布式的演化：每一代只解决上一代留下的一类问题" loading="lazy"><figcaption>定时任务方案从单机到分布式的演化：每一代只解决上一代留下的一类问题</figcaption></figure>
+<p>这条演化线的每一格都只补上一代欠的那一条。JDK Timer 用一个线程调度所有 TimerTask，前一个任务慢会顶住后面所有任务，更致命的是任务里抛出的未捕获异常会终止调度线程本身——此后所有定时任务静默停止，没有报错，只是不跑了。<code>ScheduledExecutorService</code> 把异常关进任务边界，线程池还能横向扩容。<code>@Scheduled</code> 只是把声明方式换成注解，底子仍是应用内线程池，多副本问题原封不动。Quartz 补上 JobStore 持久化与集群，代价是所有节点直连同一个库。分库分表轮询是自研路线上的中间态：任务表按业务键散列到多库，各实例只扫自己那片，用状态位或乐观锁抢占——好处是不引入中心组件，代价是<strong>触发点的判定要自己做</strong>，没人告诉你「现在是 03:00 了」，只能靠一张心跳表记录上次执行时间来推断，UI、监控、历史记录全部自建。分布式调度框架补上的正是这一格：分片、故障转移、错过触发策略、运维界面与执行历史。</p>
+<table>
+  <thead>
+    <tr><th scope="col">触发权归属</th><th scope="col">谁宣布「到点了」</th><th scope="col">靠什么保证只触发一次</th><th scope="col">代价</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>中心化调度中心</td><td>一个调度进程扫触发器</td><td>触发权只在调度中心手里，执行器只被动接受调用</td><td>调度中心成为新的依赖，自身要做高可用</td><td>调度中心挂掉，所有任务同时不触发</td></tr>
+      <tr><td>无中心选主</td><td>集群内选出的 Leader</td><td>注册中心选主，Leader 触发后把分片上下文写回</td><td>依赖注册中心；Leader 切换期间有一次触发空窗</td><td>Leader 频繁切换导致触发抖动；注册中心不可用时全部停摆</td></tr>
+      <tr><td>平台控制面</td><td>K8s 控制面按 cron 创建 Pod</td><td>控制面单实例创建，靠并发策略控制重叠</td><td>语义最薄：它管的是「创建 Pod」，不管「这段逻辑跑没跑」</td><td>Pod 反复重建；窗口外的错过次数直接跳过</td></tr>
+      <tr><td>自研轮询</td><td>没有仲裁者，靠心跳表推断</td><td>各实例只扫自己那片，靠状态位抢占</td><td>触发点判定、监控、界面全部自建</td><td>时钟漂移时两个实例都认为到点了</td></tr>
+  </tbody>
+</table>
+<p>Quartz 集群是「中心化」里最典型也最容易被误解的一档。它的集群靠**所有节点共享同一套 <code>QRTZ_*</code> 表<strong>实现：某个节点用 `SELECT ... FOR UPDATE` 抢到一条 `WAITING` 状态的触发器，把它改成 `ACQUIRED` 并推进下一次触发时间，其它节点就看不到了。三层代价：数据库成了调度路径上的必经之地，锁竞争随节点数增长；`misfireThreshold` 配错直接表现为「任务不触发」或「触发时机诡异」；它不提供数据分片，节点间负载天然不均。另外两个硬事实是 </strong>RAMJobStore 不支持集群**，集群必须用 JDBC JobStore；官方文档要求集群节点与 JobStore 所在数据库之间保持时钟同步——cron 触发本身就依赖墙钟，两个节点对「现在是不是 03:00」给出不同答案时，抢占的结果就不再可信。没有全局时钟这件事的通用讨论见分布式系统第 22 篇。</p>
+<figure class="sd-figure"><img src="/images/system-design/18-job-xxl-architecture.svg" alt="XXL-JOB 的两段式架构：调度中心与执行器之间的注册、调度与回调链路" loading="lazy"><figcaption>XXL-JOB 的两段式架构：调度中心与执行器之间的注册、调度与回调链路</figcaption></figure>
+<p>XXL-JOB 的结构是中心化路线的标准形态：<strong>调度中心与执行器是两段完全独立的进程</strong>。执行器周期性地向调度中心注册并上报心跳，调度中心按路由策略挑一台执行器发起调用，任务在线程池里跑完再把结果回调回去。所以「一次调度只触发一次执行」由调度中心保证，「拿到的是哪一片」由路由策略决定——多实例重复执行这个最初的问题，在这个模型里的答案不在调度中心那一侧，而在路由策略那一栏。</p>
+
+<h2 id="sd-30-4-四-执行权归谁-广播-抢占-单点">四、执行权归谁：广播、抢占、单点</h2>
+
+<p>触发权定下来之后，同一轮里到底谁执行，由任务处理的数据是实例私有还是全局共享决定。</p>
+<figure class="sd-figure"><img src="/images/system-design/coord-shard-model-func.svg" alt="三种调度形态：广播、抢占与单点" loading="lazy"><figcaption>三种调度形态：广播、抢占与单点</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">谁执行</th><th scope="col">适合的任务</th><th scope="col">典型误用</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分片广播</td><td>每个实例都执行一次</td><td>实例私有数据：清理本地临时文件、预热本地缓存</td><td>拿它处理全局共享数据</td><td>全局数据被处理 N 遍，统计翻倍</td></tr>
+      <tr><td>抢占式分片</td><td>只有领到分片的实例执行</td><td>全量共享数据：对账、批量汇总</td><td>分片边界与数据路由不匹配</td><td>一部分数据被处理两遍，另一部分没人处理</td></tr>
+      <tr><td>单点执行</td><td>全局只有一个实例执行</td><td>强串行、带全局互斥语义的作业</td><td>直接上多副本</td><td>多个实例同时进入临界区</td></tr>
+  </tbody>
+</table>
+<p><strong>分片广播</strong>的本质是「广播 + 参数」：调度中心把分片总数和分片序号作为参数传给每个执行器，各自决定「我这一片要干什么」。XXL-JOB 的分片广播是<strong>以执行器为维度</strong>的分片，分片总数等于执行器数量，所以它只适合每个实例处理自己机器上的东西。拿它跑对账，结果就是每个实例都把全量数据算了一遍。</p>
+<p><strong>抢占式分片</strong>是 ElasticJob 这类方案的主场：分片总数和分配由框架决定，实例从注册中心拿到「我是第几片」，只处理属于自己的数据区间。</p>
+<figure class="sd-figure"><img src="/images/system-design/18-job-elasticjob-lite.svg" alt="ElasticJob-Lite 的运行结构：注册、选主、分片、执行与失效转移" loading="lazy"><figcaption>ElasticJob-Lite 的运行结构：注册、选主、分片、执行与失效转移</figcaption></figure>
+<p>这张图比「分片」多画了两件事。<strong>选主</strong>决定谁来触发调度——ZooKeeper 里选出一个 Leader，由它按点触发；<strong>分片</strong>决定 Leader 把数据切成几片、各实例领哪一片；两者之间还有一条 <strong>Failover</strong>：某个实例执行到一半挂了，它负责的那一片要由别人接管。三个环节合起来才构成抢占式分片的完整语义，只做前两步而没有 Failover，故障转移就会漏掉一片数据。ElasticJob-Lite 把这三件事都做成了内置开关（失效转移、错过作业重执行），但幂等必须业务自己实现，而且有一个隐含前提：<strong>分片总数默认等于在线实例数</strong>。</p>
+<p><strong>单点执行</strong>常被误以为「不部署多副本就行了」。副本数是被别的需求决定的——滚动发布、容量冗余，所以单点执行通常靠调度中心的路由策略实现：这一轮只挑一个实例，其余实例这一轮不参与。它的风险不在多实例本身，而在<strong>拿不到锁或路由失败时的行为没有定义</strong>：是跳过这一轮，还是让别的实例补上，必须写清楚。互斥怎么建立在共享状态上、锁的三条路线怎么选，见分布式系统第 27 篇。</p>
+<p>真正的坑在广播与抢占的交界处：分片总数与数据分片数不一致。</p>
+
+<h2 id="sd-30-5-五-分片边界由数据键决定-不由实例数决定">五、分片边界由数据键决定，不由实例数决定</h2>
+
+<p>分片对齐有两层问题。浅的那层是总数对不上；深的那层是<strong>分片边界依赖分片总数，而分片总数会随实例上下线变化</strong>。</p>
+<p>先看浅的那层。数据按 4 个库分片，任务用 3 个实例的分片广播：</p>
+<table>
+  <thead>
+    <tr><th scope="col">分片序号</th><th scope="col">映射到的库</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>0</td><td>库 0</td><td>正常</td></tr>
+      <tr><td>1</td><td>库 1</td><td>正常</td></tr>
+      <tr><td>2</td><td>库 2</td><td>正常</td></tr>
+      <tr><td>—— （无此序号）</td><td>库 3</td><td>无人处理，漏</td></tr>
+  </tbody>
+</table>
+<p>反过来 3 个库配 4 个实例，两个实例拿到同一片，库 2 被处理两遍——唯一键冲突报错往往就是重复处理的第一条线索。</p>
+<p>深的那层更隐蔽。XXL-JOB 的动态分片会在执行器上下线后于下次调度重新分配分片总数；ElasticJob-Lite 的分片总数默认等于在线实例数。实例数从 4 变成 3 时，<code>库下标 = shardIndex % 库数</code> 这种写法就会漂移：上一轮 <code>shardIndex=3</code> 处理库 3，这一轮分片总数变成 3，<code>shardIndex=3</code> 不复存在，库 3 这一轮没人管。这类故障的特征是「昨天还好好的，今天突然少了一部分数据」——触发它的变量是副本数变化，不是代码变更，所以回滚代码也修不好。</p>
+<figure class="sd-figure"><img src="/images/system-design/coord-job-shard-layers.svg" alt="分片边界的三层：上面两层是静态事实，最下面一层是动态分配" loading="lazy"><figcaption>分片边界的三层：上面两层是静态事实，最下面一层是动态分配</figcaption></figure>
+<p>正确做法是把边界钉在<strong>稳定的数据键</strong>上：先按 <code>hash(用户ID) % 1024</code> 切出固定数量的逻辑分片，再让实例去领逻辑分片的区间。图里上两层是静态事实（路由键、逻辑分片），只有最下一层随实例数变化。</p>
+<table>
+  <thead>
+    <tr><th scope="col">写法</th><th scope="col">分片总数固定时</th><th scope="col">实例数变化时</th><th scope="col">结论</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>库下标 = shardIndex % 库数</code></td><td>正常</td><td>分片总数超过库数时多出的实例重复处理同一片；少于库数时尾部库无人处理</td><td>不可用</td></tr>
+      <tr><td><code>逻辑片 = hash(用户ID) % 1024</code>，实例领区间</td><td>正常</td><td>只改变谁领多少片，覆盖范围不变</td><td>可用</td></tr>
+      <tr><td><code>库下标 = 固定映射表[shardIndex]</code></td><td>正常</td><td>映射表要随分片总数一起维护，漏更新就静默漏处理</td><td>需要显式维护</td></tr>
+  </tbody>
+</table>
+<p>第二种写法的关键在于<strong>先固定逻辑分片数，再让实例去领</strong>。这样「谁执行多少」变成动态的事，「覆盖哪些数据」变成静态的事实，两者的变化节奏被解耦了。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>判定分片是否对齐只有一条可靠判据：<strong>任务分片键必须与数据路由键完全一致</strong>——分片序号要能无歧义地映射到数据范围，两者要么同构，要么显式建一张映射表并纳入变更评审。</p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>按 <code>shardIndex</code> 取模的写法在实例数变化时会<strong>静默漏数据</strong>：不报错、不告警，只是这一轮少了一部分。验证方式很土但有效——跑一轮，然后按数据维度核对覆盖率，既不能有重复行也不能有缺失行。第一次做这个核对通常会发现问题，而且几乎总是分片总数与数据分片数没对上。</p>
+</aside>
+<p>分片对齐解决的是「哪些数据由谁处理」，它不解决「同一份数据会不会被处理两次」。</p>
+
+<h2 id="sd-30-6-六-重复执行是常态-调度侧必须自己定的三件事">六、重复执行是常态：调度侧必须自己定的三件事</h2>
+
+<p>分片切得再准，也挡不住同一段逻辑跑第二遍。调度侧的重复来源比投递侧更杂：调度器重试、失效转移接管、misfire 补跑、手动重跑、实例重启后本地状态丢失、执行器超时后的重投。</p>
+<p>幂等机制本身怎么落地——唯一键去重表、状态机、天然幂等的写法，以及「先查再插」这类假幂等——见分布式系统第 28 篇；锁只能减少并发进入、挡不住重放，锁的选型见分布式系统第 27 篇。调度侧要自己定的是另外三件事：</p>
+<ol>
+<li><strong>幂等键必须含「哪一轮」。</strong> 业务键加触发时间窗口（或分片序号）。只写「任务名 + 业务键」，跨轮重跑时会把上一轮的成功记录当成这一轮已完成直接跳过——按天跑的对账任务今天补跑昨天的区间，键里没有时间窗口就会误判。</li>
+<li><strong>重试与幂等同时上线。</strong> 没有幂等就不开重试。重试把一次失败放大成 N 次副作用，这是任务系统里最常见的架构性错误。</li>
+<li><strong>幂等记录的保留期要覆盖补跑窗口。</strong> 补跑可能发生在几天之后，去重记录如果按小时归档，补跑那一轮会被判成「已经执行过」。去重表保留期与最大重试窗口的关系见分布式系统第 28 篇。</li>
+</ol>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>先上锁、指望锁来保证幂等，是分布式任务里最贵的错误。锁有 TTL，任务执行时间超过 TTL 就会重叠；锁服务不可用时，很多实现是「拿不到锁就放行」或直接抛错，都不是幂等保证。锁的定位是<strong>减少重复发生的概率</strong>，不是<strong>保证不重复发生</strong>。</p>
+</aside>
+<p>度量口径要定死：<strong>重复执行率必须为 0</strong>，定义为「同一业务键在一轮调度内业务副作用生效的次数 − 1」。这个指标要在执行记录表上统计，不是靠日志 grep——重复执行恰恰是那种日志里看不出问题、只有数据能反映的事。</p>
+<p>幂等保证了「重复了也不会出事」，它不保证「这一轮会被执行」。调度器宕机时错过的那几轮，仍然需要有人补。</p>
+
+<h2 id="sd-30-7-七-漏掉的触发点-补-跳-还是合并">七、漏掉的触发点：补、跳，还是合并</h2>
+
+<p>调度器宕机两小时，恢复后面对一串错过的触发点。补还是不补由业务语义决定，不由技术偏好决定。</p>
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">做法</th><th scope="col">适用任务</th><th scope="col">不适用</th><th scope="col">风险</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>补跑</td><td>恢复后按错过的次数逐次或合并补执行</td><td>对账、日汇总、账单生成</td><td>实时性强的任务</td><td>补的轮次太多，形成任务风暴</td></tr>
+      <tr><td>跳过</td><td>恢复后直接对齐到当前时间</td><td>缓存预热、指标上报、实时推送</td><td>有累积语义的汇总任务</td><td>数据出现缺口，但对账能发现</td></tr>
+      <tr><td>合并补跑</td><td>把错过的 N 次合并成 1 次，按时间范围一次处理</td><td>大批量统计、报表</td><td>每轮增量不同的任务</td><td>任务本身要支持「处理一段时间范围」</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/coord-misfire-decision-flow.svg" alt="错过触发后的处置决策：补、跳，还是合并" loading="lazy"><figcaption>错过触发后的处置决策：补、跳，还是合并</figcaption></figure>
+<p>决策路径只有三步：<strong>先问数据能不能缺</strong>（不能缺就必须补），<strong>再问任务是否支持时间范围参数</strong>（支持就能按段一次跑完，这是最省事也最安全的形态），<strong>只有前两个都不满足时才逐轮补</strong>，而且补的轮次超过阈值就告警让人介入，不让它自动放大。</p>
+<p>各框架把这件事做成了不同的旋钮。<strong>Quartz</strong> 用 <code>misfireThreshold</code>（容忍迟到多少秒）和 <code>misfireInstruction</code>（迟到了怎么办）控制，阈值太小会频繁 misfire，太大则「准点执行」名不副实。<strong>XXL-JOB</strong> 的调度过期策略只有两档：忽略、立即补偿触发一次——注意是补一次，不是补 N 次。<strong>ElasticJob</strong> 的 misfire 可配置是否重新执行，同样偏向补一次。<strong>K8s CronJob</strong> 由 <code>startingDeadlineSeconds</code> 控制，窗口内补跑，超过窗口的错过次数直接跳过。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>补跑不是「再跑一遍」，而是「补齐漏掉的那一轮」。一台机器宕机两小时、任务是每分钟一次，恢复后一口气重放 120 次是典型错误。正确做法是让任务接收<strong>时间范围参数</strong>（处理 08:00–10:00 这一段）一次跑完，或者用合并补跑策略。</p>
+</aside>
+<p>跳过策略也不是免费的。「这一轮没跑」在报表上看不出来，在对账里是一行对不上的数据——<strong>跳过的语义必须落在下游能看见的地方</strong>，否则它就从跳过变成了静默丢失。常见做法是往任务执行历史里写一条状态为 <code>SKIPPED</code> 的记录，让下游对账把它当成一次可解释的缺口，而不是一笔查无对账的差异。</p>
+<p>到这里，单个任务在多实例下的行为已经说清楚了。剩下的分歧是「这套机制由谁来承载」，以及任务之间一旦有依赖怎么办。</p>
+
+<h2 id="sd-30-8-八-框架各自做掉了哪几环-编排能力什么时候才值得">八、框架各自做掉了哪几环，编排能力什么时候才值得</h2>
+
+<p>八个方案摆在一起，差别不在名气，在它们各自把前面几节的哪一环做掉了、哪一环留给你自己。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">触发权归属</th><th scope="col">分片与数据路由对齐</th><th scope="col">错过触发</th><th scope="col">DAG</th><th scope="col">运维界面</th><th scope="col">接入成本</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Quartz Cluster</td><td>中心化，DB 行锁抢占触发器，节点对等</td><td>不做数据分片，需自研</td><td>misfireThreshold + misfireInstruction</td><td>靠 Job 组合间接实现</td><td>只到调度器层面</td><td>中</td></tr>
+      <tr><td>ElasticJob-Lite</td><td>无中心，ZK 选主触发，分片上下文广播</td><td>内置分片，需自行映射数据路由</td><td>可配置是否重执行</td><td>有（作业依赖）</td><td>有</td><td>中</td></tr>
+      <tr><td>ElasticJob-Cloud</td><td>中心化 + Mesos 资源治理</td><td>内置分片</td><td>有</td><td>有</td><td>有</td><td>高</td></tr>
+      <tr><td>XXL-JOB</td><td>中心化调度中心 + 执行器，路由策略选实例</td><td>分片广播以执行器为维度，业务侧自行映射</td><td>忽略 / 立即补偿一次</td><td>父子任务依赖</td><td>最完整</td><td>低</td></tr>
+      <tr><td>K8s CronJob</td><td>平台控制面按 cron 创建 Pod</td><td>不支持</td><td>startingDeadlineSeconds 窗口内补</td><td>不支持</td><td>kubectl 与事件流</td><td>最低</td></tr>
+      <tr><td>@Scheduled + ShedLock</td><td>本地触发，DB 行锁互斥</td><td>不支持</td><td>无</td><td>不支持</td><td>无</td><td>最低</td></tr>
+      <tr><td>Airflow / Dagster</td><td>中心化编排，DAG 驱动</td><td>需自定义</td><td>有（调度间隔 + catchup）</td><td>原生支持</td><td>有</td><td>高</td></tr>
+      <tr><td>Temporal</td><td>持久化工作流引擎，事件溯源 + 确定性重放</td><td>需自定义</td><td>有（状态持久化）</td><td>原生支持</td><td>有</td><td>最高</td></tr>
+  </tbody>
+</table>
+<p>按触发权归属读这张表，边界就清楚了。<strong>中心化那一档</strong>里，Quartz Cluster 的代价是数据库进了调度路径且不做数据分片；XXL-JOB 接入成本最低、界面最完整，代价是分片以执行器为维度，业务侧要自己把分片序号映射到数据范围。<strong>无中心那一档</strong>只有 ElasticJob-Lite，它把选主、分片、失效转移都做掉了，代价是引入 ZooKeeper，并且分片总数默认跟着在线实例数走。<strong>平台那一档</strong>的 K8s CronJob 并发策略有三档（<code>Allow</code> 允许并发、<code>Forbid</code> 上一轮没结束就跳过、<code>Replace</code> 取消旧任务起新任务），失败重试只到 Pod 层面，语义最薄但接入成本最低。<strong>ShedLock 只解决互斥</strong>：<code>@SchedulerLock</code> 在数据库里维护锁表，任务开始前抢锁，<code>lockAtMostFor</code> 到期自动释放；它不提供分片、不补跑、无界面，锁过期时间若小于任务实际执行时间，两个实例会重叠执行。</p>
+<p>Temporal 把幂等做在了正确的位置：工作流用 WorkflowId 唯一标识，重复提交同一个 WorkflowId 不会启动第二次执行。但它有硬性要求——<strong>工作流代码必须确定性</strong>，重放时不能直接取当前时间、不能调用随机数，否则重放结果会分叉。代价是多一套运行时、多一批要运维的 Worker。</p>
+
+<h3 id="sd-30-8-1-编排-先问依赖图有多复杂">8.1 编排：先问依赖图有多复杂</h3>
+
+<p>DAG 的表达能力是 Airflow、Dagster、Temporal 的核心卖点，XXL-JOB 的父子任务依赖只覆盖了最简单的一条边。任务一旦有了依赖，几个具体问题必须逐个回答：</p>
+<ul>
+<li><strong>长任务的续跑与心跳。</strong> 一个跑三小时的任务靠什么判断它还活着？靠心跳。执行中的实例每 30 秒更新一次心跳，连续 3 个周期没有更新（90 秒）判定失联。但判定失联不等于原实例真的死了——它可能只是网络分区或一次长 GC。接管之前要有防重机制：租约（fencing token）或者幂等记录。心跳只回答「还活着吗」，幂等才回答「重复执行会不会出事」。</li>
+<li><strong>分片并行与聚合等待。</strong> 聚合等待最容易踩的坑是等不全：某个分片因执行器下线而永远不返回，汇总任务就一直挂着。等待必须带超时，超时后要明确是整体失败，还是标记为「部分完成」并记录缺失的分片编号。</li>
+<li><strong>失败补偿。</strong> 重试适用于「重试一次就好了」的失败（网络抖动、限流）；补偿适用于「已经产生副作用、需要撤销」的失败，即 Saga 模式下的反向操作。对有副作用的任务无限重试，等于把一次失败放大成 N 次副作用。</li>
+<li><strong>任务版本与灰度。</strong> 让新版本先在一部分分片上跑，比对新旧结果后再全量。分片要选得足够分散——挑逻辑分片的前 10% 而不是前 1 个，否则灰度样本全是同一类数据。</li>
+</ul>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>编排是分布式任务里成本最高、收益也最容易被高估的一段能力。任务数量少、依赖只是「A 做完再跑 B」这种线性形态时，两个定时任务加一个状态字段就够了。判断依据不是「要不要编排」，而是依赖图复杂到自研编排的维护成本是否已经超过引入框架的成本——引入 Airflow 或 Temporal 换来的是一套新的运行时、一批要运维的 Worker，和一类全新的故障模式（事件重放、状态漂移）。</p>
+</aside>
+<p>还有一类调度不要混进来：MapReduce、Spark、Flink 这类计算框架调度的粒度是计算阶段与 task，关心的是数据搬运、状态与检查点，选型与倾斜治理见分布式系统第 31 篇。</p>
+
+<h2 id="sd-30-9-九-运行期-不跑了-跑晚了-都不会报错">九、运行期：不跑了、跑晚了，都不会报错</h2>
+
+<p>任务系统最常见的问题不是报错，而是不跑了、或者跑晚了。这两件事都不抛异常。</p>
+
+<h3 id="sd-30-9-1-先有延迟告警-再有失败告警">9.1 先有延迟告警，再有失败告警</h3>
+
+<p>要盯的核心指标有三个：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">口径</th><th scope="col">阈值示例</th><th scope="col">为什么重要</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调度延迟</td><td>触发时刻到任务开始执行的间隔</td><td>P99 &lt; 10s @ 每分钟 200 次触发</td><td>先行指标：任务还没失败，但下游数据已经晚了</td></tr>
+      <tr><td>积压量</td><td>当前待执行任务数</td><td>单周期任务数的 3 倍</td><td>超过说明处理能力跟不上产生速度</td></tr>
+      <tr><td>执行耗时分布</td><td>P99 耗时 + 失败率</td><td>按任务基线定</td><td>失败率是滞后指标，等它动的时候数据窗口已经过去</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>任务还在跑、只是晚了的时候，失败告警一声不响，而下游的数据已经错了。等到任务最终超时失败再报警，往往已经过了几个小时的数据窗口。<strong>延迟与积压告警必须排在失败告警前面。</strong></p>
+</aside>
+<p>任务卡住还会拖垮自己：调度线程被慢任务占满，新任务进不来，延迟进一步放大。XXL-JOB 的做法是把慢任务降级进独立的 Slow 线程池，调度线程池不受影响；ElasticJob 侧靠作业级别的线程池隔离。线程池隔离是任务系统里性价比最高的一项配置。</p>
+
+<h3 id="sd-30-9-2-手动重跑与执行历史">9.2 手动重跑与执行历史</h3>
+
+<p>出事之后人一定会来问：「昨天那批数据能重跑吗？只重跑这几条。」这要求三件事：</p>
+<ol>
+<li><strong>手动重跑能指定参数</strong>：业务键、分片序号、时间窗口，而不是「原样再跑一遍」。</li>
+<li><strong>执行历史要留存</strong>：触发来源（cron / 手动 / API）、业务键、参数、执行实例、起止时间、状态、错误栈，留存 30 到 90 天。</li>
+<li><strong>日志与 trace 关联</strong>：一次调度带一个 traceId，从调度中心传到执行器再传到业务日志。跨组件排查时，没有这条链路只能靠时间戳猜。</li>
+</ol>
+
+<h3 id="sd-30-9-3-四组注入实验">9.3 四组注入实验</h3>
+
+<p>分布式任务的正确性几乎不可能靠代码评审确认，只能靠注入实验。</p>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">怎么注入</th><th scope="col">验收口径</th><th scope="col">没通过的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>重复执行</td><td>同一业务键 10 秒内并发触发 20 次</td><td>执行记录一条、业务副作用一条</td><td>记录表出现两条，或副作用生效两次</td></tr>
+      <tr><td>宕机恢复</td><td>杀掉持有分片的实例，或让调度器宕机跨越至少一个触发点后恢复</td><td>对账类补跑漏掉的那一段（不是 N 次），实时类跳过；恢复后立刻核对数据条数</td><td>重放上百轮形成任务风暴，或该补的一轮没补</td></tr>
+      <tr><td>分片不一致</td><td>故意让数据 4 片、任务 3 片，跑一轮</td><td>按数据维度核对覆盖率，无重复行、无缺失行</td><td>唯一键冲突报错，或某一片数据条数为 0</td></tr>
+      <tr><td>长任务续跑</td><td>执行到一半 kill 实例或模拟网络分区，然后接管</td><td>没有双写，接管方拿到完整任务而不是半截状态</td><td>同一批数据被写两遍，或接管方从半截状态继续</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>这四组实验应该做成常态化演练，纳入发布前检查。分布式任务的 bug 有一个共同特点：<strong>在测试环境和低峰期几乎不出现，因为重复执行的窗口很窄</strong>。想看到它，必须主动把窗口撑开。</p>
+</aside>
+<p>边界同样要说清楚。任务数量在十几个以内、依赖关系是线性的时候，一套 <code>@Scheduled</code> 加 ShedLock 就够了，为它搭调度中心是把运维复杂度放大到收益的十几倍；反过来，一个任务要跨多个系统、带补偿语义、跑几十分钟还可能中途失败，那它已经不是「定时任务」而是「长流程」，该考虑的是工作流引擎而不是把 cron 表达式写得更复杂。</p>
+
+<h2 id="sd-30-10-自检清单">自检清单</h2>
+
+<p>对着你负责的任务系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 能不能用一句话说清：我的任务在 N 个实例上，是「只跑一次」还是「按分片各跑一次」？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 每个任务属于哪一类模型？漏掉一轮会不会被业务发现？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 触发权归谁？那个「谁」自己不可用时，任务的表现是什么？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 任务分片键与数据路由键是否同构？实例数变化时数据覆盖范围是否仍然完整？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有按数据维度核对过一轮的覆盖率？重复行和缺失行都是 0 吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 幂等键里有没有包含「哪一轮」（时间窗口或分片序号）？跨轮重跑时会不会被误判为已执行？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 重试和幂等是同时上线的吗？幂等记录的保留期覆盖了最长补跑窗口吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 重复执行率这个指标在执行记录表上统计了吗？当前值是不是 0？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 错过触发策略是补跑、跳过还是合并？补的是「那一段」还是 N 次？跳过时有没有留下 <code>SKIPPED</code> 记录？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有延迟告警和积压告警，而不只是失败告警？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 手动重跑能不能指定业务键、分片和时间窗口？执行历史留存多久？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 上面四组注入实验最近一次跑是什么时候？结论记录在哪份文档里？</li>
+</ul>
+
+<h2 id="sd-30-11-小结">小结</h2>
+
+<p>分布式任务要交付的不是「定时」这两个字，而是三个裁决：到点时谁宣布触发、这一轮谁执行、漏掉的轮次算不算数。单机上这三个裁决由同一个进程顺手做完，多副本之后必须拆开，并且各自选一个承担者——触发权可以交给调度中心、交给选出来的 Leader、交给平台控制面，执行权可以是广播、抢占或单点。拆开之后每一环都有独立的代价：中心化把可用性押在调度中心上，无中心把分片总数绑在了在线实例数上，平台方案换来的语义最薄。</p>
+<p>分片那一环的判据只有一条：任务分片键必须与数据路由键一致，且边界由稳定的数据键决定，不由实例数决定。按 <code>shardIndex</code> 取模的写法在副本数变化时会静默漏数据，而这类故障的回滚按钮是失效的——触发它的变量是副本数，不是代码。分片再准也挡不住重复执行，所以幂等是准入条件而不是优化项；调度侧自己要做的是把「哪一轮」写进幂等键、让重试与幂等同时上线、让去重记录活得比补跑窗口长。</p>
+<p>最后一层是运行期。任务系统的故障几乎都不报错：不跑了、跑晚了、跳过了、补跑补成了风暴。延迟与积压告警要排在失败告警前面，四个注入实验要常态化——重复执行的窗口在测试环境和低峰期窄到看不见，只有主动把它撑开，结论才是可信的。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-30-1-一-到点那一刻-没有仲裁者">一、到点那一刻，没有仲裁者</a><a class="reading-toc-link level-2" href="#sd-30-2-二-先给任务分类-模型不同-正确性口径不同">二、先给任务分类：模型不同，正确性口径不同</a><a class="reading-toc-link level-2" href="#sd-30-3-三-触发权归谁-中心-无中心-还是交给平台">三、触发权归谁：中心、无中心，还是交给平台</a><a class="reading-toc-link level-2" href="#sd-30-4-四-执行权归谁-广播-抢占-单点">四、执行权归谁：广播、抢占、单点</a><a class="reading-toc-link level-2" href="#sd-30-5-五-分片边界由数据键决定-不由实例数决定">五、分片边界由数据键决定，不由实例数决定</a><a class="reading-toc-link level-2" href="#sd-30-6-六-重复执行是常态-调度侧必须自己定的三件事">六、重复执行是常态：调度侧必须自己定的三件事</a><a class="reading-toc-link level-2" href="#sd-30-7-七-漏掉的触发点-补-跳-还是合并">七、漏掉的触发点：补、跳，还是合并</a><a class="reading-toc-link level-2" href="#sd-30-8-八-框架各自做掉了哪几环-编排能力什么时候才值得">八、框架各自做掉了哪几环，编排能力什么时候才值得</a><a class="reading-toc-link level-3" href="#sd-30-8-1-编排-先问依赖图有多复杂">8.1 编排：先问依赖图有多复杂</a><a class="reading-toc-link level-2" href="#sd-30-9-九-运行期-不跑了-跑晚了-都不会报错">九、运行期：不跑了、跑晚了，都不会报错</a><a class="reading-toc-link level-3" href="#sd-30-9-1-先有延迟告警-再有失败告警">9.1 先有延迟告警，再有失败告警</a><a class="reading-toc-link level-3" href="#sd-30-9-2-手动重跑与执行历史">9.2 手动重跑与执行历史</a><a class="reading-toc-link level-3" href="#sd-30-9-3-四组注入实验">9.3 四组注入实验</a><a class="reading-toc-link level-2" href="#sd-30-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-30-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-29-distributed-session/"><small>← 上一篇</small><span>分布式会话</span></a></div><div><a href="/2026/12/25/system-design-31-distributed-compute/"><small>下一篇 →</small><span>分布式计算</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

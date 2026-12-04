@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>微服务系统 36 · API 网关设计原理 | 软件系统设计笔记</title>
+  <meta name="description" content="网关该管什么、不该管什么：控制面与数据面的分界，路由模型、鉴权、限流、协议转换、请求缓存，以及灰度与回滚。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="微服务系统 36 · API 网关设计原理">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/system-design-36-ms-gateway-principle/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="网关该管什么、不该管什么：控制面与数据面的分界，路由模型、鉴权、限流、协议转换、请求缓存，以及灰度与回滚。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-26T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/26/system-design-36-ms-gateway-principle/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">微服务系统 36 ·</span>
+      <h1 class="post-title" itemprop="name headline">API 网关设计原理</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-26T10:00:00+08:00">2026-12-26</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一个组织在没有统一网关的时候，「对外开放一个接口」这件事的成本不在业务逻辑上，而在网关该做的那几件事上：鉴权、限流、监控日志、参数校验、协议转换，每个对外接口都要重付一遍。</p>
+  <p>网关把这五件事收成一份。收益来自「一份」，代价也来自「一处」——重复和风险是一起被收拢的。这一篇讲这份能力该怎么划界、怎么落到路由和协议上、失效时系统会表现出什么现象。真实网关的两种实现，分别见微服务系统第 37 篇和微服务系统第 38 篇。</p>
+</blockquote>
+
+<h2 id="sd-36-1-一-网关是什么-把重复的横切能力收在一处">一、网关是什么：把重复的横切能力收在一处</h2>
+
+<p><strong>网关是南北向流量的统一入口，它把每个对外接口都要重做一遍的横切能力收成一份实现。</strong></p>
+<p>标准动作是搭一个 Web 应用，把五件事各写一遍：鉴权、限流、监控日志、参数校验、协议转换。做完这五件事，这个 Web 应用还要有人养——代码逻辑要维护，基础组件要跟着升级，机器、配置、数据库要自己申请和扩容。</p>
+<p>重复的代价不是「多写几遍代码」，而是这五件事在几十个应用里各有一份实现，然后各自漂移：签名算法各写各的，其中一份漏了一个分支就是越权；一个安全补丁发下来，几十个应用里总有几个排不上期，补丁就在仓库里躺着；机器按各自的峰值配，闲时利用率很差；同一种协议转换在不同应用里行为不一致，调用方看到的是两种错误码风格。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-gw-consolidate.svg" alt="五件事从几十份收成一份，重复和风险一起被收拢" loading="lazy"><figcaption>五件事从几十份收成一份，重复和风险一起被收拢</figcaption></figure>
+<p>图上三个环节是同一件事的两面：中间那一步拿到的收益是「一份实现」，代价是「一处出错波及全站」。五件事各有一份实现时，一个漏洞要修几十遍；一份实现时，一个漏洞扩散到全站。<strong>重复和风险是一起被收拢的，不能只要前者。</strong></p>
+<p>网关处理的是南北向流量——移动应用、Web 应用、合作伙伴、内部系统发起的请求。服务之间的东西向调用绕网关是纯开销，多一跳网络、少一次可用的本地连接池；东西向的治理有另一种形态，见架构基础第 05 篇的 Service Mesh。</p>
+<p>代价有三笔。入口变成全站单点，网关集群整体不可用等于所有对外接口不可用；固定成本（控制面、配置中心、集群本身、DSL 的学习成本、组件治理）要摊到 API 数上才划算；业务方对网关的依赖是单向的——网关出问题时业务方没有退路，只能等。</p>
+
+<h2 id="sd-36-2-二-职责边界-五件事该管-三件事不该管">二、职责边界：五件事该管，三件事不该管</h2>
+
+<p><strong>网关一旦开始承载业务语义，收益就变成了负债。</strong></p>
+<p>判断一个能力该不该进网关，判据是两条同时成立：它与业务无关；所有对外接口都要做一遍。少一条都不成立——与业务无关不成立，说明它承载了业务语义；都要做一遍不成立，说明它不是横切能力，局部优化留在业务侧更合适。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-gw-scope.svg" alt="网关的职责边界：左列是收进来的横切能力，右列是判断不该塞进来的东西" loading="lazy"><figcaption>网关的职责边界：左列是收进来的横切能力，右列是判断不该塞进来的东西</figcaption></figure>
+<p>图上两列的分界不在重要性，而在归属：左列五项与业务无关且每个对外接口都要做一遍，放进网关之后从几十份变一份；右列三项一旦放进来，网关就从一层横切能力变成业务系统的集合。</p>
+<table>
+  <thead>
+    <tr><th scope="col">该管</th><th scope="col">网关做什么</th><th scope="col">不放在网关会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>鉴权与授权</td><td>校验调用方身份与权限</td><td>各家算法不同，一份漏了就是越权</td></tr>
+      <tr><td>限流</td><td>按维度控制进入的请求速率</td><td>没有全局视图，热点接口各自扛</td></tr>
+      <tr><td>监控与日志</td><td>统一的调用口径与告警</td><td>指标无法横向比较，容量算不出来</td></tr>
+      <tr><td>参数校验</td><td>协议层与必填项的校验</td><td>脏数据进了业务库，错误在深处才暴露</td></tr>
+      <tr><td>协议转换</td><td>外部协议转成内部调用协议</td><td>每个对外接口各写一遍</td></tr>
+  </tbody>
+</table>
+<p>不该管的三件事，各有各的理由：</p>
+<ul>
+<li><strong>业务语义与复杂编排</strong>。编排的扇出和耗时会吃掉数据面的线程与连接预算，而这份预算是按「一次转发」配的。编排逻辑该放在网关之外，由独立的编排服务承担，网关只做转发。</li>
+<li><strong>业务数据的写入</strong>。网关是入口，写业务数据就变成了第二个业务服务，数据归属立刻变模糊——谁拥有这份数据、谁负责它的演进，会变成一笔糊涂账。</li>
+<li><strong>东西向的服务治理</strong>。熔断、重试、服务发现这类能力在东西向由 Sidecar 承担更自然，网关是南北向的形态，把两件事塞进一个进程里，两套语义会互相拖累。</li>
+</ul>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>边界一旦松动就很难收回。</strong> 自定义组件、临时特判、编排逻辑都会以「就这一次」的方式长进网关，长到某个阈值之后，网关的每一次发布都要回归全部业务逻辑。它变成一个业务系统的集合，而不再是一层横切能力。</p>
+</aside>
+
+<h2 id="sd-36-3-三-控制面与数据面-判据是在不在请求路径上">三、控制面与数据面：判据是在不在请求路径上</h2>
+
+<p><strong>分段只有一条判据：在不在请求路径上。不在路径上的东西可以慢、可以短暂不可用；在路径上的东西每个请求都要执行，成本要按调用量乘。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ms-gw-planes.svg" alt="控制面与配置存储不在请求路径上，数据面每请求执行一次；配置下发有延迟，止血的手段必须已经在数据面本地生效" loading="lazy"><figcaption>控制面与配置存储不在请求路径上，数据面每请求执行一次；配置下发有延迟，止血的手段必须已经在数据面本地生效</figcaption></figure>
+<p>图上四段的关系就是这条判据。控制面负责 API 的全生命周期——创建、参数录入、生成配置、测试、审批、灰度、回滚、下线——它不处理任何一次请求，慢一点、挂一会儿都不影响已接入的接口继续服务。配置存储与下发决定「配置怎么到节点、怎么灰度、怎么对账」。数据面处理每一次请求，任何被放进数据面的能力都要按每请求执行来算成本。</p>
+<p>配置下发有三种模式，选哪一种决定了止血的形态：</p>
+<table>
+  <thead>
+    <tr><th scope="col">模式</th><th scope="col">谁推</th><th scope="col">生效延迟</th><th scope="col">灰度能力</th><th scope="col">失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>推</td><td>控制面主动推到节点</td><td>秒级</td><td>强，可以指定节点</td><td>推送失败要靠别的通道兜底</td></tr>
+      <tr><td>拉</td><td>节点定时拉取</td><td>一个轮询周期起步</td><td>弱，只能按分组</td><td>控制面不可用时节点拿不到新配置</td></tr>
+      <tr><td>推 + 拉兜底</td><td>推为主，定时拉增量补齐</td><td>秒级，加兜底周期</td><td>强</td><td>兜底拉必须按节点维度返回</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>推拉兜底有一个经典陷阱：兜底拉取如果返回全量，会把只推给一个节点的灰度配置扩散到全网。</strong> 兜底通道必须带着节点身份和分组维度返回，配置系统的数据模型里要有「这份配置对哪些节点生效」这一维。</p>
+</aside>
+<p>不管走哪条模式，都有一个共同后果：<strong>配置下发是最终一致的，不是瞬时的。</strong> 依赖生效顺序的变更——先改路由再改限流——中间态必须能容忍。真要紧急止血，手段必须是数据面本地已经生效的东西，比如按 API 配好的超时和限流规则，而不是指望一次推送。</p>
+<p>配置到达节点之后，数据面第一件事是把请求路径映射到对应的 API 配置。这是每请求都要做、结果又必须确定的查找。</p>
+
+<h2 id="sd-36-4-四-路由模型-把路径变成一次确定的查找">四、路由模型：把路径变成一次确定的查找</h2>
+
+<p><strong>路由是数据面上唯一每请求都要做、结果又必须确定的查找，它的代价直接乘以调用量。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ms-gw-route.svg" alt="路由查找的两条路：先查精确匹配，未命中再进前缀树按段下降，回溯到变量节点" loading="lazy"><figcaption>路由查找的两条路：先查精确匹配，未命中再进前缀树按段下降，回溯到变量节点</figcaption></figure>
+<p>三种做法各有代价。正则可读、灵活，路由表大到几千条以后匹配开销随规则数增长，而且回溯不可控，是 CPU 尖刺的经典来源；精确匹配是一次哈希查找，代价最低，但一个路径变量都支持不了；前缀树按路径段逐级下降，遇到变量节点才回溯，兼顾了前两者。</p>
+<p>前缀树方案里有一条必须写死的优先级规则：<strong>静态路径优先于路径变量。</strong> <code>/order/list</code> 和 <code>/order/{id}</code> 同时存在时，先精确命中静态的叶子节点，精确查找失败才退到变量节点。规则不明确的话，<code>/order/list</code> 会被 <code>{id}</code> 吃掉，调用方看到的是 404，或者一个语义完全不同的接口——后者更糟，因为它返回 200。</p>
+<p>路由表的变更不能逐条改。改到一半时进来的请求会读到半张表，要么找不到 API，要么拿到旧配置。做法是重建一份新表再原子替换，替换期间内存里短暂有两份。</p>
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">具体表现</th><th scope="col">什么时候会痛</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>内存</td><td>完整配置在每个节点上各有一份，随 API 数线性涨</td><td>API 数到万级、配置里带了组件与编排信息</td></tr>
+      <tr><td>变更</td><td>整表重建加原子替换，替换期间双份</td><td>变更频繁时重建耗时会体现出来</td></tr>
+      <tr><td>回溯最坏情况</td><td>共享长前缀加多层变量的路径让回溯次数上涨</td><td>真实流量里不多，爬虫和扫描器会替你构造</td></tr>
+  </tbody>
+</table>
+<p>路由错配是网关最难查的一类问题：请求返回 200，却打到了另一个 API 的下游。排查顺序是先看请求路径落在哪个 API 上，再看下游调用记录；顺序反了会在下游服务里绕很久。</p>
+
+<h2 id="sd-36-5-五-鉴权与限流-入口处的两道闸">五、鉴权与限流：入口处的两道闸</h2>
+
+<p><strong>入口只做两件事：确认你是谁，限制你能来多少。前者错了是安全事故，后者错了是可用性事故。</strong></p>
+
+<h3 id="sd-36-5-1-鉴权-入口处一次做完">5.1 鉴权：入口处一次做完</h3>
+
+<p><strong>鉴权必须在入口做，因为它要覆盖所有入口；它也是入口最容易变成单点的地方。</strong></p>
+<p>常见做法有四种，各自适合不同的接入方：签名，调用方按约定算法对参数签名，网关验签，适合服务间和对安全要求高的合作方；Token，网关校验签名与有效期，无状态、可离线校验，适合 App 和 Web；SSO 单点登录，网关与统一认证中心换取登录态，适合内部系统；合作方鉴权，给每个合作方一套独立凭据与配额，便于单独收回。</p>
+<p>三个容易出错的地方：</p>
+<ul>
+<li><strong>验签的覆盖范围</strong>。签名是只覆盖 header，还是把 body 一起签进去。不签 body 等于 body 可被篡改，而很多网关的默认配置正是不签 body。</li>
+<li><strong>密钥轮转</strong>。密钥要有版本号，并且支持新旧双密钥并行一段时期。没有并行期，轮转当天全站鉴权失败。</li>
+<li><strong>鉴权与授权的边界</strong>。鉴权确认「你是谁」，授权确认「你能做什么」。把权限判断塞进签名算法里，规则就没法运营——改一次授权口径要重签所有调用方。</li>
+</ul>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>网关是入口，也是绕过入口的路径。</strong> 如果后端服务的网络可达性没有收口，内部调用方可以直接连后端，网关上的鉴权和限流就形同虚设。收口的做法是后端只接受来自网关网段的流量，代价是排障时多一层网络策略要查，而且内部系统要访问某个能力时，也必须绕网关走一遍。</p>
+</aside>
+
+<h3 id="sd-36-5-2-限流-先决定限谁">5.2 限流：先决定限谁</h3>
+
+<p><strong>限流的第一个问题不是「用什么算法」，而是「按什么维度限」。维度选错，限流器就从保护系统变成误伤用户。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">保护的对象</th><th scope="col">键选错的失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>按调用方 App</td><td>某个接入方的配额</td><td>粒度最粗，一个大 App 的单个接口就能吃满整个配额</td></tr>
+      <tr><td>按用户标识</td><td>某个用户的账号</td><td>未登录流量没有标识，这一类流量完全不受约束</td></tr>
+      <tr><td>按来源 IP</td><td>来源地址</td><td>NAT 出口后大量用户共享一个 IP，一个出口段的用户被一起限掉</td></tr>
+      <tr><td>按集群或后端</td><td>下游服务的容量</td><td>保护的是后端，不是入口；入口流量没减少</td></tr>
+  </tbody>
+</table>
+<p>限流在网关里和后端各有一层，两层并存时数值关系不能搞反：入口的值必须大于后端的值。否则入口先拒，后端的熔断永远没有机会触发，保护机制变成了绕过保护机制。</p>
+<p>拒绝的方式也有讲究。返回 429 并且带上可重试的时间提示，调用方才知道该退避而不是换接口；返回一个和「后端错误」一样的错误码，调用方会把它当成故障重试，重试流量和原始流量叠在一起，正好在最脆弱的时候再加一刀。</p>
+<p>限流、熔断、降级各自的机制与状态迁移见架构基础第 08 篇。这里只留一条边界：网关做入口限流，保护的是网关自己和后端集群的总容量，不是单个服务的容量。</p>
+
+<h2 id="sd-36-6-六-协议转换-网关不引接口包">六、协议转换：网关不引接口包</h2>
+
+<p><strong>网关面对成百上千个后端服务，如果为每个服务引入接口包，网关的版本就被每一个服务锁死了。</strong></p>
+<p>三条路的取舍：</p>
+<table>
+  <thead>
+    <tr><th scope="col">参数怎么拼装</th><th scope="col">谁来写</th><th scope="col">覆盖哪些来源</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>每个 API 写一段代码</td><td>业务研发</td><td>全部，每个 API 一份</td><td>每加一个 API 要发一次网关版本</td></tr>
+      <tr><td>表达式映射加泛化调用</td><td>配置</td><td>路径变量、query、header、body、上下文</td><td>没有编译期类型检查，表达式本身要校验</td></tr>
+      <tr><td>引入接口包生成 stub</td><td>业务研发，网关配合发版</td><td>全部，类型安全</td><td>每个服务引一个包，网关版本被锁死</td></tr>
+  </tbody>
+</table>
+<p>泛化调用只需要服务名、方法名和参数结构，正因为不依赖任何具体服务的构建产物，它才能支撑「新增一个 API 不需要发网关的版」。JsonPath 这一类表达式适合取参，是因为参数的来源就那么几处——路径变量、query、header、body 和网关自己的上下文——一个表达式能覆盖全部，不必为每个 API 写一段解析代码。</p>
+<p>网关这一节只管「怎么把外部协议转成内部调用」。一份接口契约里另外几个必备要素——超时预算、幂等键、可重试的错误码——见微服务系统第 35 篇。</p>
+<p>代价是没有编译期类型检查：参数名写错、类型不匹配、必填字段漏映射，都只在运行期暴露。这条路必须有运行期的闸来补：</p>
+<ol>
+<li><strong>上线前用 MOCK 数据跑一遍参数映射</strong>，把「配置写错」挡在发布之前。</li>
+<li><strong>表达式在管理端做语法校验</strong>，并限制长度与嵌套深度。表达式是配置，也是攻击面——一个刻意构造的深层 JSON body 会让单次请求的解析成本成倍上涨。</li>
+<li><strong>发布走灰度比例</strong>，出错时能秒级切回，而不是等业务侧发现。</li>
+</ol>
+<p>还有一笔账：泛化调用比带 stub 的调用多一层动态序列化，单次开销要算进数据面的 CPU 预算。</p>
+
+<h2 id="sd-36-7-七-请求缓存-键里必须有身份">七、请求缓存：键里必须有身份</h2>
+
+<p><strong>网关做请求缓存能省掉大量后端调用，但缓存键算错一次就是跨用户串数据。</strong></p>
+<p>缓存键必须包含三样：调用方身份与权限范围、请求参数、以及影响结果的其他上下文——地域、客户端版本、灰度标签。只按 URL 或参数缓存是最常见的错法：两个用户查同一个资源，第二个用户拿到的是第一个用户的响应。这类问题平时不出现，只在两个用户查同一个资源时暴露。</p>
+<p>能开缓存的前提有两条：操作是幂等的；数据及时性不敏感。写操作和有副作用的操作绝不能进缓存。</p>
+<p>失效有三种做法，代价各不同。TTL 是最省事的，到期自然过期，代价是这段时间内读到的一定是旧值；事件驱动的失效最准，数据一变就通知网关删掉对应键，代价是网关要订阅到数据变更事件，耦合变重；人工失效最可靠但不可持续。网关缓存和业务缓存可以并存，但一个请求先命中网关缓存就不会走到业务缓存——网关缓存的命中率会直接决定业务缓存的命中率指标还有没有意义。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>网关缓存和业务缓存的取舍不同。</strong> 业务缓存离数据近，失效准确、命中率高，但它对每个业务方各建一份，资源是分散的；网关缓存离调用方近，对所有调用方统一生效，但「这个请求能不能缓存」要靠配置判断，容易配错。指标上要把两者分开看：网关缓存的命中率涨了，而后端 QPS 没跟着降，说明缓存的是一批本来就不重复的请求，没有收益。</p>
+</aside>
+
+<h2 id="sd-36-8-八-灰度与回滚-配置也要能灰度">八、灰度与回滚：配置也要能灰度</h2>
+
+<p><strong>能灰度发布代码，不等于能灰度发布配置。</strong> 在网关上，改一次配置的影响面等于一次全量发布。</p>
+<table>
+  <thead>
+    <tr><th scope="col">灰度什么</th><th scope="col">依据</th><th scope="col">验证的是</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>API 自身版本</td><td>流量比例或请求特征</td><td>新版本的组件链与参数映射是否正确</td><td>两个版本同时在线，回滚是切回旧版本</td></tr>
+      <tr><td>下游服务</td><td>流量标签</td><td>下游新版本是否兼容</td><td>灰度单元容量小，打满会被误判成下游故障</td></tr>
+      <tr><td>配置本身</td><td>节点范围</td><td>下发链路与节点生效情况</td><td>兜底拉取会把只推给少数节点的配置拉成全量</td></tr>
+  </tbody>
+</table>
+<p>回滚分三层，粒度越细越快：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">动作</th><th scope="col">生效时间</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>配置回滚</td><td>切回上一版配置</td><td>秒级到分钟级，取决于下发方式</td><td>绝大多数配置错误</td></tr>
+      <tr><td>流量回切</td><td>灰度比例调到 0</td><td>秒级</td><td>新版本本身有问题</td></tr>
+      <tr><td>版本回滚</td><td>网关回到旧版本</td><td>分钟级</td><td>网关代码本身有问题</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>配置回滚必须能独立于代码回滚。</strong> 这意味着配置要有版本号、要有历史保留、还要能查出「当前生效的是哪一版」。这三样缺一样，配置错误就只能靠代码回滚处理，代价从秒级变成分钟级，而这段时间里错误配置一直在生效。</p>
+</aside>
+<p>灰度单元的容量是最容易忽略的一环。灰度单元通常只部署少量实例，放量比例一旦配错，单元被打满，表现出来的是「下游超时」，根因却在灰度比例上。灰度比例和灰度单元的容量要一起看。</p>
+
+<h2 id="sd-36-9-九-容量与压测-网关的账要单独算">九、容量与压测：网关的账要单独算</h2>
+
+<p><strong>网关的容量推不出来，它的每一笔开销都按调用量相乘，而且有一部分开销与数据量无关、与并发量有关。</strong></p>
+<p>每个请求在网关上要付出四笔开销：CPU，路由查找、参数解析、验签、协议转换，一次都不能少，验签这类计算密集的方式会单独吃掉一大块；内存，路由表与配置是常驻的、每个节点各有一份，不随流量变化，但请求处理中的缓冲随并发涨；连接数，到后端的连接池加上客户端连进来的连接，慢客户端占住的是后者；带宽，请求体和响应体各过一次网关，同一个 1MB 的文件，网关要收一次再发一次。</p>
+<p>带宽这一项最容易被漏掉。网关是流量的第二次搬运，对外流量翻倍，带宽开销也翻倍，而它不进 CPU 指标。</p>
+<p>压测口径只有一种是对的：<strong>压端到端</strong>——从域名进来，到后端返回，而不是压网关进程自己。只压后端发现不了链路上的问题：连接没复用、中间有一跳同步日志、大响应体被缓冲。这些问题的表现都一样——服务端 CPU 和线程都还富余，端到端却已经超时。</p>
+<p>三张报告要能回答的问题：</p>
+<ol>
+<li>单机端到端 QPS 的上限是多少，这个上限由什么决定——CPU、连接数、带宽还是线程模型。</li>
+<li>端到端 P99 随并发的曲线，拐点在哪，拐点上还剩多少余量。</li>
+<li>加机器之后 QPS 是不是线性涨。不线性的话，瓶颈在共享的一层：配置中心、注册中心、DNS，或者节点数上升后被放大的那部分共享开销。</li>
+</ol>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>网关扩容的边际效率经常低于预期。</strong> 数据面节点越多，每节点一份的路由表副本就越多，控制面推一次配置要推的节点数也越多，带宽随节点数上升。加机器之前先确认瓶颈在单机，而不是在某层共享依赖上。</p>
+</aside>
+<p>压测要覆盖的形状有四种：小请求走的是参数解析与缓存路径，大请求走的是流式转发；慢客户端占连接；下游变慢占线程；突发流量看限流是否按预期触发，以及触发的阈值对不对。</p>
+
+<h2 id="sd-36-10-十-失效形态与适用边界">十、失效形态与适用边界</h2>
+
+<h3 id="sd-36-10-1-网关自身的五种失效形态">10.1 网关自身的五种失效形态</h3>
+
+<p>网关自身的失效形态有五种，每种的表现和前面的机制无关，要单独记住：</p>
+<ul>
+<li><strong>入口单点</strong>。网关集群整体不可用，等于所有对外接口不可用。分集群只能把影响面从全站缩到一条业务线，缩不到零。</li>
+<li><strong>配置错误放大</strong>。一份配置推错，影响所有走这个网关的业务线。灰度配置能把它压到少数节点，前提是兜底拉取不会把它扩散开。</li>
+<li><strong>大请求与慢客户端</strong>。转发大文件时网关要么缓冲要么流式转发，连接会被慢客户端占住；网关的并发上限首先被连接数卡住，不是被 CPU 卡住。</li>
+<li><strong>网关自身的发布</strong>。必须无损——先摘流量，等连接归零，再停进程。否则每次发版都有一个对外不可用的窗口。</li>
+<li><strong>容量</strong>。网关的吞吐上限是所有对外流量之和，它必须按峰值留余量，因为它扩容的时间比业务服务长。</li>
+</ul>
+
+<h3 id="sd-36-10-2-三种形态与规模判据">10.2 三种形态与规模判据</h3>
+
+<p>三种形态的取舍：</p>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">治理放在哪</th><th scope="col">适合</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>统一网关</td><td>南北向入口</td><td>对外开放能力、多个接入方、需要统一鉴权与配额</td><td>入口单点、多一跳、扩容成本</td></tr>
+      <tr><td>Sidecar</td><td>每个实例旁边</td><td>东西向治理、多语言体系</td><td>每实例的资源开销、控制面配错影响全部实例</td></tr>
+      <tr><td>应用内 SDK</td><td>业务进程内</td><td>服务少、团队小</td><td>升级要各服务排期、技术栈被锁死、版本碎片化</td></tr>
+  </tbody>
+</table>
+<p>这三种不是三选一：南北向用网关、东西向用 Sidecar 是常见组合，Service Mesh 把东西向这一半标准化，见架构基础第 05 篇；委托与抽象各自的代价见微服务系统第 34 篇。</p>
+<p>规模判据有四条：API 的数量、接入方的数量与异构程度、调用量、是否存在跨来源的全局约束（配额、费用分摊、频次）。只有一两个接入方、几十个 API 时，自建一个 Web 应用把五件事各写一遍更省事，还少一个全站依赖。</p>
+
+<h2 id="sd-36-11-自检清单">自检清单</h2>
+
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 你对外开放的每个接口，鉴权、限流、监控、参数校验、协议转换这五件事是不是各有一份实现？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 网关里有没有只服务某一个业务方的定制逻辑？它的准入标准是什么？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 控制面和配置中心不可用时，数据面还能不能继续服务？手上的本地配置能撑多久？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 路由匹配用的是什么数据结构？带路径变量的路径和静态路径冲突时谁优先？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 路由表变更时，是整表重建加原子替换，还是逐条改？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 验签覆盖了 body 还是只覆盖 header？密钥轮转时新旧能并行多久？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 后端服务能不能被绕过网关直连？如果能，网关上的鉴权还有意义吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 限流按哪个维度限？未登录流量落在哪个维度里？入口的阈值和后端的阈值是什么关系？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 被限流的请求返回什么？调用方能分辨「被限流」和「后端故障」吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 请求缓存的缓存键里算进调用方身份和权限范围了吗？能不能写出一次会串数据的场景？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 配置能不能单独回滚？当前生效的是哪一版配置，能在控制台上查出来吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 网关自己发版时，摘流量、等连接归零、停进程这三步做了吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 网关的并发上限是被连接数卡住还是被 CPU 卡住？慢客户端的连接什么时候被回收？</li>
+</ul>
+
+<h2 id="sd-36-12-小结">小结</h2>
+
+<p>网关的价值来自收拢重复，代价来自收拢风险。五件事各有一份实现时一个漏洞要修几十遍，一份实现时一个漏洞扩散到全站，这两件事是一起发生的，不能只要前者。</p>
+<p>这一栏里唯一能长期成立的边界，是「与业务无关、且所有对外接口都要做一遍」。守住它，网关就是一层横切能力；守不住，它会变成业务系统的集合，此后每一次发版都要回归全部业务逻辑。</p>
+<p>实现层面有三条贯穿全篇的判据。在不在请求路径上，决定了控制面能不能慢、配置能不能延迟；键里有没有身份，决定了缓存和限流是保护系统还是伤害用户；能不能独立回滚，决定了配置错误是秒级还是分钟级的事故。</p>
+<p>规模决定要不要有网关。四条判据里只有一两条成立时，自建一个 Web 应用把五件事写一遍更省事。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-36-1-一-网关是什么-把重复的横切能力收在一处">一、网关是什么：把重复的横切能力收在一处</a><a class="reading-toc-link level-2" href="#sd-36-2-二-职责边界-五件事该管-三件事不该管">二、职责边界：五件事该管，三件事不该管</a><a class="reading-toc-link level-2" href="#sd-36-3-三-控制面与数据面-判据是在不在请求路径上">三、控制面与数据面：判据是在不在请求路径上</a><a class="reading-toc-link level-2" href="#sd-36-4-四-路由模型-把路径变成一次确定的查找">四、路由模型：把路径变成一次确定的查找</a><a class="reading-toc-link level-2" href="#sd-36-5-五-鉴权与限流-入口处的两道闸">五、鉴权与限流：入口处的两道闸</a><a class="reading-toc-link level-3" href="#sd-36-5-1-鉴权-入口处一次做完">5.1 鉴权：入口处一次做完</a><a class="reading-toc-link level-3" href="#sd-36-5-2-限流-先决定限谁">5.2 限流：先决定限谁</a><a class="reading-toc-link level-2" href="#sd-36-6-六-协议转换-网关不引接口包">六、协议转换：网关不引接口包</a><a class="reading-toc-link level-2" href="#sd-36-7-七-请求缓存-键里必须有身份">七、请求缓存：键里必须有身份</a><a class="reading-toc-link level-2" href="#sd-36-8-八-灰度与回滚-配置也要能灰度">八、灰度与回滚：配置也要能灰度</a><a class="reading-toc-link level-2" href="#sd-36-9-九-容量与压测-网关的账要单独算">九、容量与压测：网关的账要单独算</a><a class="reading-toc-link level-2" href="#sd-36-10-十-失效形态与适用边界">十、失效形态与适用边界</a><a class="reading-toc-link level-3" href="#sd-36-10-1-网关自身的五种失效形态">10.1 网关自身的五种失效形态</a><a class="reading-toc-link level-3" href="#sd-36-10-2-三种形态与规模判据">10.2 三种形态与规模判据</a><a class="reading-toc-link level-2" href="#sd-36-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-36-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-35-ms-service-contract/"><small>← 上一篇</small><span>服务间通信与接口契约</span></a></div><div><a href="/2026/12/26/system-design-37-ms-meituan-gateway/"><small>下一篇 →</small><span>美团 API 网关设计</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

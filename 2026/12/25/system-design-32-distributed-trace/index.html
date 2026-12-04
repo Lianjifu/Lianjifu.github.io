@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 32 · 分布式链路追踪 | 软件系统设计笔记</title>
+  <meta name="description" content="把一次请求还原成一条链：三个 ID 与父子树、上下文怎么跨进程传、异步为什么只能用 link、采样在哪里决策，以及怎么接回日志和指标。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 32 · 分布式链路追踪">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-32-distributed-trace/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="把一次请求还原成一条链：三个 ID 与父子树、上下文怎么跨进程传、异步为什么只能用 link、采样在哪里决策，以及怎么接回日志和指标。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-32-distributed-trace/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 32 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式链路追踪</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一次下单请求走过六个服务、几十个进程。指标告诉你支付服务的 P99 从 300ms 涨到了 2 秒，日志告诉你某个实例报了超时，但「这一单到底卡在哪一步」这个问题，只有把这次请求还原成一条有先后关系的链才能回答。</p>
+  <p>链路追踪补的就是这条链。它是这一栏观测层的第一篇：前 11 篇把复制、锁、事务、调度这些机制都铺完了，这一篇讲的是它们跑起来之后怎么看清。</p>
+</blockquote>
+
+<h2 id="sd-32-1-一-指标和日志都答不了-这一次慢在哪">一、指标和日志都答不了「这一次慢在哪」</h2>
+
+<p>用户说下单转圈，客服转来一个订单号。没有 traceId，手上只有两条路。</p>
+<p>第一条是按时间窗口捞日志。网关、鉴权、库存、订单、支付、履约六个服务各一套日志，每个服务还有几个实例在轮转。窗口捞出来的记录里混着几十个并发请求的行，你分不清哪一行属于这一单——服务一多、实例一多，这条路必然走不通。</p>
+<p>第二条是查监控。支付服务的 P99 从 300ms 涨到 2s，看起来对上了。但支付变慢和下单转圈同时发生，不等于支付慢导致了下单转圈：两者可能都是同一个原因（Redis 连接池在 200 QPS 时打满）的结果，也可能下单转圈另有原因。指标给的是相关性，不是因果。</p>
+<table>
+  <thead>
+    <tr><th scope="col">信号</th><th scope="col">形态</th><th scope="col">能回答的问题</th><th scope="col">回答不了的问题</th><th scope="col">与 traceId 的关系</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>日志</td><td>点</td><td>某个进程内部发生了什么、报了什么错</td><td>这次请求整体走到哪、卡在哪</td><td>每行日志带 traceId 才能跳回链路</td></tr>
+      <tr><td>指标</td><td>面</td><td>哪个服务水位异常、趋势如何、容量够不够</td><td>某一次请求的耗时分解</td><td>只能拿 span 属性的低基数部分当标签</td></tr>
+      <tr><td>追踪</td><td>线</td><td>一次请求跨了哪些节点、每段多久、谁拖慢了谁</td><td>服务内部的代码逻辑细节</td><td>traceId 由它产生</td></tr>
+  </tbody>
+</table>
+<p>三者不是替代关系：P99 涨到 3s 靠指标发现，接口内部哪一行代码慢靠日志定位，而「这次请求的 3s 花在哪」只能靠追踪回答。指标体系本身怎么定义、怎么度量，见架构基础第 02 篇；这一栏特有的度量口径与失败的几种形态，见分布式系统第 21 篇。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>追踪不可替代的地方在于<strong>因果顺序</strong>。只有它能证明「库存服务的锁等待变长，导致订单创建超时并触发重试」这条链；日志和指标只能给出时间上的相关性。相关性让你知道有问题，因果链让你知道改哪里。</p>
+</aside>
+<p>反过来，追踪也替代不了另外两者。它是明细数据，一条链路几十个 span，成本远高于日志，聚合能力却远弱于指标。把它当监控用——拿它算大盘 QPS、做趋势看板——存储会先于价值被打满。哪一行代码慢、哪个锁在等，仍然只能靠日志或 profiler。</p>
+<p>既然要的是因果顺序，第一件事就是把「因果」变成一个能存下来、能查询的结构。</p>
+
+<h2 id="sd-32-2-二-一条链的最小形状-三个-id-和一棵树">二、一条链的最小形状：三个 ID 和一棵树</h2>
+
+<p>追踪的数据模型只有一个核心判断：<strong>用父子关系表达同步嵌套，用 link 表达异步关联</strong>。存储、查询、可视化、采样，后面的每一件事都从这个形状推导出来。</p>
+<p>trace 是一次完整请求的全量记录；span 是其中一个操作单元——一次 RPC 的客户端侧、一次服务端处理、一次数据库查询、一条消息的发送或消费。一次下单请求是一个 trace，里面可能有三四十个 span。</p>
+<p>关联靠三个 ID 完成。<strong>traceId</strong> 标识一次完整请求，<strong>spanId</strong> 标识其中一个操作单元，<strong>parentSpanId</strong> 指向父 span（根 span 为空）。父与子共享同一个 traceId，各自持有不同的 spanId。这三个 ID 的长度和字符集是固定的——OpenTelemetry 规定 traceId 16 字节、spanId 8 字节——否则后端建不出索引。它们一旦缺失或重复，传播、采样、与日志的关联全部失效，所以这不是「加个字段」那么简单的事。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-span-tree.svg" alt="trace 与 span 的树形结构：同步调用挂成父子，异步调用用 link 关联" loading="lazy"><figcaption>trace 与 span 的树形结构：同步调用挂成父子，异步调用用 link 关联</figcaption></figure>
+<p>图里三类 span 的位置关系就是判断依据：网关的 SERVER span 是根，库存扣减、支付渠道调用、数据库查询是它的子 span，parent 指向父；而 MQ 的生产端与消费端是并列的独立 span，用 link 互相指向，不挂在任何一方下面。</p>
+
+<h3 id="sd-32-2-1-除了-id-一个-span-还得带什么">2.1 除了 ID，一个 span 还得带什么</h3>
+
+<p>七个字段各有一个不可替代的用途，少一个就有一类问题答不了：</p>
+<ul>
+<li><strong>Kind</strong>：这个 span 的角色，SERVER / CLIENT / PRODUCER / CONSUMER / INTERNAL。它决定 span 在图上被画成什么位置，也决定采样规则能不能按角色筛选。</li>
+<li><strong>StartTime / EndTime</strong>：操作的时间区间，用的是墙钟时间戳。跨主机的时钟偏差会在这里变成负耗时或区间错位，这是分布式追踪里最常见的数据质量问题。</li>
+<li><strong>Status</strong>：UNSET / OK / ERROR。第五节的「错误优先」采样规则完全依赖这个字段，而很多框架默认不设 ERROR——这是尾部采样最常见的失效点。</li>
+<li><strong>Attributes</strong>：键值属性，<code>http.method</code>、<code>http.route</code>、<code>db.system</code> 这类。检索、指标标签、尾部采样规则都从这里取。</li>
+<li><strong>Events</strong>：时间区间内的离散事件，异常堆栈、状态变更放这里。它不占 span 数，也不产生时间区间。</li>
+<li><strong>Links</strong>：指向其它 trace 或 span 的引用，异步关联全靠它。</li>
+<li><strong>Resource</strong>：产生这个 span 的进程与服务元信息，<code>service.name</code>、<code>k8s.pod.name</code>。它不属于 span 本身，但决定了这条链路能不能按服务聚合。</li>
+</ul>
+
+<h3 id="sd-32-2-2-存成树-还是存成平表">2.2 存成树，还是存成平表</h3>
+
+<p>形状定下来之后，存法是另一个独立选择。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">父子模型</th><th scope="col">扁平模型</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>存储</td><td>嵌套结构或父子指针</td><td>一行一个 span</td></tr>
+      <tr><td>查询「一次请求的树」</td><td>直接读，天然成树</td><td>要在应用层拼</td></tr>
+      <tr><td>表达并行调用</td><td>天然支持：同一父下多个子</td><td>靠 spanId 集合表达</td></tr>
+      <tr><td>表达异步</td><td>困难，父子是单亲</td><td>天然适合，用 link</td></tr>
+      <tr><td>后端实现复杂度</td><td>高（嵌套写入、幂等难）</td><td>低（幂等追加）</td></tr>
+  </tbody>
+</table>
+<p>今天主流的后端（Jaeger、Tempo、OpenTelemetry Collector 的后端）都是扁平存储加查询时拼树：你在界面上看到的瀑布图，是按 parentSpanId 关系还原出来的。扁平模型把拼树的复杂度推给了查询侧，「这次请求里哪些节点是并行的兄弟」这类问题需要额外索引；父子模型语义干净，但嵌套写入很难做成幂等操作，后端写入中途失败会留下半棵树——分布式环境下这个代价是真实的，所以主流实现都选了扁平。</p>
+<p>树在单个进程里是自洽的。问题是这条链上的 span 分布在几十个进程里，下一个必须解决的环节是：它们怎么认出彼此属于同一条链。</p>
+
+<h2 id="sd-32-3-三-把链接上-traceparent-的固定格式">三、把链接上：traceparent 的固定格式</h2>
+
+<p>上下文传播靠一个固定格式的 HTTP 头完成，W3C Trace Context 是当前的事实标准。它定义了两个头，<code>traceparent</code> 是其中必需的那个。</p>
+<p>一条 <code>traceparent</code> 恰好 55 个字符，固定四段：</p>
+<pre><code>00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01</code></pre>
+<ul>
+<li>第 1 段 <strong>version</strong>，2 位十六进制，目前是 <code>00</code>。遇到不认识的高位版本应当原样透传，不能报错丢弃。</li>
+<li>第 2 段 <strong>trace-id</strong>，32 位小写十六进制（16 字节），不能全为 0。</li>
+<li>第 3 段 <strong>parent-id</strong>，16 位小写十六进制（8 字节），不能全为 0。</li>
+<li>第 4 段 <strong>trace-flags</strong>，2 位十六进制，最低位是 sampled 位：<code>01</code> 表示被采样，<code>00</code> 表示未采样。其余位当前保留，实现上原样透传。</li>
+</ul>
+<p><code>tracestate</code> 是配套的第二个头，逗号分隔的 <code>key=value</code> 列表，用来带厂商私有数据（各家自己的采样权重、租户标识）。它的规则比 traceparent 严格：最多 32 个成员，key 与 value 各不超过 256 字符，整条头不超过 512 字符；key 可以是简单键，也可以是 <code>tenant@vendor</code> 形式的多租户键。</p>
+<p>Zipkin 生态用的是另一套 B3 头（<code>X-B3-TraceId</code>、<code>X-B3-SpanId</code>）。Jaeger 两套都支持，OpenTelemetry SDK 默认发 W3C。跨团队接入时两套头都要能读，否则总有一头接不进来。</p>
+<p>一份上下文要在三种载体之间流转，每一跳都要重新序列化一次：</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-propagation.svg" alt="上下文跨进程传播：traceparent 与消息属性各走各的载体" loading="lazy"><figcaption>上下文跨进程传播：traceparent 与消息属性各走各的载体</figcaption></figure>
+<p>图里最后一行是关键：消息队列这一跳，消费端新开一条根 span，用 link 指向生产端，不建立父子关系。同步的那几跳则是标准的「提取 → 校验 → 建立 SERVER span → 调用下游时再注入」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">载体</th><th scope="col">覆盖范围</th><th scope="col">常见坑</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>进程内上下文</td><td>语言级 Context 对象</td><td>同一进程内的函数调用、协程、线程池</td><td>跨线程池、跨 <code>await</code> 边界时上下文丢失；新建线程必须显式传递</td></tr>
+      <tr><td>HTTP 头</td><td><code>traceparent</code> / <code>tracestate</code></td><td>所有 HTTP / gRPC 调用</td><td>客户端与服务端 SDK 版本不一致；网关与后端之间有代理剥头</td></tr>
+      <tr><td>消息属性</td><td>MQ 消息 header</td><td>异步生产与消费</td><td>生产端忘了注入；消息被转发或重投时 header 丢失；自定义序列化把字段裁掉</td></tr>
+  </tbody>
+</table>
+<p>这一环最容易出现<strong>静默失败</strong>。上游传来的 traceparent 格式非法（长度不对、含非十六进制字符、trace-id 全 0）时，正确做法是丢弃并重新生成，而不是原样透传——透传一个非法头，下游会一直建不出正确的树，而且没有任何报错。代理剥头、SDK 版本不一致、消息转发丢 header，这三类问题都不会让应用出错，只会让你在真出事时发现「查不到那条链路」。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>注入点通常不需要手写。OpenTelemetry 的 instrumentation 库会在 HTTP 客户端与服务端拦截器、gRPC 拦截器、数据库驱动、消息队列 Producer/Consumer 拦截器里自动完成注入与提取。手写注入只出现在框架不支持的地方：自研 RPC 协议、没有标准拦截器的老旧 SDK、以及需要在消息体之外额外塞字段的场景。</p>
+</aside>
+<p>传播机制解决的是同步调用。异步那一跳不满足它的前提。</p>
+
+<h2 id="sd-32-4-四-异步那一跳-parent-表达不了">四、异步那一跳：parent 表达不了</h2>
+
+<p>消息队列的两端不能建成父子关系，必须用 Span Link。这是父子模型唯一的硬伤，理由是三条：</p>
+<ul>
+<li><strong>时间不嵌套</strong>。生产端发完消息，producer span 就结束了；消费端可能在几分钟后、甚至几天后才消费这条消息（重试、堆积、离线任务）。强行做成父子，会在 trace 图上画出一条横跨几分钟的荒谬耗时。</li>
+<li><strong>因果不唯一</strong>。一条消息可能被多个消费者消费（广播订阅），也可能被同一消费者重试多次。消费端的父节点该指向谁，没有唯一答案。</li>
+<li><strong>语义不对</strong>。parent 的含义是「父 span 产生了子 span」，隐含同步触发与时间包含。MQ 两端是「相关」，不是「包含」。</li>
+</ul>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">Parent</th><th scope="col">Link</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>语义</td><td>父产生了子，有直接因果与嵌套关系</td><td>关联到另一个 span，因果是「相关」而非「包含」</td></tr>
+      <tr><td>数量</td><td>至多一个</td><td>零个到多个</td></tr>
+      <tr><td>时间关系</td><td>子 span 必须落在父的区间内</td><td>没有时间包含关系，可以相隔任意久</td></tr>
+      <tr><td>典型场景</td><td>进程内调用、同步 RPC、HTTP 请求</td><td>消息队列生产与消费、批处理条目、跨系统关联</td></tr>
+  </tbody>
+</table>
+<p>判定依据只有一条：<strong>这个操作是不是在另一个操作的时间区间内、由它同步触发</strong>。是则用 parent，否则用 link。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>用 parent 硬连消息队列两端是最常见的错误。代价是：trace 图上出现横跨几分钟的超长 span；父子耗时统计失真；重试场景下出现一个父 span 挂多个消费子 span，看起来像一次调用产生了多份响应。更麻烦的是它把「谁触发了消费」这条信息彻底丢掉，而那恰恰是排查积压与重复消费时最需要的线索。</p>
+</aside>
+<p>正确的做法是：消费端从消息 header 里取出生产端的 context，把生产端 span 的 spanId 记进自己这个 span 的 <code>Links</code>，同时自己新开一条根 span（或挂到当前处理任务的父 span 下）。生产侧和消费侧各自独立、语义正确，同时保留了可跳转的关联。</p>
+<p>link 也不是免费的。消费端 span 成了独立的根，后端瀑布图在这里断开，「一次请求」的完整视图被切成两段，跨 MQ 的排障要点两次才能拼起来；link 的数量同样不受控，一条广播消息可能产生大量互指的 span。</p>
+<p>链建起来了，全量上报的账单随之压过来。一条 30 个 span 的链路，每个 span 都要带着属性、事件、Resource 上报并建索引。</p>
+
+<h2 id="sd-32-5-五-采样-决策放在哪里-决定你能看见什么">五、采样：决策放在哪里，决定你能看见什么</h2>
+
+<p>采样的关键不在「采多少」，在「在哪里做决策」。</p>
+<p>开销有三处：应用侧的 CPU 与内存分配、网络带宽（每个 span 几百字节到几 KB）、后端存储与索引。采样是必须的，问题在于决策点放在请求的哪一头。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">头部采样</th><th scope="col">尾部采样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>决策时机</td><td>请求进入系统的第一刻</td><td>请求结束后，拿到完整 span 树再决定</td></tr>
+      <tr><td>决策依据</td><td>只有入口处已知的信息：URL、租户、优先级、随机数</td><td>完整结果：是否出错、耗时多久、调了哪些下游</td></tr>
+      <tr><td>实现位置</td><td>应用 SDK 或网关</td><td>Collector 或后端的采样处理器</td></tr>
+      <tr><td>存储成本</td><td>低，只存被采中的链路</td><td>高，未采中的 span 必须先暂存</td></tr>
+      <tr><td>实时性</td><td>好，span 边产生边上报</td><td>差，需要等根 span 结束才能定夺</td></tr>
+      <tr><td>主要风险</td><td>随机采样很可能采不到错误链路</td><td>暂存缓冲打满时，未决策的 span 被丢弃</td></tr>
+      <tr><td>适用阶段</td><td>早期接入、依赖不可控的场景</td><td>链路质量要求高、后端与 Collector 可控时</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-32-5-1-头部采样为什么系统性丢掉错误">5.1 头部采样为什么系统性丢掉错误</h3>
+
+<p>头部采样在错误发生之前做决定，而错误是低频事件。错误率 1%、头部采样率也设成 1%，意味着只有 1% 的错误请求进了追踪系统——<strong>错误链路的捕获率等于采样率，与错误率无关</strong>。把采样率提到 10%，捕获到的错误链路绝对数量涨了 10 倍，捕获率仍然是 10%，永远到不了 100%。</p>
+<p>这条账和存储账单是同一条：采样率与存储量基本成线性关系，1% 提到 10%，链路存储量就是 10 倍。预算沟通里经常被低估，因为「多留一点总没错」的直觉在存储账单上是错的。</p>
+
+<h3 id="sd-32-5-2-尾部采样把存储成本换成了内存成本">5.2 尾部采样把存储成本换成了内存成本</h3>
+
+<p>尾部采样把决策推迟到链路结束，规则可以写成「有错误就保留」「端到端超过 500ms 就保留」「命中特定下游就保留」「白名单服务必保留」。前三条各解决一个问题：错误优先保证错误链路不丢，延迟优先保留所有慢链路，组合规则精确控制保留比例。白名单保障关键业务可见，但它绕过采样控制，成本会回升。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-sampling.svg" alt="尾部采样：入口只做初判，保留与否等链路结束后再定" loading="lazy"><figcaption>尾部采样：入口只做初判，保留与否等链路结束后再定</figcaption></figure>
+<p>图里第三格「暂存缓冲」是尾部采样的全部代价所在：所有未被采中的 span 都要先落在这里，等根 span 结束才知道要不要留。缓冲要按峰值流量 × 链路持续时间 × 每条链路的 span 数来算容量，不是按平均值。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>错误链路不能被采样丢掉，这是一条硬约束，不是可调参数。</strong> 如果采样方案保证不了这一点，真实故障发生时你大概率会得到一个令人沮丧的结论：「追踪系统里查不到那条链路」。这个失效现象具有欺骗性——系统看起来一切正常，因为平时确实能看到数据。</p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>尾部采样不是免费的保险。它把存储成本换成了内存成本、实现复杂度和丢弃风险，同时牺牲实时性——故障进行中你看不到那条链路，只能等它结束后才能查。缓冲被打满时，新来的 span 会被直接丢弃，且通常不报警。所以尾部采样的正确性依赖 Collector 的容量规划，而不只是配置写对没有。另外，「错误优先」规则依赖 Status 被正确设成 ERROR，框架默认不设时这条规则等于没写。</p>
+</aside>
+<p>采样决定留多少条链路，埋点决定每条链路里有什么。</p>
+
+<h2 id="sd-32-6-六-埋点-开在哪-叫什么-粒度多细">六、埋点：开在哪、叫什么、粒度多细</h2>
+
+<p>埋点只开三类位置，其余一律不开。每个 span 都是一次对象分配、一次序列化、一次网络发送、一次索引写入。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-instrument.svg" alt="埋点只开三类位置：入口、出口、值得单独看的内部环节" loading="lazy"><figcaption>埋点只开三类位置：入口、出口、值得单独看的内部环节</figcaption></figure>
+<p>入口是每个服务的 SERVER span，让请求有起点；出口是每次出向调用的 CLIENT / PRODUCER span，让依赖关系显式化；内部只在业务上值得单独看的环节开，比如风控校验、库存扣减、支付渠道路由。</p>
+
+<h3 id="sd-32-6-1-span-的名字是人看的">6.1 span 的名字是人看的</h3>
+
+<p>名字决定了 trace 图能不能直接用来定位问题。</p>
+<table>
+  <thead>
+    <tr><th scope="col">反例</th><th scope="col">正例</th><th scope="col">问题在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>POST</code></td><td><code>POST /orders</code></td><td>看不出是哪个接口</td></tr>
+      <tr><td><code>InventoryService.lockStock</code></td><td><code>POST /inventory/reserve</code></td><td>看不出业务动作，也无法聚合</td></tr>
+      <tr><td><code>SELECT</code></td><td><code>SELECT inventory WHERE sku=?</code></td><td>把参数值写进名字，基数爆炸且不可聚合</td></tr>
+      <tr><td><code>http.request</code></td><td><code>GET /api/v1/coupons</code></td><td>过于笼统，几十个接口挤在一个名字下</td></tr>
+  </tbody>
+</table>
+<p>可执行的规则是：<strong>span 名用「方法 + 归一化路径」，把变化的部分放进属性，不要放进名字。</strong></p>
+
+<h3 id="sd-32-6-2-粒度是一个真实的取舍">6.2 粒度是一个真实的取舍</h3>
+
+<p>「一次数据库查询要不要单独成 span」没有标准答案。单独成 span 能看到每次 SQL 的耗时分布、能定位到具体哪条慢查询，代价是 span 数翻到十几倍，存储与查询成本同步上升；记成父 span 的一个 event 或属性，开销小得多，但拿不到时间区间，只能知道「这里发生过一次查询」。折中做法是只对关键表、或只对慢查询单独成 span，这需要在 SDK 层做定制，成本不低，但比全量开 span 划算。</p>
+<p>判断标准是一句话：<strong>这条 span 能独立回答一个排障问题吗？</strong>「下单接口 3s」不能，「库存扣减花了 800ms」能。</p>
+<p>异步与批处理任务也要有追踪。批处理没有用户等待，但一样需要：给调度触发本身一个根 span，每条记录的处理是一个子 span（或一条记录一个 span，用 link 指向批次根 span）。这样「这批 5000 条处理了多久」「哪条记录卡住了」才有答案。完全没有追踪的批处理任务，就是一个只能看日志的黑洞。批处理任务的调度模型见分布式系统第 30 篇，这里只说它的追踪怎么建。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>批处理的耗时统计口径要单独想清楚：整批耗时（根 span）和单条耗时（子 span）是两个指标，告警用哪个也不同。整批耗时长但吞吐正常，是容量问题；单条耗时长，是数据问题。</p>
+</aside>
+<p>埋点越全，成本越高，而这条线没有自动刹车。一条链路里多出二十个 span，后端的存储与查询都要按倍数算，而这个倍数在账单上比在直觉上大得多。</p>
+<p>单看一条链，排障还是慢。它得能和另外两种信号互相跳转。</p>
+
+<h2 id="sd-32-7-七-把它接回日志和指标">七、把它接回日志和指标</h2>
+
+<p>三者不是三套独立的系统，串起来的关键是同一个 traceId。</p>
+<p>做法很朴素：span 上本来就有 traceId 与 spanId，应用写日志时把这两个字段一并输出到日志行上；在日志检索系统里用 traceId 过滤，就能从一行错误日志直接跳到整条链路。OpenTelemetry 的日志 SDK 支持把这两个字段自动注入日志上下文。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-signals.svg" alt="追踪、日志与指标：同一个 traceId 上的三个入口" loading="lazy"><figcaption>追踪、日志与指标：同一个 traceId 上的三个入口</figcaption></figure>
+<p>图里三列的连接点各不相同：日志侧靠每行都带 traceId，指标侧靠 span 属性贡献低基数标签，追踪侧是三者的汇合处。三种信号的聚合维度也不一样——指标按服务、接口、状态码聚合，日志按时间加关键词加服务检索，追踪只有一个维度，就是 traceId。</p>
+<p>排障效率的差别往往就体现在这一跳上。日志里有一行 <code>Connection reset by peer</code>，你知道某个服务出问题了；同一个 traceId 在追踪系统里一搜，整条链路的耗时分布和失败位置立刻摆在面前。没有这个 traceId，你只能靠猜和翻。</p>
+<p>这一跳是双向的，成本也在两边。日志侧每行都要多带两个字段，采集链路和索引都要为此扩容；追踪侧的属性一旦被推成指标标签，爆的不是追踪，是指标系统。traceId 也只有在链路上所有服务都正确传递时才有效——只要有一跳没接进来，你手上那半条链就是断的。</p>
+<p>接上之后，成本才真正显形。</p>
+
+<h2 id="sd-32-8-八-账单-属性-基数-敏感字段与保留期">八、账单：属性、基数、敏感字段与保留期</h2>
+
+<p>追踪的成本由三部分构成：应用侧开销、网络传输、后端存储与索引。治理的核心是把属性量和高基数标签管住。</p>
+<p>span 的存储成本主要由属性决定。OpenTelemetry SDK 对单个 span 的属性条数默认上限是 128 条，超过的部分会被丢弃——丢弃是静默的，你只会在检索时发现字段为空。</p>
+<table>
+  <thead>
+    <tr><th scope="col">治理项</th><th scope="col">失控时的表现</th><th scope="col">上界判据</th><th scope="col">控制手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>采样率</td><td>存储账单随流量线性上涨</td><td>事先算出的存储预算</td><td>尾部采样规则 + 保留周期</td></tr>
+      <tr><td>span 属性条数</td><td>超限部分被静默丢弃，检索时字段为空</td><td>SDK 的属性条数上限</td><td>SDK 层限制条数，过程数据移到日志</td></tr>
+      <tr><td>标签基数</td><td>时序库时间序列数爆炸，指标系统变慢</td><td>取值集合是否有上界</td><td>路由归一化，只保留有界维度</td></tr>
+      <tr><td>敏感字段</td><td>一次泄露变成十几份副本泄露</td><td>字段是否含凭据或个人信息</td><td>入口 processor 过滤 + CI 卡住</td></tr>
+      <tr><td>保留周期</td><td>超出周期的故障再也查不到</td><td>与实际排障窗口对齐</td><td>按 trace 落库时间分档过期</td></tr>
+  </tbody>
+</table>
+<p>三条硬规则：不要把整个请求体或响应体塞进属性，这不只是体积问题，还是安全和隐私问题；不要把 SQL 语句连同参数一起放进属性，参数里常有身份证、手机号、token；span 上只放检索和定位需要的字段——路由、状态码、错误类型、依赖的目标服务，过程数据留给日志。</p>
+<p>高基数标签会打爆指标系统。追踪和指标共用标签体系时，最经典的事故是把 traceId、userId、订单号推成了指标标签：时序数据库的时间序列数量爆炸，指标系统本身被拖垮。判定标准只有一个：<strong>这个字段的可能取值有没有上界</strong>。路由（<code>/orders/{id}</code> 要归一成 <code>/orders/:id</code>）、状态码、错误类型、依赖服务名——有界；traceId、用户 ID、订单号、时间戳——无界。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>高基数问题的失效现象特别隐蔽：追踪和指标看起来都正常，只是监控平台越来越慢，最后连既有看板都打不开，根因却埋在几个月前。它不会在任何一次发布里报错，只会在某一天让你发现看板打不开。</p>
+</aside>
+<p>追踪数据还有一个日志没有的风险面：<strong>它会自动跨服务流动</strong>。你在一处埋点时顺手记下的内容，会随着 trace 复制到所有参与该链路的服务及其后端存储系统，每一份都是副本。一处泄露就是十几处泄露，而且这些副本的保留周期通常比应用日志长。实践上两条：入口处（网关、SDK 的 attribute processor）统一做敏感字段过滤与截断；明确规定哪些字段禁止进入 span，并在代码评审和 CI 检查里卡住。</p>
+<p>埋点、采样、治理都配好了，剩下最后一个问题：你怎么知道它真的在工作。</p>
+
+<h2 id="sd-32-9-九-追踪系统坏了不会告诉你">九、追踪系统坏了不会告诉你</h2>
+
+<p>追踪系统坏掉的时候不报错，验证只能靠主动注入。</p>
+<p>埋点被重构删掉、采样配置写错、消息头没透传、Collector 采到后丢弃——这些都不会让应用出问题，只会让你在真出事的时候发现「查不到」。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-trace-verify.svg" alt="追踪的验证只能靠主动注入：一次通过不算数" loading="lazy"><figcaption>追踪的验证只能靠主动注入：一次通过不算数</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">验证项</th><th scope="col">做法</th><th scope="col">通过标准</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>慢链路可见</td><td>在库存服务注入一次固定 500ms 延迟</td><td>trace 中出现对应 span，耗时与注入值一致，父子关系正确</td></tr>
+      <tr><td>错误链路不被采样丢掉</td><td>在支付服务注入一次 500 错误，重复多次</td><td>每一次错误请求都能检索到，不依赖采样运气</td></tr>
+      <tr><td>跨 MQ 链路可串</td><td>生产一条消息并消费</td><td>消费端 span 的 link 指向生产端 span，两个 span 都能检索到</td></tr>
+      <tr><td>时间轴自洽</td><td>随机抽一条跨主机链路检查</td><td>没有负耗时；子 span 区间落在父 span 区间内</td></tr>
+  </tbody>
+</table>
+<p>第二项最容易被跳过，也最致命，而且必须重复多次——单次成功可能只是那次随机采样命中了。验证的时机也要选对：延迟注入和错误注入属于发版后的检查；跨 MQ 链路可串、时间轴自洽这两项更适合放进 CI 或发布流水线，因为它们依赖的是代码结构而不是运行时状态。</p>
+<p>追踪本身也会腐烂。埋点所在的代码被重构掉、SDK 升级改了默认值、Collector 的采样配置在另一个仓库里被改过——这些都不会报错。所以除了四项功能验证，还值得做一次结构性核查：把近 7 天里采样到的链路按服务统计一次 span 数量分布，对比预期。某个服务的 span 数突然归零，比「某条链路查不到」更早暴露问题。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>把这四项做成定期执行的流水线，比做十次手动演练更有价值。无法自动注入的项目（跨 MQ 链路、时间轴自洽）至少要在每次 SDK 升级后跑一遍——升级是追踪系统最常见的腐烂入口。</p>
+</aside>
+<p>静默腐烂的追踪系统比没有追踪更危险：它会让人相信「查不到就是没发生」。</p>
+<p>适用边界也要说清。服务数少于 3、调用链不超过两层的系统，日志里带一个 requestId 就够了，追踪的固定成本（Collector、后端存储、埋点维护与巡检）在这个规模下大于收益。真正让它成为必需的是两条同时成立：调用链跨进程且超过三层，以及排障需要跨团队协作——一个人能看完全部日志的系统，不需要一条链。</p>
+
+<h2 id="sd-32-10-自检清单">自检清单</h2>
+
+<p>对着你负责的系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 任意一次线上请求，能用 traceId 检索出完整链路吗？跨了几个服务、几个实例？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 注入一次已知延迟，下游 span 的耗时是否与注入值对得上？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 注入一次错误并重复 10 次，是否每一次都能检索到？采样策略保证这一点，还是靠运气？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 采样是头部还是尾部？尾部采样的 Collector 缓冲按峰值流量算过容量吗？打满时丢弃会不会告警？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 消息队列的生产端与消费端是否用 link 关联？跨 MQ 的链路点得通吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> span 名是「方法 + 归一化路径」，还是类名、方法名、原始 URL？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> span 属性里有没有请求体、SQL 参数、token、身份证？由谁在什么位置过滤？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 指标标签里有没有 traceId、userId、订单号这类无界字段？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 跨主机的 span 有没有出现过负耗时？机器的 NTP 对时是否正常？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 批处理任务有没有根 span？整批耗时与单条耗时分别怎么告警？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 追踪数据的保留周期是多久？上次复盘的那次故障，还在保留期内吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 近 7 天各服务的 span 数量分布做过核查吗？最近一次 SDK 升级之后，四项验证重跑过吗？</li>
+</ul>
+
+<h2 id="sd-32-11-小结">小结</h2>
+
+<p>链路追踪补的是分布式系统里最缺的那条信息：一次请求在十几个节点上的完整因果顺序。日志是点、指标是面、追踪是线，三者用同一个 traceId 串起来才谈得上排障效率；而三者里只有追踪能证明「谁拖慢了谁」，因为只有它记录了因果，而不只是一段时间上的同时发生。</p>
+<p>这条链的每个部件都是被前一个部件逼出来的：因果要有形状，所以有 traceId、spanId 与那棵父子树；树要跨进程活下来，所以有固定格式的 traceparent；异步那一跳时间不嵌套、因果不唯一，所以只能用 link；全量上报的账单压不住，所以有采样，而决策点放在哪一头决定了错误链路会不会被系统性丢掉；链路要能和日志、指标互跳，所以有同一个 traceId 上的三个入口。</p>
+<p>真正稀缺的不是追踪技术，是三样东西：一条「错误链路必保留」的硬约束、一份按峰值流量算过容量的缓冲规划，以及一份上线当天跑过的注入验证记录。缺了最后一样，你会得到一个看起来一切正常的追踪系统——它平时确实有数据，只在真出事的那天查不到那条链路。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-32-1-一-指标和日志都答不了-这一次慢在哪">一、指标和日志都答不了「这一次慢在哪」</a><a class="reading-toc-link level-2" href="#sd-32-2-二-一条链的最小形状-三个-id-和一棵树">二、一条链的最小形状：三个 ID 和一棵树</a><a class="reading-toc-link level-3" href="#sd-32-2-1-除了-id-一个-span-还得带什么">2.1 除了 ID，一个 span 还得带什么</a><a class="reading-toc-link level-3" href="#sd-32-2-2-存成树-还是存成平表">2.2 存成树，还是存成平表</a><a class="reading-toc-link level-2" href="#sd-32-3-三-把链接上-traceparent-的固定格式">三、把链接上：traceparent 的固定格式</a><a class="reading-toc-link level-2" href="#sd-32-4-四-异步那一跳-parent-表达不了">四、异步那一跳：parent 表达不了</a><a class="reading-toc-link level-2" href="#sd-32-5-五-采样-决策放在哪里-决定你能看见什么">五、采样：决策放在哪里，决定你能看见什么</a><a class="reading-toc-link level-3" href="#sd-32-5-1-头部采样为什么系统性丢掉错误">5.1 头部采样为什么系统性丢掉错误</a><a class="reading-toc-link level-3" href="#sd-32-5-2-尾部采样把存储成本换成了内存成本">5.2 尾部采样把存储成本换成了内存成本</a><a class="reading-toc-link level-2" href="#sd-32-6-六-埋点-开在哪-叫什么-粒度多细">六、埋点：开在哪、叫什么、粒度多细</a><a class="reading-toc-link level-3" href="#sd-32-6-1-span-的名字是人看的">6.1 span 的名字是人看的</a><a class="reading-toc-link level-3" href="#sd-32-6-2-粒度是一个真实的取舍">6.2 粒度是一个真实的取舍</a><a class="reading-toc-link level-2" href="#sd-32-7-七-把它接回日志和指标">七、把它接回日志和指标</a><a class="reading-toc-link level-2" href="#sd-32-8-八-账单-属性-基数-敏感字段与保留期">八、账单：属性、基数、敏感字段与保留期</a><a class="reading-toc-link level-2" href="#sd-32-9-九-追踪系统坏了不会告诉你">九、追踪系统坏了不会告诉你</a><a class="reading-toc-link level-2" href="#sd-32-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-32-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-31-distributed-compute/"><small>← 上一篇</small><span>分布式计算</span></a></div><div><a href="/2026/12/25/system-design-33-distributed-fallacies/"><small>下一篇 →</small><span>分布式八大谬误</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

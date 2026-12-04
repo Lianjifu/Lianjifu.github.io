@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>系统案例 14 · 闲鱼搜索的可靠性优化 | 软件系统设计笔记</title>
+  <meta name="description" content="搜索是成交链路的入口，故障半径远大于它的代码占比。这篇讲闲鱼搜索怎么用部署形态、流量走向、分级监控、分桶灰度和预案，把一次变更能波及的范围压到一条业务以内。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="系统案例 14 · 闲鱼搜索的可靠性优化">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/24/system-design-14-case-xy-search/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="搜索是成交链路的入口，故障半径远大于它的代码占比。这篇讲闲鱼搜索怎么用部署形态、流量走向、分级监控、分桶灰度和预案，把一次变更能波及的范围压到一条业务以内。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-24T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-24T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/24/system-design-14-case-xy-search/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">系统案例 14 ·</span>
+      <h1 class="post-title" itemprop="name headline">闲鱼搜索的可靠性优化</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-24T10:00:00+08:00">2026-12-24</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>搜索在闲鱼不是一个可以单独摘掉的功能，它是成交链路的入口——它坏掉的时候坏掉的是首页、分类、详情页推荐位一整片场景，而它的代码在整站里占比并不大。</p>
+  <p>这篇的全部内容只围绕一条约束展开：<strong>任何一次变更或故障，能波及的范围必须小于「一条业务」，而不是小于「一个服务」。</strong> 后面的部署形态、流量走向、监控口径、压测基线、灰度粒度、预案动作，都是这条约束的展开。</p>
+</blockquote>
+
+<h2 id="sd-14-1-一-故障半径-这个系统不能承受什么">一、故障半径：这个系统不能承受什么</h2>
+
+<p>闲鱼所有导购场景都靠搜索供给能力，搜索是否稳定，直接被当作闲鱼大部分业务场景可用能力的衡量标准。搜索的故障半径天然远大于它的代码占比：它坏掉时坏掉的是一整片依赖它的场景，而不是一个搜索框。</p>
+<p>约束具体到闲鱼这条链路上，是六个系统特点各自推出来的一条硬性要求：</p>
+<table>
+  <thead>
+    <tr><th scope="col">系统特点</th><th scope="col">对稳定性提出的约束</th><th scope="col">典型故障表现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据体量大</td><td>对接数十亿商品，引擎有效商品数亿，全量操作不可频繁执行</td><td>索引构建窗口拉长，故障时无法快速重建</td></tr>
+      <tr><td>索引庞大</td><td>数百个索引字段，引擎索引数据量为 T 级别</td><td>单个字段写坏就影响整批数据，定位成本随字段数上升</td></tr>
+      <tr><td>增量消息多</td><td>日常增量消息 QPS 数十万，峰值可达数百万</td><td>消息积压翻译成商品状态陈旧，新上架商品搜不到</td></tr>
+      <tr><td>查询复杂</td><td>支持 GROUP 分组统计、聚合打散去重、关键词复合运算</td><td>慢查询无法用单一索引优化解决，尾延迟被查询形态放大</td></tr>
+      <tr><td>实时性要求高</td><td>闲鱼多为二手商品且库存为 1，上下架频繁</td><td>索引延迟即业务损失：已下架商品仍可被搜到并引导成交</td></tr>
+      <tr><td>智能化扩展</td><td>引擎需支持智能插件扩展，与算法同学协同迭代</td><td>插件行为难以被离线测试覆盖，故障时难判断是引擎还是算法</td></tr>
+  </tbody>
+</table>
+<p>这六条里有两条直接推出后文的走向。其一是<strong>实时性要求高</strong>：闲鱼的库存为 1，用户搜到一件已下架的商品，下一步就是无效交易和客诉，所以「索引延迟」在这套系统里不是技术指标，是收入损失，这决定了监控必须能看见数据新鲜度而不只是服务存活。其二是<strong>智能化扩展</strong>：引擎里跑着算法同学写的插件，故障时「是引擎挂了还是模型改坏了」这两个判断必须能被区分开，否则每次故障都要三个团队一起猜。</p>
+<p>故障半径的度量单位不是「服务」也不是「请求」，而是「业务」。一条业务变慢算半径之内，两条业务互相影响算半径之外。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>后面几节里的每一个手段——双机房、来源标识、分级监控、压测基线、分桶灰度、自动预案——做的都是同一件事：把「一条业务」这条边界往外挪。判断这套体系有没有效，看的不是上了多少组件，而是<strong>出事时波及了几条业务</strong>。</p>
+</aside>
+<p>推论还有两条，它们决定了手段只能做在哪：</p>
+<ul>
+<li><strong>隔离点只能选在你能改的地方。</strong> 链路上的大部分组件是引擎团队和算法团队共建的，业务工程团队没有改造权限。能动的只有两处——部署边界（服务摆在哪、故障时往哪逃）和流量入口（请求从哪进、谁能被挡在门外）。</li>
+<li><strong>感知必须落到业务维度。</strong> 一次「搜索变慢」如果只能定位到系统级，值班的人无法判断该保哪条业务、该切哪条流量，这个信息在决策时刻是零价值的。</li>
+</ul>
+<p>这两条推论把整篇文章锁死在部署形态和流量走向两件事上。先看清链路本身的形状，才知道这两处开关具体装在哪儿。</p>
+
+<h2 id="sd-14-2-二-链路的形状-两个方向相反的失效面">二、链路的形状：两个方向相反的失效面</h2>
+
+<p>引擎选型是链路形状的起点。团队比较过多个外部开源方案，最典型的对手是 Elasticsearch——基于 Lucene 的准实时搜索引擎，生态成熟，但在算法扩展支撑和绝对实时能力上差距明显。最终选择自研 Ha3 引擎平台。</p>
+<table>
+  <thead>
+    <tr><th scope="col">对比维度</th><th scope="col">Elasticsearch（基于 Lucene）</th><th scope="col">自研 Ha3</th><th scope="col">这个差异带来的后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>新鲜度</td><td>准实时，索引刷新周期决定可见延迟</td><td>支持实时写入与实时更新通道</td><td>增量消息可以直接落进索引，不必等下一轮全量</td></tr>
+      <tr><td>扩展方式</td><td>插件生态围绕既有查询模型展开</td><td>引擎内建智能插件扩展，算法同学参与引擎侧迭代</td><td>算法能力能进到引擎内部，代价是插件行为更难被离线测试覆盖</td></tr>
+      <tr><td>单机吞吐</td><td>同等硬件、1200 万数据下作为基线</td><td>同条件下 QPS 为其 4 倍，查询延迟约为其 1/4</td><td>同一批机器能扛的查询流量不同，容量基线也因此不同</td></tr>
+  </tbody>
+</table>
+<p>这组数字的作用不是证明 Ha3 更好，而是划出一条边界：在数十亿商品、每条商品还挂上百个索引字段的场景里，「先选一个成熟开源引擎扛着，以后再优化」这条路走不通。引擎必须本身可扩展，否则算法能力进不来。而引擎一自研，「插件行为难以被离线测试覆盖」这条缺点就同时被引进来了——这是这笔交易的另一半账单。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>选型的约束条件写在前面：数十亿商品、每条挂上百个索引字段、需要算法同学在引擎内部持续插插件。换个场景——商品量小几个量级、查询形态简单、算法侧只用现成的排序能力——用一个成熟的准实时开源引擎是更划算的选择，因为自研引擎的维护成本是按年付的。</p>
+</aside>
+<p>选型定了，接下来是链路的形状。闲鱼搜索由两条方向相反的通路组成：离线把原始数据变成可查询的索引，在线把用户请求变成结果。两条通路共享同一套引擎集群，故障模式却相反——离线故障表现为「数据是旧的」，在线故障表现为「服务是慢的或挂的」。</p>
+<p><strong>离线通路（索引构建）</strong>由 BuildService 执行。原始商品数据有两类：一类是存在存储上的全量商品数据，定期（一般以天为周期）通过 DUMP 产出；另一类是实时变更数据，商品信息变更后由业务系统即时同步给消息系统 Swift。两条数据最终汇入索引数据源，由 BuildService 按引擎运维平台上指定好的索引 Schema 重建索引，分发给在线侧的 Searcher。</p>
+<p>DUMP 流程可以拆成几步：准备源数据（多为 DB 表，也有 ODPS 离线表，算法团队提供的绝大部分是 ODPS 表）→ DUMP 拉取数据形成引擎自用的镜像数据表（这一步可用 UDF 做清洗过滤）→ 按指定主键 Merge 成一份数据大宽表（Join 后还能再做一轮 UDF 清洗）→ 由 BuildService 用大宽表对齐索引 Schema 重建索引。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-dump-flow.svg" alt="离线 DUMP 流程从 DB 与 ODPS 表出发，经镜像表、大宽表，最终由 BuildService 生成可查询的索引" loading="lazy"><figcaption>离线 DUMP 流程从 DB 与 ODPS 表出发，经镜像表、大宽表，最终由 BuildService 生成可查询的索引</figcaption></figure>
+<p>这一轮完整流程被称为「全量」。「增量」则是：当有商品信息变动、且相应数据表启用了实时更新（DB 表走 binlog，ODPS 表走 Swift 消息）时，离线 DUMP 引擎感知到变动后更新镜像表，并沿 DUMP 流程一路向上投递，直到成功更新引擎索引或中途被系统规则丢弃。增量还有一条旁路：算法同学可以直接通过 Swift 增量消息把数据更新到引擎索引，不经过 DUMP 流程。</p>
+<p>两种更新方式的失败代价完全不同：全量失败可以重跑，但闲鱼商品索引数据体量极大，做一次全量往往要大半天，快速止血等不起；增量失败则是延迟，表现为新上架的商品搜不到、老下架的商品还在。</p>
+<p><strong>在线通路（搜索查询）</strong>的链路更长。闲鱼搜索服务应用 A 发起请求，通过 SP（Search Planner，负责根据关键词、类目等查询条件制定查询计划、查询各大系统并返回最终结果）做服务能力编排；SP 先调用 QP（Query Planner，负责预测用户 query 的搜索意图、决定去哪个数据集合检索、对检索数据做辅助排序）；QP 结果结合业务系统的查询参数后向 Ha3 引擎发起查询；引擎侧 QueryService 中的 Qrs 接收请求并分发给 Searcher，Searcher 完成倒排索引召回、统计、条件过滤、文档打分及排序、摘要生成；Qrs 整合结果交回 SP，SP 去重后返回业务系统。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-architecture.svg" alt="闲鱼搜索体系由在线流程、引擎服务、离线流程和数据源四层构成，两条通路在引擎侧交汇" loading="lazy"><figcaption>闲鱼搜索体系由在线流程、引擎服务、离线流程和数据源四层构成，两条通路在引擎侧交汇</figcaption></figure>
+<p>图里最该看出的不是层次顺序，而是两条通路的汇合点：无论全量还是增量，最终产物都是同一份被 Searcher 读取的索引。索引一旦被写坏，在线侧每次查询都会稳定地返回错误结果——这类故障不会自己恢复。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-query-flow.svg" alt="在线查询流程由业务应用发起，经 SP 编排、QP 意图预测、QueryService 召回打分后去重返回" loading="lazy"><figcaption>在线查询流程由业务应用发起，经 SP 编排、QP 意图预测、QueryService 召回打分后去重返回</figcaption></figure>
+<p>一条在线查询要穿过业务应用、SP、QP、QueryService（Qrs 与 Searcher）至少五个角色，任一角色变慢都会体现在用户看到的搜索耗时上。而这条链路上真正能做限流和降级动作的位置很少——大部分组件你没有改造权限，能改的是入口网关和编排层。</p>
+<p>链路形状到此清楚了：<strong>汇合点是同一份索引，隔离点只能落在入口和编排层。</strong> 接下来要解决的就是「服务摆在哪、故障时往哪逃」。</p>
+
+<h2 id="sd-14-3-三-部署形态-把边界画出来-让故障有处可逃">三、部署形态：把边界画出来，让故障有处可逃</h2>
+
+<p>闲鱼搜索的部署架构优化包含两件事：把搜索从大杂烩应用里独立出来，再把单机房变成双机房。前者缩小故障的横向影响面，后者缩小纵向影响面。</p>
+
+<h3 id="sd-14-3-1-独立网关-上游接入方式的两条路">3.1 独立网关：上游接入方式的两条路</h3>
+
+<p>最初各业务直接拼接 SP 的 HTTP 接口参数来使用搜索服务。这条路的问题很具体：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">各业务直接调 SP</th><th scope="col">统一业务搜索网关（闲鱼选它）</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>上游耦合</td><td>每条业务都要掌握 SP 的参数拼接语法</td><td>上游只对接一个网关，SP 的接口变更被网关吸收</td></tr>
+      <tr><td>变更风险</td><td>SP 一次不兼容升级，所有上层业务都要改逻辑</td><td>一次升级只改网关一处</td></tr>
+      <tr><td>代码与资源</td><td>搜索与其他模块共建同一个庞大应用，代码相互影响、机器资源互相争抢</td><td>搜索服务搬进独立的容器分组，资源独占</td></tr>
+      <tr><td>代价</td><td>少一跳</td><td>多一跳延迟、多一个故障点；上游失去直接调 SP 的灵活性，临时调试要走专门的旁路通道</td></tr>
+  </tbody>
+</table>
+<p>做法是加一层统一的业务搜索网关：新增应用 A 供闲鱼搜索服务专用，作为各业务使用搜索服务的独立网关，对接下游的 SP 搜索服务，屏蔽掉 SP 对上游业务系统的穿透。更关键的一步是把搜索服务从共建的庞大底层应用里搬出来，部署到独立的容器分组。</p>
+<p>代价是明确的。多一跳就多一个延迟贡献点和一个故障点，网关自身需要冗余和容量规划；上层业务也失去了直接调 SP 的灵活性，临时调试要走专门的旁路通道。收益也对应着清楚：<strong>横向影响面从「一个共建应用里的某个模块」收缩成「一个独立容器分组」</strong>。</p>
+
+<h3 id="sd-14-3-2-多机房-把纵向影响面也切掉">3.2 多机房：把纵向影响面也切掉</h3>
+
+<p>最初 Ha3 只部署在一个机房，该机房出问题时对上游影响非常大。闲鱼的做法是对搜索引擎的在线离线集群做双机房部署容灾（M/N 机房），互为备份。容灾等级怎么划分、两地三中心怎么排布，见架构基础第 09 篇《高可用设计》；这一篇关心的是搜索引擎这一层的集群怎么摆、切流动作由谁触发。</p>
+<p>两个离线 DUMP 机房采用相同的引擎配置和相同的数据源，产出相同的索引数据，分别供两个在线机房使用；两个机房的在线流量比例可以按需实时调整。当 M 机房出现不可逆问题时，自动或手动将流量全部切换到 N 机房实现快速止血，然后按部就班排查 M 机房的问题。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-failover.svg" alt="M 机房引擎不可用时，SP 把流量切到 N 机房引擎，上层业务应用不受影响" loading="lazy"><figcaption>M 机房引擎不可用时，SP 把流量切到 N 机房引擎，上层业务应用不受影响</figcaption></figure>
+<p>双机房的收益不止容灾，三条都直接服务于稳定性：引擎需求的发布原先缺乏有效的灰度流程，搜索引擎有重大变更或升级时，可以先在单机房小流量 beta 测试，数据对比验证通过后再发布到另一个机房；平常单机房能支撑全部搜索查询业务的流量，大促或大型活动时两个机房同时挂载提供服务，搜索服务能力和容量直接翻倍，避免了单机房频繁扩缩容的困扰；性能评估时可以单独对未承载流量的机房做压测，即使压测导致宕机也不会影响线上业务。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>双机房不是复制机器就完事，它有两个真实的失败模式。一是配置漂移：两机房引擎配置和数据源必须严格一致，一旦漂移，切流过去就会得到「结构正常、内容不同」的索引，问题比原故障更难查。二是切流后仍需验证：切过去之后两个机房产出的索引是否真的等价，需要靠数据对比来验证，不能靠假设。这两条都不是「多装一套」能解决的，是要有人持续维护的纪律。</p>
+</aside>
+<p>部署架构解决了「服务本身在哪、故障时往哪逃」，但没解决「一个业务把整个搜索流量吃光」。这是流量隔离要管的。</p>
+
+<h2 id="sd-14-4-四-流量走向-让流量按业务来源可控">四、流量走向：让流量按业务来源可控</h2>
+
+<p>闲鱼搜索通过统一的业务搜索网关提供一致的服务供各上层业务使用。使用统一微服务必然带来一个新问题：上游各业务的优先级和可靠性保障诉求并不一致——有的业务在大促里能接受降级，有的业务是搜索框本身，挂了就是首页挂。</p>
+<p>做法是在上游业务接入搜索服务时，要求申请相应的<strong>业务来源</strong>标识。这个标识伴随整个搜索查询的生命周期，在日志采集时直接使用，从而可以针对业务维度做监控告警，也可以对具体业务做流量管控、降级限流。它同时是三个维度的钥匙：监控维度、限流维度、问题排查时的归因维度。少了它，一次「搜索变慢」只能定位到系统级；有了它，才能定位到「是某个业务把请求量打上去了」。</p>
+<p>限流的层次可以分级：</p>
+<table>
+  <thead>
+    <tr><th scope="col">限流层次</th><th scope="col">作用对象</th><th scope="col">触发后的现象</th><th scope="col">适用场景</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>应用 A 服务入口限流</td><td>整个搜索入口</td><td>入口返回失败或排队，上层业务收到错误</td><td>搜索整体过载，保护引擎</td></tr>
+      <tr><td>分业务限流</td><td>单个业务来源</td><td>该业务请求被拒，其他业务无感</td><td>某个大流量业务挤压其他业务</td></tr>
+      <tr><td>分桶号限流</td><td>实验分桶维度</td><td>只有命中某分桶的请求受影响</td><td>灰度实验流量跑飞</td></tr>
+      <tr><td>SP 服务限流</td><td>编排层</td><td>查询计划下发受限，全链路变慢</td><td>下游引擎异常时的保护动作</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>这四层的顺序很重要：先在入口做总量控制，再按业务来源和实验分桶做细粒度控制，最后才是对 SP 编排层本身限流。倒过来做会出现「总入口已经放过量了，还在下游挑着限流」的情况，限流点太靠后，引擎已经被打到了。至于每一层用令牌桶还是漏桶、熔断器怎么在开闭半开三态之间迁移，这些机制见架构基础第 08 篇《高并发三板斧》；这一篇只回答一个问题——<strong>在这条链路上，限流点该装在哪一层、装几层。</strong></p>
+</aside>
+<p>代价和边界同样要说清楚。业务来源标识依赖上游正确申请和正确传递，任何一个上游漏申请或传错值，监控和限流就会把流量算到错误的桶里——现象是某个业务方突然收到大量 429 或限流告警，而它的实际流量并没有涨。另外，业务来源是人工申请的资源，配额调整有流程成本，不适合当作秒级的调节手段。</p>
+<p>粒度问题解决了，接下来是感知问题：出了问题怎么知道，而且要在问题扩大之前就知道。</p>
+
+<h2 id="sd-14-5-五-监控-让故障在扩大之前被看见">五、监控：让故障在扩大之前被看见</h2>
+
+<p>高稳定性系统的监控要解决两件事：出现问题时即时感知，以及问题即将产生时提前感知。闲鱼的做法是建立多维度监控告警体系，分成引擎基础服务监控和模拟用户行为的在线业务监控两条腿。</p>
+
+<h3 id="sd-14-5-1-引擎基础服务监控">5.1 引擎基础服务监控</h3>
+
+<p>监控能快速发现问题，粒度够细还能快速定位。但监控也会有误报和漏报，所以真实的监控必须结合每个业务自身系统的特性，梳理出关键链路，做多维度监控，并设置合理的预警规则。</p>
+<p>闲鱼在搜索引擎在线离线流程、以及各上游重要应用系统的核心链路上，建立了完备的日志数据采集模块，对关键指标做精准的监控预警设置。覆盖的指标大致分三块：</p>
+<table>
+  <thead>
+    <tr><th scope="col">监控类别</th><th scope="col">具体指标</th><th scope="col">异常含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>引擎基础服务</td><td>引擎索引 BS 流程告警、DUMP 流程告警、引擎集群机器性能监控告警</td><td>索引构建链路本身出了问题</td></tr>
+      <tr><td>在线服务</td><td>搜索在线服务 RT、业务端延迟告警、引擎增量延迟</td><td>请求变慢，或索引数据陈旧</td></tr>
+      <tr><td>业务语义</td><td>query 多维度空结果告警</td><td>查询能返回但结果不合理，最难被常规指标发现的一类</td></tr>
+  </tbody>
+</table>
+<p>最后一类值得单独说。「空结果」在服务视角是成功的——请求没报错、耗时正常、返回 200。它只有在业务视角才暴露：某个 query 组合本该有结果却返回了空。这类告警是把业务正确性翻译成技术指标的一个具体例子。</p>
+
+<h3 id="sd-14-5-2-模拟用户行为的在线业务监控">5.2 模拟用户行为的在线业务监控</h3>
+
+<p>引擎侧指标有一个共同的盲区：它们能告诉你索引在更新，但没法告诉你更新得够不够快、准不准。闲鱼的解法不是加指标，而是模拟真实用户发请求。</p>
+<p>具体做法是提取出商品量大、更新也频繁的类目 K，在后台业务系统中通过 jkeins 定时任务（时间步长可实时调整）执行：用类目 K 作为关键词和品类，按商品更新时间索引降序召回，模拟用户轮询的方式发送搜索查询请求，取回第一页商品；然后把召回商品的更新时间与当前系统时间做差值比对，超过阈值时长（同样可实时调整）就说明存在较严重的数据更新延迟，触发告警。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-monitoring.svg" alt="分级监控体系从数据采集层向上支撑链路侧、引擎侧指标，最上层是模拟用户行为的业务侧实时性探针" loading="lazy"><figcaption>分级监控体系从数据采集层向上支撑链路侧、引擎侧指标，最上层是模拟用户行为的业务侧实时性探针</figcaption></figure>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>这是这套体系里最值得抄走的一个设计：把一个内部状态（索引新鲜度）变成一个外部可观测量。你不需要引擎团队为你开新接口，只需要一个能查询的索引字段（商品更新时间）和一条能反复发的查询。</p>
+</aside>
+<p>代价是探针本身也在消耗资源，且会污染监控数据——定时轮询的流量混在真实流量里。做的时候要确认探针请求带上可区分的来源标识，否则上一节那套业务来源维度的监控和限流会被自己的探针触发。</p>
+<p>监控能告诉你「有问题」，但没法告诉你「容量还剩多少」——后者要靠压测在发布前固定下来。</p>
+
+<h2 id="sd-14-6-六-压测-容量基线必须在发布前固定">六、压测：容量基线必须在发布前固定</h2>
+
+<p>闲鱼的压测分两层：面向业务链路的全链路压测，和面向引擎自身的单链路压测。</p>
+<p><strong>全链路压测</strong>是对搜索服务以及各上游业务系统做全链路压测改造，使用线上真实的用户请求构造大批量压测数据，在不影响线上业务的前提下，验证链路在超大流量模型下的容量和资源分配是否合理，找到性能瓶颈点，同时验证网络设备和集群容量。</p>
+<p><strong>引擎单链路压测</strong>有两个方向，都用「回放」的方式做：在线流程支持通过回放线上高峰时段查询流量，进行引擎在线服务性能压测；离线流程支持通过回放一段时间 Swift 增量消息的方式，进行引擎 DUMP 增量性能压测。</p>
+<table>
+  <thead>
+    <tr><th scope="col">压测类型</th><th scope="col">负载来源</th><th scope="col">验证目标</th><th scope="col">隔离程度</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>全链路压测</td><td>线上真实用户请求构造</td><td>链路容量、资源分配合理性、网络设备与集群容量</td><td>低，需影子流量或独立环境</td></tr>
+      <tr><td>引擎在线单链路</td><td>回放线上高峰时段查询流量</td><td>Ha3 在线服务性能</td><td>高，隔离在引擎集群内</td></tr>
+      <tr><td>引擎离线单链路</td><td>回放一段时间 Swift 增量消息</td><td>DUMP 增量处理性能</td><td>高，隔离在离线构建侧</td></tr>
+  </tbody>
+</table>
+<p>容量基线要在发布前固定下来，之后每次改动都拿它当对照：容量从多少涨到多少算异常、演练怎么作为证据，见架构基础第 02 篇。</p>
+<p>选回放而不是用脚本合成流量，是因为搜索引擎的负载分布极度不均——长尾 query 的资源消耗可能远高于均值，合成流量很难复现这种分布。增量侧同理：Swift 消息的速率、key 的热点分布、单条消息大小三者组合，才决定 DUMP 会不会积压。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>压测最容易给的错误结论是「这台机器能扛 X QPS」。这个数字只在特定负载分布、特定机型、特定的上下游同时在场的条件下成立。回放流量必须带上真实的时间分布和 key 分布，否则压出来的是引擎在理想输入下的水位，线上突发流量一到就翻车。压测结论要连同「在什么模型下测的」一起记录，否则没有可迁移性。</p>
+</aside>
+<p>压测固定了容量边界，但线上每周都有新模型、新引擎改造、新业务模块上线——边界会漂移，所以还需要一个机制让变更可灰度、可单独评价。</p>
+
+<h2 id="sd-14-7-七-灰度发布-让一次变更只落在可回退的范围内">七、灰度发布：让一次变更只落在可回退的范围内</h2>
+
+<p>闲鱼搜索的研发节奏由三方共同决定：算法团队、引擎团队、业务工程团队。每周有非常多的新算法模型、新引擎改造、新业务模块上线，这带来两个层面的问题。</p>
+<p>代码层面，预发环境做了充分测试，仍难保没有边缘逻辑存在测试遗漏；线上和预发终究环境不同，大流量环境有可能暴露隐藏的代码问题。</p>
+<p>效果层面更棘手。即使代码没有任何质量问题，把所有功能全部绑定上线、所有逻辑混杂在一起，如何评定某个模块上线后的效果就成了极大困扰——算法模型的优化和业务上新模式的尝试，都需要详细的效果反馈数据指标来指导下一步优化方向。</p>
+<p>所以需要一套灰度实验保障体系，既能协调和隔离各个模块、做到对各模块单独进行效果评估，又能提高协作效率，让各模块快速试错、快速迭代。业务工程团队为此开发了一套<strong>实验管理系统</strong>用于搜索实验的灰度调度管理，特点有四条：</p>
+<table>
+  <thead>
+    <tr><th scope="col">能力</th><th scope="col">怎么做到</th><th scope="col">失效时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>实验结构灵活</td><td>实验 / 组件 / 分桶三层结构，一个组件可被多个实验复用，一个实验可含多个组件</td><td>分桶定义互相冲突，一个请求命中两个互斥实验，实验数据互相污染，曲线看着有差异，差异本身并不存在</td></tr>
+      <tr><td>实验可实时调控</td><td>各页面模块的实验在系统内实时开关，并处理实验之间的关系</td><td>关闭实验后请求仍走旧路径（配置未真正下发或缓存未失效），线上表现与配置对不上</td></tr>
+      <tr><td>埋点全链路覆盖</td><td>搜索实验的埋点在整条链路上统一采集，产出各类实验数据报表</td><td>埋点漏掉一个环节，A/B 曲线看着有差异，差异来自这个环节的数据缺失</td></tr>
+      <tr><td>数据可对比</td><td>统计数据接入闲鱼门户和通天塔，可查看各指标在不同分桶上的实验曲线</td><td>两个看板的分母口径不一致，曲线对比的结论不成立，「赢的那个桶」可能只是分母不同</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/case-xysearch-gray-cycle.svg" alt="灰度实验的决策回路：配置分桶、小流量放量、按指标观测曲线，再决定放量或回滚" loading="lazy"><figcaption>灰度实验的决策回路：配置分桶、小流量放量、按指标观测曲线，再决定放量或回滚</figcaption></figure>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>灰度在这套体系里的真正价值不是「发布安全」，而是「让一个改动可以被单独评价」。搜索场景里算法模型、召回策略、业务模块常常打包上线，没有分桶就只能整体生效，好坏都无法归因——分桶是唯一能把「效果」这件事拆开算账的手段。发布安全只是它的副产品。</p>
+</aside>
+<p>代价是分桶本身的复杂度。实验数量一多，流量分配的组合会爆炸，一个请求可能同时命中多个实验；实验长期不下线会在索引和缓存上留下大量分支逻辑，排查问题时要先确定请求落在哪个桶。另外实验曲线的可信度依赖埋点完整，埋点漏一个环节，A/B 的结论就可能是错的。</p>
+<p>实验管住了「变更带来的不确定性」，但线上真出事的时候靠的是另一套机制。</p>
+
+<h2 id="sd-14-8-八-应急预案与问题排查">八、应急预案与问题排查</h2>
+
+<h3 id="sd-14-8-1-应急预案-按顺序动-每一步都要知道它失效时是什么样">8.1 应急预案：按顺序动，每一步都要知道它失效时是什么样</h3>
+
+<p>应急预案的思路是：根据评估分析或经验，对搜索服务中潜在的或可能发生的突发事件的关键点，事先制定好应急处置方案；当满足一定条件时进行多维度多层级的自动降级限流，或者配置手动预案进行人工干预。</p>
+<p>处置顺序是固定的，每一步都配一个「这一步没起作用时看到什么」的判断：</p>
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">动作</th><th scope="col">触发条件</th><th scope="col">这一步失效时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1 止血</td><td>自动熔断与降级保护依赖</td><td>依赖异常、延迟越线</td><td>阈值设得过松，保护动作晚于故障，引擎被打满之后才熔断</td></tr>
+      <tr><td>2 观察</td><td>紧盯系统运行情况，防止反弹</td><td>止血动作已执行</td><td>只看错误率不看指标是否回升，故障被误判成已恢复</td></tr>
+      <tr><td>3 人工介入</td><td>手动执行降级预案</td><td>出现反弹且对业务影响较大</td><td>预案依赖的配置刚被改过，手动动作生效了但结果不对</td></tr>
+      <tr><td>4 排查</td><td>定位具体原因</td><td>止血完成</td><td>排查平台能看单条请求，海量请求下的共性模式仍要靠指标</td></tr>
+      <tr><td>5 回滚</td><td>回滚变更或发布</td><td>短时间内定不出根因，且故障前有过变更</td><td>回滚版本本身有问题，或回滚路径从未演练过，回滚后故障形态变了</td></tr>
+  </tbody>
+</table>
+<p>对系统中各级的依赖服务，熔断降级已经作为系统负载保护手段，团队使用的是阿里巴巴自主研发的资源调用控制组件 Sentinel（现已开源），也可以使用 Hystrix 之类的降级限流工具。熔断器怎么在开、闭、半开三个状态之间迁移、熔断和限流的优先级怎么排，见架构基础第 08 篇《高并发三板斧》；这一篇讲的是<strong>哪些依赖配了熔断、什么条件下自动降级、值班的人在什么现象下动手</strong>。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>「有变更就先回滚」这条排在最后，但它是最省时间的排查手段。很多被当成「说不清来源」的故障追查数小时，回滚一次就消失了——前提是你手上有可回滚的版本，且回滚本身可靠。这条排序里唯一真正不能省的是第 1 步的自动止血：后面四步全都要人来判断，人在判断的时候，故障已经在扩大。</p>
+</aside>
+
+<h3 id="sd-14-8-2-问题排查-把-索引里的数据长什么样-变成可查询的记录">8.2 问题排查：把「索引里的数据长什么样」变成可查询的记录</h3>
+
+<p>止血之后需要定位原因。闲鱼把搜索链路接入了阿里搜索问题排查平台，搜索实时查询请求各个步骤的输入参数信息、产出的数据信息都在这个平台上详细展示，方便排查跟进和数据对比。它具体能回答这些问题：</p>
+<table>
+  <thead>
+    <tr><th scope="col">平台能力</th><th scope="col">回答什么问题</th><th scope="col">没有它时会卡在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>各查询条件下各分桶的实验召回数据可视化</td><td>某个桶召回了什么，和其他桶差在哪</td><td>只能说「效果变好了」，说不出是哪一段召回带来的差异</td></tr>
+      <tr><td>每个召回商品的细节信息</td><td>商品的业务数据、算法标签，以及各引擎插件的算分情况</td><td>知道召回错了，但分不清是索引错了还是打分错了</td></tr>
+      <tr><td>按商品 Id、卖家 Id、卖家 Nick 查索引</td><td>某条商品在索引里到底是什么状态</td><td>索引不一致只能靠全量数据对比，定位一条商品要几小时</td></tr>
+      <tr><td>一键查询是哪一步 DUMP 处理逻辑导致了状态异常</td><td>索引数据与预期不符时，是离线哪一步出的问题</td><td>「数据丢了」变成玄学，只能重跑全量碰运气</td></tr>
+  </tbody>
+</table>
+<p>代价是接入成本和权限成本：每一步处理逻辑都要能被追溯，UDF 里的自定义清洗逻辑必须可解释，否则「哪一步丢了这条数据」仍然答不上。另外平台展示的是单条查询的细节，排查海量请求时的模式识别仍要靠监控指标。</p>
+<p>应急和排查解决的是「故障期间」，而这套体系要长期运行下去，代价有一部分不在代码上。</p>
+
+<h2 id="sd-14-9-九-协作边界与治理成本">九、协作边界与治理成本</h2>
+
+<p>前面八节讲的都是机制，机制要落到人身上就得看协作结构。闲鱼搜索的运维体系涉及三个团队：</p>
+<table>
+  <thead>
+    <tr><th scope="col">团队</th><th scope="col">职责范围</th><th scope="col">故障时的第一动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Ha3 搜索引擎团队</td><td>引擎核心能力建设维护，引擎运维操作平台，实时引擎搜索服务</td><td>处置引擎自身故障，暴露集群与索引状态</td></tr>
+      <tr><td>算法团队</td><td>在 Ha3 上定制优化搜索体验，抽取非结构化商品的结构化信息供索引使用，监控维护 QP 集群，开发排序插件，做召回数据分桶实验</td><td>判断是否算法模型或插件导致，关闭异常插件</td></tr>
+      <tr><td>业务工程团队</td><td>串联整个搜索流程，维护搜索对接数据与引擎接入管理，制定查询计划，研发维护统一在线查询服务</td><td>切流、限流、降级，回滚编排层与网关变更</td></tr>
+  </tbody>
+</table>
+<p>业务工程团队的工作视角决定了这份材料的重心——它讲的是「如何对复杂搜索业务系统进行稳定性保障」，而不是引擎内部实现。</p>
+<p>这套分工带来一笔通常不被算进技术方案里的成本：<strong>跨团队协调成本</strong>。三个团队对同一个故障的第一判断可能不同，一次降级需要业务工程团队拉通引擎和算法两侧才能确定范围；<strong>长期运营成本</strong>同样真实——实验管理系统需要有人维护分桶配置和埋点，监控预警规则需要持续调阈值，压测流量需要长期保留。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>稳定性治理的产出物不只是技术手段，还有跨团队的响应纪律。这套体系支撑了 20+ 线上搜索业务场景，快速发现和恢复线上问题、提前预知并规避风险案例 50+，保障了闲鱼搜索全年无故障。但这笔投入对应的不是「一次优化」，而是一套需要持续有人维护的运行机制——技术手段可以一次性建完，响应纪律不行。</p>
+</aside>
+<p>七件事缺一不可，而且互相有依赖：没有业务来源标识，流量隔离做不细；没有分级监控，压测发现不了容量边界；没有实验分桶，灰度发布退化成一个开关。</p>
+<p>这套方法也有它成立的边界，不能整套搬走。<strong>它的前提是「搜索是查询系统」</strong>：可以接受短暂不可用，但数据不能丢、不能错到引导成交。强一致的交易链路（支付、库存扣减）照搬这套降级策略会出事——降级在那里意味着错误的交易状态，而不是一次搜索结果为空。另外，前提是<strong>有独立的搜索团队和多个上游业务</strong>：如果你的系统只有一条链路、两个团队、一份流量，来源标识的四级限流和跨团队拉通的预案会变成纯粹的负担。</p>
+
+<h2 id="sd-14-10-自检清单">自检清单</h2>
+
+<p>对着你负责的系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 我的核心链路里，每一跳的耗时是否都有独立指标，而不是只有一个总 RT？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 一次线上故障发生时，我能否在五分钟内说清「影响哪些业务、影响多少」？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 请求上是否携带了可追溯的业务来源标识，且贯穿到日志采集环节？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 限流是否分级配置，最粗粒度一级在入口、最细粒度一级在最靠近业务处？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 关键链路上是否有一类「服务视角成功但业务视角失败」的指标（如空结果、数据陈旧）？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 我能否用一条真实请求复现线上结果，逐段看到输入参数与产出数据？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 是否有不依赖真实用户流量的压测基准，且负载分布贴近线上真实分布？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 每次发布是否都有可独立生效、可独立回滚的灰度单元，效果能被单独评估？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 熔断和降级预案是否演练过？自动预案和手动预案是否都演练过？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 「故障期间有过变更」这个判断依据，是否随时可查、且回滚是可靠的？</li>
+</ul>
+
+<h2 id="sd-14-11-小结">小结</h2>
+
+<p>闲鱼搜索的可靠性优化没有依赖某个更强的引擎或某项单点技术，而是围绕一条约束展开：任何一次变更能波及的范围必须小于一条业务。部署架构优化负责故障时的逃生通道，流量隔离负责爆炸半径，分级监控负责早期感知，压测负责发布前的容量基线，灰度发布负责变更的可评价性，应急预案负责止损，问题排查负责定位。</p>
+<p>这七件事的价值在于互相支撑：隔离需要标识，感知需要链路梳理，验证需要回放与灰度，止损需要预案，定位需要可追溯的记录。任何一环缺失，其余几环的效果都会被削弱——所以稳定性工程难的地方从来不是技术选型，而是让这套机制长期有人维护、持续有人校准。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-14-1-一-故障半径-这个系统不能承受什么">一、故障半径：这个系统不能承受什么</a><a class="reading-toc-link level-2" href="#sd-14-2-二-链路的形状-两个方向相反的失效面">二、链路的形状：两个方向相反的失效面</a><a class="reading-toc-link level-2" href="#sd-14-3-三-部署形态-把边界画出来-让故障有处可逃">三、部署形态：把边界画出来，让故障有处可逃</a><a class="reading-toc-link level-3" href="#sd-14-3-1-独立网关-上游接入方式的两条路">3.1 独立网关：上游接入方式的两条路</a><a class="reading-toc-link level-3" href="#sd-14-3-2-多机房-把纵向影响面也切掉">3.2 多机房：把纵向影响面也切掉</a><a class="reading-toc-link level-2" href="#sd-14-4-四-流量走向-让流量按业务来源可控">四、流量走向：让流量按业务来源可控</a><a class="reading-toc-link level-2" href="#sd-14-5-五-监控-让故障在扩大之前被看见">五、监控：让故障在扩大之前被看见</a><a class="reading-toc-link level-3" href="#sd-14-5-1-引擎基础服务监控">5.1 引擎基础服务监控</a><a class="reading-toc-link level-3" href="#sd-14-5-2-模拟用户行为的在线业务监控">5.2 模拟用户行为的在线业务监控</a><a class="reading-toc-link level-2" href="#sd-14-6-六-压测-容量基线必须在发布前固定">六、压测：容量基线必须在发布前固定</a><a class="reading-toc-link level-2" href="#sd-14-7-七-灰度发布-让一次变更只落在可回退的范围内">七、灰度发布：让一次变更只落在可回退的范围内</a><a class="reading-toc-link level-2" href="#sd-14-8-八-应急预案与问题排查">八、应急预案与问题排查</a><a class="reading-toc-link level-3" href="#sd-14-8-1-应急预案-按顺序动-每一步都要知道它失效时是什么样">8.1 应急预案：按顺序动，每一步都要知道它失效时是什么样</a><a class="reading-toc-link level-3" href="#sd-14-8-2-问题排查-把-索引里的数据长什么样-变成可查询的记录">8.2 问题排查：把「索引里的数据长什么样」变成可查询的记录</a><a class="reading-toc-link level-2" href="#sd-14-9-九-协作边界与治理成本">九、协作边界与治理成本</a><a class="reading-toc-link level-2" href="#sd-14-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-14-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/24/system-design-13-case-jd-detail/"><small>← 上一篇</small><span>京东商品详情页设计</span></a></div><div><a href="/2026/12/24/system-design-15-case-mt-delivery/"><small>下一篇 →</small><span>美团配送架构演进</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

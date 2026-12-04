@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 29 · 分布式会话 | 软件系统设计笔记</title>
+  <meta name="description" content="一次登录之后服务端欠下的那份状态放在哪——粘住节点、每个节点留一份、集中存储，还是让客户端自己带着；以及撤销与多端登录怎么才能真的生效。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 29 · 分布式会话">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-29-distributed-session/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="一次登录之后服务端欠下的那份状态放在哪——粘住节点、每个节点留一份、集中存储，还是让客户端自己带着；以及撤销与多端登录怎么才能真的生效。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-29-distributed-session/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 29 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式会话</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>登录成功之后，服务端就欠下了一份状态：这个人是谁、有什么权限、购物车里放了什么。这份状态有唯一的归属，而下一次请求可能落到集群里的任意一个节点。</p>
+  <p>这一篇只处理「状态放在哪」这一件事，以及它派生出来的两个问题：撤销怎么才能真的生效，一个账号在多台设备、多个站点上登录时状态怎么算。口令怎么存、传输怎么加密、越权怎么防，属于架构基础第 10 篇。</p>
+</blockquote>
+
+<h2 id="sd-29-1-一-一次登录之后-服务端欠下的那份状态">一、一次登录之后，服务端欠下的那份状态</h2>
+
+<p><strong>HTTP 本身不记事，Web 应用里的「登录态」是硬造出来的。</strong> 客户端发一次请求，服务端回一次响应，双方不保留历史；浏览器每打开一个页面、每点一次链接，服务端都当作一个全新的访客。</p>
+<p>让 HTTP 记住状态靠两样东西。<strong>Cookie 把状态放在客户端</strong>：服务端在响应头里下发一段文本，浏览器存到本地，之后每次请求自动带上；它的作用域由 Domain 和 Path 共同决定，不设过期时间就是会话级 Cookie，浏览器一关就没了，设了过期时间就落盘。<strong>Session 把状态放在服务端</strong>：服务端为每个客户端开一段存储空间，生成一个 Session ID，通过 <code>Set-Cookie</code> 发给浏览器，浏览器后续只带 ID、不带内容。</p>
+<p>两者的关系是：Cookie 是运输工具，Session 是被运输的东西。完全禁用浏览器 Cookie，服务端 Session 也就用不了——因为服务端找不到对应的 ID。</p>
+<p>单机时代没人需要回答「这份状态归谁」：状态在应用进程的内存里，进程在、状态就在。进程变成 N 个之后，状态必须有一个明确的归属方。</p>
+<p>而状态里装的东西并不均质，三类内容的读写特征完全不同，这直接决定了它能放在哪：</p>
+<table>
+  <thead>
+    <tr><th scope="col">内容</th><th scope="col">例子</th><th scope="col">读写特征</th><th scope="col">对存放位置的要求</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>身份凭证</td><td>用户 ID、登录时间、令牌版本号</td><td>每次请求都要校验，只在登录、续期、撤销时写</td><td>必须每次都能读到，撤销要能立刻生效</td></tr>
+      <tr><td>权限快照</td><td>角色、权限位、所属租户</td><td>读多写少，改动由后台管理动作触发</td><td>能容忍几秒滞后</td></tr>
+      <tr><td>业务上下文</td><td>购物车、阅读进度、表单草稿</td><td>读写都频繁，体积常到几十 KB</td><td>放服务端更合适，放客户端会撑爆请求头</td></tr>
+  </tbody>
+</table>
+<p>三种要求没法同时满足：身份凭证要「撤销立刻生效」，业务上下文要「体积别进头部」，权限快照要「别每个请求都回源」。后面四种归属方式，都是在这三条要求里各让一步。</p>
+<figure class="sd-figure"><img src="/images/system-design/dist-session-locations-func.svg" alt="会话状态放在哪里：五种归属与各自的代价" loading="lazy"><figcaption>会话状态放在哪里：五种归属与各自的代价</figcaption></figure>
+<p>图里把归属拆成五格，落到实现上是四条路线：钉在某个节点、每个节点各留一份、放进共享存储、以及让客户端自己带着（Cookie 或令牌）。每一格下面那行「代价」才是关键——归属方式不是技术偏好，是一次结构性选择，每选一种就决定了扩容时会不会掉线、存储故障时会不会全站登出、封号能不能立刻生效。区分标准很朴素：<strong>服务端还需不需要为「这个用户」保存点什么。</strong> 需要，就落回前三条路线；不需要，就是无状态。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>分布式会话的核心矛盾只有一句：<strong>状态有唯一的归属，但请求可能落到任意节点。</strong> 四种方案没有一种消除了这个矛盾，它们只是把它挪到了别处——挪给负载均衡器、挪给节点之间的网络、挪给一个共享存储，或者挪给客户端和撤销机制。</p>
+</aside>
+<p>四条路线里最省事的那条，是什么都不搬：让请求回到状态所在的那个节点。</p>
+
+<h2 id="sd-29-2-二-粘住节点-改造量最小的那个答案">二、粘住节点：改造量最小的那个答案</h2>
+
+<p><strong>粘性会话不改一行业务代码，只改负载均衡器的配置。</strong> 对一个跑了几年的单体应用，这是从单机走向集群的第一步，所以它至今还在用。</p>
+<p>做法很轻：负载均衡器按会话标识做路由，通常是解析请求里的 Session ID Cookie，用一致性哈希把它映射到固定的某一台应用节点（一致性哈希为什么比取模好、扩容时搬多少数据，见分布式系统第 22 篇）；源地址哈希也是常见做法，效果类似。</p>
+<p>它有一个前置条件经常被忽略：会话标识是应用层信息，负载均衡器要按它路由，就得解析到第七层去读 Cookie，这比四层负载均衡贵，而且把可用性押在「LB 具备 L7 会话感知能力」这个前提上。换一层七层代理、换一个云厂商的 LB、或者在前面再插一层网关，这个前提随时可能不成立。四层与七层负载均衡的分工见架构基础第 09 篇。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>粘性会话常被算进「节点无状态化」这一栏，这是不对的。应用节点确实不把会话写进本地文件，但<strong>负载均衡器从这一刻起变成了有状态节点</strong>——它必须维护「会话 ID → 目标节点」这张映射表，这份状态的内存占用随会话数增长，容灾时还得考虑怎么迁移。</p>
+</aside>
+<p>它的失效场景有四个，每一个都对应一次具体的运维动作：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失效场景</th><th scope="col">触发动作</th><th scope="col">用户看到的现象</th><th scope="col">根因</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>节点宕机或重启</td><td>摘掉或杀掉一台实例</td><td>钉在这台机器上的用户集体被登出</td><td>会话数据全在该节点内存里，没有第二份可接手</td></tr>
+      <tr><td>健康检查摘除节点</td><td>发布时滚动重启一批实例</td><td>摘除瞬间该节点上所有在线会话同时失效</td><td>路由表立刻更新，节点内存里的数据同时作废</td></tr>
+      <tr><td>扩缩容改变节点集合</td><td>从 3 台扩到 4 台</td><td>一部分会话被重新映射到新节点，用户「刚才还好好的，突然要重新登录」</td><td>一致性哈希的环变了，新节点上并没有这些会话数据</td></tr>
+      <tr><td>跨机房容灾切换</td><td>整机房切换</td><td>粘住规则整体失效，全量用户掉线</td><td>粘住意味着同一用户的请求永远落在同一机房</td></tr>
+  </tbody>
+</table>
+<p>这四个场景有一个共同的失效签名：<strong>用户没有任何操作，登录态就没了</strong>，而且是批量发生的。运维视角上这类故障比服务返回 500 更难处理——用户看到的是一个正常跳转的登录页，而后端日志里什么错都没有。要判断是不是粘性会话导致的，日志里必须能看到「会话 ID 找不到对应节点」这类记录，否则只能靠对照扩容时间线倒推。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>粘性会话不是水平扩展方案，它是水平扩展的绊脚石。「加机器就能扛更多」这件事被它卡在前面：节点数一变，会话路由就变；节点一挂，那批用户就掉线。它可以是改造期的过渡方案，长期方案不会是——用它的那一刻就要写明退出条件。</p>
+</aside>
+<p>节点一挂那批用户就掉线，根因是会话只有一份。第二个答案很自然：让每个节点都留一份。</p>
+
+<h2 id="sd-29-3-三-每个节点留一份-代价从路由挪到了网络">三、每个节点留一份：代价从路由挪到了网络</h2>
+
+<p><strong>会话复制把「谁接到请求都能答」这件事做到了，代价是状态从节点内存挪到了节点之间的网络上。</strong></p>
+<p>做法是应用层自己解决同步：各节点之间建立会话同步通道，会话数据一变就推给其他节点，任何节点都能响应任何会话的请求。负载均衡器不需要理解会话，可以做纯轮询。</p>
+<p>它的问题直接来自「复制」这个动作：</p>
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">成因</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据量随节点数线性膨胀</td><td>N 个节点各存一份全量会话</td><td>内存占用是单机的 N 倍，节点从 10 加到 50，存储成本涨 5 倍</td></tr>
+      <tr><td>写放大</td><td>会话每次变化都同步给所有其他节点</td><td>节点越多同步流量越大，会话频繁变更时会吃掉可观比例的带宽</td></tr>
+      <tr><td>时序不一致</td><td>同步是异步的</td><td>A 节点刚写入的新值 B 节点还没收到，同一用户跨节点跳转会看到不同状态</td></tr>
+      <tr><td>节点加入与退出</td><td>新节点要拿到历史会话才能接手，老节点下线前要交接</td><td>加入退出本身需要额外协议，切换期间请求落到未同步的节点上会读不到会话</td></tr>
+  </tbody>
+</table>
+<p>复制只在一个窄条件里成立：<strong>会话对象极小（几 KB 量级）、节点数不多（个位数到十来个）、会话更新不频繁。</strong> 三个条件缺一个，复制带来的开销就超过它解决的问题。而节点数是其中唯一会随业务增长自己变大的那一项——会话体积可以靠瘦对象压下去，更新频率是业务形态决定的，只有节点数会随流量一起涨。</p>
+<p>复制的失效现象是<strong>不一致的旧值</strong>，而不是「找不到会话」：请求照样成功，用户却看到上一次的购物车内容或上一次的角色权限。错误率是正常的，监控上几乎不可见；要发现它只能靠一个主动的一致性对账——定期比对各节点同一会话的副本是否一致。</p>
+<p>这条路走到头的原因很具体：它把状态从节点挪到了网络，而网络上的副本数等于节点数。真正能解的方向是让状态挪到一个所有节点都能访问、而且只有一份的地方。</p>
+
+<h2 id="sd-29-4-四-集中存储-把状态挪到一个所有节点都能访问的地方">四、集中存储：把状态挪到一个所有节点都能访问的地方</h2>
+
+<p><strong>集中存储是目前用得最多的方案，因为它同时做到了「节点无状态」和「状态只有一份」</strong>：扩缩容不再影响路由，业务代码几乎不用改。Spring Session 是常见的落地封装，Tomcat 早期也有对应的集成实现。</p>
+<figure class="sd-figure"><img src="/images/system-design/19-session-centralized.svg" alt="集中存储的拓扑：负载均衡器后是多个应用节点，会话数据统一落在共享存储里" loading="lazy"><figcaption>集中存储的拓扑：负载均衡器后是多个应用节点，会话数据统一落在共享存储里</figcaption></figure>
+<p>这张图把「节点无状态」和「状态有单点」画在了同一张图上：应用服务器里不再有 Session 那一格，所有节点指向同一个会话存储。收益和风险是同一件事的两面——正因为所有节点都指向它，扩缩容不再影响路由；也正因为所有节点都指向它，存储不可用时全站掉登录态。</p>
+<p>便宜的地方是有界的：不复制、不粘性、节点随便加减。贵的地方有四笔，每一笔都有自己的失效签名。</p>
+
+<h3 id="sd-29-4-1-前两笔账落在分片与-cpu-上">4.1 前两笔账落在分片与 CPU 上</h3>
+
+<p><strong>第一笔，热点 key。</strong> 所有会话集中写在少数分片上，分片数决定了并发写入的上限；热 key 落在单个分片上时，该分片的连接数和 CPU 会先到顶。会话访问是典型的「总量分散、单 key 高频」负载——少数几个大流量租户或几个高频用户就能把一个分片打满。要评估的是分片数够不够，而不是「Redis 能不能扛住总 QPS」。它的失效现象是<strong>单个分片的 CPU 打满，而整体 QPS 看起来并不高</strong>。</p>
+<p><strong>第二笔，序列化开销。</strong> 会话从内存里的对象变成网络上的字节，每次读写都要序列化一次。存字符串 ID 几乎没有成本；存一个包含集合、嵌套对象的复杂会话对象，序列化和反序列化会在每个请求上叠加 CPU 开销，而这份开销在网络监控里完全看不见。失效现象是 <strong>CPU 火焰图里反序列化占了大头，网络监控一切正常</strong>。做法是把会话压成瘦对象或只存 ID，详情回源到数据库——这正是第一节那张表里「业务上下文」那一行的落点。</p>
+
+<h3 id="sd-29-4-2-后两笔账落在时间与可用性上">4.2 后两笔账落在时间与可用性上</h3>
+
+<p><strong>第三笔，TTL 与续期策略。</strong> 过期时间是防止内存无限增长的必要手段，也直接决定了「用户被莫名登出」的概率。固定 TTL（比如 30 分钟）意味着一个用户即使一直活跃，第 29 分钟访问时正常，第 31 分钟访问时就被登出——会话在第 30 分钟就已经过期了。滑动续期（每次访问把过期时间往后推）解决这个体验问题，代价是<strong>每次访问都要多写一次存储</strong>，把读多写少的会话变成了写密集型负载。折中做法是续期加阈值：距离过期不足一半时才续写一次，写频次从「每次请求一次」降到「每个续期间隔一次」。设个 TTL 就完事是最常见的做法，也是活跃用户被莫名登出的直接来源。它的失效现象是<strong>登出集中在固定的时间间隔上</strong>。</p>
+<p><strong>第四笔，存储故障即全员登出。</strong> 集中存储把「会话散落在各节点内存」的风险换成了「一个共享依赖的可用性决定全站登录态」的风险。存储整体不可用时，系统必须有一个明确答案，而不是默认返回 500：</p>
+<table>
+  <thead>
+    <tr><th scope="col">降级策略</th><th scope="col">行为</th><th scope="col">代价</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>本地兜底会话</td><td>存储不可用时用本机内存顶一阵</td><td>状态可能不一致，故障恢复后要合并</td><td>短暂抖动可容忍</td></tr>
+      <tr><td>只读模式</td><td>只放行已有会话的校验，不接受新登录</td><td>存量的继续用，新用户登不进来</td><td>登录不是核心路径时可用</td></tr>
+      <tr><td>直接拒绝登录</td><td>登录接口快速失败并返回明确错误</td><td>新用户全部无法使用</td><td>登录即核心功能时的稳妥选择</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>选择哪条不重要，<strong>写了没有</strong>才重要。这条决策必须落在降级配置里，而不是散落在业务代码的 if 里；它的验证方式见第九节。</p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>还有一条数据层面的隐患：会话是易失数据还是持久数据，取决于持久化配置。用 RDB 快照，重启可能丢掉最近一段时间的会话；用 AOF everysec，丢失窗口约一秒。两类丢失都表现为「用户毫无操作地掉登录态」，排查时很难联想到存储配置。分片、淘汰、持久化这些缓存侧的实现细节见分布式系统第 26 篇。</p>
+</aside>
+<p>四笔账的排查顺序是先看现象再对号入座：热点看单分片 CPU，序列化看火焰图，TTL 看登出是否集中在固定时间间隔，存储故障看登录接口是否大面积超时或 500。除此之外还有一条最容易被忽略的：<strong>存储的可用性从此就是全站登录态的可用性上限</strong>，它必须被写进容量与容灾计划，而不是当成一个「内部依赖」。</p>
+<p>集中存储的前提是服务端要存点东西。如果状态能完全由客户端携带并自证，服务端连这笔存储成本都不用付。</p>
+
+<h2 id="sd-29-5-五-cookie-与令牌-让客户端自己带着">五、Cookie 与令牌：让客户端自己带着</h2>
+
+<p><strong>无状态的收益很直接：任意节点都能处理请求，负载均衡器可以纯轮询，扩缩容不影响登录态，也不存在节点间会话不一致。代价是服务端从此失去了「否认一枚已签发凭证」的能力。</strong></p>
+<p>Cookie Based 的思路是把会话数据整个放进 Cookie，服务端不保存任何东西，收到请求时解出数据、生成对应的会话上下文。令牌方案更进一步，用 JWT（JSON Web Token）之类的令牌承载用户身份信息，服务端只验签、不存登录记录。</p>
+
+<h3 id="sd-29-5-1-令牌长什么样-验的又是什么">5.1 令牌长什么样，验的又是什么</h3>
+
+<p>JWT 是三段用点号连接的 Base64URL 串：</p>
+<pre><code class="language-text">header.payload.signature</code></pre>
+<p>第一段 Header 通常声明签名算法（如 <code>HS256</code>）和 <code>kid</code>（密钥标识）；第二段 Payload 承载声明（claims）：<code>sub</code>（主体）、<code>iss</code>（签发者）、<code>aud</code>（受众）、<code>exp</code>（过期时间）、<code>iat</code>（签发时间），以及业务自定义字段；第三段签名由服务端用密钥对前两段计算出来，用于验证令牌没有被篡改。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>JWT 默认只签名，不加密。</strong> 签名保证的是「内容没被改过」，不是「内容看不见」——Payload 只是 Base64URL 编码，任何拿到令牌的人都能解开读出全部声明。所以令牌里绝不能放密码、手机号、身份证号这类敏感信息；要放加密内容，得用 JWE，那是另一套规范。</p>
+</aside>
+<figure class="sd-figure"><img src="/images/system-design/19-session-token-auth.svg" alt="基于令牌的认证流程：服务端只验签，不保存登录记录" loading="lazy"><figcaption>基于令牌的认证流程：服务端只验签，不保存登录记录</figcaption></figure>
+<p>图里请求头带的是 <code>Authorization: Bearer ...JWT...</code>，服务端拿到令牌后只做「验签」这一件事——没有「查会话库、还原登录态」这一步。这正是无状态的收益：服务端不存登录记录，任何节点都能独立完成校验。</p>
+<figure class="sd-figure"><img src="/images/system-design/dist-token-verify-sequence.svg" alt="Token 的校验与撤销：撤销靠的是让下一次校验不再通过" loading="lazy"><figcaption>Token 的校验与撤销：撤销靠的是让下一次校验不再通过</figcaption></figure>
+<p>图里上半段是每次请求都会走的几步：网关把令牌透传给鉴权服务，鉴权服务按 <code>kid</code> 取到对应密钥验签，通过就放行；最后一条是撤销动作——登出时写黑名单或把账号的令牌版本号加一。<strong>撤销并不改变令牌本身，它改变的是「下一次校验会不会通过」</strong>，这是无状态最难的地方。</p>
+
+<h3 id="sd-29-5-2-撤销-让下一次校验不再通过">5.2 撤销：让下一次校验不再通过</h3>
+
+<p>令牌一旦签发，在过期前服务端无权否认。「用户点了退出登录」这件事，纯无状态做不到立刻生效——令牌还在客户端手里，服务端认不出「这个已经被注销了」。三种补救办法的生效延迟和代价各不相同：</p>
+<table>
+  <thead>
+    <tr><th scope="col">办法</th><th scope="col">机制</th><th scope="col">撤销生效延迟</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>黑名单</td><td>登出时把令牌标识写入黑名单，校验时查一次</td><td>秒级</td><td>每请求多一次查询，黑名单要有 TTL 和容量上限</td></tr>
+      <tr><td>短 TTL + 刷新令牌</td><td>访问令牌几分钟过期，长期凭刷新令牌续期，登出时废掉刷新令牌</td><td>最多一个访问令牌 TTL</td><td>需要刷新接口和刷新令牌的独立生命周期</td></tr>
+      <tr><td>版本号法</td><td>账号上存一个令牌版本，签发时写进 Payload，校验时比对，登出或改密就递增版本</td><td>立即（下次请求即失效）</td><td>需要服务端存状态，但只是一个数字</td></tr>
+  </tbody>
+</table>
+<p>版本号法是唯一能立即生效的，代价是服务端又存了状态——只是一个数字。黑名单的秒级延迟来自「每请求多一次查询」，这份查询必须有 TTL 和容量上限，否则黑名单自己会长成一个会话存储。</p>
+<p><strong>密钥管理与轮转是另一条线。</strong> 验签需要密钥，密钥不能写死在代码里。<code>kid</code> 头的作用就是告诉服务端「用哪把钥匙验」：服务端同时持有新旧两把密钥，签发时用新密钥并在 <code>kid</code> 里标注，验证时按 <code>kid</code> 选钥匙，验证通过后再把旧密钥下线。没有 <code>kid</code>，就只能等旧令牌全部过期之后再换密钥——过期时间是几小时还是几天，直接决定了轮转的节奏。</p>
+<p><strong>令牌膨胀是第三笔账。</strong> 令牌塞满声明，每个请求的头部就变大，网关、Nginx、浏览器、CDN、上下游服务都要为这些多出来的字节付出解析和传输成本。原则是令牌只放校验必需的声明（身份、有效期、版本号），业务数据回源查。</p>
+<p>登出这件事在这里最容易做错：只删浏览器里的 Cookie，服务端状态还在，凭证被复制出去照样能用。<strong>登出必须同时失效服务端会话或令牌</strong>，这是撤销语义的第一条。</p>
+
+<h3 id="sd-29-5-3-放在浏览器的哪里-csrf-与-xss-的取舍">5.3 放在浏览器的哪里：CSRF 与 XSS 的取舍</h3>
+
+<p>CSRF 的成因是浏览器会自动携带 Cookie；XSS 的成因是页面脚本能读出敏感数据。两者常被混为一谈，但它们指向两个方向：</p>
+<ul>
+<li><strong>CSRF</strong>：用 Cookie 承载令牌，就必须配 <code>SameSite</code> 属性（<code>Lax</code> 或 <code>Strict</code>，<code>None</code> 需要同时配 <code>Secure</code>）并配合 CSRF Token 校验。用 Bearer Token 放请求头，浏览器不会自动带，天然免疫 CSRF——前提是它不在 Cookie 里。</li>
+<li><strong>XSS</strong>：放在 <code>localStorage</code> 的令牌，XSS 一行 <code>localStorage.getItem()</code> 就偷走；放在 Cookie 里则要用 <code>HttpOnly</code> 让脚本读不到，代价是又回到了 Cookie 自动携带的 CSRF 面上。</li>
+</ul>
+<p>取舍就在这里：放 storage 防 CSRF 但怕 XSS，放 HttpOnly Cookie 防 XSS 但要额外防 CSRF。OAuth 2.0 在浏览器场景给出的建议是两者都用——令牌放 Cookie，配 <code>HttpOnly</code> + <code>Secure</code> + <code>SameSite=None</code>，同时用 <code>Authorization</code> 头携带凭据并精确配置 CORS 的允许来源。口令存储、传输加密、越权防护这类通用安全话题见架构基础第 10 篇。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>「用了令牌就没有 CSRF 问题」这句话不准确。令牌放进了 Cookie，它就是一个自动携带的 Cookie，CSRF 照样成立，而且比 Session 方案更隐蔽——因为很多人以为「无状态就免疫 CSRF」。</p>
+</aside>
+<p>无状态的失效现象是<strong>「令牌还在流通」</strong>：封号之后，旧令牌仍然能通过校验，直到它的 TTL 到期或黑名单把它拦下。这决定了它的适用边界——只在撤销延迟可以接受的场景里成立。另一个边界是令牌泄露的爆炸半径：没有服务端状态，就没法在服务端识别「这枚令牌是不是被复制过」，只能靠设备标识和异常地点做旁路判断。</p>
+<p>四条路线各自走完，把它们并排放在一起，才能看出选型时真正该盯哪几行。</p>
+
+<h2 id="sd-29-6-六-四种归属并排-故障半径是第一维度">六、四种归属并排：故障半径是第一维度</h2>
+
+<p><strong>四种方案的差别不在功能——都能让用户保持登录——而在故障时的样子和扩展时的代价。</strong></p>
+<p>会话技术的发展可以排成一条线：单机 Session + Cookie → 多机器粘滞 → 会话数据同步 → 集群集中管理 → 无状态令牌。这条线恰好是「状态逐步从节点里搬走」的过程。</p>
+<figure class="sd-figure"><img src="/images/system-design/dist-session-evolution-flow.svg" alt="会话方案的演进：状态逐步从节点内存里搬走" loading="lazy"><figcaption>会话方案的演进：状态逐步从节点内存里搬走</figcaption></figure>
+<p>图里每一步的副标题是这一步之后状态所在的位置。往前挪一步，就少一份节点耦合，多一份协议复杂度——粘滞把复杂度挪给了负载均衡器，复制挪给了节点之间的同步，集中存储挪给了序列化与续期，无状态令牌挪给了撤销与密钥。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">Session Stick</th><th scope="col">Session Replication</th><th scope="col">集中存储（Redis）</th><th scope="col">Cookie Based</th><th scope="col">Token（JWT）</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>状态位置</td><td>某个固定节点内存</td><td>每个节点各一份</td><td>共享存储集群</td><td>客户端 Cookie</td><td>客户端令牌</td></tr>
+      <tr><td>一致性</td><td>天然一致（单份）</td><td>弱一致，同步有延迟</td><td>单写点强一致；读副本可能滞后</td><td>不适用</td><td>签发时一致，撤销后不一致</td></tr>
+      <tr><td>性能</td><td>最好，本地内存读</td><td>最好，但有同步开销</td><td>多一次网络往返（内网通常在毫秒级）</td><td>差，每个请求都带负载</td><td>好，验签是纯计算</td></tr>
+      <tr><td>故障行为</td><td>该节点挂则会话全丢</td><td>副本滞后导致读到旧值</td><td>存储挂则全员掉登录态</td><td>客户端丢 Cookie 即掉线</td><td>令牌未过期仍可用</td></tr>
+      <tr><td>可撤销性</td><td>易（删节点内存）</td><td>易（各节点删）</td><td>易（删 key）</td><td>无状态难撤</td><td>难，必须额外机制</td></tr>
+      <tr><td>适用场景</td><td>改造期、遗留系统、内部系统</td><td>会话极小且节点很少</td><td>绝大多数互联网业务的默认选择</td><td>会话对象极小、访问不频繁</td><td>跨端、跨站、第三方调用</td></tr>
+  </tbody>
+</table>
+<p>Cookie Based 与令牌在这里分成两列，是因为它们在「可撤销性」这一行上差得最远：前者还能靠服务端补一份会话，后者签发即不可撤。</p>
+<p>这张表里最容易被误读的是「故障行为」一行。会话方案的故障表现和业务系统的不一致：一个节点宕机，在无状态服务里只是少一个副本，在粘性会话里是那批用户集体被登出。<strong>故障半径是选型的第一维度，不是最后维度。</strong></p>
+<p>真实选型要同时看三件事：故障行为决定你能承受多大的爆炸半径，性能决定你要不要额外加机器，可撤销性决定你能不能满足合规要求。三行里只要有一行不合格，方案就不能用——一个方案在性能和故障行为上都很好，但不可撤销，那它在封号场景里就是不合格的。</p>
+<p>这张表给出的是「有哪几种、哪一行会要命」。而真实的登录场景还有两个维度会推翻这里的结论：一个账号在多台设备上登录，以及跨站点共享登录态。</p>
+
+<h2 id="sd-29-7-七-一个账号-多个会话-跨站与多端">七、一个账号、多个会话：跨站与多端</h2>
+
+<p><strong>前面四条路线都在回答「一次登录的状态放哪」。真实系统里还有两个维度，会让会话标识从用户 ID 变成用户 ID + 设备 ID。</strong></p>
+
+<h3 id="sd-29-7-1-跨站共享登录态">7.1 跨站共享登录态</h3>
+
+<p>单点登录（SSO）要求用户在 A 站登录后跳到 B 站，B 站不该再要求登录一次。B 站要么能读到 A 站的会话（跨站可达的共享存储，或者把 Cookie 的 Domain 设到父域），要么走令牌交换——A 站签发一个短时效、限定受众（<code>aud</code>）的一次性授权码，B 站用授权码换自己的令牌，这就是 OAuth 2.0 授权码流程的形态。<strong>没有共享存储的跨站能力，就只能走令牌交换</strong>，所以 SSO 场景几乎必然要求无状态令牌。</p>
+
+<h3 id="sd-29-7-2-设备维度的会话管理">7.2 设备维度的会话管理</h3>
+
+<p>一个账号在手机、平板、公司电脑上各有登录态是常态，会话标识因此从「用户 ID」变成「用户 ID + 设备 ID」，多出三件事要解决：</p>
+<ul>
+<li><strong>踢下线</strong>：管理员封禁账号，或用户改密码，要能让所有设备的会话失效。纯无状态方案里这件事需要版本号法才能立即生效。</li>
+<li><strong>单设备登出</strong>：只让当前设备失效，其它设备继续使用。黑名单方案天然支持（只拉黑当前那枚令牌）；「登出即注销全账号」的粗粒度设计在这里会误伤。</li>
+<li><strong>设备识别与风险</strong>：令牌里带设备标识，服务端才能在令牌泄露时判断它是否出现在异常地点。</li>
+</ul>
+<figure class="sd-figure"><img src="/images/system-design/dist-session-kickout-cycle.svg" alt="多端登录与踢下线：一条需要显式设计的撤销回路" loading="lazy"><figcaption>多端登录与踢下线：一条需要显式设计的撤销回路</figcaption></figure>
+<p>图上这条回路的最后一环是「密钥轮转」，它容易被漏掉：轮转改的是验签用的密钥，撤销改的是「这一枚令牌不该再被接受」，<strong>两者是不同的线</strong>。回路里缺了「失效生效」这一环，踢下线就退化成「等令牌自然过期」。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>一个容易被忽略的联动：多端登录把「一个用户一个会话」的假设打破了。集中存储按 <code>sessionId</code> 存就够用，按 <code>userId</code> 存且只允许一份就不够；令牌方案里必须靠 <code>sid</code>（会话标识）声明区分不同设备，否则踢下线无从下手。而 <code>sid</code> 必须是服务端签发的——如果它是客户端生成的随机值，客户端重装应用后会带着一枚新 <code>sid</code> 回来，账号侧的「在线设备列表」就会出现幽灵条目。</p>
+</aside>
+<p>这一节的失效现象是<strong>「踢了没踢掉」和「踢错了」</strong>：前者是撤销信号没有传到所有设备，后者是单设备登出误伤了其它设备。验证必须明确区分「全部设备失效」和「当前设备失效」两条路径——只做「全端登出」的测试，恰好会漏掉黑名单方案最常见的那个 bug。</p>
+<p>到这里，四种归属各自的代价、边界和失效现象都摊开了，可以收成可执行的选型判据。</p>
+
+<h2 id="sd-29-8-八-选型-从四个问题开始-而不是从-哪种更先进">八、选型：从四个问题开始，而不是从「哪种更先进」</h2>
+
+<ol>
+<li><strong>需不需要立刻撤销？</strong> 封号、风控处置、GDPR 下的数据删除，都要求令牌立刻失效。这种情况下纯无状态令牌不成立，必须配黑名单或版本号法。</li>
+<li><strong>需不需要跨端、跨站？</strong> 移动端调用、第三方接入、SSO 都需要令牌或集中存储，纯 Session Cookie 基本出局。</li>
+<li><strong>会话对象多大？</strong> 几百字节以内可以考虑 Cookie Based；几十 KB 只能放集中存储，且要把序列化成本算进去。</li>
+<li><strong>合规要求是什么？</strong> 金融、政务场景常要求可审计的操作日志和可强制的登出，直接排除「令牌签发即不可撤」的裸方案。</li>
+</ol>
+<table>
+  <thead>
+    <tr><th scope="col">场景</th><th scope="col">推荐组合</th><th scope="col">理由</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>内部系统，改造期</td><td>Session Stick</td><td>只改负载均衡器，不动业务代码</td></tr>
+      <tr><td>传统 Web，集群部署</td><td>Redis 集中存储 + 滑动续期</td><td>节点无状态，扩缩容不影响登录态</td></tr>
+      <tr><td>互联网 C 端</td><td>网关无状态鉴权 + Redis 存会话 + 敏感操作短 TTL 令牌</td><td>日常访问快，敏感操作能立刻撤销</td></tr>
+      <tr><td>移动端 / 开放平台</td><td>短 TTL 访问令牌 + 刷新令牌 + 设备维度管理</td><td>支持多端，能踢下线</td></tr>
+      <tr><td>跨站 SSO</td><td>集中存储或授权码 + 令牌交换</td><td>需要跨站会话能力</td></tr>
+      <tr><td>强合规</td><td>集中存储 + 强制登出 + 全量审计</td><td>撤销和审计是硬要求</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>互联网业务最常见也最稳的默认组合是：<strong>网关层做无状态鉴权，业务侧用 Redis 集中存会话，敏感操作（改密、支付、绑定手机）额外签发一枚短 TTL 令牌并校验。</strong> 前两样保证吞吐和弹性，第三样给关键操作留一个能立刻撤销的口子。</p>
+</aside>
+<p>这张推荐表里的每一行都是妥协的结果，不是最优解：Redis 集中存会话这一项，本身就把登录态的可用性上限交给了 Redis，所以它必须配降级和演练；短 TTL 令牌给敏感操作留了撤销口子，代价是敏感路径上多一次签发与校验；网关无状态鉴权让网关成了单点，网关挂了全站鉴权都过不去。选型表回答的是「用哪个」，每一行的代价都得有人认领。</p>
+<p>选完不等于成立——会话方案的问题几乎全在「正常运行时看不见」的那些路径上。</p>
+
+<h2 id="sd-29-9-九-怎么验证-三类异常路径-四道演练">九、怎么验证：三类异常路径，四道演练</h2>
+
+<p><strong>会话方案的验证对象不是正常流程，是扩缩容、存储故障和撤销这三类异常路径。</strong> 不扩缩容就不知道粘性会话会漂移，不演练就不知道存储挂了会返回 500，登出后不拿旧令牌试一次，就以为撤销生效了。</p>
+<table>
+  <thead>
+    <tr><th scope="col">验证</th><th scope="col">观测对象</th><th scope="col">验收口径（示例）</th><th scope="col">没通过时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>扩缩容与故障切换</td><td>在线用户登出数、登录态保持率</td><td>演练窗口内登录态保持率 ≥ 99.9%，被登出的用户能说清是被哪个动作踢掉的</td><td>批量用户无操作掉线，后端日志无报错</td></tr>
+      <tr><td>存储不可用的降级</td><td>登录接口返回码、存量会话能否续期、降级开关是否生效</td><td>不出现 500，返回明确业务错误码；已有会话仍可续期</td><td>登录接口大面积超时或 500</td></tr>
+      <tr><td>撤销是否生效</td><td>登出前的旧令牌访问敏感接口</td><td>旧令牌被拒；黑名单与版本号各自的生效延迟符合设计值</td><td>旧令牌仍能通过校验</td></tr>
+      <tr><td>多端踢下线</td><td>A 端踢下线后 B 端的下一次请求</td><td>B 端立即被拒（不等令牌过期），A 端自身会话未被误杀</td><td>B 端要等 TTL 到期才失效，或 A 端被误杀</td></tr>
+  </tbody>
+</table>
+<p><strong>第一道，扩缩容与故障切换后的登录态保持。</strong> 滚动重启一半实例、摘掉一台节点、切一次机房，观察在线用户是否被登出。口径要写死：演练窗口内登录态保持率 ≥ 99.9%，被登出的用户要能说清是被哪个动作踢掉的。这个指标会直接暴露粘性会话的漂移。</p>
+<p><strong>第二道，集中存储不可用时的降级路径。</strong> 在预发环境模拟连接超时或主从切换，观察三件事：登录接口返回什么（不是 500，是明确的业务错误码）、已有会话是否还能续期、降级开关有没有真的生效。这一道不做，故障时的表现只能靠猜。</p>
+<p><strong>第三道，撤销是否真的生效。</strong> 登出之后，拿登出前的旧令牌访问一个敏感接口，应当被拒。再验证黑名单和版本号两种机制各自的生效延迟，以及「单设备登出」有没有误伤其它设备的会话。</p>
+<p><strong>第四道，多端登录的踢下线。</strong> 在 A、B 两端同时登录，在 A 端执行踢下线，确认 B 端的下一次请求立即被拒（不是等到令牌过期），同时确认 A 端自己的会话没被误杀。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>这四道验证的共同点是<strong>都必须在混沌条件下手动做一遍</strong>。监控指标只能告诉你「登录成功率下降了」，告诉不了你「撤销机制压根没生效」——后者只会在有人手动拿旧令牌试的时候暴露。</p>
+</aside>
+<p>一条压得住场的原则：<strong>会话方案的正确性不写在架构图里，写在「撤销信号从哪来、经谁生效、多久生效、误伤了谁」这张表里。</strong> 这张表写不出来，说明方案还没定；而它能不能被验证，靠的就是上面这四道演练。</p>
+
+<h2 id="sd-29-10-自检清单">自检清单</h2>
+
+<p>对着你负责的系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 能用一句话说清当前会话状态存在哪、存在几个副本？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 扩缩容和节点摘除时，在线用户会被登出吗？这个结论是演练出来的还是推测的？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 会话过期策略是固定 TTL 还是滑动续期？续期加阈值了吗，写放大评估过没有？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 集中存储的分片数够不够？是否存在单 key 热点？单分片 CPU 有没有单独监控？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 会话对象序列化后的平均大小是多少？有没有压测过反序列化在 CPU 火焰图里的占比？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 会话存储整体不可用时，登录接口返回什么？降级策略写在配置里还是散在业务代码的 if 里？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 存储的可用性是否被写进了容量与容灾计划？有没有当成「内部依赖」而不算故障域？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 令牌密钥的轮换流程是什么？新旧密钥能否并存过渡？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 登出后旧令牌立刻失效吗？主动撤销的生效延迟是多少秒？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 令牌里有没有放本不该放的东西？Payload 是不是被当成了加密通道？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 多端登录的踢下线、单设备登出验证过吗？<code>sid</code> 是服务端签发的吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> SSO 的跨站会话走的是共享存储还是令牌交换？</li>
+</ul>
+
+<h2 id="sd-29-11-小结">小结</h2>
+
+<p>分布式会话的选型只有一条主线：决定状态放在哪里，再为这个决定付账。粘性会话的账写在节点故障和扩缩容上，复制会话的账写在内存和带宽上，集中存储的账写在热点、序列化、续期和降级上，无状态令牌的账写在撤销、密钥轮转、令牌膨胀和浏览器安全取舍上。没有任何一种方案没有账，只是账的科目不同。</p>
+<p>真正决定方案成不成立的，不是它在架构图上好不好看，而是撤销。撤销信号从哪来、经谁生效、多久生效、误伤了谁——这张表写不出来，方案就还没定；写出来了而不去演练，它就只是一份文档。封号后旧令牌还能用、单设备登出误杀了其它设备、多端踢下线退化成等 TTL 到期，这三种失效在监控上都是安静的。</p>
+<p>最后是运行期。会话方案的问题几乎全在正常运行时看不见的那些路径上：扩缩容会不会踢人、存储挂了返回什么、旧令牌还能不能用。这三件事都必须有人手动在混沌条件下做过一遍，口径写下来再去测——登录态的可用性不是设计出来的属性，是演练出来的属性。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-29-1-一-一次登录之后-服务端欠下的那份状态">一、一次登录之后，服务端欠下的那份状态</a><a class="reading-toc-link level-2" href="#sd-29-2-二-粘住节点-改造量最小的那个答案">二、粘住节点：改造量最小的那个答案</a><a class="reading-toc-link level-2" href="#sd-29-3-三-每个节点留一份-代价从路由挪到了网络">三、每个节点留一份：代价从路由挪到了网络</a><a class="reading-toc-link level-2" href="#sd-29-4-四-集中存储-把状态挪到一个所有节点都能访问的地方">四、集中存储：把状态挪到一个所有节点都能访问的地方</a><a class="reading-toc-link level-3" href="#sd-29-4-1-前两笔账落在分片与-cpu-上">4.1 前两笔账落在分片与 CPU 上</a><a class="reading-toc-link level-3" href="#sd-29-4-2-后两笔账落在时间与可用性上">4.2 后两笔账落在时间与可用性上</a><a class="reading-toc-link level-2" href="#sd-29-5-五-cookie-与令牌-让客户端自己带着">五、Cookie 与令牌：让客户端自己带着</a><a class="reading-toc-link level-3" href="#sd-29-5-1-令牌长什么样-验的又是什么">5.1 令牌长什么样，验的又是什么</a><a class="reading-toc-link level-3" href="#sd-29-5-2-撤销-让下一次校验不再通过">5.2 撤销：让下一次校验不再通过</a><a class="reading-toc-link level-3" href="#sd-29-5-3-放在浏览器的哪里-csrf-与-xss-的取舍">5.3 放在浏览器的哪里：CSRF 与 XSS 的取舍</a><a class="reading-toc-link level-2" href="#sd-29-6-六-四种归属并排-故障半径是第一维度">六、四种归属并排：故障半径是第一维度</a><a class="reading-toc-link level-2" href="#sd-29-7-七-一个账号-多个会话-跨站与多端">七、一个账号、多个会话：跨站与多端</a><a class="reading-toc-link level-3" href="#sd-29-7-1-跨站共享登录态">7.1 跨站共享登录态</a><a class="reading-toc-link level-3" href="#sd-29-7-2-设备维度的会话管理">7.2 设备维度的会话管理</a><a class="reading-toc-link level-2" href="#sd-29-8-八-选型-从四个问题开始-而不是从-哪种更先进">八、选型：从四个问题开始，而不是从「哪种更先进」</a><a class="reading-toc-link level-2" href="#sd-29-9-九-怎么验证-三类异常路径-四道演练">九、怎么验证：三类异常路径，四道演练</a><a class="reading-toc-link level-2" href="#sd-29-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-29-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-28-distributed-transaction/"><small>← 上一篇</small><span>分布式事务</span></a></div><div><a href="/2026/12/25/system-design-30-distributed-job/"><small>下一篇 →</small><span>分布式任务</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

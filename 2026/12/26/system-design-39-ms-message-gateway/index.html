@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>微服务系统 39 · 消息网关设计原理 | 软件系统设计笔记</title>
+  <meta name="description" content="一个面向业务方的消息发送服务为什么必须单独存在：受理与送达的承诺、频次与订阅的归属、通道与削峰、重试分档与回执对账。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="微服务系统 39 · 消息网关设计原理">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/system-design-39-ms-message-gateway/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="一个面向业务方的消息发送服务为什么必须单独存在：受理与送达的承诺、频次与订阅的归属、通道与削峰、重试分档与回执对账。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-26T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/26/system-design-39-ms-message-gateway/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">微服务系统 39 ·</span>
+      <h1 class="post-title" itemprop="name headline">消息网关设计原理</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-26T10:00:00+08:00">2026-12-26</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>业务方要发一条短信，这背后横着三段不同的承诺：受理时把它收下来，投递时把它送出去，回执时告诉你到没到。一个组织如果让每个业务系统各自对接信道方，这三段承诺就要各实现三遍，而且没有一份能回答「这个用户今天一共被打扰了几次」。</p>
+  <p>消息网关把这三段承诺收成一份。收益来自「一份」，代价也来自「一处」：全局视角和可替换的渠道是收拢换来的，而网关自己成了一个全站依赖，它坏的时候是以乱序、积压、超时的形态坏掉。这一篇讲这份承诺该怎么写、职责该怎么划、失效时系统会表现出什么现象。一套跑在亿级流量上的具体实现，见微服务系统第 40 篇。</p>
+</blockquote>
+
+<h2 id="sd-39-1-一-消息网关是什么-为谁收下什么承诺">一、消息网关是什么：为谁收下什么承诺</h2>
+
+<p><strong>消息网关是所有对外消息的共同入口，它向上游承诺的是「已受理」，不是「已送达」；这两句话的差别，是这一层存在的主要理由。</strong></p>
+<p>一次发送在网关内部被切成三段，混在一句「发送成功」里，事故就没法定位：</p>
+<table>
+  <thead>
+    <tr><th scope="col">承诺</th><th scope="col">它保证了什么</th><th scope="col">它没保证什么</th><th scope="col">兑现不了时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>受理成功</td><td>请求合法、约束通过、已入队</td><td>消息已发出、已到达</td><td>业务方以为已发，用户没收到</td></tr>
+      <tr><td>投递完成</td><td>渠道已接受这次投递</td><td>渠道方已送到用户</td><td>渠道侧积压，到达被推迟</td></tr>
+      <tr><td>送达</td><td>用户已收到</td><td>用户会看、会点</td><td>缺回执时无法判定，只能靠用户反馈倒查</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>「受理成功」被当成「发送成功」是最常见的一类契约事故。</strong> 接口只返回一个 success 字段，业务方自然读成「发出去了」，自己不做兜底，也不留下对账依据。等到用户投诉「没收到」，能查到的只有一条受理记录，没有投递记录，更没有回执——链路断在哪一环，无从判断。返回里必须写清受理的语义边界和受理 ID。</p>
+</aside>
+<p>没有消息网关时，代价落在重复上：每个业务方要为每个渠道写一份协议适配（短信的私有协议、推送的长连接、邮件的 MIME 结构彼此不通），各自处理限速与重试，各自核对账单。真正重复的只有渠道协议这一项，它与业务完全无关；业务语义那部分各业务方本来就不同，硬收进网关只会让它背上别人的演进节奏。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-mg-layers.svg" alt="消息网关的位置：它上面是各业务方的业务语义，它下面只有投递动作" loading="lazy"><figcaption>消息网关的位置：它上面是各业务方的业务语义，它下面只有投递动作</figcaption></figure>
+<p>还要写死三句话：<strong>网关不承诺必达、不承诺顺序、不承诺被打开。</strong> 写清楚，业务方才会在网关之外准备兜底；不写清楚，它就成了有 SLA 的投递服务。</p>
+<p>承诺的边界一旦写清，剩下的就是划边界：网关里该装什么，业务方该留什么。</p>
+
+<h2 id="sd-39-2-二-职责边界-业务语义归谁-投递归谁">二、职责边界：业务语义归谁，投递归谁</h2>
+
+<p><strong>判据只有一条：这件事与业务相不相关。与业务无关的收进网关，与业务相关的留在业务方。</strong></p>
+<p>三条候选路线各有代价：</p>
+<table>
+  <thead>
+    <tr><th scope="col">路线</th><th scope="col">网关里装的是什么</th><th scope="col">换来</th><th scope="col">代价与失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>每个业务方自建发送服务</td><td>什么都不装</td><td>业务方自治，互不影响</td><td>每接一个渠道重写一遍协议；到达率口径不统一；没有全局频次</td></tr>
+      <tr><td>把定制逻辑收进网关</td><td>业务语义加渠道协议</td><td>业务方只面对一个接口</td><td>网关变成业务系统的集合，改一条业务规则要回归全部业务逻辑</td></tr>
+      <tr><td>逻辑网关与物理渠道分层</td><td>只装与业务无关的通用能力</td><td>渠道可替换，协议升级不回归业务逻辑</td><td>边界要重新谈，迁移期两套并行</td></tr>
+  </tbody>
+</table>
+<p>按判据逐项归位，职责矩阵是这样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">职责</th><th scope="col">归谁</th><th scope="col">判据</th><th scope="col">放错位置的表现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>模板渲染与变量校验</td><td>逻辑消息网关</td><td>与渠道有关，与业务无关</td><td>各业务方各写模板，渠道字数限制在业务侧爆发</td></tr>
+      <tr><td>渠道协议与连接</td><td>物理发送渠道</td><td>与业务无关</td><td>换运营商要回归全部业务逻辑</td></tr>
+      <tr><td>频次计数与超限拒绝</td><td>逻辑消息网关</td><td>跨来源的全局不变量</td><td>各业务方各自计数，用户被重复打扰</td></tr>
+      <tr><td>订阅关系</td><td>用户所属系统</td><td>是用户的事实</td><td>网关成了用户数据的写入点</td></tr>
+      <tr><td>人群筛选与个性化文案</td><td>业务方</td><td>业务语义</td><td>网关跟着营销的节奏发版</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>事实归数据产生方，策略归必经点。</strong> 订阅关系、人群标签、个性化文案是事实，落在会员系统、画像和营销那边；频次计数、渠道路由、模板映射是策略，落在所有消息必经的网关。判据见微服务系统第 34 篇。</p>
+</aside>
+<p>边界谈完，是每一段链路各自怎么做。起点是受理。</p>
+
+<h2 id="sd-39-3-三-受理-把一次发送请求变成一条可投递的消息">三、受理：把一次发送请求变成一条可投递的消息</h2>
+
+<p><strong>受理这一段唯一要做对的事，是把「业务方的一次调用」变成「一条可被追到、可被重放、不会被重复创建的消息」。</strong></p>
+<p>受理链路上的五步，顺序不能换：</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-mg-intake.svg" alt="受理的五步：校验、渲染、判定、落盘、入队，顺序固定" loading="lazy"><figcaption>受理的五步：校验、渲染、判定、落盘、入队，顺序固定</figcaption></figure>
+<ul>
+<li><strong>参数校验</strong>分两处：模板定义时校验「形状」（必填、类型、长度上限），受理时校验「这次的值」。分工不写死，漏传必填变量时错误会推迟到渲染之后才暴露。</li>
+<li><strong>模板渲染</strong>把渠道无关的骨架变成具体内容。渲染放在网关，是因为渠道差异都在这里——短信的计费字数和签名、推送的标题长度、邮件的富文本，都留给业务方就是每家各踩一遍。</li>
+<li><strong>频次与订阅判定</strong>在这一刻做完，理由见第四节。</li>
+<li><strong>生成受理 ID 并落盘</strong>。受理 ID 是业务方唯一的查询凭证，必须由网关生成——业务方自己传就识别不了重复提交。生成方式见分布式系统第 23 篇。</li>
+<li><strong>入队并返回受理结果</strong>。返回受理 ID、受理结论和可选的剩余额度，<strong>不返回预计到达时间</strong>——那取决于渠道当时的负载。</li>
+</ul>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>受理 ID 与投递 ID 要分开。</strong> 一条消息可能被投递多次（重试、换线路），每次尝试有自己的投递 ID，渠道回执带的是投递 ID。只有分开，重试次数和费用条数才对得上账。</p>
+</aside>
+
+<h3 id="sd-39-3-1-受理幂等-同一笔请求重复提交会怎样">3.1 受理幂等：同一笔请求重复提交会怎样</h3>
+
+<p><strong>受理幂等管的是「不要受理两次」，它和投递幂等是两件事，位置和时间跨度都不同。</strong></p>
+<p>重复提交有三个来源：调用方超时后重试、网络层重传、人点了两次按钮。每次重复都新建一条消息，受理记录里就是两条内容相同的消息，用户收到两次验证码。做法是业务方带一个幂等键进来，网关在幂等窗口内看到相同的键就返回第一次的受理结果。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>幂等键必须由调用方生成并在重试时复用，不能由网关生成。</strong> 网关生成的键只能覆盖网络重传，调用方超时重试时又拿到新键，重复依然发生。更常见的坑是幂等键没有作用域：不同业务方用了同一套键空间，A 家的消息被 B 家的重试吞掉，表现为「B 的消息偶尔不发」。</p>
+</aside>
+<p>关键的一行是时间跨度。<strong>投递幂等的跨度通常比受理幂等窗口长</strong>——渠道可能过几分钟才补回执，这段时间里的重试如果沿用同一个投递 ID，渠道能认出是同一次；重新生成投递 ID，渠道就当成新消息。窗口之外的重复靠受理幂等拦不住。</p>
+
+<h3 id="sd-39-3-2-统一模板接口的好处与例外的代价">3.2 统一模板接口的好处与例外的代价</h3>
+
+<p>统一模板接口的价值有两层：业务方只传模板 ID 和变量，代码保持固定；网关内部的优化对业务方不可见。但接口会漏——个性化组装天然在业务侧，塞进模板就成了受限的编程语言。</p>
+<p>例外要付两笔代价。一是网关必须对例外路径做兜底校验：长度、变量个数、敏感词、渠道字数限制，否则一批消息会被渠道整批拦截，现象是「受理成功、回执大面积失败」。二是例外会长期增长，每个例外都在接口上开一个洞，模板校验与频次判定被绕过，接口退化成透传口。例外只给「个性化天然在业务侧成立」的接入方。</p>
+<p>受理做完，请求已经变成一条可投递、可追查的记录。受理这一刻还必须回答另一个问题：这条消息该不该发。</p>
+
+<h2 id="sd-39-4-四-频次控制与订阅-全局约束只能放在必经点上">四、频次控制与订阅：全局约束只能放在必经点上</h2>
+
+<p><strong>频次是跨来源的全局不变量——一个用户一天被打扰几次，取决于所有来源加总——所以它只能放在所有发送的必经点上。</strong></p>
+<p>理由是结构性的。各业务方只看得见自己发的量，互相协调的成本随系统数平方增长；而且每个系统只知道自己那一份，全局量谁都算不出来。网关是唯一同时看到全部来源的地方。频次和系统限流是两件事：频次的阈值由产品决定，系统限流的阈值由容量算出来（机制见架构基础第 08 篇）。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>跨来源的全局约束只能放在必经点上。</strong> 频次、订阅、费用归属都属这一类：数据分散在各业务方手里，只有必经点同时看到全部来源。这类约束放到业务方，最终形态是每个系统各自维护一份，谁也说不清全貌，而超发已经发生。</p>
+</aside>
+<p>超限怎么处理有两个选项，选错一个就直接变成事故：</p>
+<ul>
+<li><strong>拒绝受理</strong>：在受理入口同步拒绝，业务方立刻拿到明确失败，可以改渠道、换人群、或等下一个窗口。</li>
+<li><strong>受理后丢弃</strong>：业务方拿到的是成功，消息在队列里被丢掉，对账时才发现没发出去，损失是「用户该收的没收到」而且不可察觉。</li>
+</ul>
+<p>选拒绝受理，并带上剩余额度和下次可发送时间。少了这两样，业务方只能把这个错误当成系统故障去重试。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>拒绝受理的收益全在「业务方能做出正确反应」上。</strong> 接入代码如果没有专门处理「超频」错误码，而是落进通用异常处理里退避重试，拒绝受理就变成了「拒绝了但还在不停重试」。错误码、剩余额度、下次可发送时间都要写进接入文档。</p>
+</aside>
+
+<h3 id="sd-39-4-1-频次口径-自然日还是滚动窗口-按大类还是按渠道">4.1 频次口径：自然日还是滚动窗口，按大类还是按渠道</h3>
+
+<p>口径一旦定下来就基本不能改，因为历史计数是按旧口径算出来的。</p>
+<ul>
+<li><strong>自然日还是滚动 24 小时</strong>。自然日对齐「用户的一天」，凌晨清零，实现便宜；滚动窗口平滑，跨天时用户体感上没有断点，代价是计数要按滑动窗口或分桶做。但自然日解决不了体感问题：用户 23:59 和 00:01 各收到一条，用户觉得一分钟内被打扰两次。</li>
+<li><strong>按大类还是按渠道</strong>。按大类限，总量可控，但用户仍可能被同一个渠道连续轰炸；按渠道限，渠道不被打爆，但总量失控。常见做法是两级：每渠道一个上限保护渠道，一个总量上限保护用户，渠道上限先判定，错误码要区分「这个渠道满了」和「今天的总量满了」。</li>
+</ul>
+<p>改口径等于改业务规则。窗口语义或维度一改，「今天这个用户已经收到几条」就没有答案：要么按旧数据重算，要么新老口径并存两套计数。系统上的现象是：改完口径那个月限流表现和预期对不上，超发和误拒同时出现。</p>
+<p>计数是热点数据，按（用户，大类，窗口）组织，写入集中在少数几个用户上；它允许有小误差，因为频次保护的是用户感受，不是账（见分布式系统第 26 篇）。</p>
+
+<h3 id="sd-39-4-2-订阅关系归谁-它是用户的事实-不是消息的属性">4.2 订阅关系归谁：它是用户的事实，不是消息的属性</h3>
+
+<p><strong>订阅关系是用户在设置页里勾出来的事实，它的唯一写者应该是用户所属系统，网关只是读。</strong></p>
+<p>理由和数据归属的判据一致，详见微服务系统第 34 篇。订阅关系如果存在网关里，用户系统改状态要调网关、退订页面也要调网关，网关就成了用户数据的写入点。</p>
+<p>但退订有个绕不开的方向：退订动作发生在渠道侧——短信回复退订指令、公众号取关，回执只会回到接了信道的那一侧。让每个渠道直接写用户系统，等于给每个渠道开一个用户数据写入口；统一由网关上报，用户系统只剩一条写入路径。</p>
+<p>网关读订阅关系必须加缓存。受理路径是同步的，每条消息都同步查一次用户系统，用户系统就成了全站发送的同步依赖：它抖一次，所有发送跟着抖。缓存窗口放到分钟级可以接受，因为退订的语义是「尽快停止」。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>订阅查不到时的降级方向要事先定死：默认订阅，不是默认不订阅。</strong> 默认不订阅会把一次用户系统的短暂抖动放大成全站消息停发，损失即时且巨大；默认订阅的代价是短时间多打扰已退订的用户。兜底方向选错，预案就成了故障放大器。</p>
+</aside>
+<p>判定放完之后，消息才算被放行。接下来是量的问题。</p>
+
+<h2 id="sd-39-5-五-通道与削峰-把高发送速率匹配到低投递速率">五、通道与削峰：把高发送速率匹配到低投递速率</h2>
+
+<p><strong>业务方的发送速率和信道的投递速率不是同一个量级，中间差的那几个倍数就是队列要吸收的量。</strong></p>
+<p>三种手段各解决一半：<strong>批量受理</strong>把 N 条请求合并成一次渠道调用，代价是引入等待——要攒到 N 条或时间窗上限才发；<strong>队列</strong>吸收速率差，把突发变成排队，代价是引入时延；<strong>优先级</strong>让队列内部的定序可预期。</p>
+<p>低时延和高吞吐不可兼得，这是攒批参数本身的矛盾：攒批窗口越长吞吐越高，单条时延越大。营销消息可以接受攒十秒，验证码不能接受攒一秒。队列积压的代价也不是「慢一点」这么简单：深度上升时最老消息的滞留时间线性增长，而时效在流逝，通知类消息过了时效再发出去就是骚扰。攒批和排队要按时效分档，中间状态还得持久化——纯内存队列在进程重启时会丢消息，丢的那部分会以「受理成功但没发」的形式出现。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-mg-lanes.svg" alt="三类消息从受理那一刻就分开：关键性走独立通道，通知与营销走批量与削峰" loading="lazy"><figcaption>三类消息从受理那一刻就分开：关键性走独立通道，通知与营销走批量与削峰</figcaption></figure>
+
+<h3 id="sd-39-5-1-三类消息为什么必须分通道">5.1 三类消息为什么必须分通道</h3>
+
+<p>三类消息的划分不是按业务重要性，是按三个可量化的特征：</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">关键性消息</th><th scope="col">通知类消息</th><th scope="col">营销类消息</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>时延与吞吐</td><td>低时延、低吞吐</td><td>中时延、高吞吐</td><td>中时延、高吞吐</td></tr>
+      <tr><td>时效期</td><td>分钟级</td><td>小时级</td><td>天级</td></tr>
+      <tr><td>受理与排队</td><td>逐条受理，独立队列</td><td>批量受理，削峰队列</td><td>批量受理，大缓冲队列</td></tr>
+      <tr><td>信道</td><td>独占信道加备用线路</td><td>共享渠道</td><td>共享渠道</td></tr>
+      <tr><td>失败之后</td><td>当场换线路，超时即放弃</td><td>落盘轮询重试</td><td>时效期内重试，超期丢弃</td></tr>
+  </tbody>
+</table>
+<p>必须分开的三个理由：<strong>时延与吞吐特征相反</strong>，关键性消息量小但等不起，需要预留线程、连接和信道；<strong>失败语义不同</strong>，关键性消息失败要立刻换线路重发，营销类过了时效就不值得再发，一套重试策略覆盖三类，验证码就会被放进分钟级滞后的重试队列里；<strong>资源不能互相挤占</strong>，舱壁隔离的原理见架构基础第 08 篇，公共渠道上混着大量营销消息时，运营商侧的限速与拥塞不区分消息类型。</p>
+
+<h3 id="sd-39-5-2-独占信道与备用线路">5.2 独占信道与备用线路</h3>
+
+<p>独占信道的价值是可预期：这条线路上只有自己的消息，速率和质量都可预测，代价是容量按关键性消息的峰值配，平时闲置。它有一个便宜些的替代：用优先级队列加独立连接池，在共享渠道上保证「先发」，但渠道整体劣化时保证不了到达时间——优先级只管顺序。</p>
+<p>备用线路是多接一家供应商，切换用。代价写在这里：它长期不跑真实流量，切换那一刻才会暴露证书过期、路由配错、号码报备没做。所以要定期演练，验收口径是切换耗时和到达率。故障转移的通用结构见架构基础第 09 篇。</p>
+<p>通道划分完，队列里剩下的消息就有了一个必须回答的问题：投递失败怎么办。</p>
+
+<h2 id="sd-39-6-六-失败之后-重试分两档">六、失败之后：重试分两档</h2>
+
+<p><strong>重试要不要做、要不要落盘，取决于这条消息的时效还剩多少，不取决于它有多重要。</strong></p>
+<p>这一点反直觉：验证码是所有消息里最重要的，但它落在「只记异常日志」那一档——过期之后重发，用户收到的是两条都已失效的验证码。</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">落盘轮询重试</th><th scope="col">只记异常日志</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>适用</td><td>时效期内还有余量的消息</td><td>时效已到，或者时效极短的消息</td></tr>
+      <tr><td>换来</td><td>到达率提高，渠道恢复后能补发</td><td>链路短、不占存储、没有重试流量</td></tr>
+      <tr><td>代价</td><td>存储增长；重试必须幂等；渠道恢复瞬间有风暴风险</td><td>放弃到达率，靠业务侧自己补偿</td></tr>
+      <tr><td>失效现象</td><td>轮询并发过高，恢复瞬间把刚好的渠道再次打挂</td><td>受理成功但实际没发，靠用户投诉或事后对账才暴露</td></tr>
+  </tbody>
+</table>
+<p>落盘那一档要付三笔账。落盘表会长大，要按状态和下次重试时间建索引并定期清理，否则表本身变成慢查询的源头。轮询任务要有并发上限。重试投递必须幂等（见分布式系统第 28 篇），轮询调度见分布式系统第 30 篇。</p>
+<p>只记日志那一档等于放弃到达率，它成立的前提是业务侧有补偿入口——页面上的结果展示、允许重新获取验证码。而补偿入口不在网关里，所以这一档只能由业务方在接入时说清楚。网关单方面划成「不重试」，事后争议会变成责任扯皮。</p>
+
+<h3 id="sd-39-6-1-重试的并发上限与重试风暴">6.1 重试的并发上限与重试风暴</h3>
+
+<p><strong>重试风暴的机制值得写清楚，因为它是这类系统最典型的二次故障。</strong></p>
+<p>渠道故障 → 失败消息堆在落盘表里 → 渠道恢复 → 轮询任务在同一时刻发现「可以重试了」→ 积压的消息一起回来 → 重试流量在几秒内回到故障前的量级甚至更高 → 渠道再次被打挂 → 二次故障。</p>
+<p>只有并发上限是不够的：重试很快就失败退出时并发数没打满，但单位时间内的重试次数一样能冲垮渠道。所以要同时限并发数和速率：</p>
+<ul>
+<li><strong>并发上限</strong>：同时进行的重试数有界，超出的排队等下一轮。</li>
+<li><strong>速率上限</strong>：单个渠道在单位时间内的重试次数有界。这条更贴近渠道被打挂的机制——直接原因是它一秒内收到的请求数，不是同时挂着的数。</li>
+<li><strong>退避加抖动</strong>：重试时间在基准退避上乘一个随机因子。抖动很便宜，收益很大——不加抖动的重试会让所有消息在同一毫秒重新出发，把「错开」完全抵消。</li>
+</ul>
+<p>还要有一条清理规则：过了时效的消息要从重试队列里移出去。少了这条，超时消息一直在表里排队，队列深度这个指标也就失去了意义——深度降不下来未必是渠道坏了。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>重试风暴的根因不在重试本身，在积压的消息一次性全部回来。</strong> 只调并发上限而不做退避加抖动，等于给恢复后的渠道再加一刀。验收口径是演练：渠道恢复的瞬间，单位时间内的重试请求数应该是一条平缓的斜线，而不是一根柱子。</p>
+</aside>
+<p>重试解决了「消息没送到」，但没有解决「不知道送没送到」。要知道送达结果，得靠渠道把回执报回来。</p>
+
+<h2 id="sd-39-7-七-反馈与对账-没有回执就做不了三件事">七、反馈与对账：没有回执就做不了三件事</h2>
+
+<p><strong>回执是渠道对一次投递尝试的结果报告。没有回执，三件事一件也做不了。</strong></p>
+<ul>
+<li><strong>排错</strong>：消息在哪一环丢的——受理后没进队列、队列里积压没发出去、发了渠道没接收、渠道接收了没到用户。没有回执，这四种情况的外部表现一样。</li>
+<li><strong>费用分摊</strong>：渠道按条计费，账单要落到各个业务部门头上。这不是技术问题，是财务口径问题，差额必须有人认领。</li>
+<li><strong>渠道商的选择与替换</strong>：没有到达率和时延数据，换供应商只能靠感觉，谈判桌上拿不出证据。</li>
+</ul>
+<figure class="sd-figure"><img src="/images/system-design/ms-mg-receipt.svg" alt="受理到结算的完整链路：回执是异步到达的，统计与结算因此是分钟级而不是实时" loading="lazy"><figcaption>受理到结算的完整链路：回执是异步到达的，统计与结算因此是分钟级而不是实时</figcaption></figure>
+<p>图上要注意两条线：受理到投递是同步的一段，回执到统计是异步的一段，中间插着一个回执队列。这条边界决定了后面所有口径的性质。统计走异步，是因为回执量大、到达时间不可控。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>原始回执要落库并保留维度，不能只存聚合结果。</strong> 一开始只存了「今天成功率 98%」这样一个聚合值，后来要按渠道、按业务方拆，拆不出来，因为维度信息在聚合那一步就没了。落库的原始回执要带消息 ID、投递 ID、渠道、业务方、时间戳。</p>
+</aside>
+
+<h3 id="sd-39-7-1-异步统计的代价-不能拿它做实时熔断判断">7.1 异步统计的代价：不能拿它做实时熔断判断</h3>
+
+<p><strong>分钟级延时的统计数据不能用来做实时判断，这是异步化的直接代价。</strong></p>
+<p>面板上的「投递成功率」是过去几分钟的统计值，不是此刻的。拿它判断渠道是不是坏了并触发熔断，坏掉的渠道在被熔断之前已经又接了一批消息。实时判断只能用网关自己产出的实时量：受理速率、投递失败率、队列深度、最老消息滞留时间。</p>
+<p>统计口径还有一条硬约束：<strong>不能随意改。</strong> 口径一改，历史数据不能复算——维度信息没在原始回执里保留，就再也回不去了。所以口径变更要么新增一列，要么双轨跑一段。</p>
+<p>对账是三方核对：网关的受理记录、渠道回执、渠道方开来的账单。对不上的类型通常有三种：受理有、回执无（消息在投递环节丢了），回执有、受理无（重试产生的重复投递），条数对得上但金额对不上（渠道按 70 字符分段计费这类口径不同）。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>反馈的用途顺序是排错、计费、选供应商，三者对时效的要求依次降低。</strong> 排错要尽快看到（分钟级足够），计费按周期跑（天级、月级），供应商评估按周期看。给这三件事用同一套刷新频率，是常见的浪费。</p>
+</aside>
+<p>反馈补上了「送达没有」的缺口，但异步化引入了新的顺序问题——受理立刻返回、处理异步进行的系统，都要在某两个并行下游之间定顺序。</p>
+
+<h2 id="sd-39-8-八-消息网关的失效形态与适用边界">八、消息网关的失效形态与适用边界</h2>
+
+<p><strong>消息网关的失效形态大多不是「它挂了」，而是「它的一部分先坏」，表现出来的是乱序、积压和超时。</strong></p>
+<ul>
+<li><strong>异步化带来的乱序</strong>。受理写状态和分发走两条并行的链路，没有顺序保证；分发链路短，落盘链路长，于是分发早于落盘，表现是分发侧更新状态时找不到这条记录。三条解法各有代价：分发前先查库确认落盘，状态一定存在但分发被数据库拖住；落盘与分发共用一个队列按顺序消费，顺序有保证但落盘慢会堵住分发；状态更新查不到就进延时队列重试，分发不被拖住，但重试次数和滞留上限都要设。</li>
+<li><strong>消息积压</strong>。深度上升，最老消息滞留时间线性增长。要区分两种成因：上游受理速率长期超过下游投递速率（结构性积压，要扩容或限速上游），以及下游短时抖动（短期积压，要能扛过去）。只看深度会漏报——「深度不大但最老消息已滞留很久」是队列刚被消费过一轮的典型状态，两个数要一起看。</li>
+<li><strong>渠道私有协议的粘包与断包</strong>。TCP 是字节流，没有消息边界，私有协议靠头部的长度字段拆包。解码器一旦错位，失效表现很特别：连接不断，所有消息都超时——错位之后每个包都解析失败，连接却还活着。所以解码器的错误处理必须是断开重连，而不是跳过这个包继续解析。</li>
+<li><strong>慢速信道拖垮受理</strong>。如果受理路径同步等渠道返回，信道的慢就直接变成受理的慢，整个受理接口的响应时间由最慢的那条信道决定。做法是受理与投递解耦，受理入队即返回，代价是队列必须有持久化。另一个坑是连接池：慢信道把连接占满，同一个池里其它渠道的请求一起变慢，要分渠道分连接池。</li>
+</ul>
+<p>链路追踪能把上面这几条串起来看，见分布式系统第 32 篇；南北向入口那一侧的网关，见微服务系统第 36 篇。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>值不值得单独拆出一个消息网关，判据不是消息量，是三条：接入方的数量与异构程度；是否存在跨来源的全局约束（频次、订阅、费用分摊）；渠道的数量与差异。</strong> 只有一个渠道、两三个业务方、没有全局频次要求时，一套带模板的发送服务封装就够了。</p>
+</aside>
+<p>还要划清消息网关和消息中间件的边界：消息中间件是服务与服务之间的传输通道，消息网关是系统对外发送的出口，负责模板、频次、订阅、渠道和回执。把网关当成中间件用，业务方绕开它直接写队列，模板、频次、订阅、统计全部失效。具体实现见微服务系统第 40 篇。</p>
+
+<h2 id="sd-39-9-自检清单">自检清单</h2>
+
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 网关对上游返回的是「已受理」还是「已送达」？接口文档里写清这两者的差别了吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 受理 ID 和投递 ID 是两个还是同一个？只有一个的话，重试的多次投递在回执里怎么区分？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 业务方传的幂等键在重试时会复用吗？幂等键的取值带业务方作用域吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 频次超限是拒绝受理还是受理后丢弃？业务方拿到错误码之后做什么，约定过吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 频次口径是自然日还是滚动窗口、按大类还是按渠道？改过口径吗，改的时候历史数据怎么办？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 订阅关系存在哪个系统？是唯一的写者吗？网关取不到订阅时默认订阅还是默认不订阅？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 关键性消息和营销消息是不是共用同一个队列、同一批连接、同一套攒批参数？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 重试分档的依据是时效还是重要性？落盘重试的并发上限、速率上限、退避抖动各是多少？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 回执的原始记录落库了吗？带不带渠道和业务方维度？现在能不能按渠道拆出到达率？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 受理和落盘是并行链路吗？分发早于落盘时，状态更新查不到记录会怎样？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 渠道协议解码器错位时，是断开重连还是跳过当前包继续解析？慢信道和快信道是不是共用一个连接池？</li>
+</ul>
+
+<h2 id="sd-39-10-小结">小结</h2>
+
+<p>消息网关存在的主要理由是它承诺的东西和别的系统不一样——承诺「已受理」而不是「已送达」。这个差别必须写进接口契约，业务方才会在网关之外准备兜底，网关也才不会被当成一个有 SLA 的投递服务。</p>
+<p>职责划分的判据只有一条：与业务相不相关。渠道协议、模板渲染、频次计数是与业务无关的通用能力；人群筛选、个性化文案、订阅关系是业务方的事实。跨来源的全局约束只能落在必经点上，这是频次必须放在网关、而订阅只能读不能写的理由。</p>
+<p>有三件事决定这套系统扛不扛得住量：受理幂等与投递幂等分开做，两者的时间跨度本来就不同；频次超限拒绝受理而不是事后丢弃，让业务方有机会改；重试按时效分档，并给落盘重试同时配并发上限、速率上限和退避抖动。反馈这一层决定的是「能不能证明消息没丢」，而它的异步性决定了这层数据只能做排错、计费和供应商评估，不能拿来做实时熔断判断。要不要有这一层，看接入方是否异构、有没有跨来源的全局约束、渠道是否多样。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-39-1-一-消息网关是什么-为谁收下什么承诺">一、消息网关是什么：为谁收下什么承诺</a><a class="reading-toc-link level-2" href="#sd-39-2-二-职责边界-业务语义归谁-投递归谁">二、职责边界：业务语义归谁，投递归谁</a><a class="reading-toc-link level-2" href="#sd-39-3-三-受理-把一次发送请求变成一条可投递的消息">三、受理：把一次发送请求变成一条可投递的消息</a><a class="reading-toc-link level-3" href="#sd-39-3-1-受理幂等-同一笔请求重复提交会怎样">3.1 受理幂等：同一笔请求重复提交会怎样</a><a class="reading-toc-link level-3" href="#sd-39-3-2-统一模板接口的好处与例外的代价">3.2 统一模板接口的好处与例外的代价</a><a class="reading-toc-link level-2" href="#sd-39-4-四-频次控制与订阅-全局约束只能放在必经点上">四、频次控制与订阅：全局约束只能放在必经点上</a><a class="reading-toc-link level-3" href="#sd-39-4-1-频次口径-自然日还是滚动窗口-按大类还是按渠道">4.1 频次口径：自然日还是滚动窗口，按大类还是按渠道</a><a class="reading-toc-link level-3" href="#sd-39-4-2-订阅关系归谁-它是用户的事实-不是消息的属性">4.2 订阅关系归谁：它是用户的事实，不是消息的属性</a><a class="reading-toc-link level-2" href="#sd-39-5-五-通道与削峰-把高发送速率匹配到低投递速率">五、通道与削峰：把高发送速率匹配到低投递速率</a><a class="reading-toc-link level-3" href="#sd-39-5-1-三类消息为什么必须分通道">5.1 三类消息为什么必须分通道</a><a class="reading-toc-link level-3" href="#sd-39-5-2-独占信道与备用线路">5.2 独占信道与备用线路</a><a class="reading-toc-link level-2" href="#sd-39-6-六-失败之后-重试分两档">六、失败之后：重试分两档</a><a class="reading-toc-link level-3" href="#sd-39-6-1-重试的并发上限与重试风暴">6.1 重试的并发上限与重试风暴</a><a class="reading-toc-link level-2" href="#sd-39-7-七-反馈与对账-没有回执就做不了三件事">七、反馈与对账：没有回执就做不了三件事</a><a class="reading-toc-link level-3" href="#sd-39-7-1-异步统计的代价-不能拿它做实时熔断判断">7.1 异步统计的代价：不能拿它做实时熔断判断</a><a class="reading-toc-link level-2" href="#sd-39-8-八-消息网关的失效形态与适用边界">八、消息网关的失效形态与适用边界</a><a class="reading-toc-link level-2" href="#sd-39-9-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-39-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-38-ms-vivo-gateway/"><small>← 上一篇</small><span>vivo API 网关实践</span></a></div><div><a href="/2026/12/26/system-design-40-ms-vipshop-msg-gateway/"><small>下一篇 →</small><span>唯品会高吞吐消息网关</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 28 · 分布式事务 | 软件系统设计笔记</title>
+  <meta name="description" content="跨节点的三个写入为什么不能一起回滚；先定业务承诺再选路线；2PC、TCC、Saga、可靠消息各自把不确定性安放在哪；幂等怎么写才不是假的；以及怎么用对账和故障注入证明它成立。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 28 · 分布式事务">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-28-distributed-transaction/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="跨节点的三个写入为什么不能一起回滚；先定业务承诺再选路线；2PC、TCC、Saga、可靠消息各自把不确定性安放在哪；幂等怎么写才不是假的；以及怎么用对账和故障注入证明它成立。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-28-distributed-transaction/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 28 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式事务</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一笔下单要写订单库、库存库和支付渠道三处。单机事务失败能干净回滚，是因为回滚这件事由一个还活着的进程说了算；跨到三个节点之后，「谁说了算」这件事本身会消失几秒到几小时。</p>
+  <p>分布式事务要交付的不是「原子性」这四个字，而是失败之后系统停在哪个状态、谁负责把它推出去。这一篇按「先定业务承诺 → 再选路线 → 逐个方案算账 → 幂等怎么写 → 怎么证明它成立」推进。</p>
+</blockquote>
+
+<h2 id="sd-28-1-一-三个写入-为什么不能一起回滚">一、三个写入，为什么不能一起回滚</h2>
+
+<p><strong>单机事务能回滚，靠的是一个还活着的进程加一份没丢的 undo log；跨节点之后，这两样都可能缺席。</strong></p>
+<p>下单这一个动作要落三处：订单库（订单服务）、库存库（库存服务）、支付渠道（外部系统，它的超时与重试不归你管）。三个写入分属三个进程、两套存储、一个外部依赖。单机里的原子性靠两样东西：undo log 让撤销成为可能，事务管理器还活着让「撤销」这个决定能下达。跨节点之后这两样都不成立——发起方可能在发出指令之后崩溃，参与者可能收不到指令，网络可能把回执丢掉。</p>
+<p>部分失败、故障模型这些概念的定义见分布式系统第 22 篇；这一篇只处理「部分失败已经发生之后怎么办」。</p>
+<p>参与者最终会停在三种状态里，这三种状态决定了后面所有方案的差别：</p>
+<table>
+  <thead>
+    <tr><th scope="col">参与者停在哪</th><th scope="col">它实际做了什么</th><th scope="col">谁知道真相</th><th scope="col">出路只有两条</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>已提交，但不知道</td><td>执行了提交，回执在路上丢了</td><td>发起方以为失败</td><td>查状态后重发指令，或让这个状态在业务上无害</td></tr>
+      <tr><td>已准备，在等指令</td><td>投票 yes，日志已落盘，锁还拿着</td><td>谁都不知道</td><td>等协调者恢复，或让参与者自己敢下判断</td></tr>
+      <tr><td>压根没收到请求</td><td>什么都没发生</td><td>发起方以为失败</td><td>靠幂等保证重发安全</td></tr>
+  </tbody>
+</table>
+<p>第一行是木已成舟，第二行是悬在半空，第三行是无事发生。<strong>方案之间的全部差别，就是给这三行安排不同的出路</strong>：2PC 让第二行一直等，TCC 让第一行做反向操作，Saga 让每一步都留下可补偿的痕迹，可靠消息把三行都压成「重投一次」。</p>
+<p>事务里有四个角色，名字在不同框架里不一样，职责是稳定的：</p>
+<table>
+  <thead>
+    <tr><th scope="col">角色</th><th scope="col">它掌握什么</th><th scope="col">它死了会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事务发起方（TM）</td><td>全局事务的边界，决定何时开始、何时结束</td><td>没人发起第二阶段，全局事务悬着</td></tr>
+      <tr><td>事务协调者（TC）</td><td>各分支的投票与最终决定</td><td>已 prepare 的参与者全部阻塞</td></tr>
+      <tr><td>资源管理者（RM）</td><td>某个数据源的本地事务状态与 undo / redo 日志</td><td>它的分支要么没发生，要么已提交</td></tr>
+      <tr><td>参与者（分支事务）</td><td>具体的一次业务读写</td><td>取决于死在哪一步</td></tr>
+  </tbody>
+</table>
+<p>真正要做的第一个设计决策不是选方案，是<strong>把全局事务的边界画在哪</strong>。同样一个下单：边界画到「下单」这一层，库存扣减和支付扣款都在事务里；边界画到「订单」这一层，库存与支付各自是本地事务，靠事件异步推进。边界画得越大，锁窗口越长、可用性越差、失败时能干净收场的部分越少。「事务范围越大越安全」是反的——范围越大，参与方越多，协调者与网络的故障面越大，而其中真正能被回滚的部分并没有跟着变多。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>分布式事务要交付的不是原子性，是一张「失败后系统停在哪个状态、谁来把它推出去」的表。这张表写不出来，说明方案还没定；写出来而没被测过，等于没写。</p>
+</aside>
+<p>边界和角色定下来之后，下一个问题是：这些状态里，有哪些是业务根本不能接受的。</p>
+
+<h2 id="sd-28-2-二-先定承诺-再选路线">二、先定承诺，再选路线</h2>
+
+<h3 id="sd-28-2-1-中间状态能不能被用户看见">2.1 中间状态能不能被用户看见</h3>
+
+<p>选方案之前先回答一个问题：<strong>这笔业务进行到一半时，用户能不能看到它进行到一半？</strong> 答案不同，后面的选型完全不同。</p>
+<table>
+  <thead>
+    <tr><th scope="col">承诺等级</th><th scope="col">用户会看到什么</th><th scope="col">典型业务</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>不允许中间态</td><td>要么成功要么失败；分区或协调者不可用时直接拒绝</td><td>资金扣款、库存扣减、权益核销</td><td>可用性随参与方数量与网络状况下降</td></tr>
+      <tr><td>允许中间态，但最终对上</td><td>「处理中」可能持续数秒到数天，之后自动收敛</td><td>订单履约、积分发放、状态回写</td><td>必须有补偿动作与对账，中间态要能被识别</td></tr>
+      <tr><td>尽力而为</td><td>通知可能丢，靠对账兜底</td><td>报表、异步消息、统计类回写</td><td>不一致靠对账发现，差异处理靠人</td></tr>
+  </tbody>
+</table>
+<p>CAP 的定义与一致性等级见分布式系统第 22 篇，这里只取它的结论：分区容错性在分布式下不可放弃，所以真正的选择只在「分区时保一致」与「分区时保可用」之间。落到事务上，保一致的那一族是刚性事务（2PC / XA），保可用的那一族是柔性事务（TCC / Saga）与可靠消息。<strong>这不是技术选择，是业务承诺的翻译</strong>——资金类业务愿意接受「分区时拒绝下单」，履约类业务愿意接受「先记下来，稍后补齐」。</p>
+
+<h3 id="sd-28-2-2-两条路线-谁负责收场">2.2 两条路线：谁负责收场</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/tx-schemes-layers.svg" alt="三类方案各自把不确定性安放在哪里" loading="lazy"><figcaption>三类方案各自把不确定性安放在哪里</figcaption></figure>
+<p>图是按「谁来收场」排的，不是按新旧排的。上层刚性事务把收场权交给一个中心决策者，语义最干净，中心不可用时全链一起停摆；中层柔性事务没有中心，每一步自带反向操作或补偿动作，代价是业务要动手写补偿逻辑；下层可靠消息干脆不追求原子提交，把不确定性压到「投递 + 消费幂等」上，换来最高的可用性。</p>
+<p>两条路线不是二选一。真实系统里常见的是混用：强一致的那部分走全局事务（通常是同机房内的两三个服务），弱一致的那部分走消息。判断依据仍然是那条边界画在哪里。</p>
+<p>选路线的实质是选故障时的系统表现。走全局事务，协调者挂掉的表现是「全局卡住」，值班手册上写的是「等它恢复或人工推进」；走消息，中间服务挂掉的表现是「流程停在中途」，值班手册上写的是「重试或对账推进」。这两种表现对应完全不同的告警口径：前者要盯协调者的存活与悬挂事务数，后者要盯消息积压与对账差异。</p>
+
+<h2 id="sd-28-3-三-2pc-把收场权交给一个中心">三、2PC：把收场权交给一个中心</h2>
+
+<p><strong>2PC 用一个协调者换来了原子性，账记在参与者的锁和协调者的单点上。</strong></p>
+<p>2PC 是全局事务最经典的实现，骨架是 XA 协议：事务管理器作为全局调度者，对各个本地资源管理器统一号令提交或回滚。Oracle、MySQL 等主流数据库都实现了 XA 接口，Java 侧对应的规范是 JTA（事务 API）与 JTS（事务服务）。</p>
+<p>流程分两段。投票阶段，协调者向所有参与者发出 prepare，参与者执行本地事务、把 undo / redo 日志落盘、但不提交，然后回复「可以提交」或「不能提交」。提交阶段，协调者收齐投票后做决定——全部 yes 就 commit，任意一个 no 就 abort——并通知所有参与者执行提交或回滚。</p>
+
+<h3 id="sd-28-3-1-协调者宕机时-参与者在等什么">3.1 协调者宕机时，参与者在等什么</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/tx-2pc-sequence.svg" alt="2PC 参与流程与协调者宕机时的阻塞" loading="lazy"><figcaption>2PC 参与流程与协调者宕机时的阻塞</figcaption></figure>
+<p>图里最关键的是最后那句话：TC 一旦在投票阶段之后宕机，A 和 B 就停在「已准备」并持锁。<strong>参与者一旦回复 yes，就交出了单方面撤销的权利</strong>——日志已经落盘，即使之后收到回滚指令，也只能按 redo / undo 补偿来撤销；而在这段时间里，它们的资源锁不能释放。协调者必须把自己的决策日志持久化，否则重启后不知道该提交还是回滚，参与者就永远悬着。</p>
+
+<h3 id="sd-28-3-2-三笔账与-3pc-的补救及其局限">3.2 三笔账与 3PC 的补救及其局限</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">账目</th><th scope="col">机制</th><th scope="col">指标怎么变</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>阻塞</td><td>prepare 之后到收到最终指令之前，资源锁不能释放</td><td>协调者故障期间已 prepare 的参与者全部挂着，表现为连接池被占满、上游请求排队超时</td></tr>
+      <tr><td>锁窗口变长</td><td>锁持有时间等于 prepare 到 commit 的往返</td><td>单库事务里这个窗口是毫秒级；跨三个服务、跨机房时变成秒级，事务吞吐随参与方数量与网络延迟迅速恶化</td></tr>
+      <tr><td>协调者单点</td><td>决策只存在于协调者一处</td><td>协调者不可用等于全局事务不可用；恢复时间取决于它重启与重放决策日志的速度</td></tr>
+  </tbody>
+</table>
+<p>3PC 想解决的是「协调者宕机时参与者能自己判断」。它在两个阶段之间插入 preCommit，决策拆成 canCommit → preCommit → doCommit，协调者与参与者都记录状态，并引入超时：canCommit 之后超时未收到 preCommit 就自己回滚，已进入可提交状态并超时就自己提交。</p>
+<p>它缩小了不确定窗口，没有消灭不确定性。网络分区时，参与者分不清「协调者宕机了」和「我这边网络断了、协调者那边还在准备提交」，自行决策可能与协调者的决定相反，于是产生分歧。根子在假设上：3PC 依赖「消息传输时间有上界、只存在机器失败而不存在消息失败」的同步网络模型，而真实环境里消息会因为拥塞迟到很久，机器失败也无法被完美检测。<strong>3PC 没有解决 2PC 的阻塞，反而多了一个不一致的来源。</strong></p>
+<p>所以它用得远少于 2PC。了解它的意义在于明白为什么没人把它当银弹：更复杂的协议换来的仍是一个带假设的方案。绕开阻塞的真正做法有两条——要么用复制状态机让决策本身可恢复（共识算法见分布式系统第 22 篇），要么干脆换一条不依赖中心决策的路线。</p>
+<p>2PC 的适用边界要说清楚：它主要适用于<strong>两个数据库之间</strong>（数据库实现了 XA 协议）。两个业务服务之间做 2PC，等于要自己在服务层实现一套 XA 语义，那已经不是 2PC 了。参与方 2–3 个、同机房、要求强一致（资金、库存）的场景，这笔账算得平；参与方一多、跨机房一远，锁窗口和阻塞概率一起上来，账立刻算不平。</p>
+
+<h2 id="sd-28-4-四-tcc-让业务自己写反向操作">四、TCC：让业务自己写反向操作</h2>
+
+<p><strong>TCC 的出路是：既然很多业务真的回滚不了，那就为每个操作预写一个方向相反的新动作。</strong></p>
+<p>TCC（Try-Confirm-Cancel）把每个参与者改造成三个方法：Try 检查并预留资源（不真正扣减，而是冻结、锁定、打标记），Confirm 把预留的资源真正变成生效状态，Cancel 释放预留的资源。它把「回滚」换成了「反向操作」——钱已经打出去、短信已经发出去了，数据库的 undo log 救不了这些。</p>
+<figure class="sd-figure"><img src="/images/system-design/16-tx-tcc-flow.svg" alt="TCC 的调用结构：业务应用、协调服务与各服务的 Try / Confirm / Cancel" loading="lazy"><figcaption>TCC 的调用结构：业务应用、协调服务与各服务的 Try / Confirm / Cancel</figcaption></figure>
+<p>图里一个常被误解的点：<strong>业务应用是直接调用 Try / Confirm / Cancel 的，协调服务并不接管业务调用，它只负责在收到失败时驱动各个服务走 Cancel 分支。</strong>「应用层的 2PC」这个说法就来自这里——协议骨架像 2PC，但 prepare / commit / rollback 三个动作都由业务自己写。代价是业务侵入：每个参与服务都要为每个全局事务写三个方法，而且三个方法都必须幂等，因为协调服务会重试 Confirm 与 Cancel。</p>
+
+<h3 id="sd-28-4-1-空回滚-悬挂与幂等">4.1 空回滚、悬挂与幂等</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">场景</th><th scope="col">后果</th><th scope="col">常见解法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>空回滚</td><td>Try 因为网络问题根本没执行到，Cancel 却先到了</td><td>取消一个不存在的预留，可能误扣用户余额</td><td>Cancel 先查本地事务记录表，没有对应 Try 记录就直接返回成功</td></tr>
+      <tr><td>悬挂</td><td>Cancel 先执行并完成，Try 随后才到达</td><td>预留了一个永远不会被确认的资源，并且会挡住后续正常流程</td><td>Try 执行时先查 Cancel 记录表，发现已取消就拒绝执行</td></tr>
+      <tr><td>幂等</td><td>Confirm / Cancel 因网络重试被调用多次</td><td>重复扣款、重复发货</td><td>业务唯一键 + 状态机，只允许合法状态跃迁</td></tr>
+  </tbody>
+</table>
+<p>这三个问题都不是「网络抖动」造成的，而是消息乱序与重复造成的。这也解释了为什么 TCC 几乎总是配一张本地事务记录表——<strong>它是把分布式的不确定性收敛到一张本地表上</strong>，收敛之后就能用本地事务的原子性来保证。</p>
+
+<h3 id="sd-28-4-2-资源预留的代价">4.2 资源预留的代价</h3>
+
+<p>Try 阶段要冻结资源，两笔成本跟着来：被冻结的资源在 Confirm 之前不能被别的事务使用，并发度下降；冻结超时必须能自动解冻，否则资源会被永久占住。资金类业务还要处理「冻结金额 vs 实际余额」的账务差异——冻结是账务上的一个中间态，它自己也要能被查询、被对账、被冲正。</p>
+<p>所以 TCC 适合业务本身就有「预留」这个概念的场景（转账、库存占用、额度冻结），且团队愿意接受业务改造。<strong>不适合无法预留的场景</strong>：短信已经发出、快递单已经生成，这类动作没有可冻结的中间态。</p>
+<p>TCC 要求每个业务动作都能反着做一遍。当流程长到一步一个服务、持续几天，写补偿动作本身就成了设计任务——Saga 正是为这种场景生的。</p>
+
+<h2 id="sd-28-5-五-saga-长事务与被放弃的隔离性">五、Saga：长事务与被放弃的隔离性</h2>
+
+<p><strong>Saga 的出路是：每一步本地事务各走各的，任何一步失败，就按相反顺序执行已成功步骤的补偿动作。</strong></p>
+<p>Saga 处理的是跨多个服务、持续时间很长的事务——比如跨 15 天、跨 6 个系统的订单履约。这个模式 1987 年就出现在数据库长事务的研究里。它把全局事务拆成一串本地事务，每一步配一个补偿动作。</p>
+<figure class="sd-figure"><img src="/images/system-design/tx-saga-cycle.svg" alt="Saga 的正向链与补偿链" loading="lazy"><figcaption>Saga 的正向链与补偿链</figcaption></figure>
+<p>图里每个节点同时标出了正向动作和对应的补偿动作。<strong>这两样东西必须在设计时一起想</strong>：补偿不是事后补的，它是设计的一部分。T4 生成运单失败时，按相反顺序执行 C3 原路退款、C2 回补库存、C1 关闭订单——先退最近的一步，因为越近的步骤越容易退。</p>
+
+<h3 id="sd-28-5-1-编排与协同">5.1 编排与协同</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">编排方式</th><th scope="col">做法</th><th scope="col">换来了什么</th><th scope="col">付出了什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>编排式</td><td>一个中心协调器按顺序调用各步骤，并决定何时补偿</td><td>全局流程清晰、可视化好，补偿顺序显式</td><td>协调器成为逻辑上的中心，它自己要有持久化状态</td></tr>
+      <tr><td>协同式</td><td>各服务通过事件互相触发，没有中心</td><td>没有单点，服务之间解耦</td><td>流程隐式在消息流里，排查与补偿顺序都更难推理，还容易出现环形监听</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-28-5-2-隔离性缺失-saga-最贵的一笔">5.2 隔离性缺失：Saga 最贵的一笔</h3>
+
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>Saga 中已经提交的步骤，对其它事务立即可见。</strong> 一个正在履约中的订单（已扣款、已发货、还在配送中），在其它查询接口里就是一个「已发货」的订单。用户看到的是中间状态，而不是「处理中」。这不是 bug，是 Saga 的定义——它放弃了隔离性。</p>
+</aside>
+<p>应对手段分三类。写隔离：给中间状态加状态字段（<code>履约中</code>），查询时过滤掉未完成的记录。读隔离：查询时判断中间态并给出提示，或者用乐观锁（版本号冲突则拒绝）与状态机（不允许跨越中间态的跃迁）。串行化 Saga：把有强依赖的步骤排成串行，缩小中间态暴露窗口，代价是时长变长。</p>
+
+<h3 id="sd-28-5-3-补偿不是回滚">5.3 补偿不是回滚</h3>
+
+<p>回滚是把已经发生的事撤销；补偿是做一件方向相反的新事。这个区别必须在设计时就分清：</p>
+<table>
+  <thead>
+    <tr><th scope="col">已发生的动作</th><th scope="col">能不能真正撤销</th><th scope="col">补偿方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据库写入</td><td>能</td><td>删除或写回原值（undo_log 方式）</td></tr>
+      <tr><td>库存扣减</td><td>能</td><td>加回库存</td></tr>
+      <tr><td>资金转出</td><td>不能</td><td>反向转账（需要资金系统支持反向记账，且可能失败）</td></tr>
+      <tr><td>短信 / 推送发出</td><td>不能</td><td>无补偿，只能记录并告知</td></tr>
+      <tr><td>物流单生成</td><td>部分</td><td>取消运单，但可能已揽收，失败</td></tr>
+      <tr><td>优惠券核销</td><td>视业务</td><td>退回券，或者不退但补偿积分</td></tr>
+  </tbody>
+</table>
+<p><strong>补偿动作本身也会失败</strong>，所以补偿必须可重试、可观测、可人工介入。没有补偿失败兜底的 Saga 设计，等于把「数据不一致」变成了「数据悄悄不一致」——前者会报警，后者只会等客诉。</p>
+<p>Saga 和 TCC 都要求业务方自己动手写补偿。还有一类场景业务方什么都不用写：只需要把一次业务操作之后的通知可靠地送出去。</p>
+
+<h2 id="sd-28-6-六-可靠消息-不追求原子提交">六、可靠消息：不追求原子提交</h2>
+
+<p><strong>可靠消息的出路是：不追求两个资源的原子提交，而是保证「业务一定会发生通知」，并让重复通知无害。</strong></p>
+<p>核心矛盾只有一句话：业务数据提交了，但消息没发出去；或者消息发出去了，业务数据回滚了。这是两个不同资源之间的原子性问题——两个资源在同一个本地数据库里，一个本地事务就能解决；分属两个服务，就要换一套办法。</p>
+
+<h3 id="sd-28-6-1-本地消息表与事务消息">6.1 本地消息表与事务消息</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/tx-local-message-flow.svg" alt="本地消息表：让业务变更与消息同生共死" loading="lazy"><figcaption>本地消息表：让业务变更与消息同生共死</figcaption></figure>
+<p>本地消息表的思路很朴素：把「业务变更」和「待发送的消息」写在同一个本地数据库事务里，事务提交后两者要么都在、要么都不在；再由一个独立的投递任务不断扫描这张表，把消息投递出去，投递成功就标记已发送。</p>
+<p>它解决了「业务提交了但消息丢了」，没解决「投递成功但标记失败导致重复投递」，所以<strong>投递语义天然是至少一次（at-least-once）</strong>。代价也明确：消息与业务数据同库，占用业务库资源，投递能力受业务库并发性能限制，且与具体业务耦合、不可通用。</p>
+<p>RocketMQ 这类中间件提供的方案，本质是把本地消息表搬进中间件内部：先发一条半消息（对消费者不可见），然后执行本地事务，事务成功后提交消息，失败则回滚；如果中间件在本地事务执行期间宕机，它会回查本地事务状态来决定半消息的最终命运。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">谁维护待发记录</th><th scope="col">重复从哪来</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>本地消息表</td><td>业务库里的消息表 + 自建投递任务</td><td>投递成功但标记失败，任务重扫</td><td>占业务库资源，投递吞吐受业务库限制，与业务耦合</td></tr>
+      <tr><td>MQ 事务消息</td><td>中间件内部的半消息</td><td>回查可能来很多次；提交消息的请求可能丢</td><td>绑定特定中间件；一次发送要两次网络往返</td></tr>
+      <tr><td>最大努力通知</td><td>发起方尽力发，允许丢</td><td>接收方主动补拉</td><td>不保证送达，必须有对账兜底</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>事务消息的回查接口必须实现幂等：回查可能来很多次，而且第一次回查时本地事务可能还没提交完。接口要能对「未知」给出明确答案（继续等），而不是默认按失败处理——默认失败会把一条已经成功的业务变成消息回滚。</p>
+</aside>
+
+<h3 id="sd-28-6-2-最大努力通知">6.2 最大努力通知</h3>
+
+<p>还有一个更弱的变体：发起方在事务提交后尽最大努力通知接收方，<strong>允许通知丢失</strong>，靠接收方幂等 + 发起方定时重试 + 接收方主动调用发起方的「消息校对接口」补拉来兜底。它适合最终结果可以被对账兜住的场景：积分变更、异步报表、状态回写。不适合资金直接流转——那种场景下「通知丢了」意味着钱账不符，对账成本极高。</p>
+<p>到这里，所有方案都在讲「怎么处理部分失败」，而它们最后都压在同一件事上：消息会被重复投递。这件事单独成节，因为它不属于任何一个方案，而是所有方案的地基。</p>
+
+<h2 id="sd-28-7-七-幂等-至少一次投递的必答题">七、幂等：至少一次投递的必答题</h2>
+
+<h3 id="sd-28-7-1-重复从哪来">7.1 重复从哪来</h3>
+
+<p>重复不是异常，是设计出来的常态。至少五个来源：投递任务重扫（标记失败）、消费确认丢失（中间件重投）、事务消息回查、上游超时重发（调用方分不清「失败」与「未知」）、补偿动作重试。只要链路上有一处「不确定」，上游就会重试，重试就带来重复。</p>
+<figure class="sd-figure"><img src="/images/system-design/tx-idempotency-layers.svg" alt="幂等：重复从哪来、被哪两层挡住" loading="lazy"><figcaption>幂等：重复从哪来、被哪两层挡住</figcaption></figure>
+<p>图里把重复的来源和挡住它的两层放在一起。<strong>分布式锁只减少并发进入，挡不住重放</strong>：锁在超时之后释放，上一次执行还在跑，重放就与它重叠；锁服务不可用时通常会退化成放行。锁怎么选型、互斥怎么建立在共享状态上，见分布式系统第 27 篇；分布式任务调度侧的幂等应用见分布式系统第 30 篇。</p>
+
+<h3 id="sd-28-7-2-三种真做法-三种假幂等">7.2 三种真做法，三种假幂等</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">做法</th><th scope="col">挡住什么</th><th scope="col">挡不住什么</th><th scope="col">落地要点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>唯一键去重表</td><td>重放、并发重入</td><td>业务键本身取错（每次重试都变）</td><td>业务唯一键 + 唯一索引，插入冲突即幂等返回；去重记录与业务写必须同事务</td></tr>
+      <tr><td>状态机</td><td>乱序、重放</td><td>状态设计漏了中间态</td><td>只允许合法跃迁，重复到达的旧状态请求被状态检查挡掉</td></tr>
+      <tr><td>天然幂等的写法</td><td>重放</td><td>依赖上下文的口径</td><td>用 set 不用 increment、覆盖写、带版本号的 CAS</td></tr>
+  </tbody>
+</table>
+<p>三种假幂等在生产上出现得最多：</p>
+<ul>
+<li><strong>先查再插</strong>。两个并发消费者会同时查到「还没有记录」，然后同时插入。去重必须靠数据库的唯一约束，不能靠应用层的判断。</li>
+<li><strong>拿 Redis 做去重</strong>。key 过期之后重放会穿过；主从异步复制在切换时可能丢掉刚写的 key；Redis 不可用时通常直接放行。去重表可以放在 Redis 后面做加速，不能只放在 Redis。</li>
+<li><strong>只靠分布式锁</strong>。锁减少并发进入，挡不住重放，也挡不住锁超时之后的重叠执行。</li>
+</ul>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>只要投递语义是至少一次，消费端幂等就是强制要求，不是优化项。中间件给出的「消费成功」确认，与「业务真的处理成功」之间永远存在一个窗口：确认丢了会重投，消费成功但确认失败同样会重投。</p>
+</aside>
+<p>还有两处容易漏。幂等键要取业务唯一键（订单号 + 操作类型），不要用自增 ID、时间戳或每次重试都会变的 UUID——需要全局唯一 ID 时见分布式系统第 23 篇。去重表的保留期必须大于最大重试窗口，到期要归档，否则这张表会无限增长；重复请求的返回值也要与首次一致，否则上游会判定失败继续重试。</p>
+<p>幂等垫好之后，剩下的问题是：这些方案在框架里长什么样，以及怎么选。</p>
+
+<h2 id="sd-28-8-八-seata-的四种模式与选型">八、Seata 的四种模式与选型</h2>
+
+<p><strong>框架不替你做决定，它只是把几类方案做成了可切换的模式。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">模式</th><th scope="col">机制</th><th scope="col">隔离性</th><th scope="col">业务侵入</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>AT</td><td>依赖 <code>undo_log</code> 记录回滚数据，靠全局锁协调</td><td>读未提交 → 靠分支事务注册表实现读隔离</td><td>低（无需改业务）</td><td>热点行会被全局锁串行化；引入额外存储与代理层</td></tr>
+      <tr><td>XA</td><td>数据库层支持 XA 协议，Seata 做协调</td><td>强隔离</td><td>低</td><td>性能差，锁持有时间长，依赖数据库 XA 支持</td></tr>
+      <tr><td>TCC</td><td>业务实现 Try / Confirm / Cancel</td><td>由业务自己保证</td><td>高</td><td>要处理空回滚、悬挂、幂等</td></tr>
+      <tr><td>Saga</td><td>长事务编排 + 补偿</td><td>无隔离（中间态可见）</td><td>中</td><td>需要设计补偿动作与补偿失败兜底</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/16-tx-landscape.svg" alt="分布式事务的体系全景：技术方案、中间件与理论依据的对应关系" loading="lazy"><figcaption>分布式事务的体系全景：技术方案、中间件与理论依据的对应关系</figcaption></figure>
+<p>这张图说明一件容易被忽略的事：2PC、TCC、Saga、消息表不是同一层的并列选项，而是同一棵树上不同分支；Seata 的 AT / XA / TCC / Saga 四种模式，恰好落在树上的四个位置。选模式之前先想清楚自己站在哪个分支上。</p>
+
+<h3 id="sd-28-8-1-at-模式的-无侵入-是怎么换来的">8.1 AT 模式的「无侵入」是怎么换来的</h3>
+
+<p>AT 是最容易被误用的一档，因为它的接入成本最低。业务方法执行前后，Seata 拦截 SQL，自动生成前后镜像并写入 <code>undo_log</code>；全局事务开始时，分支事务注册到 TC；回滚时按 <code>undo_log</code> 逐条反向生成 SQL。</p>
+<p>代价集中在并发上。<strong>写隔离</strong>：修改同一行的分支事务之间通过全局锁互斥，这意味着热点行的并发会被串行化，即使业务本身是读多写少。<strong>读隔离</strong>：其它全局事务读该行时，先查 TC 的分支事务注册表，若该行有未提交的分支事务，则挂起本次读或按配置走脏读。压测里这笔账长这样：热点行场景下 P99 从 50ms 涨到 800ms，吞吐只剩预期的 30%。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>最常见的错误是把「用了分布式事务框架」当成「系统就有强一致」。框架提供的是机制，不是承诺。真正的承诺写在代码里：哪些分支失败会触发回滚、哪些分支只记录待补偿、补偿失败了怎么办。</p>
+</aside>
+
+<h3 id="sd-28-8-2-按场景选">8.2 按场景选</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">场景特征</th><th scope="col">方案</th><th scope="col">理由</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>参与方 2–3 个、同机房、要求强一致（资金、库存）</td><td>2PC / Seata XA / 数据库原生事务</td><td>语义清晰，锁窗口可控</td></tr>
+      <tr><td>跨服务、需要强一致、能改造业务</td><td>TCC</td><td>边界清晰、可用性比 2PC 好，但要处理三个问题</td></tr>
+      <tr><td>长事务、跨多系统、允许中间态</td><td>Saga</td><td>适合持续数小时到数天的流程</td></tr>
+      <tr><td>异步通知、结果可对账</td><td>本地消息表 / MQ 事务消息</td><td>无协调者，可用性高</td></tr>
+      <tr><td>弱一致通知、允许少量丢失</td><td>最大努力通知 + 幂等 + 对账</td><td>成本最低</td></tr>
+      <tr><td>参与方多、事务短、热点行少</td><td>Seata AT</td><td>无业务改造，代价是热点行串行与存储开销</td></tr>
+  </tbody>
+</table>
+<p>选型先问业务：能接受中间状态吗？中间状态被用户看到会怎样？答案是「不能接受」，就往强一致走；答案是「能接受但要有兜底」，就往最终一致走。技术方案是答案的下游。</p>
+<p>选型表回答的是「用哪个」，但选完不等于成立——分布式事务的正确性几乎全部体现在异常路径上，而异常路径默认不会被测。</p>
+
+<h2 id="sd-28-9-九-怎么证明它成立-对账与故障注入">九、怎么证明它成立：对账与故障注入</h2>
+
+<p><strong>验证对象不是正常流程，是异常路径。</strong> 正常路径跑通说明不了任何事，要测的是那些「提交了但不知道」「准备好了但等不到」「补偿本身失败」的分支。</p>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">观测对象</th><th scope="col">验收口径（示例）</th><th scope="col">没通过时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>在「业务提交后、消息发送前」kill 进程</td><td>消息是否最终送达</td><td>30 分钟内全部送达，无人工介入</td><td>消息永远停在待发，业务与下游永久不一致</td></tr>
+      <tr><td>让中间某一步失败</td><td>补偿链的顺序与兜底</td><td>补偿按相反顺序执行；补偿失败时产生工单</td><td>补偿顺序错乱，或补偿失败后无人知晓</td></tr>
+      <tr><td>同一条消息重复投递 N 次</td><td>最终业务状态</td><td>与投递一次完全一致</td><td>重复扣款、重复发货</td></tr>
+      <tr><td>热点行并发压测（AT）</td><td>全局锁带来的串行化</td><td>P99 与吞吐在预期范围内</td><td>P99 从 50ms 涨到 800ms，吞吐只剩 30%</td></tr>
+      <tr><td>独立对账</td><td>业务结果与资金 / 库存账目</td><td>差异收敛到零，或收敛到工单</td><td>差异长期存在，靠客诉发现</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/tx-reconcile-cycle.svg" alt="对账回路：唯一能发现沉默失败的路径" loading="lazy"><figcaption>对账回路：唯一能发现沉默失败的路径</figcaption></figure>
+<p>对账是最后一道防线，也是唯一能发现「沉默失败」的手段：它必须是一条绕开业务链路的独立路径，按单号追到具体分支，差异要么自动修账、要么落成一张有人负责的工单。对账的频率、差异阈值、超阈值谁处理，这三件事要写进值班手册。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>把这些实验做成定期执行的流水线，比做十次手动演练更有价值。无法注入的故障类型（机房级断电、协调者所在机器的磁盘损坏），至少要保证决策日志与消息表有备份，并按固定周期验证恢复流程——恢复流程本身也是要被演练的对象。</p>
+</aside>
+<p>一条能压住场的原则：分布式事务的正确性不写在设计文档里，写在「失败后系统处于什么状态、谁来把它推出去」这张表里。这张表写不出来，说明方案还没定。</p>
+<p>适用边界也要说清。<strong>参与方只有两三个、事务时长在秒级以内</strong>，才有资格讨论刚性事务；一旦事务跨天、跨系统，或者参与方里有你控制不了的外部系统，就只能在柔性事务与消息之间选。<strong>业务无法接受中间态、又跨了服务</strong>，那就不该做分布式事务，而应该把边界往回收——把强一致的部分压进同一个数据库，或者接受「先落库再异步推进」的业务流程改造。分布式事务是所有选项里最贵的一个，它买来的是跨节点的原子性，售价是可用性、吞吐，和一大块异常路径的测试工作量。</p>
+
+<h2 id="sd-28-10-自检清单">自检清单</h2>
+
+<p>对着你负责的系统过一遍：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 全局事务的边界画在哪里？哪几个服务在同一个事务里？为什么是这几个？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 每一个分支失败时，系统会走哪条路：回滚、补偿，还是只记录待处理？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 参与者处于「已提交但不知道」「已准备在等指令」时，谁来判定、谁来推进？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 补偿动作本身失败了怎么办？谁来发现、多久内发现、谁来重试？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 消息消费端的幂等靠什么：唯一键去重表、状态机，还是别的？有没有「先查再插」这种伪幂等？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 去重记录和业务写是不是在同一个本地事务里？去重表的保留期是否大于最大重试窗口？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 业务能接受中间状态吗？用户看到中间状态会怎么反应？这个反应被处理了吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 热点行在当前方案下会被串行化吗？压测验证过吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 对账路径存在吗？它多久跑一次？差异超过阈值谁处理？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 异常路径（提交后宕机、投递后宕机、补偿失败、协调者不可用）测试过吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 事务框架的失败模式是什么：TC 挂了怎么办、网络分区时怎么办？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 上面这些实验最近一次执行是什么时候？结论记录在哪份文档里？</li>
+</ul>
+
+<h2 id="sd-28-11-小结">小结</h2>
+
+<p>分布式事务的难点不在原子性，在部分失败之后的收场。单机事务能回滚，是因为回滚这件事由一个还活着的进程说了算；跨到多个节点之后，参与者会停在「已提交但不知道」「已准备在等指令」「压根没收到请求」三种状态里，方案之间的全部差别就是给这三种状态安排不同的出路。</p>
+<p>刚性事务用协调者换语义清晰，代价是阻塞、锁窗口与协调者单点；TCC 用业务自己写的反向操作换可用性，代价是业务侵入、空回滚与悬挂；Saga 用补偿换长事务能力，代价是隔离性缺失与补偿本身的失败风险；可靠消息用「业务与消息同事务 + 至少一次投递 + 消费幂等」把问题推到业务侧，换来最高的可用性。四类方案没有一个是免费的，也没有任何一个能同时给出强一致、高可用和低延迟。</p>
+<p>先判断业务能否接受中间状态，再确保每条失败路径都有明确出口，最后让重复投递无害——只要投递是至少一次，幂等就是强制要求。故障注入与对账用来证明这些出口真的有效：分布式事务的正确性不是设计出来的属性，是演练出来的属性。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-28-1-一-三个写入-为什么不能一起回滚">一、三个写入，为什么不能一起回滚</a><a class="reading-toc-link level-2" href="#sd-28-2-二-先定承诺-再选路线">二、先定承诺，再选路线</a><a class="reading-toc-link level-3" href="#sd-28-2-1-中间状态能不能被用户看见">2.1 中间状态能不能被用户看见</a><a class="reading-toc-link level-3" href="#sd-28-2-2-两条路线-谁负责收场">2.2 两条路线：谁负责收场</a><a class="reading-toc-link level-2" href="#sd-28-3-三-2pc-把收场权交给一个中心">三、2PC：把收场权交给一个中心</a><a class="reading-toc-link level-3" href="#sd-28-3-1-协调者宕机时-参与者在等什么">3.1 协调者宕机时，参与者在等什么</a><a class="reading-toc-link level-3" href="#sd-28-3-2-三笔账与-3pc-的补救及其局限">3.2 三笔账与 3PC 的补救及其局限</a><a class="reading-toc-link level-2" href="#sd-28-4-四-tcc-让业务自己写反向操作">四、TCC：让业务自己写反向操作</a><a class="reading-toc-link level-3" href="#sd-28-4-1-空回滚-悬挂与幂等">4.1 空回滚、悬挂与幂等</a><a class="reading-toc-link level-3" href="#sd-28-4-2-资源预留的代价">4.2 资源预留的代价</a><a class="reading-toc-link level-2" href="#sd-28-5-五-saga-长事务与被放弃的隔离性">五、Saga：长事务与被放弃的隔离性</a><a class="reading-toc-link level-3" href="#sd-28-5-1-编排与协同">5.1 编排与协同</a><a class="reading-toc-link level-3" href="#sd-28-5-2-隔离性缺失-saga-最贵的一笔">5.2 隔离性缺失：Saga 最贵的一笔</a><a class="reading-toc-link level-3" href="#sd-28-5-3-补偿不是回滚">5.3 补偿不是回滚</a><a class="reading-toc-link level-2" href="#sd-28-6-六-可靠消息-不追求原子提交">六、可靠消息：不追求原子提交</a><a class="reading-toc-link level-3" href="#sd-28-6-1-本地消息表与事务消息">6.1 本地消息表与事务消息</a><a class="reading-toc-link level-3" href="#sd-28-6-2-最大努力通知">6.2 最大努力通知</a><a class="reading-toc-link level-2" href="#sd-28-7-七-幂等-至少一次投递的必答题">七、幂等：至少一次投递的必答题</a><a class="reading-toc-link level-3" href="#sd-28-7-1-重复从哪来">7.1 重复从哪来</a><a class="reading-toc-link level-3" href="#sd-28-7-2-三种真做法-三种假幂等">7.2 三种真做法，三种假幂等</a><a class="reading-toc-link level-2" href="#sd-28-8-八-seata-的四种模式与选型">八、Seata 的四种模式与选型</a><a class="reading-toc-link level-3" href="#sd-28-8-1-at-模式的-无侵入-是怎么换来的">8.1 AT 模式的「无侵入」是怎么换来的</a><a class="reading-toc-link level-3" href="#sd-28-8-2-按场景选">8.2 按场景选</a><a class="reading-toc-link level-2" href="#sd-28-9-九-怎么证明它成立-对账与故障注入">九、怎么证明它成立：对账与故障注入</a><a class="reading-toc-link level-2" href="#sd-28-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-28-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-27-distributed-lock/"><small>← 上一篇</small><span>分布式锁</span></a></div><div><a href="/2026/12/25/system-design-29-distributed-session/"><small>下一篇 →</small><span>分布式会话</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

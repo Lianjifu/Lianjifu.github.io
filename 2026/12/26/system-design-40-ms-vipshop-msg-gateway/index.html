@@ -1,0 +1,514 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>微服务系统 40 · 唯品会高吞吐消息网关 | 软件系统设计笔记</title>
+  <meta name="description" content="4 亿会员的消息网关怎么重构：逻辑网关与物理渠道分层、三类消息分通道、频次与订阅卡在受理、重试分两档、反馈异步对账。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="微服务系统 40 · 唯品会高吞吐消息网关">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/system-design-40-ms-vipshop-msg-gateway/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="4 亿会员的消息网关怎么重构：逻辑网关与物理渠道分层、三类消息分通道、频次与订阅卡在受理、重试分两档、反馈异步对账。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-26T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/26/system-design-40-ms-vipshop-msg-gateway/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">微服务系统 40 ·</span>
+      <h1 class="post-title" itemprop="name headline">唯品会高吞吐消息网关</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-26T10:00:00+08:00">2026-12-26</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>给 4 亿注册会员发消息的网关，最先被撑爆的不是吞吐量，而是它和营销系统共用的那支团队。</p>
+  <p>唯品会重构这套系统时，第一步不是换技术栈，是把「谁该管什么」重划一遍：逻辑网关只管业务语义，物理渠道只管投递动作。后面的设计——三类消息分通道、频次与订阅卡在受理、重试分两档、反馈异步对账——都是这条边界线的推论。</p>
+  <p>消息网关这套能力的通用形态——承诺语义、职责边界、通道与削峰、频次与订阅的归属、重试分档、反馈与对账——见微服务系统第 39 篇；这一篇只讲唯品会怎么把它做成两层。</p>
+</blockquote>
+
+<h2 id="sd-40-1-一-4-亿会员与一个被营销系统绑住的网关">一、4 亿会员与一个被营销系统绑住的网关</h2>
+
+<p>唯品会有 4 亿注册会员，日活约 2 千万。会员规模涨上来之后，公司各业务部门都要和用户沟通：交易发订单通知，物流发签收提醒，金融发还款提醒，营销发活动触达。消息网关是这些沟通的总出口，而沿用多年的老网关在多变的业务和爆发式增长的消息量面前力不从心，多次大促出现性能瓶颈。</p>
+<p>瓶颈的根因不在技术选型，在耦合。老网关与营销系统耦合得很紧，两种耦合叠在一起：</p>
+<ul>
+<li><strong>定制化功能长在网关里。</strong> 营销的个性化组装、活动规则、人群筛选这些只服务营销的逻辑写在网关代码里，网关因此要跟着营销的节奏发版；营销规则出问题时，影响面是全站发送。</li>
+<li><strong>开发团队是共用的。</strong> 同一批人既改网关也改营销需求。营销需求挤占网关的优化排期，网关的稳定性改进被营销的活动节奏打断。</li>
+</ul>
+<p>共用入口还带来第二个问题：关键性消息和营销洪峰抢同一套资源。验证码、支付提醒量小但等不起，营销消息量大但可以延后；共用受理模块和队列时，关键性消息只能排在洪峰后面。共用团队还意味着没有独立的容量预算，网关扩容和营销活动绑在同一个排期上。</p>
+<p>约束有四条：关键性消息不能被营销洪峰拖慢；营销需求的变化不该改网关代码；网关要能作为公司级基础服务被多个业务方共用；短信这类慢速信道的速率远低于业务侧的发送诉求，中间必须有削峰。</p>
+<p>三条候选路线各有代价：</p>
+<table>
+  <thead>
+    <tr><th scope="col">路线</th><th scope="col">换来了什么</th><th scope="col">代价与失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>给老网关加机器、给营销功能加开关</td><td>改动最小，业务方无感</td><td>耦合没解，营销一改网关还要发版；关键性消息仍被洪峰挤占</td></tr>
+      <tr><td>把营销的定制功能收进网关，做成配置</td><td>营销需求不用改代码</td><td>网关背上营销的业务语义，配置膨胀成第二套业务系统；规则配错，全站发送受影响</td></tr>
+      <tr><td>拆成逻辑网关与物理渠道，营销系统退回业务方</td><td>网关只剩与业务无关的通用职责</td><td>订阅、频次、模板的归属要重新谈；迁移期两套系统并行，对账要覆盖两边</td></tr>
+  </tbody>
+</table>
+<p>第三条是这次重构选的路。它的代价在谈判桌上，不在代码里。</p>
+
+<h2 id="sd-40-2-二-拆成两层-逻辑网关与物理发送渠道">二、拆成两层：逻辑网关与物理发送渠道</h2>
+
+<p><strong>重构的核心动作是把原来耦合在一起的消息发送渠道拆成两层：逻辑消息网关是消息发送的总入口，对接上游各个业务系统；物理发送渠道在下游，对接第三方信道提供方，如运营商和微信。</strong></p>
+<p>两层的定位不同：消息网关定位于基础业务服务层，物理信道定位于基础设施层，分界线就是「是否业务相关」。网关之上是业务语义，网关之下只是信道。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-two-layers.svg" alt="一条消息穿过两层：网关管业务语义，渠道管投递动作，分界线画在是否业务相关上" loading="lazy"><figcaption>一条消息穿过两层：网关管业务语义，渠道管投递动作，分界线画在是否业务相关上</figcaption></figure>
+<p>这条分界线决定三件事：变更频率（业务层随业务变，基础设施层随协议与信道变）、发布节奏（协议升级不必回归业务逻辑）、值班归属（信道质量归基础设施团队，模板与频次归网关团队）。混在一层时，一次协议升级要回归全部业务逻辑。</p>
+<p>网关的职责收敛成五项：</p>
+<table>
+  <thead>
+    <tr><th scope="col">职责</th><th scope="col">具体做什么</th><th scope="col">不做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>受理投递</td><td>把发送请求变成一条可投递的消息：模板渲染、订阅与频次判定、路由到渠道，受理成功即返回消息 ID</td><td>不判断请求真伪</td></tr>
+      <tr><td>频次控制</td><td>按会员维度限制渠道沟通次数，超限直接拒绝受理</td><td>不管营销策略内的频次</td></tr>
+      <tr><td>尽力发送</td><td>按消息类型选重试策略</td><td>不承诺必达</td></tr>
+      <tr><td>反馈统计</td><td>汇总渠道回执，形成排错与费用分摊的口径</td><td>不做实时熔断判断</td></tr>
+      <tr><td>削峰匹配慢速信道</td><td>用队列把业务侧的高发送速率与信道的低投递速率匹配起来</td><td>不改变信道本身的速率</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>「尽力发送」这四个字要写进对上游的承诺里。</strong> 网关承诺的是「受理成功 + 时效期内尽力投递 + 回执可查」，不是「必达」。承诺写清楚，业务方才会为关键性消息准备兜底：支付结果在页面上展示，验证码允许重新获取。</p>
+</aside>
+<p>网关内部的功能模块围绕这五项展开：业务友好的受理层、模板管理、频次控制、基于优先级队列的消息分发、反馈统计、延时发送、订阅控制。</p>
+<p>这套重构可以按三层矛盾来读，顺序不能颠倒：职责不清时谈通道，通道没拆开就谈可靠性，都是白做。</p>
+<table>
+  <thead>
+    <tr><th scope="col">层次</th><th scope="col">主要矛盾</th><th scope="col">这一层做的事</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>职责边界</td><td>网关和营销系统谁管什么</td><td>剥离定制功能，网关定位为公司的基础业务服务层</td></tr>
+      <tr><td>受理与分发</td><td>三类消息抢同一个入口</td><td>按消息类型拆受理模块与队列，关键性消息独占信道</td></tr>
+      <tr><td>可靠性与可观测</td><td>尽力发送怎么兜底、怎么对账</td><td>重试分档、反馈异步统计、监控与降级预案</td></tr>
+  </tbody>
+</table>
+<p>第一层不解决，第二层做了也会被冲掉：只要营销的定制逻辑还长在网关里，按类型拆出来的通道迟早会被新的营销特例打穿。数据归属与 Command、Event 的判据见微服务系统第 34 篇。</p>
+
+<h2 id="sd-40-3-三-三类消息-三套受理与分发通道">三、三类消息，三套受理与分发通道</h2>
+
+<p><strong>发给会员、供应商和内部工作人员的消息分三类：关键性消息量小但等不起，通知类消息量大但可以延后，营销类消息量大也可以延后。三类消息必须走不同的受理与分发模块。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-three-lanes.svg" alt="唯品会的三类消息：关键性走独立受理模块与专线信道，通知类与营销类走批量受理与削峰队列" loading="lazy"><figcaption>唯品会的三类消息：关键性走独立受理模块与专线信道，通知类与营销类走批量受理与削峰队列</figcaption></figure>
+<p>分开的理由有三条，各对应一种失效。</p>
+<p><strong>低时延和高吞吐在同一队列里不可兼得。</strong> 批量受理为了吞吐要把请求攒批，攒批本身引入等待；队列一旦积压，最老消息的滞留时间线性增长。关键性消息排在营销洪峰后面，验证码的到达时间就从秒级变成分钟级，而它的有效期通常只有几分钟。</p>
+<p><strong>资源争抢。</strong> 关键性消息量小但对时延敏感，需要预留的线程、连接和信道；营销消息量大但可以延后，可以被限速、被削峰。共用线程池时，营销的批量任务会把工作线程占满，关键性请求只能排队。舱壁隔离的原理见架构基础第 08 篇。</p>
+<p><strong>失败语义不同。</strong> 关键性消息失败要立刻换线路重发，通知类可以等，营销类过了时效期就不值得再发。</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">关键性消息</th><th scope="col">通知类消息</th><th scope="col">营销类消息</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>时延与吞吐</td><td>时延最低、量最小</td><td>中时延、大吞吐</td><td>中时延、大吞吐</td></tr>
+      <tr><td>受理方式</td><td>独立受理模块，逐条受理</td><td>批量受理</td><td>批量受理</td></tr>
+      <tr><td>分发</td><td>优先级队列，短信走专线独占信道，另有备用线路</td><td>削峰队列，匹配慢速信道</td><td>削峰队列，匹配慢速信道</td></tr>
+      <tr><td>失败之后</td><td>当场换线路重发，超时即放弃并记日志</td><td>落盘，定时任务轮询重试</td><td>时效期内落盘重试，超期记日志丢弃</td></tr>
+      <tr><td>典型例子</td><td>验证码、支付与安全提醒</td><td>订单状态、物流通知</td><td>促销与活动触达</td></tr>
+  </tbody>
+</table>
+<p>关键性消息的短信还有一条额外要求：必须设置专用的独占信道。中国移动的信道质量比其他供应商更好，所以关键性消息通过专线连接主要服务商，同时接入电信、联通，经 haproxy 做备用线路。</p>
+<p>独占信道的价值在于可预期。公共通道上混着大量营销短信，运营商侧的限速与拥塞会无差别地作用在所有消息上；独占信道上只有自己的关键性消息，速率和质量都可预期。备用线路解决的是单供应商故障，代价是到达质量与主用不同，所以只做兜底不做常态。haproxy 在这里给多家运营商的连接做统一的负载均衡与故障摘除，通用结构见架构基础第 09 篇。</p>
+<p>代价有两笔。专线与独占信道的容量按关键性消息的峰值配，平时闲置；备用线路长期不跑真实流量，切换时才发现证书过期或路由配错，所以要定期把流量切过去演练，看切换耗时和到达率两项。</p>
+
+<h2 id="sd-40-4-四-业务方只看到一个模板接口">四、业务方只看到一个模板接口</h2>
+
+<p><strong>对使用消息发送服务的业务方来说，最好的接入方式是访问一个配置好模板的统一接口：代码调用保持固定，少量变动通过修改配置完成。</strong></p>
+<p>两点好处。一是网关内部的优化和渠道变动不需要被业务系统感知：换运营商、换信道供应商、调整队列优先级，业务方的代码一行不改。二是预设模板降低了系统交互的开销：业务方只传模板 ID 和变量，网关不必为每条消息解析一份完整的富文本，渠道差异（短信的字数与签名、微信的模板字段、推送的标题长度）也由网关统一渲染。参数校验在模板定义时做一次就够。</p>
+<p>营销系统是例外。营销倾向于在系统内部完成消息个性化的逻辑：每个人看到的文案、优惠券、落地页都不一样，模板化反而成为束缚。所以营销系统自己组装消息内容，网关只提供发送功能。</p>
+<p>例外要付代价。走模板的那条路，模板定义本身就是一份校验规则；营销这条路上没有这层保护，网关必须对传入的内容做兜底校验——长度、签名、敏感词、变量个数。否则一次拼接错误会让整批消息被运营商拦截，表现为受理成功但回执大面积失败。兜底校验失败要返回明确错误码，不能静默截断。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>统一接口的长期风险是「例外」慢慢变多。</strong> 接口固定意味着新增能力要靠配置表达，表达不了的诉求会变成新的例外；例外一多，接口就退化成万能透传口，模板与频次的约束被绕开。判据要事先写死：例外只给个性化在业务侧天然成立的系统，不给「只是不想改代码」的业务方。</p>
+</aside>
+
+<h2 id="sd-40-5-五-频次控制与订阅关系-网关只管闸门-不拥有数据">五、频次控制与订阅关系：网关只管闸门，不拥有数据</h2>
+
+<h3 id="sd-40-5-1-频次控制为什么必须在网关">5.1 频次控制为什么必须在网关</h3>
+
+<p><strong>频次控制是网关保护会员不被过度打扰的兜底功能，也是全局的最后一道闸门：超过限额的发送请求，直接拒绝受理。</strong></p>
+<p>随着业务发展，商城、金融系统逐步独立，分散的营销系统往往无法从全局上兼顾整体营销。在营销强度模块正式运行之前，控制过度营销的这道闸门只能放在消息网关。</p>
+<p>理由是结构性的。频次是一个全局不变量——同一个会员一天内被几条消息打扰——而营销系统是分散的，每个系统只能看见自己发的量。让分散的系统维护一个全局量只有两条路：让它们互相通信，成本随系统数平方增长；或者把闸门放在所有消息的必经之路上。网关是唯一同时看到所有来源的地方。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>唯品会能把这道闸放在网关，前提是网关是所有发送的必经点。</strong> 交易、物流、金融、营销四类业务各发各的，谁也看不见别人发了多少；只有网关同时看到全部来源，才能算出「这个会员今天被打扰了几次」。放到业务方，就是每个系统各自维护一份，谁也说不清全貌。</p>
+</aside>
+<p>「直接拒绝受理」也有讲究。拒绝发生在受理入口，是同步的，业务方立刻拿到明确失败，可以改用其它渠道或调整人群；受理之后再丢弃，业务方以为发送成功，对账时才发现没发出去。超限拒绝要带上剩余额度或下次可发送时间。</p>
+<p>代价有三处。网关成为全局单点，规则配错会影响全站发送，变更要走灰度。计数是热点数据，按会员、消息大类、时间窗口存，量大且读写频繁。窗口语义要事先定死——自然日还是滚动 24 小时、按大类还是按渠道——改口径等于改业务规则，历史数据无法回溯重算。限流与降级的通用机制见架构基础第 08 篇；按会员维度的业务限流和按 QPS 的系统限流是两件事，前者保护用户，后者保护系统。</p>
+
+<h3 id="sd-40-5-2-订阅关系为什么在会员系统">5.2 订阅关系为什么在会员系统</h3>
+
+<p><strong>订阅关系维护在会员系统最合适：网关通过接口访问加缓存的方式获取，各渠道的退订消息经由网关上报到会员系统，更新订阅关系。</strong></p>
+<p>订阅关系是会员的属性，不是消息的属性。用户在设置页里勾选「接收物流通知」，改的是自己的资料；这份数据的唯一写者应该是会员系统，网关只是读。反过来放在网关，会员系统的资料变更要调网关，退订页面也得找网关，网关就成了会员数据的一个写入点，跨系统一致性的负担落到它身上。数据归属的判据见微服务系统第 34 篇。</p>
+<p>网关加缓存是必须的。受理路径是同步的，每条消息都要同步查一次会员系统，会员系统就变成全站发送的同步依赖：它抖动一次，所有发送跟着抖动。加缓存的代价是一致性窗口——用户刚退订，缓存里还是「已订阅」，会多发一条。退订的语义是「尽快停止」而不是「立刻停止」，所以窗口可以放到分钟级。</p>
+<p>退订消息经网关上报也是同一条逻辑。退订发生在渠道侧：短信回复退订指令、微信菜单里取消关注，回执只会回到接了信道的那一侧，也就是网关和物理渠道。让渠道直接写会员系统，等于给每个渠道一个会员数据的写入口；统一由网关上报，会员系统只有一个写入来源。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-freq-subscribe.svg" alt="频次与订阅都在受理这一刻判定：频次超限直接拒绝，订阅关系接口加缓存查询，退订经网关上报" loading="lazy"><figcaption>频次与订阅都在受理这一刻判定：频次超限直接拒绝，订阅关系接口加缓存查询，退订经网关上报</figcaption></figure>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>这条链路上最容易被忽略的是降级方向。</strong> 订阅关系取不到时，降级为不再查询、默认全部订阅，而不是默认全部不订阅。默认不订阅会把一次会员系统的抖动放大成全站停发；默认订阅的代价是短时间内打扰已退订的用户，而且这段时间的发送记录可追溯，恢复后可以回查。兜底方向选错，预案本身会变成故障放大器。</p>
+</aside>
+
+<h2 id="sd-40-6-六-失败之后-重试分两档-反馈走异步">六、失败之后：重试分两档，反馈走异步</h2>
+
+<p><strong>调用下游物理网关不可避免会失败，重试分两大类：需要落盘的，和只记录异常日志的。</strong></p>
+<p>分档的依据是时效。关键性消息的时效窗口极短，验证码过期之后再重发，用户手里是两条都失效的验证码，所以验证码属于只记日志那一类。通知类消息可以容忍一定时延，采用落盘、定时任务轮询重试。营销类消息在时效期内可以落盘重试，极端情况下记录异常日志后直接丢弃。</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">落盘轮询重试</th><th scope="col">只记异常日志</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>适用消息</td><td>通知类；营销类在时效期内</td><td>关键性消息如验证码；营销类超期</td></tr>
+      <tr><td>换来了什么</td><td>到达率提高，渠道恢复后能补发</td><td>不占存储、不产生重试流量，链路短</td></tr>
+      <tr><td>代价</td><td>落盘表增长；重试要幂等；渠道恢复时可能形成重试风暴</td><td>放弃到达率，依赖业务侧自己的补偿</td></tr>
+      <tr><td>失效现象</td><td>轮询并发过高，渠道恢复瞬间被打满；索引与清理没跟上，落盘表变成慢查询源头</td><td>业务方以为发到了，实际没到，靠投诉才暴露</td></tr>
+  </tbody>
+</table>
+<p>落盘重试要付三笔账。落盘表会长大，不清理就变成慢查询的源头，得按状态和下次重试时间建索引，再定期清掉旧记录。轮询任务要有并发上限，否则渠道恢复时重试流量会把自己重新打挂。投递必须幂等，否则同一渠道会收到重复消息，幂等的实现见分布式系统第 28 篇，定时任务的调度模型见分布式系统第 30 篇。</p>
+<p>这一档等于放弃到达率，成立的前提是业务侧有补偿入口。那套补偿不在网关里，所以这一档不能由网关替业务方决定。</p>
+<p><strong>反馈统计解决的是另一个问题：一条消息从业务系统投递出去，要经过消息网关、物理消息渠道、第三方供应商多个环节，每个环节都可能丢消息。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-retry-feedback.svg" alt="失败之后的两条路：按类型分档重试，渠道回执经反馈队列异步统计，最终 ETL 到大数据做费用统计与分摊" loading="lazy"><figcaption>失败之后的两条路：按类型分档重试，渠道回执经反馈队列异步统计，最终 ETL 到大数据做费用统计与分摊</figcaption></figure>
+<p>没有回执，三件事做不了。排错时无法定位消息丢在哪一环。费用无法分摊：短信按条计费，供应商账单要落到各个业务部门头上，这项数据涉及上市公司的财务审计。渠道商的选择和替换也没有依据，到达率和时延只能靠感觉。</p>
+<p>实践中用反馈队列做异步统计，有分钟级延时，对消息的最终发送结果 ETL 到大数据，做费用统计和费用分摊。异步是刻意选的：回执量大，到达时间不可控，运营商的回执可能晚几秒到几分钟，同步等待会让受理链路被信道拖住；而分摊与画像不需要实时。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>分钟级延时的代价是它不能当实时指标用。</strong> 面板上的成功率不是实时值，不能拿它做熔断判断；实时告警要靠网关自己产出的受理量、投递失败率、队列深度。费用分摊还要求统计口径不能随意改，历史数据要能复算。</p>
+</aside>
+<p>这些数据有三个去处：订阅情况与打开率是营销画像的重要组成部分；全景营销平台把投递情况、打开率、花费作为营销强度计算的数据源；渠道商的到达率与时延统计是选择和替换的依据。</p>
+
+<h2 id="sd-40-7-七-技术选型与异步化带来的乱序">七、技术选型与异步化带来的乱序</h2>
+
+<h3 id="sd-40-7-1-选型-成熟的部件-难点不在这里">7.1 选型：成熟的部件，难点不在这里</h3>
+
+<p>业务模块开发用自研的 RPC 调用框架 Venus：用 OSP 协议封装 RPC 调用，底层通信用 Netty，传输协议用 Thrift。数据库用 MySQL。消息队列用 Kafka 应对高吞吐量场景。ETL 用自研的 VDP 解析 binlog，同步数据到 HDFS。</p>
+<p>Venus 是去中心化的 RPC 框架，Client 对 Server 的调用由 proxy 转发，Client 到 LocalProxy、LocalProxy 到 Server 端都保持 TCP 长连接。Proxy 提供跨语言支持、服务治理、服务发现、路由调度、限流熔断，并额外支持 HTTP GET（URL Path / Parameter）、HTTP POST JSON 与 RPC OSP 协议的转换。Proxy 分 LocalProxy 和 Remote Proxy：LocalProxy 与 Client 同机部署，走 Domain Socket，减少 TCP 栈的调用开销；Remote Proxy 作为备用链路，提供防火墙穿透、跨组织调用、非 Java 语言的 HTTP + JSON 调用。</p>
+<p>这个结构对消息网关合适的地方有三点。受理接口要面对 Java 与非 Java 的调用方，协议转换挡在网关之外。去中心化意味着没有单点注册中心，Local Proxy 的调度能在受理域机器宕机时把请求转发到正常机器上，这正是第一类降级预案。限流熔断在 Proxy 侧统一做，机制见架构基础第 08 篇。</p>
+<p>代价是 Proxy 成了新的故障面。LocalProxy 与业务方同机，业务进程的 GC 和 CPU 争抢会影响到它；Remote Proxy 长期不跑真实流量，切换时才暴露问题。</p>
+<p>Kafka 在网关里被拆成多条队列：消息受理队列、消息异步落盘队列、延时写入队列、反馈队列。状态表在 MySQL 里，统计走 VDP 解析 binlog 同步到 HDFS，而不是在业务代码里再写一份——双写立刻带来两边不一致，binlog 只有一个来源。</p>
+
+<h3 id="sd-40-7-2-分发早于落盘-异步化的第一个坑">7.2 分发早于落盘：异步化的第一个坑</h3>
+
+<p><strong>整个网关基本都是异步化操作，于是出现了一个问题：消息的分发有可能早于消息的落盘，数据库在更新消息发送状态时找不到这条记录。</strong></p>
+<p>成因很具体。受理时写两个队列：受理队列给分发用，落盘队列给写库用。两个队列并行消费，先后没有保证；分发的链路短，落盘那条长（要写库，可能还要等批量），于是分发先到。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-async-order.svg" alt="受理队列与落盘队列并行消费，分发先到时状态更新查不到记录，于是把这次写入丢进延时队列重试" loading="lazy"><figcaption>受理队列与落盘队列并行消费，分发先到时状态更新查不到记录，于是把这次写入丢进延时队列重试</figcaption></figure>
+<p>三种解法的取舍：</p>
+<table>
+  <thead>
+    <tr><th scope="col">解法</th><th scope="col">换来了什么</th><th scope="col">代价与失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分发前先查库确认落盘</td><td>状态肯定在</td><td>分发链路被数据库拖住，异步化的收益全部抵消</td></tr>
+      <tr><td>落盘与分发走同一条队列，按顺序消费</td><td>顺序有保证</td><td>落盘慢会堵住分发，削峰失效；落盘失败直接阻塞投递</td></tr>
+      <tr><td>状态更新延时写入，查不到就进延时队列重试</td><td>分发不被落盘拖住</td><td>状态更新有延迟；延时队列要设上限与丢弃策略</td></tr>
+  </tbody>
+</table>
+<p>选的是第三种：把消息发送状态的落盘动作延时写入。细节比选型更重要：「查不到记录」和「记录确实不存在」必须区分开，否则一个错误的 ID 会在延时队列里无限重试；重试次数和最长滞留时间要有上限；延时队列本身要监控堆积，因为它既是兜底也是异常放大器。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>凡是「受理立刻返回、处理异步进行」的架构，都会在有两个并行下游的地方遇到同类问题。设计时逐个问：这两路谁先谁后，晚到的那一路能不能等。</p>
+</aside>
+
+<h2 id="sd-40-8-八-监控口径与五类降级预案">八、监控口径与五类降级预案</h2>
+
+<p><strong>监控分四类落点：受理域与分发域各接口的调用情况、Kafka 队列的消息堆积、数据库服务器的负载、各物理渠道的投递时延。</strong></p>
+<ul>
+<li><strong>接口调用</strong>：受理域、分发域各接口的调用数据由 Venus 框架内置，导入 Mercury 监控系统（类似携程开源的 CAT）。</li>
+<li><strong>队列</strong>：Kafka 各队列的消息堆积情况。</li>
+<li><strong>数据库</strong>：用 Zabbix 监控数据库服务器的 CPU 负载、内存使用量、磁盘 IO 等关键指标。</li>
+<li><strong>渠道</strong>：网关内部监控各物理渠道的投递时延。</li>
+</ul>
+<p>可验收的口径要再收紧。受理接口的 RT 与成功率按消息类型分开看，关键性消息的 P99 单独设阈值，否则营销的批量请求会把平均值拉得很好看。队列看深度和最老消息滞留时间两个数，只看深度时，「深度不大但最老消息已滞留半小时」的队列会漏报。单个渠道时延上升而其它正常，通常是该供应商的问题，不是网关的问题。链路追踪见分布式系统第 32 篇。</p>
+<p><strong>降级预案五类，每一条都要说清保住什么、牺牲什么。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">预案</th><th scope="col">保住什么</th><th scope="col">牺牲什么</th><th scope="col">恢复后要做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>受理域机器宕机</td><td>Local Proxy 调度转发到正常机器</td><td>受理不中断</td><td>剩余机器负载上升，RT 变长</td><td>摘除故障机器，补足容量</td></tr>
+      <tr><td>Kafka 不可用</td><td>运维分钟级紧急恢复</td><td>已入队未发送的消息不丢</td><td>期间发送受理中断</td><td>观察积压消化速度，必要时限速</td></tr>
+      <tr><td>数据库主库宕机</td><td>切换到从库</td><td>消息正常发送</td><td>状态变更与异步落盘受影响，反馈与统计失准</td><td>主从回切后核对状态与统计</td></tr>
+      <tr><td>订阅关系取不到</td><td>不再查询，默认全部订阅</td><td>发送不中断</td><td>短时间打扰已退订用户</td><td>回查这段时间的发送记录</td></tr>
+      <tr><td>物理网关宕机</td><td>投递失败靠重试机制</td><td>消息本身不丢</td><td>到达时间推迟</td><td>渠道恢复后重发有效期内的消息</td></tr>
+  </tbody>
+</table>
+<p>五条预案里有四条遵循同一个取向：先保发送，再保统计。订阅那条保的也是发送，牺牲的是用户意愿，因为订阅查不到通常是会员系统的短暂抖动，而全站停发的损失是即时的。主从切换与回切的通用结构见架构基础第 09 篇。</p>
+<p>预案写在文档里不算数。验收口径是演练期间的三个数：受理成功率、关键性消息的 P99、积压消化时长。Kafka 不可用那条尤其要演练，它是唯一会造成受理中断的预案。</p>
+
+<h2 id="sd-40-9-九-七条业务边界">九、七条业务边界</h2>
+
+<p><strong>消息网关本身的设计并不复杂，用的技术也是成熟技术。难点在于业务边界的划分：打交道的业务系统多，很多功能既可以由上游完成，也可以由下游实现。</strong></p>
+<p>这套系统给出的七条划分，每一条都能说清为什么这么切。</p>
+<p><strong>用户系统管订阅情况，消息网关管订阅大类与消息模板的映射。</strong> 订阅是会员的事实，映射是网关的内部组织方式。拆开之后，会员系统加一个订阅大类不必知道有哪些模板，网关加一个模板也不必改会员系统。</p>
+<p><strong>消息网关管消息逻辑层的分发，物理发送渠道管具体的投递行为。</strong> 逻辑分发是「发给哪个渠道、什么优先级、什么顺序」，投递行为是「用什么协议、怎么建连接、失败怎么重发」。分开之后，换运营商协议只动物理渠道，调整优先级只动网关。</p>
+<p><strong>消息网关管渠道沟通频次，营销系统管营销沟通频次。</strong> 前者是底线——一个会员一天最多被几条消息打扰；后者是策略——这场活动对同一个人最多发几次。策略可以放宽，底线不能。</p>
+<p><strong>风控系统提供消息防刷机制，易被攻击的服务经过风控验证码服务接入消息网关。</strong> 验证码这类接口会被刷，防护必须在网关之外：网关的职责是尽力发送，不是判断请求真伪。代价是多一跳，风控不可用时是拒绝还是放行，要事先定死并演练。</p>
+<p><strong>消息网关提供简单的消息模板管理，非营销类业务系统不自行管理模板。</strong> 模板集中管理避免每个业务方各自定义一套格式，渲染与对账都省事。强调「简单」是因为模板不该承载业务逻辑，一旦出现条件分支，模板就成了第二套业务代码。</p>
+<p><strong>人群标签由用户画像提供，渠道动态规划由消息网关承载。</strong> 人群是「发给谁」，渠道规划是「怎么发」——哪个渠道、什么时候、按什么顺序。画像的变更不影响网关，渠道策略的调整也不影响画像。</p>
+<p><strong>营销系统的个性化消息组装由营销系统自行负责，消息网关只提供发送功能。</strong> 个性化是营销的业务逻辑，写进网关等于把网关绑在营销的业务演进上。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vip-boundary.svg" alt="同一条消息，六方各管一段：会员系统管订阅，消息网关管映射、频次、分发与渠道规划，营销系统管营销频次与个性化组装" loading="lazy"><figcaption>同一条消息，六方各管一段：会员系统管订阅，消息网关管映射、频次、分发与渠道规划，营销系统管营销频次与个性化组装</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">功能</th><th scope="col">归谁</th><th scope="col">判据</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>用户订阅情况</td><td>用户系统</td><td>会员的事实</td></tr>
+      <tr><td>订阅大类与模板映射</td><td>消息网关</td><td>网关的内部组织</td></tr>
+      <tr><td>逻辑层分发</td><td>消息网关</td><td>必经点的路由策略</td></tr>
+      <tr><td>具体投递行为</td><td>物理发送渠道</td><td>信道协议细节</td></tr>
+      <tr><td>渠道沟通频次</td><td>消息网关</td><td>跨来源的全局底线</td></tr>
+      <tr><td>营销沟通频次</td><td>营销系统</td><td>单场景策略</td></tr>
+      <tr><td>消息防刷</td><td>风控系统</td><td>跨业务方的统一规则</td></tr>
+      <tr><td>模板管理</td><td>消息网关</td><td>统一渲染与校验</td></tr>
+      <tr><td>人群标签</td><td>用户画像</td><td>用户的事实</td></tr>
+      <tr><td>渠道动态规划</td><td>消息网关</td><td>必经点的策略</td></tr>
+      <tr><td>个性化组装</td><td>营销系统</td><td>营销的业务逻辑</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>七条背后是同一个判据：事实归数据产生方，策略归必经点。</strong> 订阅、人群、个性化内容是事实，落在会员系统、画像、营销系统；频次、渠道规划、模板映射是策略，落在所有消息必经的网关。一个功能可以由多方完成时，先问它是不变量还是策略。</p>
+</aside>
+<p>代价是协调成本。边界划得越清楚，新增一类消息时越可能需要重新谈判：它属于哪个订阅大类、算不算营销频次、要不要模板。边界也不是一次划完的，两个系统开始同时改一个功能，就是边界在漂移。</p>
+
+<h2 id="sd-40-10-十-踩过的坑-代价与适用边界">十、踩过的坑、代价与适用边界</h2>
+
+<p><strong>运营商私有协议的粘包与断包。</strong> 短信物理网关的通讯协议按运营商分成 CMPP（移动）、SMGP（电信）、SGIP（联通）三种，都基于 TCP。TCP 是字节流，没有消息边界，私有协议的头部带长度字段，解析器必须按长度拆包。做法是把包解析类 CmppDecoder、SmgpDecoder、SgipDecoder 配置到 Mina 框架 NioSocketConnector 的 FilterChain 里，用 IoSession 完成收发操作。</p>
+<pre><code class="language-java">connector.getFilterChain().addLast("decoder", new CmppDecoder());</code></pre>
+<p>这类问题的失效表现很特别：不是连接断开，而是连接不断、所有消息都超时。唯品会在这里踩的坑是跳过这个包继续解析——错位一直传下去，后面的包一个都解不对，连接却还活着。正确的处置见微服务系统第 39 篇：解码器的错误处理必须断开重连。</p>
+<p><strong>异步落盘落后于状态更新。</strong> 前面已经拆过：它不是某个队列配错了，是异步化架构的固有属性。</p>
+<p><strong>Redis 的值不要太大。</strong> Redis 存储的 String 值不要超过 2k 字节（理论最大值 512M），以不超过一个网络包（MTU 1500 byte）为佳；Set 和 Sorted 的元素不要超过 5000 个。Redis 是单线程，一个大值会被拆成多个网络包，一次读取的成本放大到整个实例的排队上；大集合的删除和扩容同样会卡住实例。如果网关把频次计数和订阅缓存放在 Redis 上，这条约束直接决定计数怎么组织。大 key 的治理见分布式系统第 26 篇。</p>
+<p><strong>压测机器的内核参数。</strong></p>
+<pre><code>net.ipv4.tcp_syncookies = 1
+net.ipv4.tcp_tw_reuse = 1
+net.ipv4.tcp_tw_recycle = 1
+net.ipv4.tcp_fin_timeout = 15</code></pre>
+<p>这组参数里 <code>tcp_tw_recycle</code> 要单独提醒：它在较新的内核里已经被移除，在 NAT 环境下会把正常连接的 SYN 丢掉，表现为压测时零星超时。这条经验有保质期，抄之前先确认内核版本和机器是否在 NAT 后面。</p>
+<p><strong>代价与适用边界。</strong> 6.16 大促高峰期，这套网关承担了亿级的消息发送压力，经过实践检验稳定可靠。这个量级是它的结果，不是它的前提。</p>
+<table>
+  <thead>
+    <tr><th scope="col">把网关当成什么用</th><th scope="col">会发生什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>消息中间件</td><td>业务方直接往队列里写消息，模板、频次、订阅、统计全部失效，网关退化成一个转发器</td></tr>
+      <tr><td>推送平台</td><td>期望网关管理设备 token、到达与点击，职责越界，物理渠道的差异会渗进网关</td></tr>
+      <tr><td>消息网关</td><td>业务语义在网关这一层收口，渠道可替换，业务方只看到模板接口</td></tr>
+  </tbody>
+</table>
+<p>什么规模才值得单独拆出逻辑网关，判据的三条见微服务系统第 39 篇。唯品会当时三条都成立：接入方是交易、物流、金融、营销四类业务加 4 亿会员，渠道有短信、推送等多条线，而费用分摊要求跨来源的统一口径。反过来，如果接入方就那么两三个、渠道只有一条、也没有跨来源的频次要求，一套带模板的发送服务封装就够用了。</p>
+<p>还有一笔账要算在组织上。这套重构真正的成本是把营销系统和网关共用的那支团队分开：一边失去了一部分定制能力，一边多了一批要对外承诺的接口。边界清楚之后，两个团队的排期才第一次互不阻塞。</p>
+
+<h2 id="sd-40-11-自检清单">自检清单</h2>
+
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 你的网关或发送服务里，有没有只服务某一个业务方的定制逻辑？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 关键性消息和营销消息是不是走同一套受理模块、同一个队列？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 关键性消息的时延有没有单独监控？阈值是不是和营销消息分开设的？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 频次控制是在受理入口拒绝，还是受理之后再丢弃？超限时业务方能拿到明确错误吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 订阅关系存在哪个系统？网关是不是唯一的读取方，缓存窗口有多长？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 订阅关系查不到时，降级方向是默认订阅还是默认不订阅？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 失败重试分档了吗？每一档的时效期和重试次数上限是多少？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 落盘重试有没有并发上限？渠道恢复时会不会形成重试风暴？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 渠道回执的统计延时是多少？有没有和供应商账单对过账？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 受理和落盘是并行队列吗？状态更新查不到记录时怎么办？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 受理机器、Kafka、数据库主库、订阅、物理网关五类故障，各自保住什么、牺牲什么，写下来了吗？演练过吗？</li>
+</ul>
+
+<h2 id="sd-40-12-小结">小结</h2>
+
+<p>这次重构的价值不在技术选型。Venus、Kafka、MySQL、Mina 都是成熟部件，换成别的也能跑。真正起作用的是把「谁管什么」重新划了一遍：逻辑网关管业务语义，物理渠道管投递动作，分界线是是否业务相关。</p>
+<p>这条线一旦画下，后面的设计都是它的推论。三类消息从受理就分开，因为共用入口时低时延与高吞吐不可兼得；频次控制落在网关，因为网关是唯一看到所有来源的地方；订阅关系留在会员系统，因为那是会员的事实；重试分两档，因为时效决定重试值不值；反馈统计接受分钟级延时，因为分摊不需要实时。</p>
+<p>代价也很具体。关键性消息要付专线的钱，营销走例外要付兜底校验的钱，异步化要付延时队列的钱，边界划清楚要付跨团队协调的钱。「尽力发送」的语义必须写进对上游的承诺里，业务方才会有自己的兜底。</p>
+<p>值得带走的是两条判据。一条是职责归属：事实归数据产生方，策略归必经点。另一条是规模：接入方异构、存在跨来源的全局约束、渠道多样，三条同时成立，才值得拆出单独的逻辑网关。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-40-1-一-4-亿会员与一个被营销系统绑住的网关">一、4 亿会员与一个被营销系统绑住的网关</a><a class="reading-toc-link level-2" href="#sd-40-2-二-拆成两层-逻辑网关与物理发送渠道">二、拆成两层：逻辑网关与物理发送渠道</a><a class="reading-toc-link level-2" href="#sd-40-3-三-三类消息-三套受理与分发通道">三、三类消息，三套受理与分发通道</a><a class="reading-toc-link level-2" href="#sd-40-4-四-业务方只看到一个模板接口">四、业务方只看到一个模板接口</a><a class="reading-toc-link level-2" href="#sd-40-5-五-频次控制与订阅关系-网关只管闸门-不拥有数据">五、频次控制与订阅关系：网关只管闸门，不拥有数据</a><a class="reading-toc-link level-3" href="#sd-40-5-1-频次控制为什么必须在网关">5.1 频次控制为什么必须在网关</a><a class="reading-toc-link level-3" href="#sd-40-5-2-订阅关系为什么在会员系统">5.2 订阅关系为什么在会员系统</a><a class="reading-toc-link level-2" href="#sd-40-6-六-失败之后-重试分两档-反馈走异步">六、失败之后：重试分两档，反馈走异步</a><a class="reading-toc-link level-2" href="#sd-40-7-七-技术选型与异步化带来的乱序">七、技术选型与异步化带来的乱序</a><a class="reading-toc-link level-3" href="#sd-40-7-1-选型-成熟的部件-难点不在这里">7.1 选型：成熟的部件，难点不在这里</a><a class="reading-toc-link level-3" href="#sd-40-7-2-分发早于落盘-异步化的第一个坑">7.2 分发早于落盘：异步化的第一个坑</a><a class="reading-toc-link level-2" href="#sd-40-8-八-监控口径与五类降级预案">八、监控口径与五类降级预案</a><a class="reading-toc-link level-2" href="#sd-40-9-九-七条业务边界">九、七条业务边界</a><a class="reading-toc-link level-2" href="#sd-40-10-十-踩过的坑-代价与适用边界">十、踩过的坑、代价与适用边界</a><a class="reading-toc-link level-2" href="#sd-40-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-40-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-39-ms-message-gateway/"><small>← 上一篇</small><span>消息网关设计原理</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

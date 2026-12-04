@@ -1,0 +1,510 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 24 · 分布式存储系统 | 软件系统设计笔记</title>
+  <meta name="description" content="不丢、读得快、扩得动、买得起这四个愿望互相冲突；复制、分片、冗余三套机制各自换来了什么、什么时候失效、失效时指标长什么样。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 24 · 分布式存储系统">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-24-distributed-store/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="不丢、读得快、扩得动、买得起这四个愿望互相冲突；复制、分片、冗余三套机制各自换来了什么、什么时候失效、失效时指标长什么样。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-24-distributed-store/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 24 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式存储系统</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一份数据同时被四个愿望拉扯：不丢、读得快、扩得动、买得起。单机时代这四个愿望勉强能同时满足，因为单机只有一种失败方式——盘坏了，而盘坏了有 RAID。上了十几个节点、几个机房之后，它们开始互相打架：多副本让数据不丢，代价是容量翻三倍；分片让集群扩得动，代价是跨分片的操作变贵；纠删码把容量省回来，代价是故障那一刻的重建变慢。</p>
+  <p>存储选型之所以常常变成口味之争，是因为大家在比功能清单。功能清单属于接口层，真正决定这套系统能不能活、能不能长、能不能付得起的，是接口下面的三套机制：复制、分片、冗余。这一篇按这个顺序讲，每套机制都算清它换来了什么、什么时候失效、失效时指标长什么样。文件形态的特殊性见分布式系统第 25 篇，读路径上的缓存见分布式系统第 26 篇。</p>
+</blockquote>
+
+<h2 id="sd-24-1-一-四笔互相冲突的账-存储系统真正在卖什么">一、四笔互相冲突的账：存储系统真正在卖什么</h2>
+
+<p>单机存储有三个硬上限，每个都能靠加硬件缓解一阵，然后撞墙：</p>
+<ul>
+<li><strong>容量</strong>：受槽位与单盘容量限制，扩到几十 TB 之后只能换机器；</li>
+<li><strong>吞吐</strong>：受控制器与网卡限制，NVMe 盘插得再多，也过不了网卡那道口；</li>
+<li><strong>可用性</strong>：整机是一个故障域，机器一挂，上面所有数据一起不可用。RAID 只解决盘级故障，解决不了机器故障。</li>
+</ul>
+<p>分布式把这三堵墙拆掉，同时把四笔账绑在一起——每满足一个愿望，都要用另一个愿望去换：</p>
+<table>
+  <thead>
+    <tr><th scope="col">愿望</th><th scope="col">分布式手段</th><th scope="col">立刻付出的代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>不丢</td><td>多副本或纠删码，副本跨故障域放置</td><td>容量放大到 3 倍，或重建时读放大 k 倍；跨故障域把写延迟拉高</td></tr>
+      <tr><td>读得快</td><td>分片并行、就近读、读路径缓存</td><td>跨分片查询要聚合；热点分片打满时集群其余部分闲着</td></tr>
+      <tr><td>扩得动</td><td>分片加在线再平衡</td><td>迁移占带宽与 IO，扩容期线上延迟劣化</td></tr>
+      <tr><td>买得起</td><td>纠删码、冷热分层</td><td>重建慢；降级时可能拒写；取回有延迟</td></tr>
+  </tbody>
+</table>
+<p>这四笔账不能同时拉满，所以选型的第一步不是看功能清单，而是给四个愿望排序，并写下你愿意放弃哪一个。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>存储系统的差异，绝大多数不在「存什么」，而在<strong>放弃了什么</strong>。多副本放弃存储效率换恢复速度，纠删码放弃恢复速度换容量，异步复制放弃 RPO 换写延迟，对象存储放弃随机改写换横向扩展。选型时先把「你能放弃哪一个」写下来，比对比功能表有效得多。</p>
+</aside>
+<p>愿望排完序，接下来要决定的是放弃哪些<strong>语义</strong>——那是接口层的事，也是三种形态的分界。一致性等级的定义与共识算法在分布式系统第 22 篇，文件形态的元数据与 POSIX 细节在分布式系统第 25 篇，这里不重复。</p>
+
+<h2 id="sd-24-2-二-三种形态-接口决定你能放弃什么语义">二、三种形态：接口决定你能放弃什么语义</h2>
+
+<p>块、文件、对象这三种形态，差别几乎全在客户端看到的那个接口上；接口往下，是同一套放置与复制。</p>
+<p><strong>块存储</strong>给主机一个块设备。应用写 <code>/dev/sdb</code>，按本地盘的语义工作，写请求被送到远端节点，落盘后回确认。Ceph RBD 的底层没有「原地覆盖」这回事：写操作落到新的块上，旧块在引用计数归零后才回收（写时复制）。这个机制让<strong>快照与克隆几乎免费</strong>——快照只记录哪些块被引用，克隆只加一次引用计数，耗时与数据量无关。代价是写放大：同一块被反复改写，会持续占用新空间直到旧块回收。放置路径要提前规划：Ceph 用 CRUSH 把副本铺到不同机架、不同宿主上，规则写错之后数据分布会长期不均，重平衡期间又占满带宽。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>块存储选型里最容易被忽略的边界是<strong>本地盘与云盘</strong>。本地盘直连、延迟低、带宽高，但实例一旦重建就是新盘，数据要么交给云盘格式接管，要么靠应用层逻辑复制；云盘可靠性好、快照与跨可用区复制成熟，吞吐却受网络往返与单实例上限约束。混用时（比如容器本地盘加云盘做持久卷）必须明确「节点挂掉后谁负责重建数据」，否则迁移时数据静默丢失。判断云盘是否可靠只问一句：<strong>写入什么时候算持久化</strong>——有些实现本质是「网络盘加本地缓存」，写入先落本地盘，实例销毁时数据就没了。</p>
+</aside>
+<p><strong>文件存储</strong>提供 POSIX 语义：目录树、<code>open/read/write/rename</code>、文件锁、权限位，多个客户端可以同时挂载同一个目录。它的价值不在性能，在兼容——大量现成工具（数据库、训练框架、构建脚本、打包工具）只认 POSIX，挂上就能跑。代价集中在实现这套语义的成本上：<code>rename</code> 必须原子且立即对所有客户端可见，要提供 <code>flock</code> / <code>fcntl</code> 文件锁，目录项与属性的客户端缓存只能靠 close-to-open 可见性加缓存超时去近似。这让元数据服务成为整套系统里最吃设计功夫、也最需要独立扩容和独立容错的部分。元数据与数据分离、写路径上的关卡、元数据高可用、海量小文件治理，以及 HDFS / Ceph / 对象存储的对比，全部在分布式系统第 25 篇。</p>
+<p><strong>对象存储</strong>给的是「bucket + key」的无目录树模型：斜杠在 key 里只是一个普通字符，系统不维护目录结构，也不承诺列举结果的顺序与完整性。三个语义必须记准：</p>
+<ol>
+<li><strong>不可变</strong>。对象一旦写入，内容不能原地修改；再次 <code>PUT</code> 同一个 key 产生的是一个新对象，被覆盖的历史版本靠版本控制保留，老对象靠生命周期规则或删除标记清理。</li>
+<li><strong>列举是最终一致的</strong>。<code>LIST</code> 出来的结果集合可能滞后于真实状态，新写入的对象未必立刻出现在列表里。所以对象存储不适合「先列举再逐个取」的遍历型工作流。</li>
+<li><strong>新对象通常是强一致读</strong>。以 AWS S3 为例，2020 年 12 月起新对象的写入与删除已提供强一致读取，删掉的对象立刻读会返回 404 而不是旧内容。但列表一致性仍然弱，而且不同实现、不同区域、不同年代的行为并不一致，不要把「S3 现在强一致」当成通用假设。</li>
+</ol>
+<p>对象存储的强项是大文件与海量小文件（扁平命名加 HTTP 并发加分片上传）和几乎无限的水平扩展，它也是数据湖与冷数据归档的默认落点。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-formats-layers.svg" alt="五种存储形态的接口语义与一致性模型：越往下接口越专用" loading="lazy"><figcaption>五种存储形态的接口语义与一致性模型：越往下接口越专用</figcaption></figure>
+<p>图里的五层按「接口专用程度」排：上面三层是块、文件、对象，下面两层是键值与宽表。越往下接口越窄，一致性模型越接近「按 key 强一致」，扩展也越平滑——后两者不是第四、第五种形态，而是把接口砍到只剩一种访问模式之后的结果，下一节单独讲。</p>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">客户端拿到的是</th><th scope="col">放弃了什么语义</th><th scope="col">复杂度落在谁身上</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>块存储</td><td>一块设备</td><td>目录、命名、并发互斥都由应用自管</td><td>客户端：fencing、路径规划、缓存一致性</td></tr>
+      <tr><td>文件存储</td><td>一条路径</td><td>不放弃，承诺完整 POSIX</td><td>服务端：元数据服务、文件锁、目录项缓存</td></tr>
+      <tr><td>对象存储</td><td>一个 key</td><td>原地改写、目录树、列举强一致</td><td>服务端：放置与副本；客户端几乎无状态</td></tr>
+      <tr><td>键值 / 宽表</td><td>一个键或一段键前缀</td><td>任意查询、二级索引、跨行事务</td><td>服务端：分区与 compaction；应用：键设计</td></tr>
+  </tbody>
+</table>
+<p>这张表最后一列最能说明问题：<strong>运维复杂度与接口抽象程度是反相关的</strong>。对象存储把难度藏在服务端和副本层，客户端不用操心；块存储把难度推给客户端（fencing、路径规划、缓存一致性）。所以「选哪种存储」很多时候等于「愿意自己承担多少运维复杂度」。形态之间怎么取舍（能不能改写一个已写好文件的中间一段、需不需要一个保证完整的目录列举），判据在分布式系统第 25 篇。</p>
+<p>有意思的是，块存储和对象存储的差别几乎全在最上面那一层。Ceph 的 RBD 和 RGW 是同一个集群里的两套前端，后端都是 RADOS 对象加 PG 放置。理解了这一层就会明白，「用不用某种存储」通常不是二选一，而是同一套底层配不同的前端。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>把对象存储当文件系统用，是最常见的一笔错配。<code>rename</code>、<code>append</code>、改文件中间一段，都得用复制再删除的方式绕过去，既慢又不原子；遍历型工作流还会在列举滞后时漏掉刚写入的对象。需要这些语义就用文件形态；对象存储留给大文件与不可变数据。</p>
+</aside>
+
+<h2 id="sd-24-3-三-键值与宽表-砍掉查询能力换来的可预测性">三、键值与宽表：砍掉查询能力换来的可预测性</h2>
+
+<p>接口砍到只剩一种访问模式之后，扩展性才变得可预测。键值与宽表引擎走的就是这条路：不支持任意查询，只支持按某个键（或键前缀）读写，用查询能力的削减换吞吐与扩展路径的可预测。</p>
+
+<h3 id="sd-24-3-1-lsm-写路径与-rowkey-的四个身份">3.1 LSM 写路径与 rowkey 的四个身份</h3>
+
+<p>HBase 的抽象是行表：行按 <code>rowkey</code> 全局有序，列族在存储上分文件，表按行键范围切成 region，region 是分布与负载的基本单位。写路径是典型的 LSM 树：写入先进 WAL（预写日志，保证崩溃可恢复），再进内存里的 memstore；memstore 满了 flush 成磁盘上的 HFile；读请求要查 memstore、memstore 的快照以及涉及的所有 HFile，所以需要 compaction 把多个 HFile 合并成更少的文件，控制读放大与空间放大。</p>
+<p>这条链上每一环都指向同一个结论：在 LSM 加 range 分区这类结构里，<code>rowkey</code> 同时是分区键、排序键、分布键和查询前缀。四个名字是同一件事的四个侧面，设计上的坑也出在同一个地方：</p>
+<ul>
+<li><code>rowkey</code> 太宽（拼接多个字段、超长）→ 存储与索引效率下降；</li>
+<li><code>rowkey</code> 单调递增（时间戳、自增 ID）→ 新写入全部落到同一个尾部 region；</li>
+<li>查询无法用前缀过滤 → 每次查询都要扫大量 region；</li>
+<li>热点字段放在前缀后面 → 查得准，但写不散。</li>
+</ul>
+<p>HBase 的边界也要说清：只有 rowkey 有序，没有二级索引（要靠额外的索引表或协处理器，写放大与一致性都要额外处理）；行级原子性有保证，跨行弱；小批量随机写在 HFile 上表现很差。它的适用边界是<strong>海量数据 + 简单访问模式 + 高写入吞吐</strong>——日志、时序、用户画像的宽表。</p>
+
+<h3 id="sd-24-3-2-分库分表-宽表与-newsql-怎么选">3.2 分库分表、宽表与 NewSQL 怎么选</h3>
+
+<p>NewSQL（TiDB、CockroachDB 等）走的是另一条路：保留 SQL 与 ACID 事务，把数据按 key range 分片（TiDB 是 TiKV 的 Region，CockroachDB 是 Range），分片之间用 Raft 做多副本复制，复制与选主的原理见分布式系统第 22 篇。它解决的是分库分表的痛点：跨分片 JOIN、全局事务、全局二级索引、在线扩容时的数据搬迁。代价有三条：</p>
+<ol>
+<li><strong>写延迟上升</strong>。每次写要等多数派副本确认，网络往返叠加，批量小事务下尤其明显；</li>
+<li><strong>事务冲突</strong>。Serializable 隔离级别下两个事务改同一行，就有一方要等待或重试，业务侧的冲突率直接决定吞吐上限；</li>
+<li><strong>资源开销</strong>。每个分片都要多副本，加上元数据服务与额外组件，硬件成本明显高于单机 MySQL。</li>
+</ol>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">MySQL 分库分表</th><th scope="col">HBase / 宽表</th><th scope="col">NewSQL（TiDB / CockroachDB）</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>查询能力</td><td>完整 SQL，单分片内很强</td><td>仅 rowkey 前缀扫描，二级索引较弱</td><td>完整 SQL 加跨分片 JOIN</td></tr>
+      <tr><td>扩展方式</td><td>手工分片规则，扩容需迁移</td><td>加 region server，按 region 分布数据</td><td>自动分片与均衡</td></tr>
+      <tr><td>分片键的约束</td><td>必须覆盖所有查询，否则广播到所有库</td><td>决定扫描效率与写热点</td><td>决定事务局部性，热点行会限制扩展</td></tr>
+      <tr><td>事务</td><td>单库强一致，跨库要自己做</td><td>行级原子，跨行弱</td><td>跨分片强一致，冲突重试有代价</td></tr>
+      <tr><td>运维复杂度</td><td>中：规则与迁移脚本是长期负担</td><td>中高：compaction 与 region 分布需专门关注</td><td>高：多组件、多副本、资源开销大</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>什么时候 NewSQL 比 MySQL 分库分表更值得选？三个条件同时成立时值得：查询与事务跨分片；团队没有余力自研分布式中间件（分片规则、跨库事务、全局 ID、二级索引、在线迁移，每一项都是长期负债）；数据量与 QPS 的增长路径无法在设计期预估，分库分表规则要频繁改。<strong>只要业务能切成互不相关的垂直分片、且不需要跨分片 JOIN 与全局事务，分库分表通常更划算</strong>——少一层组件，少一类故障。跨分片事务的实现路线见分布式系统第 28 篇，分库分表绕不开的全局 ID 见分布式系统第 23 篇。</p>
+</aside>
+<p>三类引擎没有高下之分，只有访问模式的匹配度。访问模式越简单、越集中在一个键上，专用引擎越划算；越接近任意查询，通用关系模型越划算，代价是运维复杂度。</p>
+
+<h2 id="sd-24-4-四-复制-几份-放在哪-谁还有资格写">四、复制：几份、放在哪、谁还有资格写</h2>
+
+<p>形态与引擎定下来之后，剩下的复制问题是块、文件、对象、键值、宽表都要回答的同一套问题。三个问题必须一起回答：存几份、放在哪、谁还有资格写。缺一个，高可用就只是纸面上的。</p>
+
+<h3 id="sd-24-4-1-同步还是异步-rpo-与-rto-在存储层怎么算">4.1 同步还是异步：RPO 与 RTO 在存储层怎么算</h3>
+
+<p><strong>同步复制</strong>要等副本落盘后才返回，已确认的写不会丢（RPO 接近 0），代价是写延迟叠加网络往返与最慢的那个副本——一个慢盘能拖住整个卷的写入。<strong>异步复制</strong>只等本地落盘即返回，副本在后台追平，写延迟最低，代价是故障切换时可能丢掉最后一段尚未复制的数据。</p>
+<p>RPO 与 RTO 在存储层的含义要分清：<strong>RPO 是能容忍丢多少数据</strong>，由复制方式与复制延迟决定；<strong>RTO 是多久能恢复服务</strong>，由故障检测速度、恢复路径与带宽决定。只写「三副本」不写这两个数，等于什么都没写。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-replication-sequence.svg" alt="写入确认只跨同城，异地副本异步追平" loading="lazy"><figcaption>写入确认只跨同城，异地副本异步追平</figcaption></figure>
+<p>图里写确认只跨同城，所以写延迟只付同城 RTT；异地副本不参与确认、异步追平，切换时最多丢一个复制周期。这就是「同城多副本保强一致，异地异步复制保数据不丢」的具体形状，代价不在平时，在切换那一刻：RPO 等于一个复制周期。跨城复制单次 RTT 在几十毫秒量级，同步复制基本等于把写延迟交给物理距离，所以异地副本通常只放一份，且不参与强一致写。</p>
+
+<h3 id="sd-24-4-2-故障域-粒度必须小于故障的粒度">4.2 故障域：粒度必须小于故障的粒度</h3>
+
+<p>冗余机制要按故障的粒度来设计，而故障有四类：</p>
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">发生概率</th><th scope="col">破坏范围</th><th scope="col">对应冗余机制</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>磁盘故障</td><td>最高，几乎每月都有</td><td>单盘上的数据</td><td>多副本或纠删码分片，副本间重建</td></tr>
+      <tr><td>节点故障</td><td>较低</td><td>该节点上所有盘</td><td>跨节点副本，节点摘除后重建</td></tr>
+      <tr><td>网络分区</td><td>较低但影响大</td><td>分区两侧互相不可见</td><td>多数派仲裁加 fencing，防止双主</td></tr>
+      <tr><td>机架 / 机房级故障</td><td>最低</td><td>整个机架或机房</td><td>跨机架、跨可用区、跨机房复制</td></tr>
+  </tbody>
+</table>
+<p>原则只有一条：<strong>故障域的粒度必须小于故障的粒度</strong>。副本放在同一台机器上等于没放；放在同一机架，整架掉电时一起失效；放在同一可用区，可用区级故障一起完蛋。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-failure-domains.svg" alt="副本放在哪：故障域的粒度必须小于故障的粒度" loading="lazy"><figcaption>副本放在哪：故障域的粒度必须小于故障的粒度</figcaption></figure>
+<p>图里每往外扩一级故障域，可靠性上升一档，成本和延迟也上升一档：副本 1、2 在同一可用区的不同机架，机架掉电时还剩一个可读；副本 3 跨到另一个可用区，可用区级故障时靠它；副本 4 放到另一个机房，为机房级故障兜底，代价是跨城 RTT 与一份额外的存储。副本跨机架之后，复制流量有一部分要走机架之间的链路，这部分带宽按峰值预留，成本常被记在网络账单里而不是存储账单里。</p>
+<p>四类故障的处置方式也不一样。磁盘故障是日常，必须做到<strong>自动、静默、无人工介入</strong>地恢复——拔盘这件事应该对业务无感，只是后台多了一台重建中的节点。节点级故障要有明确的摘除与重建路径。网络分区靠多数派仲裁与 fencing 保证不出现双主写入。机房级故障通常靠预案切换而不是靠存储自己解决，容灾等级怎么分、切换之后怎么回切，见架构基础第 09 篇。</p>
+
+<h3 id="sd-24-4-3-谁还有资格写-fencing-的三道防线">4.3 谁还有资格写：fencing 的三道防线</h3>
+
+<p>网络分区时，旧的主可能还认为自己是主，新的集群又选出一个新主，两边都接受写入，数据从此分叉。这是分布式存储最危险的故障模式，因为它不报错，往往要到定期校验才发现。</p>
+<p>防线有三道，缺一不可：</p>
+<ol>
+<li><strong>租约</strong>。主必须在一个短周期内续约才能继续服务，租约过期后自动退位。代价是时钟依赖——必须用单调时钟，或让租约有效期覆盖时钟漂移，否则时钟跳变会造成假性脑裂。</li>
+<li><strong>任期号（epoch / term）</strong>。每次选主自增任期，写请求携带任期号，落盘端拒绝低于当前任期的写入。旧主即使恢复，也因为任期落后而被拒，这是 fencing 最常见的实现形态。</li>
+<li><strong>STONITH</strong>。物理隔离：存储端作为唯一可信仲裁者，在授予新主之前先确认旧主已被断电或断网。开销是每次切换多几秒，但把「脑裂」彻底变成「短暂不可用」。</li>
+</ol>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>只做多副本、不做 fencing，不等于高可用。</strong> 不少团队自建块存储时用「三副本加主节点选举」就以为解决了脑裂，结果在机房网络抖动时出现两个主同时写同一卷，底层数据被写坏，而且要到定期校验才被发现。判断标准很简单：<strong>如果两个主能同时接受写入且没有第三方拒绝，这个方案就没有防住脑裂。</strong></p>
+</aside>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>「写完立刻读，读不到」这个现象在不同形态里的成因完全不同：块存储通常是缓存或挂载语义问题，对象存储通常是列举语义问题，NewSQL 则是隔离级别或副本读的选择问题。同一个现象，排查方向完全不同，所以先确认是哪一类。一致性等级本身的定义见分布式系统第 22 篇。还有一条要写进接口契约而不是写进配置：<strong>一致性不能靠客户端缓存的过期时间兜底</strong>——缓存参数一改，读到的就是旧数据，行为随部署环境漂移。</p>
+</aside>
+<p>副本放哪、读到多新，是「活下来」的问题；接下来是「长大」的问题——数据怎么切、热点怎么散、扩容怎么搬。</p>
+
+<h2 id="sd-24-5-五-分片-切法-热点与读放大">五、分片：切法、热点与读放大</h2>
+
+<h3 id="sd-24-5-1-分片键的三种切法">5.1 分片键的三种切法</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">切法</th><th scope="col">机制</th><th scope="col">优势</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>范围分片</td><td>按 key 区间切分，分界点可在线调整</td><td>范围扫描高效，负载与存储天然对应</td><td>热点区间压力大，需要拆分；调整分界点要搬数据</td></tr>
+      <tr><td>哈希分片</td><td>取 key 哈希后取模或映射到环上</td><td>分布均匀，无需人工挑分界</td><td>范围查询要扫全部分片；取模扩容时几乎全部数据要迁移</td></tr>
+      <tr><td>目录 / 清单分片</td><td>维护 key 到分片的映射表</td><td>分布可人工优化，支持非均匀切分</td><td>元数据服务成为核心组件与潜在瓶颈</td></tr>
+  </tbody>
+</table>
+<p>多数系统是混合的：HBase 用范围分片（region）加哈希打散写入热点（salting）；Ceph 用哈希（PG 编号）加故障域映射（CRUSH）；NewSQL 用范围分片加哈希打散热点行。一致性哈希解决的是「键归谁」和扩容迁移量，原理与虚拟节点的取舍在分布式系统第 22 篇；它不回答副本放哪、节点挂了数据从哪来、单个键被压爆了怎么办——这三件事分别落在上一节、这一节和下一节。</p>
+
+<h3 id="sd-24-5-2-倾斜的两个方向与检测口径">5.2 倾斜的两个方向与检测口径</h3>
+
+<p>倾斜有两个方向：<strong>某个分片的数据量远高于其他分片</strong>，或者<strong>某个分片的请求量远高于其他分片</strong>。后者更致命，因为它表现为延迟毛刺，而不是容量告警。</p>
+<p>检测口径要具体：按分片统计 QPS、P99 延迟、存储字节数、键数量、写入速率，看 <strong>top 1% 分片占总流量的比例</strong>。均匀分布下这个比例接近 1%；到了 10% 以上，说明分区键已经不适配数据分布。集群平均利用率在这里是最没用的指标——它把单分片的热点和单节点的倾斜全部抹平。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-shard-hotspot-func.svg" alt="分片键选择与热点治理：检测口径、四种手段与各自代价" loading="lazy"><figcaption>分片键选择与热点治理：检测口径、四种手段与各自代价</figcaption></figure>
+<p>图里四种治理手段按代价从低到高排：加盐打散失去范围扫描能力，只能靠应用侧聚合；拆细分片粒度要搬数据；副本读分担只治得了读热点，治不了写热点；业务侧预聚合最有效，侵入性也最强。</p>
+<p>读放大是分片带来的另一笔账，它有三个来源：哈希分片上的范围查询要扫全部分片；LSM 的 compaction 让一次读要查多个 HFile；纠删码降级期间读一个分片要拉 k 个分片解码。对应的解法分别是把范围查询放到范围分片或二级索引上、给热数据配块缓存与更积极的 compaction 策略、把热数据放在副本池而不是纠删码池。把读到的结果缓存下来是另一层的事，见分布式系统第 26 篇。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>在 LSM 与 range 分区这类结构里，「分区键 = 排序键 = 分布键 = 查询前缀」是同一件事的四个名字。<strong>分区键选错，性能问题不是调参能救的，是结构性的</strong>——扩容只增加分片数，不改变键的分布。</p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>分片键选成单调递增（时间戳、自增 ID）是最贵的一类错误。</strong> 新写入全部落在同一个分片，形成尾部热点，此时扩容、加重启、加副本都不起作用，因为问题不在节点数量上。正解在设计期：加盐前缀、时间桶加预写缓冲，或者把分片粒度提到足够细。</p>
+</aside>
+<p>分片数变多之后，元数据会先于数据成为瓶颈：分片路由表、每个分片的副本位置与状态，都要被元数据服务记住，而元数据服务的内存与磁盘是固定的。分片数翻倍，元数据条目也翻倍。定期合并冷分片、把元数据落盘而不是全放内存、给目录做分桶，都是必要的日常动作；元数据服务自己怎么做高可用，文件形态的典型做法见分布式系统第 25 篇。</p>
+<p>分片让集群能长大，但长大那一刻有一场硬仗：扩容时的数据搬运。</p>
+
+<h2 id="sd-24-6-六-再平衡-扩容是一次限速的大规模搬运">六、再平衡：扩容是一次限速的大规模搬运</h2>
+
+<p>新节点加入集群后，数据必须从旧节点迁过去，这个过程就是再平衡。它有三个必须承认的性质：</p>
+<ol>
+<li><strong>要占带宽和 IO</strong>。数据从源节点通过网络搬到目标节点，同时源节点还在服务线上请求。搬得太快，线上请求就被挤死；</li>
+<li><strong>持续时间长</strong>。TB 级数据迁移以小时计，这段时间集群一直处在「一边服务一边搬家」的状态；</li>
+<li><strong>会引发二次问题</strong>。搬运改变缓存命中、触发副本重建、打乱 compaction 节奏，指标上表现为延迟先跌后涨。</li>
+</ol>
+<p>所以再平衡必须限速，而限速值要挂在「线上延迟不劣化」这个目标上，不是挂在「尽快搬完」上。搬得慢是可以接受的，搬得快反而是事故。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-rebalance-cycle.svg" alt="再平衡限速：限速挂在延迟上，不挂在进度上" loading="lazy"><figcaption>再平衡限速：限速挂在延迟上，不挂在进度上</figcaption></figure>
+<p>图里那条回流虚线是整个机制的关键：观测线上 P99，延迟超过阈值就暂停迁移，等线上恢复再继续。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>限速参数要成对设置：一个带宽上限，一个延迟阈值。阈值按线上 P99 的可接受劣化幅度定（比如 20%），并且必须支持自动下调——人工盯着调，扩容期一定会有人手快。验收方式是在预发环境跑一次完整回填，记录线上 P99 曲线与迁移带宽的对应关系，把「带宽到多少时延迟开始抬升」这个拐点找出来。</p>
+</aside>
+<p>触发时机同样有讲究。等容量告警了才扩容，意味着搬运恰好发生在业务高峰或水位已经吃紧的时候。按趋势提前扩容，让再平衡在低峰期、低水位完成大半，等告警触发时集群已经处在「搬一点就够」的状态。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-expansion-flow.svg" alt="扩容的五步与每步的失败点" loading="lazy"><figcaption>扩容的五步与每步的失败点</figcaption></figure>
+<p>扩容不是「买机器、插上、完事」，完整链路是采购、上架布线、加入集群并被监控识别、调整放置权重或添加新分片、后台回填、权重收敛。风险集中在回填这一段：新旧节点负载不均，读写路径可能偏向某些节点，这时要看每节点的 IO 与网络利用率，而不是集群平均值。纠删码集群还有一条额外约束——回填前若可用分片数已经贴近下限，必须先修复再扩容，否则回填会触发写入拒绝。</p>
+<p>容量这一侧的数字从哪来，是下一节的问题。</p>
+
+<h2 id="sd-24-7-七-冗余的两种买法-副本与纠删码">七、冗余的两种买法：副本与纠删码</h2>
+
+<p>副本和纠删码是同一笔交易的两个报价：一个用空间买恢复速度，一个用恢复速度买空间。</p>
+<p>纠删码用计算冗余替代副本冗余：把数据切成 k 个数据分片，生成 m 个校验分片，只要任意 k 个分片在就能还原全部数据。常见的 RS(6,3) 是存 6 份数据加 3 份校验，存储效率 6/9 ≈ 67%，可容忍任意 3 个分片同时丢失；三副本的存储效率是 33%。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-ec-vs-replica.svg" alt="纠删码与多副本的存储开销取舍" loading="lazy"><figcaption>纠删码与多副本的存储开销取舍</figcaption></figure>
+<p>图里同样 12 个数据块，三副本占 36 个物理块，EC(4+2) 占 18 个，存储效率从 33% 提到 67%。省下来的空间有对应的代价：任一分片坏掉，都要从同组其他分片重算，恢复速度受限于集群带宽而不是单盘读速。</p>
+<p>代价有三条，都很实在：</p>
+<ol>
+<li><strong>恢复开销大</strong>。重建一个分片要读取其他 k 个分片做解码，重建期间的网络与磁盘 IO 是正常读的若干倍；副本重建只需读一份，读放大是 1 倍；</li>
+<li><strong>重建耗时长</strong>。数据量大时单个分片的恢复以小时计，期间该分片处于降级状态；</li>
+<li><strong>小文件不划算</strong>。纠删码的分片有元数据与编码开销，对大量小文件是负优化。</li>
+</ol>
+<p>还有一个容易忽略的行为：<strong>纠删码集群在降级时可能拒绝写入</strong>。可用分片数降到 k 以下时，写入必须停下，否则新写入的数据无法重建，集群表现为「还能读但写不进去」。这是保护数据的正确行为，但它意味着纠删码集群的容量水位必须留出余量，不能等告警了才扩。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>纠删码不是更省的副本。</strong> 它适合「大对象 + 冷数据 + 能容忍慢重建」，不适合「小文件 + 热数据 + 要求分钟级恢复」。同一个集群里两者常常并存：大文件走纠删码池，小文件与热数据走副本池，靠 pool 划分而不是全局一刀切。</p>
+</aside>
+
+<h2 id="sd-24-8-八-容量与成本-可承诺容量与冷数据下沉">八、容量与成本：可承诺容量与冷数据下沉</h2>
+
+<p>采购 100 TB 磁盘，不代表有 100 TB 可用。财务口径和工程口径差一个数量级，是账单失控最常见的原因。</p>
+<figure class="sd-figure"><img src="/images/system-design/store-capacity-layers.svg" alt="容量的四次折损：从采购到可承诺" loading="lazy"><figcaption>容量的四次折损：从采购到可承诺</figcaption></figure>
+<p>容量模型要写清四层：<strong>采购容量 → 格式化后容量 → 扣除冗余后的可用容量 → 扣除水位保护后的可承诺容量</strong>。以 100 TB 采购容量为例：初始化、预留与格式化损耗之后，量级上先打一次九折；再扣冗余，三副本剩约三分之一，EC(4+2) 或 RS(6,3) 剩约 67%；再扣掉元数据开销、重建预留空间与水位保护线，能写进承诺书的数字还要再打一折。每一层都要写在采购申请单上，否则超买是必然结果。容量估算的口径与目标之间的取舍见架构基础第 02 篇。</p>
+<p>成本不只算磁盘。机架位、跨故障域的带宽、重建期间要留出的 IO 余量、以及运维人力，都进这笔账；其中跨故障域带宽最容易被漏掉，因为它常被记在网络账单里。</p>
+<p>冷数据下沉是存储成本控制的主战场：定义数据的访问热度曲线，把长期不再访问的数据从热存储池迁到冷存储池或对象存储——对象存储的单位成本通常远低于块存储与副本存储。生命周期策略要同时定义四件事：</p>
+<ul>
+<li>什么条件触发下沉（时间、访问次数、容量水位）；</li>
+<li>下沉到哪里（更便宜但恢复更慢的介质）；</li>
+<li>下沉期间数据是否仍可读（答案应该是「可读，但恢复需要时间」）；</li>
+<li><strong>误下沉的回滚路径</strong>。</li>
+</ul>
+<p>只做前三件不做第四件，一旦策略配错，就只能在数据取不回的时候才发现问题。</p>
+
+<h2 id="sd-24-9-九-怎么验证-把设计假设变成实验">九、怎么验证：把设计假设变成实验</h2>
+
+<p>存储系统文档里的「支持」「高可用」都不算证据，验证要靠制造对应的故障。五个实验，各自对应一个要被证伪的假设：</p>
+<ol>
+<li><strong>拔盘</strong>。在有副本的数据上移除一块盘，或用内核注入 I/O 错误。看集群是否自动把副本补回来、客户端读写是否中断、重建期间的延迟与吞吐曲线、告警是否按时触发。重建期间的延迟劣化往往比故障本身更影响业务，这个指标必须单独盯。</li>
+<li><strong>隔离网络</strong>。用 tc / netem 或防火墙规则把某个节点从存储网络里隔离出去。看该节点的数据是否被正确重新放置、客户端是否重新寻址到健康副本，以及<strong>隔离节点恢复后是否还能接受写入</strong>——最后一条是 fencing 的直接验证项，如果它恢复后又开始接受写入，说明防脑裂机制没生效。</li>
+<li><strong>批量停掉一半节点</strong>。在副本分布满足冗余要求的前提下批量停止服务，验证读写是否按预期中断、中断多久、恢复后是否自动追平。这项演练常暴露纸面设计没考虑到的问题，比如元数据服务的选举超时设得太长。</li>
+<li><strong>观测再平衡对延迟的影响</strong>。在扩容或手工触发均衡后，对比均衡前后的线上 P99 延迟曲线，确认限速生效。均衡期间延迟劣化超过阈值的，说明限速参数太松。</li>
+<li><strong>端到端校验和对账</strong>。定期用校验和对全量数据做对账，而不是只看存储自己报的「副本齐全」。存储层的一致性检查只保证副本之间字节相同，<strong>不保证所有副本一起写错时仍然一致</strong>——静默损坏只能靠存储之外的端到端比对发现。Ceph 的 <code>deepscrub</code>、HBase 的 checksum 校验属于不同层面的机制，跨系统的端到端对账需要业务自己定义。</li>
+</ol>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">看什么指标</th><th scope="col">合格线</th><th scope="col">不通过时会发生什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>拔盘</td><td>重建耗时、重建期 P99</td><td>重建在约定时长内完成，期间读写 P99 增幅不超过两成</td><td>副本数不回落，或重建以天计</td></tr>
+      <tr><td>隔离网络</td><td>数据重新放置、隔离节点恢复后的写入行为</td><td>恢复后旧主的写入被拒绝</td><td>旧主恢复后继续接受写入</td></tr>
+      <tr><td>停一半节点</td><td>中断时长、恢复后是否追平</td><td>中断在预期窗口内，恢复后自动追平</td><td>集群起不来，或追平需要人工介入</td></tr>
+      <tr><td>再平衡</td><td>均衡前后的线上 P99</td><td>劣化不超过阈值，超阈值即暂停迁移</td><td>P99 持续抬升直到业务报警</td></tr>
+      <tr><td>端到端对账</td><td>校验和不匹配计数</td><td>固定周期跑完，不匹配数为 0</td><td>出现不匹配，而副本自检仍然报「齐全」</td></tr>
+  </tbody>
+</table>
+<p>演练之外，线上要常驻这几类指标：副本滞后（replica lag）、降级或不可用分片数、重建队列长度与重建速率、再平衡占用的带宽比例、校验和不匹配计数、每节点磁盘与网络利用率、单分片请求量分布、扩容耗时（从采购到水位恢复的完整时长）。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>演练要脚本化，并且留下基线：每次演练记录重建耗时与延迟劣化幅度，配置或版本变更之后重跑同一套脚本，指标变差就是回归。故障用注入的方式制造（内核 I/O 错误、tc 丢包、进程 kill），不要在生产上真拔盘、真断网。机房级断电这类无法注入的故障落到备份上——要按固定周期验证的是恢复耗时，而不是备份文件在不在。</p>
+</aside>
+
+<h2 id="sd-24-10-自检清单">自检清单</h2>
+
+<p>对着你负责的存储系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 能用一句话说清这套存储的分片键是什么吗？它同时是排序键、分布键和查询前缀吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> top 1% 分片占总流量的比例是多少？这个值超过 10% 了吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 副本跨了几个故障域？整架掉电的演练做过吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 写入路径有没有 fencing 机制（任期号、租约或 STONITH）？能挡住双主吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 同步还是异步复制？复制延迟对应的 RPO 是多少，故障检测加恢复路径对应的 RTO 是多少？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 可用容量按「采购 → 格式化 → 扣冗余 → 扣水位」重算过一遍吗？和采购申请单上的数字对得上吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 再平衡有带宽限速和延迟阈值吗？阈值是按「线上延迟不劣化」定的，还是按「尽快搬完」定的？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 纠删码池和副本池分开了吗？纠删码集群降级时的写入拒绝行为，业务侧处理过吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 拔盘、隔离网络、批量停节点这三类演练做过吗？结果是记录在案还是靠记忆？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 除了存储自带的副本自检，有没有一套独立的端到端校验和对账？静默损坏多久能被发现一次？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 冷数据的生命周期规则写了触发条件、落点、可读性和回滚路径吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 分片数增长之后，元数据服务的容量算过吗？冷分片合并是定期动作还是等告警？</li>
+</ul>
+
+<h2 id="sd-24-11-小结">小结</h2>
+
+<p>分布式存储的形态差异只是访问接口的差异，底层都在回答同一组问题：怎么切、放在哪、坏了怎么办、怎么长、怎么散热点、元数据在哪。块存储把复杂度推给客户端，文件存储为 POSIX 语义买单，对象存储用放弃改写与列举强一致换来最平滑的扩展；键值与宽表引擎更干脆，主动放弃通用查询能力，换一条可预测的扩展路径。选型真正要比的不是功能清单，是你愿意放弃哪一个。</p>
+<p>三套机制各自有标价：复制用副本数、故障域与 fencing 换持久性，同步换 RPO、异步换延迟；分片用切法与分区键换横向扩展，热点与读放大是它的利息；冗余用副本买恢复速度，用纠删码买容量，而纠删码在降级时会拒写。再平衡是计划内的高峰，纠删码重建是计划外的 IO 风暴，两者都要限速，而且限速要挂在延迟上而不是进度上。</p>
+<p>容量必须按冗余之后的可承诺量规划，不是按采购量。最后，文档里的三副本、跨机架、分钟级恢复都只是假设，把它们变成结论的只有三件事：一次注入的磁盘故障、一次网络隔离、一次全量校验和对账。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-24-1-一-四笔互相冲突的账-存储系统真正在卖什么">一、四笔互相冲突的账：存储系统真正在卖什么</a><a class="reading-toc-link level-2" href="#sd-24-2-二-三种形态-接口决定你能放弃什么语义">二、三种形态：接口决定你能放弃什么语义</a><a class="reading-toc-link level-2" href="#sd-24-3-三-键值与宽表-砍掉查询能力换来的可预测性">三、键值与宽表：砍掉查询能力换来的可预测性</a><a class="reading-toc-link level-3" href="#sd-24-3-1-lsm-写路径与-rowkey-的四个身份">3.1 LSM 写路径与 rowkey 的四个身份</a><a class="reading-toc-link level-3" href="#sd-24-3-2-分库分表-宽表与-newsql-怎么选">3.2 分库分表、宽表与 NewSQL 怎么选</a><a class="reading-toc-link level-2" href="#sd-24-4-四-复制-几份-放在哪-谁还有资格写">四、复制：几份、放在哪、谁还有资格写</a><a class="reading-toc-link level-3" href="#sd-24-4-1-同步还是异步-rpo-与-rto-在存储层怎么算">4.1 同步还是异步：RPO 与 RTO 在存储层怎么算</a><a class="reading-toc-link level-3" href="#sd-24-4-2-故障域-粒度必须小于故障的粒度">4.2 故障域：粒度必须小于故障的粒度</a><a class="reading-toc-link level-3" href="#sd-24-4-3-谁还有资格写-fencing-的三道防线">4.3 谁还有资格写：fencing 的三道防线</a><a class="reading-toc-link level-2" href="#sd-24-5-五-分片-切法-热点与读放大">五、分片：切法、热点与读放大</a><a class="reading-toc-link level-3" href="#sd-24-5-1-分片键的三种切法">5.1 分片键的三种切法</a><a class="reading-toc-link level-3" href="#sd-24-5-2-倾斜的两个方向与检测口径">5.2 倾斜的两个方向与检测口径</a><a class="reading-toc-link level-2" href="#sd-24-6-六-再平衡-扩容是一次限速的大规模搬运">六、再平衡：扩容是一次限速的大规模搬运</a><a class="reading-toc-link level-2" href="#sd-24-7-七-冗余的两种买法-副本与纠删码">七、冗余的两种买法：副本与纠删码</a><a class="reading-toc-link level-2" href="#sd-24-8-八-容量与成本-可承诺容量与冷数据下沉">八、容量与成本：可承诺容量与冷数据下沉</a><a class="reading-toc-link level-2" href="#sd-24-9-九-怎么验证-把设计假设变成实验">九、怎么验证：把设计假设变成实验</a><a class="reading-toc-link level-2" href="#sd-24-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-24-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-23-distributed-id/"><small>← 上一篇</small><span>全局唯一 ID</span></a></div><div><a href="/2026/12/25/system-design-25-distributed-file/"><small>下一篇 →</small><span>分布式文件系统</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

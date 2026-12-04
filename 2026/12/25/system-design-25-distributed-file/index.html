@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 25 · 分布式文件系统 | 软件系统设计笔记</title>
+  <meta name="description" content="文件形态比块与对象多背的账：元数据与数据分离、写在多道关卡之间、元数据自己怎么做高可用，以及小文件与形态选型。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 25 · 分布式文件系统">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-25-distributed-file/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="文件形态比块与对象多背的账：元数据与数据分离、写在多道关卡之间、元数据自己怎么做高可用，以及小文件与形态选型。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-25-distributed-file/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 25 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式文件系统</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>文件系统比块存储和对象存储多背一笔债：它得维护一棵树。这棵树上的每一次改名、每一次列举，都要落到一次集中的元数据操作上，而元数据操作的吞吐比数据读写低两个数量级。</p>
+  <p>分布式系统第 24 篇讲的是所有分布式存储共有的问题——怎么切、怎么复制、怎么扩容。这一篇只处理其中一种形态：<strong>文件</strong>。它多出来的那笔债（元数据）、它自带的那些麻烦（POSIX 语义、海量小文件、目录树），在这一篇里逐个算清。</p>
+</blockquote>
+
+<h2 id="sd-25-1-一-文件这个形态-比块和对象多背了什么">一、文件这个形态，比块和对象多背了什么</h2>
+
+<p><strong>三种存储形态里，只有文件形态要求系统维护一棵树，并提供「按路径改写一个已经存在的内容」这种语义。</strong></p>
+<p>块存储给客户端一块设备，目录是应用自己的事；对象存储给客户端一个扁平的 key 空间，斜杠只是字符串里的约定；只有文件系统承诺 <code>open</code>、<code>read</code>、<code>write</code>、<code>rename</code>、文件锁、权限位这一整套 POSIX 语义，而且这套语义必须由服务端保证。</p>
+<table>
+  <thead>
+    <tr><th scope="col">语义</th><th scope="col">文件存储</th><th scope="col">块存储</th><th scope="col">对象存储</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>命名空间</td><td>目录树，路径逐级解析</td><td>无，目录由应用自管</td><td>扁平 key，斜杠只是约定</td></tr>
+      <tr><td>改写已存在内容</td><td>按偏移就地覆盖</td><td>块级写，偏移由应用自己定位</td><td>不可变，靠复制加删除模拟</td></tr>
+      <tr><td>原子改名</td><td>必须提供</td><td>无此概念</td><td>无此概念</td></tr>
+      <tr><td>并发互斥</td><td>文件锁（flock / fcntl）</td><td>无</td><td>无</td></tr>
+      <tr><td>客户端看到的东西</td><td>一条路径</td><td>一块设备</td><td>一个 key</td></tr>
+  </tbody>
+</table>
+<p>这张表的每一行都在往同一个地方指：<strong>「名字 → 内容」这条映射必须被维护起来</strong>。名字这一侧就是元数据，内容这一侧才是数据块。也就是说，文件形态的分水岭不在数据怎么存，而在元数据必须被单独设计、单独扩容、单独保障可用性。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-layers.svg" alt="文件、块、副本、磁盘节点四层：每层负责什么，元数据落在哪" loading="lazy"><figcaption>文件、块、副本、磁盘节点四层：每层负责什么，元数据落在哪</figcaption></figure>
+<p>这张图把「元数据落在哪」标了出来：前三层的元数据全部集中记在 NameNode 上——名称到块列表的映射、块 ID 与长度、每个副本在哪个节点的哪个机架，都在这一个地方；只有最底层的块数据与每 512 字节的 CRC32 校验和留在磁盘节点本地。这个分布直接决定了后面的容错设计：块数据可以靠副本吸收故障，元数据没有副本可用，只能靠独立的备份与高可用方案。</p>
+<p>通用的复制、分片、再平衡与纠删码的原理和代价在分布式系统第 24 篇已经讲完，这里不重复。接下来的问题全部属于文件形态自己：元数据怎么组织、写路径怎么走、元数据这一侧怎么做到高可用、目录树和小文件怎么治。</p>
+
+<h2 id="sd-25-2-二-元数据与数据分离-是文件形态逼出来的结构">二、元数据与数据分离，是文件形态逼出来的结构</h2>
+
+<p><strong>文件形态的所有难题，最后都收敛到一件事上——元数据的规模与可用性。</strong></p>
+<p>分离之所以能成立，是因为块是自描述的：块 ID、长度和校验和写在块头，客户端从 NameNode 拿到块位置之后就能绕开 NameNode 直连 DataNode 传输数据，NameNode 完全不在数据路径上。数据量涨十倍，NameNode 的网络带宽不跟着涨。</p>
+
+<h3 id="sd-25-2-1-元数据里到底装了什么">2.1 元数据里到底装了什么</h3>
+
+<p>元数据不是一个笼统的「文件列表」，它由四类东西组成，每一类的增长方式都不一样：</p>
+<ul>
+<li><strong>目录树</strong>：目录本身的 inode、目录项（名字 → inode 的映射）、以及每个目录的子项列表。POSIX 的路径是逐级解析的，<code>/a/b/c/d/f.txt</code> 一次 <code>open</code> 要走五级目录项查找。</li>
+<li><strong>文件属性</strong>：权限位、属主、时间戳、配额、扩展属性。</li>
+<li><strong>块位置映射</strong>：文件 → 块 ID 列表，块 ID → 副本所在节点与机架。这是元数据里最大的一块。</li>
+<li><strong>写状态</strong>：租约、打开文件表、未提交的位置清单。</li>
+</ul>
+<p>各类操作落在元数据上的量级差别很大，这决定了哪一类会成为瓶颈：</p>
+<table>
+  <thead>
+    <tr><th scope="col">操作</th><th scope="col">元数据侧的动作</th><th scope="col">性质与量级</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>create 一个文件</td><td>分配 inode、写目录项、记租约</td><td>元数据写</td></tr>
+      <tr><td>rename</td><td>改一个目录项</td><td>元数据写</td></tr>
+      <tr><td>delete</td><td>删目录项、回收块记录</td><td>元数据写</td></tr>
+      <tr><td>open 一个文件</td><td>路径逐级解析，每级一次目录项查找</td><td>元数据读，随目录深度放大</td></tr>
+      <tr><td>读一个 1GB 文件</td><td>一次位置查询加若干块条目</td><td>元数据读，一次性</td></tr>
+      <tr><td>列一个目录</td><td>该目录的全部子项</td><td>元数据读，可放大到上万条</td></tr>
+  </tbody>
+</table>
+<p>元数据写是串行的——所有命名空间变更要顺序落进同一条日志；数据读是并行的，客户端可以同时连多个节点。两者差着两个数量级：HDFS 这一类设计的元数据写上限在每秒数千次，块读在每秒数十万次。<strong>如果一个集群的瓶颈是元数据而不是磁盘，通常是因为负载里小文件占比高，或者目录层级深。</strong></p>
+<p>内存是第二条约束线。NameNode 的堆里装着全量命名空间，早期 HDFS 文档给出的估算量级是每个文件约 150 字节、每个块再约 150 字节。这个数字是量级估算，具体值随 inode 与块位置记录的实现而变化，但结论不变：<strong>元数据随文件数和块数线性增长，而 NameNode 的内存是固定的</strong>。一百万个小文件会把元数据推到几百 MB 量级，块数量再乘一遍。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>文件系统的可用性上限由元数据决定，不由块决定。块丢了能靠副本补回来；元数据丢了没有第二份可以补——所有块都好好躺在磁盘上，只要命名空间里没有它们的记录，系统就找不到它们。<strong>这是分布式文件系统与其它存储形态最本质的差别。</strong></p>
+</aside>
+<p>分离的账单很清楚：元数据操作被串行化、被内存限制、被迫独立做高可用。下一节要处理的是另一个更具体的问题——元数据本身不是一个抽象名词，它在写路径上有明确的落点。</p>
+
+<h2 id="sd-25-3-三-写要过五道关-读只问一次">三、写要过五道关，读只问一次</h2>
+
+<p><strong>写路径必须跨节点建立顺序，读路径不需要——这个不对称是文件形态能扩到 PB 级的直接原因。</strong></p>
+<p>一次写入的完整链路：</p>
+<ol>
+<li><strong>创建</strong>。客户端向 NameNode 发起 create，NameNode 分配文件条目并授予租约，把这次变更写进 editlog。</li>
+<li><strong>申请块位置</strong>。客户端请求新块，NameNode 按放置策略选出目标节点列表，生成 pipeline（典型是三个 DataNode 串联）。</li>
+<li><strong>流水传输</strong>。客户端把数据切成 packet（默认 64KB）发给 pipeline 的第一个节点，由它落盘并转发给下一个，逐级 ACK 回传给客户端。</li>
+<li><strong>写满换块</strong>。当前块写满，回到第 2 步申请下一块。</li>
+<li><strong>提交</strong>。全部写完后，客户端把「文件 → 块 → 副本位置」的清单提交给 NameNode，持久化之后这个文件才对其它读者真正可用。</li>
+</ol>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-write-seq.svg" alt="HDFS 写流程：数据先到 DataNode，命名空间后提交" loading="lazy"><figcaption>HDFS 写流程：数据先到 DataNode，命名空间后提交</figcaption></figure>
+<p>图里最容易看漏的是最后两步的顺序：<strong>块位置清单是在数据全部落盘之后才提交的</strong>。反过来就会出现数据在盘上却无法寻址的窗口。</p>
+<p>读路径简单得多。客户端 open 文件，向 NameNode 请求块位置，拿到各块所在的 DataNode 列表（通常按网络距离排序），自己挑最近的节点直连读取，<strong>后续数据流完全不经过 NameNode</strong>，每读到一个块就用块自带的校验和逐段核对。</p>
+<p>读为什么能只问一次？因为读没有跨节点的顺序约束——读第 3 个块不需要等第 1 个块被读走，写第 2 个块却必须保证它被正确地、有序地交给某个节点，并且「写在哪」这件事在提交前不外泄。写路径上所有这些顺序保证，最后都落在 NameNode 那条 editlog 上。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>提交前崩溃会留下孤儿块</strong>：块已经躺在 DataNode 上，NameNode 里却没有它的位置记录，成为孤儿块，由 NameNode 定期扫描后删除。用户侧看到的是「文件写了一半」或「文件写不完整」，而不是一个明确的写失败错误。这个窗口只能靠客户端的重试与幂等收敛，NameNode 事后救不了——重试一次 create 不能产生两个文件，重试一次 commit 不能因为「文件已存在」就让业务误判为写失败。</p>
+</aside>
+<p>租约（lease）是写操作的互斥机制：客户端在写期间持有租约，其它客户端不能写同一个文件。软租约默认一小时（客户端续租即可延长），硬租约约为软租约的两倍，到期后 NameNode 强制关闭文件。它的作用是防止客户端崩溃后文件卡在「别人也写不了」的状态。</p>
+<p>写路径上的顺序保证最终压在那条 editlog 上，而这条日志一旦不可用，整个写路径就停摆——元数据这一侧的高可用因此不是可选项。</p>
+
+<h2 id="sd-25-4-四-元数据这一侧的高可用">四、元数据这一侧的高可用</h2>
+
+<p><strong>块这一侧的容错做完了，元数据这一侧是独立的工程，而且更脆弱。</strong></p>
+<p>三条路线摆在一起：</p>
+<table>
+  <thead>
+    <tr><th scope="col">路线</th><th scope="col">做法</th><th scope="col">换来了什么</th><th scope="col">付出了什么</th><th scope="col">失效时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>单点 + 定期备份</td><td>一个元数据服务，异地存快照</td><td>实现最简单，运维面最小</td><td>恢复时间 = 重建命名空间的时间，分钟到小时级</td><td>集群完全不可读写，直到人工恢复</td></tr>
+      <tr><td>主备 + 多数派日志</td><td>一主一备，变更写多数派日志，备主持续拉取</td><td>切换在十几秒到几十秒量级，客户端重试即可</td><td>元数据写延迟等于多数派往返；引入选主与 fencing</td><td>切换期间短暂 RPC 失败；配置错会出现双主</td></tr>
+      <tr><td>无中心元数据</td><td>元数据分片各自多副本，客户端直连相关分片</td><td>没有单点，能水平扩展</td><td>跨分片的目录操作要额外协调</td><td>局部故障只影响局部命名空间，跨目录操作变慢</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-md-ha.svg" alt="元数据写路径：Active 发起变更，JournalNode 多数派确认，Standby 持续拉取" loading="lazy"><figcaption>元数据写路径：Active 发起变更，JournalNode 多数派确认，Standby 持续拉取</figcaption></figure>
+<p>图里最该记住的是<strong>元数据写要穿过多数派</strong>这件事。Active 发起一次 rename，editlog 要写到三台 JournalNode 中的两台才算成功，写延迟因此等于多数派往返；而数据块的写只要落到 pipeline 上就够了。这是元数据侧独有的成本，也是为什么命名空间变更的吞吐比数据写低。</p>
+<p>元数据有两种形态：<strong>FsImage</strong> 是某个时刻命名空间的完整快照（目录树、文件属性、块位置映射），<strong>editlog</strong> 是相对该快照之后的增量事务，只增不减。NameNode 启动时加载 FsImage，再重放 editlog 直到追上最新状态。checkpoint 机制存在的理由就在这里——<strong>editlog 只增不减，重放量就等于启动时间</strong>，所以要周期性地把两者合并成新的 FsImage，把 editlog 截断。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>Secondary NameNode 只做 checkpoint，不接管服务、不接受客户端请求。它挂掉，集群照常读写，受影响的只有两件事：editlog 持续增长不被合并，以及 NameNode 下次重启时可能要重放很长的 editlog、启动时间显著变长。自动接管能力来自 HA 模式里的 Standby。</p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>fencing 配错会导致两个 Active 同时接受写入，元数据从此分叉。</strong> 这类损坏平时不出现，往往要到下一次全量 checkpoint 比对时才发现，而且发现时已经无法判断哪一边是对的。上线前必须演练一次「旧主恢复后试图继续写」的场景，确认旧主会被拒绝——只演练「主挂了备顶上」是不够的。</p>
+</aside>
+<p>HA 的可用性有明确前提：JournalNode 数量必须满足多数派（奇数台，通常三台），Standby 必须能持续读到 edits。少一环，切换时得到的状态比不切换更糟。</p>
+<p>元数据这一侧补齐之后，剩下的问题是块放在哪——放对了才扛得住一次机房级的故障。</p>
+
+<h2 id="sd-25-5-五-副本放在哪-故障域-机架感知与陈旧数据">五、副本放在哪：故障域、机架感知与陈旧数据</h2>
+
+<p><strong>副本数回答「几份」，故障域回答「放在哪」，这两个必须一起设计。</strong></p>
+<p>HDFS 这一类设计的默认放置顺序是：副本 1 放在写入客户端所在的节点（客户端在集群内时），副本 2 放在另一个机架的节点上，副本 3 放在与副本 2 同机架的另一节点。</p>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-placement.svg" alt="副本放置与机架感知：把冗余摊到不同故障域" loading="lazy"><figcaption>副本放置与机架感知：把冗余摊到不同故障域</figcaption></figure>
+<p>这个顺序不是随意的：</p>
+<ul>
+<li><strong>副本 2 跨机架</strong>，是为了抵御机架级故障——交换机掉电、整架断电、空调或电源故障。三个副本全在同一机架，机架一挂数据全丢，副本数再高也没用。</li>
+<li><strong>副本 3 回到副本 2 的机架</strong>，是为了控制跨机架带宽成本。三个副本里只允许一个走跨机架链路，剩下的走机架内带宽。</li>
+</ul>
+<p>跨机架流量是分布式存储最容易被漏掉的账单，它直接决定放置策略的形状。补副本时同样优先选同机架的节点，减少跨机架流量；但整个机架失联时，集群会临时把剩下的两个副本「一份算两份」用，<code>Under-replicated blocks</code> 上升并告警。</p>
+<p>失效判定靠两件事叠加：DataNode 周期性心跳（默认 3 秒一次，连续 10 次收不到即判失效，约 30 秒），以及周期性的全量块汇报（默认 6 小时）用来对账，清掉「这边以为有、那边其实没有」的幽灵记录。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>副本数不是越多越安全。</strong> 三副本已经能容忍同时两个节点失效，再往上是空间线性放大，而可靠性收益边际递减。更要紧的是，副本挤在同一机架里时，副本数再高也扛不住机架故障。<strong>副本数与故障域分散必须一起设计，缺一个就是假冗余。</strong></p>
+</aside>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>「读到了旧版本数据」是这里唯一会悄悄发生的失效模式。</strong> 副本不足时，系统允许客户端读取尚未完全同步的陈旧副本，用数据新鲜度换可用性。没有报错，没有告警，业务方察觉不到。要把它变成显式失败，只能靠应用层自己带版本号或校验和校验——存储层不会替你做这件事。</p>
+</aside>
+<p>容错的账单落在三处：副本数的空间放大、跨机架带宽、降级期可能读到陈旧数据。第三项最容易漏，因为它不产生任何告警。</p>
+<p>块这一侧和元数据这一侧都加固完了，还有一个横向的问题横在所有这些机制面前——文件被切得太小。</p>
+
+<h2 id="sd-25-6-六-元数据的两个极端-海量小文件与超大文件">六、元数据的两个极端：海量小文件与超大文件</h2>
+
+<p><strong>小文件是文件系统的头号敌人，因为它的成本几乎全在元数据里；大文件不是没有代价，只是代价换了个位置。</strong></p>
+
+<h3 id="sd-25-6-1-小文件的账算在哪里">6.1 小文件的账算在哪里</h3>
+
+<p>每个文件至少占一个块，哪怕内容只有 4KB——块不会因为文件小而变小。这笔账分三处：</p>
+<ol>
+<li><strong>空间</strong>：每个文件至少占满一个块。100 万个 4KB 文件，数据量只有 4GB，占用的磁盘却是 100 万个块的空间，浪费的部分远超数据本身。</li>
+<li><strong>元数据</strong>：每文件约 150 字节、每块再约 150 字节。100 万个文件把元数据推到 300MB 量级，全部装在 NameNode 堆里。</li>
+<li><strong>往返</strong>：读一次 = 1 次 NameNode RPC + 1 次 DataNode 读，磁盘上只读了 4KB，代价是两次串行的网络往返。</li>
+</ol>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-smallfile.svg" alt="读一个 4KB 小文件的三笔账：命名空间查询、数据读取、存储放大" loading="lazy"><figcaption>读一个 4KB 小文件的三笔账：命名空间查询、数据读取、存储放大</figcaption></figure>
+<p>三笔账的形态不一样，治理手段也不一样。空间那笔靠调块大小能缓解一点；元数据那笔靠合并；往返那笔只能靠合并或换形态。</p>
+<p>目录树会把第三笔账放大。POSIX 的路径是逐级解析的，一次 <code>open</code> 走几级就要做几次目录项查找，目录项查找同样是元数据操作。所以「一个目录里塞一百万个文件」比「同样一百万个文件平铺到一万个目录里」更贵——前者的目录子项列表本身就要被反复列举和缓存失效。</p>
+<table>
+  <thead>
+    <tr><th scope="col">手段</th><th scope="col">做法</th><th scope="col">代价</th><th scope="col">适用边界</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>归档打包</td><td>一批小文件打成一个归档文件，附索引</td><td>单文件不再独立可访问，取回要解包</td><td>离线批处理，可容忍解包延迟</td></tr>
+      <tr><td>序列文件</td><td>小文件按「键 → 值」写成一个序列文件</td><td>丢失原始文件名与目录结构</td><td>键值型中间结果</td></tr>
+      <tr><td>对象存储聚合键</td><td>按前缀写对象，manifest 文件记录键到记录的映射</td><td>多一层索引，读要先取 manifest</td><td>Data Lake 场景，读路径可缓存</td></tr>
+      <tr><td>调小块大小</td><td>调低块大小</td><td>元数据条目变多，每节点块数上升</td><td>只是缓解，不是根治</td></tr>
+      <tr><td>换存储形态</td><td>小文件直接落对象存储，不走文件系统</td><td>大目录上的 list 操作昂贵</td><td>没有 POSIX 需求时优先</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>治理的顺序应当是：先算清合并阈值，再改链路，最后才调参数。<strong>合并阈值必须由业务能接受的最长解包延迟反推</strong>——一次读取要解包 200MB 的归档，业务能接受吗？接受不了就把归档拆小，代价是小文件又散回磁盘上。这个阈值是业务约束推出来的，不是拍脑袋定的。</p>
+</aside>
+
+<h3 id="sd-25-6-2-大文件的代价不在元数据上">6.2 大文件的代价不在元数据上</h3>
+
+<p>大文件听起来没有小文件问题，但账单换了个位置：</p>
+<ul>
+<li><strong>恢复粒度</strong>：一个 128MB 的块损坏要重传整个 128MB。对 1TB 的文件来说，这其实是好事——坏一个块的代价与写 128MB 相同。但块大小同时也把单次重试的粒度写死了，重试 10 次就是 1.28GB 的流量。</li>
+<li><strong>pipeline 尾延迟</strong>：写大文件靠 pipeline 串行传输，一个慢节点会拖住整块。调大 pipeline 深度能让更多节点并行，代价是任何一个慢节点都会拖住更多未确认的数据，尾延迟的方差更大。</li>
+<li><strong>原子性</strong>：POSIX 语义里，一个 1TB 文件的写入不是原子的。要改写它中间的一段，只能重新打开、定位、覆盖写，中间任何一次崩溃都可能留下半新半旧的文件。大文件的「就地改写」是文件系统语义里最脆的一块。</li>
+</ul>
+<p>大文件通常应该走对象存储的 multipart 上传——分片独立、独立可重试——或者干脆走归档格式而不是文件系统。</p>
+<p>小文件要往一起聚（减少元数据条目），大文件要拆成独立可重试的分片（减少单次失败的重建代价）。<strong>用同一套块大小参数去同时伺候这两类负载，必然有一头不舒服。</strong></p>
+<p>这两个极端说完，形态选择就有了明确的判据——需要什么语义，就选什么形态。</p>
+
+<h2 id="sd-25-7-七-三种形态怎么选-hdfs-ceph-对象存储">七、三种形态怎么选：HDFS、Ceph、对象存储</h2>
+
+<p><strong>三种形态的分野最终落在「谁决定数据放在哪」上，这决定了它们各自适合什么负载。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/plat-file-forms.svg" alt="三种分布式存储形态：放置策略决定了不同的权衡" loading="lazy"><figcaption>三种分布式存储形态：放置策略决定了不同的权衡</figcaption></figure>
+<p>三列的差别说到底在一件事上：<strong>HDFS 用 NameNode 集中决定副本放在哪；Ceph 用 CRUSH 把「机架、机房、OSD 主机」的层次结构编码进哈希，客户端自己算出目标位置，不需要中心节点参与；对象存储把放置策略交给服务提供方。</strong> 这三种做法对应三种权衡：集中式简单可控但有单点，CRUSH 分布式无单点但配置门槛高，全托管省心但失去了对放置的掌控。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">HDFS</th><th scope="col">Ceph（CephFS / RGW）</th><th scope="col">S3 兼容对象存储</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>访问模型</td><td>元数据与数据分离，客户端直连 DataNode</td><td>同一 RADOS 底座上的多种前端</td><td>键值语义，REST 接口</td></tr>
+      <tr><td>POSIX 兼容</td><td>近似，无完整 POSIX 语义</td><td>CephFS 提供较完整 POSIX</td><td>不提供</td></tr>
+      <tr><td>小文件表现</td><td>差（元数据与 RPC 压力）</td><td>一般（RADOS 对象有元数据上限）</td><td>较好（无 inode，但 list 成本高）</td></tr>
+      <tr><td>谁决定放置</td><td>NameNode 集中决定</td><td>CRUSH 编码进哈希，客户端自算</td><td>服务提供方</td></tr>
+      <tr><td>跨机房</td><td>需专门设计，多半不建议</td><td>支持 stretch cluster 等形态</td><td>原生多区域，跨区访问有延迟与费用</td></tr>
+      <tr><td>运维复杂度</td><td>中（NameNode 与 HA 配置繁琐）</td><td>中高（OSD / MON / CRUSH）</td><td>低（托管）</td></tr>
+      <tr><td>典型用途</td><td>大文件离线批处理、日志仓库</td><td>块存储底座、容器持久卷、文件与对象统一</td><td>静态资源、备份归档、Data Lake</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-25-7-1-选型判据-两个问题">7.1 选型判据：两个问题</h3>
+
+<ol>
+<li>需要「改写一个已经写好的文件的中间部分」吗？</li>
+<li>需要「列举一个目录并保证看到全部文件」吗？</li>
+</ol>
+<p>两个都「是」，用文件系统；两个都「否」，用对象存储。第一个「否」第二个「是」，说明你要的其实就是一棵树，选 CephFS 这类提供较完整 POSIX 的形态更合适。大部分被硬塞进对象存储的系统，都是在用「复制 + 删除」模拟修改，既慢又不原子。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p>选型的分界线不在「谁更强」，在「你能不能放弃某一种语义」。文件系统的价值全在 POSIX 兼容——数据库、机器学习框架、构建脚本、tar 打包这类工具默认就懂 POSIX，能挂上就能跑，不用改一行代码。<strong>如果你的负载里没有一行代码想改成 HTTP 调用，选文件形态就对了。</strong></p>
+</aside>
+<p>各自的边界也要记清：HDFS 的边界是<strong>没有完整 POSIX 语义</strong>——需要文件锁、硬链接、跨文件原子写的应用迁上去要重写；Ceph 的边界是<strong>运维门槛</strong>——CRUSH 规则配错不会立刻报错，往往在节点失效、放置结果不满足故障域约束时才暴露；对象存储的边界是<strong>没有目录树</strong>，大目录上的 list 操作昂贵，前缀列举要靠分页与清单文件绕开。跨机房的容灾等级与切换机制见架构基础第 09 篇，读路径上的缓存加速见分布式系统第 26 篇。</p>
+<p>形态定了，机制也都铺好了。剩下的唯一问题是：这些东西在你自己的集群里真的成立吗。</p>
+
+<h2 id="sd-25-8-八-怎么验证-五个必须做的实验">八、怎么验证：五个必须做的实验</h2>
+
+<p><strong>分布式文件系统的每一个机制都要落到一个可观测的现象上，设计文档不算证据。</strong></p>
+<p>五个实验，每个都有明确的观测对象和可验收口径：</p>
+<ol>
+<li><strong>拔掉一个 DataNode</strong>。停掉一台节点进程，观察副本是否自动补齐：<code>hdfs dfsadmin -report</code> 里的 <code>Under-replicated blocks</code> 是否回落到 0，NameNode 的块报表是否同步恢复。验收口径写成可验收的形式，例如「拔掉一台 DataNode 后副本补齐在 30 分钟内完成，期间读写 P99 增幅 &lt; 20% @ 读写混合负载」——具体数值按你的带宽与数据量算，但<strong>必须先写下来再去测</strong>。没通过的现象是块数不降，或者补齐耗时以小时计。</li>
+<li><strong>kill 掉 Active NameNode</strong>。在 HA 模式下 kill 掉 Active，观察 Standby 是否被自动提升、客户端是否出现短暂 RPC 失败并重试成功。要同时观测客户端错误率：切换本身不是零故障，但如果应用没有重试，切换就是一次可见的服务中断，现象是客户端批量报 <code>Connection refused</code> 且最终仍失败。</li>
+<li><strong>损坏一个块</strong>。直接改写某 DataNode 磁盘上某个块文件的字节，然后读取该文件，观察客户端是否报校验和失败、自动切换到其它副本、NameNode 是否记录损坏块。正确现象是「读报错并自动绕开」，不是「读出错误内容」。另外补一句边界：所有副本一起损坏的静默错误，只有独立的端到端校验和对账能发现，副本机制挡不住（这一点分布式系统第 24 篇展开过）。</li>
+<li><strong>小文件压测</strong>。写入一批万级小文件，观察 NameNode 的堆使用、RPC P99 与 GC 停顿；再把同一批数据合并成归档文件重测一次。这个实验的产出是「在你的负载下，元数据比磁盘更早成为瓶颈」这类结论，以及一个明确的合并阈值。</li>
+<li><strong>目录树压力</strong>。往同一个目录里写十万个文件，再把同样的文件平铺到一千个目录里、每目录一百个，对比两次的元数据操作 P99。产出是目录分桶策略的阈值，和「目录项查找被放大多少倍」这个数。</li>
+</ol>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">观测对象</th><th scope="col">验收口径（示例）</th><th scope="col">没通过时的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>拔 DataNode</td><td><code>Under-replicated blocks</code> 回落时间</td><td>30 分钟内回落到 0，读写 P99 增幅 &lt; 20%</td><td>块数不降，或补齐以小时计</td></tr>
+      <tr><td>kill Active</td><td>Standby 提升耗时、客户端错误率</td><td>切换 &lt; 30 秒，客户端最终成功率 100%</td><td>客户端批量报 <code>Connection refused</code> 且未重试</td></tr>
+      <tr><td>损坏块</td><td>校验和失败计数、副本自动切换</td><td>读失败并自动绕开，不返回错误内容</td><td>读出了错误内容，说明校验路径没生效</td></tr>
+      <tr><td>小文件压测</td><td>NameNode 堆、RPC P99、GC 停顿</td><td>文件数与堆占用、P99 的增长曲线</td><td>元数据先于磁盘 IO 打满</td></tr>
+      <tr><td>目录树压力</td><td>元数据操作 P99</td><td>单目录与分桶目录的 P99 对比</td><td>单目录文件数过万后 P99 明显抬升</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>把这五个实验做成<strong>定期执行的流水线</strong>，比做十次手动演练更有价值。前提是演练环境能安全地制造故障：改写块字节优于真的拔盘，网络隔离优于真的断网。无法注入的故障类型（例如机房级断电），至少要保证备份可用，并按固定周期验证恢复流程。</p>
+</aside>
+<p>其中第二个最需要提前准备：HA 切换的演练窗口、fencing 的配置、以及应用侧重试逻辑，都必须在真实故障前跑过一遍，否则切换本身就是一次事故。</p>
+
+<h2 id="sd-25-9-自检清单">自检清单</h2>
+
+<p>对着你负责的分布式文件系统逐条核对：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 你的负载里小文件占多少？按文件数算还是按数据量算？两个口径的结论常常相反。</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 元数据的规模算过吗？按「每文件约 150 字节 + 每块约 150 字节」估一遍，当前占用 NameNode 内存的百分之多少？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 命名空间写（create / rename / delete）的峰值 QPS 是多少？距离每秒数千次的上限还有多远？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 副本的放置真的跨了故障域吗？三个副本分布在不同机架，还是同一机架里的三台机器？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 停一台 DataNode 后副本补齐耗时是否已知，并且写成了可验收的口径？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 副本不足期间，读路径有没有降级策略？降级时返回的陈旧数据，业务侧能接受吗？有没有版本号校验？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 元数据这一侧是单点、主备还是无中心？主备方案里 JournalNode 数量满足多数派吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> fencing 演练过吗？演练内容里包不包括「旧主恢复后试图继续写」这个场景？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> FsImage 是否定期归档到异地？editlog 是否保留足够长的时间？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有做过单目录放十万文件的实验？目录分桶的阈值定了吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 上面五个实验最近一次执行是什么时候？结论记录在哪份文档里？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 形态选型时，「需要改写文件中间部分吗」和「需要列举目录并看到全部文件吗」这两个问题，有人给过明确答案吗？</li>
+</ul>
+
+<h2 id="sd-25-10-小结">小结</h2>
+
+<p>文件形态比块存储和对象存储多背的那笔债，说到底是元数据。目录树、POSIX 语义、随机改写，全都落在「名字 → 内容」这条映射上；而这条映射的吞吐比数据读写低两个数量级，内存占用还随文件数与块数线性增长。可用性的上限因此由元数据决定——块丢了能靠副本补，元数据丢了没有第二份可以补。</p>
+<p>这套结构落到路径上，就是那个明显的不对称：写要过五道关（创建、申请位置、流水传输、换块、提交位置清单），读只问一次。写路径上所有的顺序保证都压在那条 editlog 上，因此元数据的高可用不是可选项；主备加多数派日志是典型解法，代价是每次命名空间变更的写延迟等于多数派往返，而 fencing 配错会引出最坏也最隐蔽的失效模式——两个主同时写。</p>
+<p>块这一侧的容错靠三件事叠起来：心跳发现失效、校验和发现损坏、机架感知保证副本不挤在同一个故障域里。三副本已经够用，再往上加是空间线性放大；真正会悄悄发生、且用户无从察觉的失效，是副本不足期间读到了陈旧数据——这一条只能靠业务侧自己带版本号，把它变成显式失败。</p>
+<p>最后是形态选型。HDFS、Ceph、对象存储的分野落在「谁决定数据放在哪」，对应的取舍是集中可控但有单点、分布式无单点但配置门槛高、全托管省心但失去对放置的掌控。判据只有两个问题：要不要改写文件中间部分，要不要列举目录并看到全部文件。答案都「否」就别用文件系统。</p>
+<p>这些结论都不接受文档作为证据。拔一次节点、kill 一次主、改坏一个块、压一次小文件、撑一次目录树——分布式文件系统的可用性不是设计出来的属性，是演练出来的属性。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-25-1-一-文件这个形态-比块和对象多背了什么">一、文件这个形态，比块和对象多背了什么</a><a class="reading-toc-link level-2" href="#sd-25-2-二-元数据与数据分离-是文件形态逼出来的结构">二、元数据与数据分离，是文件形态逼出来的结构</a><a class="reading-toc-link level-3" href="#sd-25-2-1-元数据里到底装了什么">2.1 元数据里到底装了什么</a><a class="reading-toc-link level-2" href="#sd-25-3-三-写要过五道关-读只问一次">三、写要过五道关，读只问一次</a><a class="reading-toc-link level-2" href="#sd-25-4-四-元数据这一侧的高可用">四、元数据这一侧的高可用</a><a class="reading-toc-link level-2" href="#sd-25-5-五-副本放在哪-故障域-机架感知与陈旧数据">五、副本放在哪：故障域、机架感知与陈旧数据</a><a class="reading-toc-link level-2" href="#sd-25-6-六-元数据的两个极端-海量小文件与超大文件">六、元数据的两个极端：海量小文件与超大文件</a><a class="reading-toc-link level-3" href="#sd-25-6-1-小文件的账算在哪里">6.1 小文件的账算在哪里</a><a class="reading-toc-link level-3" href="#sd-25-6-2-大文件的代价不在元数据上">6.2 大文件的代价不在元数据上</a><a class="reading-toc-link level-2" href="#sd-25-7-七-三种形态怎么选-hdfs-ceph-对象存储">七、三种形态怎么选：HDFS、Ceph、对象存储</a><a class="reading-toc-link level-3" href="#sd-25-7-1-选型判据-两个问题">7.1 选型判据：两个问题</a><a class="reading-toc-link level-2" href="#sd-25-8-八-怎么验证-五个必须做的实验">八、怎么验证：五个必须做的实验</a><a class="reading-toc-link level-2" href="#sd-25-9-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-25-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-24-distributed-store/"><small>← 上一篇</small><span>分布式存储系统</span></a></div><div><a href="/2026/12/25/system-design-26-distributed-cache/"><small>下一篇 →</small><span>分布式缓存</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

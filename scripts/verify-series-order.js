@@ -1,6 +1,6 @@
 /* Run with playwright-cli run-code --filename=scripts/verify-series-order.js after opening the local site.
  *
- * 八个专题的名称与展示顺序必须在四处一致：首页专题卡、博客面板、归档页的
+ * 九个专题的名称与展示顺序必须在四处一致：首页专题卡、博客面板、归档页的
  * 品类链接与阅读路径、专题页的「探索其他专题」。
  *
  * 期望值从 scripts/series-catalog.cjs 直接读——那是专题名称与顺序的唯一事实源，
@@ -10,7 +10,7 @@ async (page) => {
   const base = 'http://127.0.0.1:4000';
   const catalog = await (await page.request.get(base + '/scripts/series-catalog.cjs')).text();
   const EXPECT = [...catalog.matchAll(/name: '([^']+)'/g)].map((m) => m[1]);
-  if (EXPECT.length !== 8) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，不是 8 条');
+  if (EXPECT.length !== 9) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，不是 9 条');
 
   const out = [];
   const check = (condition, message) => {
@@ -19,7 +19,7 @@ async (page) => {
   };
   const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-  /* 1. 首页「八条路径」专题卡 */
+  /* 1. 首页「九条路径」专题卡 */
   await page.goto(base + '/', { waitUntil: 'load' });
   const cards = await page.locator('.series-grid .series-card h4').allTextContents();
   check(same(cards, EXPECT), '首页专题卡顺序：' + cards.join(' / '));
@@ -37,7 +37,7 @@ async (page) => {
   const sections = await page.locator('.archive-series-section .reading-section-head h2').allTextContents();
   check(same(sections, EXPECT), '归档阅读路径顺序：' + sections.join(' / '));
 
-  /* 5. 八个专题页的「探索其他专题」 */
+  /* 5. 九个专题页的「探索其他专题」 */
   const cats = [...catalog.matchAll(/cat: '([a-z-]+)'/g)].map((m) => m[1]);
   for (const cat of cats) {
     await page.goto(base + '/categories/' + cat + '/', { waitUntil: 'load' });
@@ -62,6 +62,7 @@ async (page) => {
     ['/2026/06/13/observable-ops-01-01-product-overview/', '智能系统运维产品设计手记'],
     ['/2026/12/02/partner-01-product-positioning/', '企智搭 · 数字伙伴产品设计手记'],
     ['/2026/12/10/platform-01-module-map/', '企智搭 · 智能中台产品设计手记'],
+    ['/2026/12/23/system-design-01-what-is-architecture/', '软件系统设计笔记'],
   ]) {
     await page.goto(base + url, { waitUntil: 'load' });
     const crumb = (await page.locator('.article-breadcrumb a').last().textContent()).trim();

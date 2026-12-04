@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>分布式系统 31 · 分布式计算 | 软件系统设计笔记</title>
+  <meta name="description" content="数据搬到哪、状态存在哪、失败后怎么续——批处理与流处理各自的答案，以及 shuffle、倾斜与不重不漏的成立前提。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="分布式系统 31 · 分布式计算">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/system-design-31-distributed-compute/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="数据搬到哪、状态存在哪、失败后怎么续——批处理与流处理各自的答案，以及 shuffle、倾斜与不重不漏的成立前提。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/system-design-31-distributed-compute/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">分布式系统 31 ·</span>
+      <h1 class="post-title" itemprop="name headline">分布式计算</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一个计算任务大到单机装不下时，要解决的就不是「怎么并行」，而是三笔账：数据怎么搬到算它的地方，算到一半的状态放在哪，机器挂了之后怎么接着算。三笔账各有一个记账单位——网络字节、状态体积、恢复时间。</p>
+  <p>分布式系统第 30 篇解决了任务由谁、在什么时候、被放到哪台机器上；分布式系统第 24 篇讲清了数据怎么切分、怎么复制。这一篇处理中间那一层：计算框架拿到分片和机器之后，怎么把一次计算做完、算对，并且算错了还能重来。</p>
+</blockquote>
+
+<h2 id="sd-31-1-一-算不完之后-先决定搬数据还是搬计算">一、算不完之后：先决定搬数据还是搬计算</h2>
+
+<p>数据量超出单机的内存与磁盘吞吐时只有两条路：把数据搬到计算旁边，或者把计算搬到数据旁边。前者的账单是网络带宽——日志、埋点、订单流水这类数据的产出是连续的，搬一遍的字节数就等于数据量本身；后者的账单是调度与数据局部性——你得让任务落到它要读的数据所在的机器上，而这不一定做得到。</p>
+<p>几乎所有分布式计算框架都选了后者。理由很直接：计算代码只有几 MB，输入数据是 TB 级，搬代码的代价可以忽略。但这条路有一个前提——输入必须能被切成若干份，每份能被独立处理。这一步叫分片（split）。</p>
+<p>分片大小是需要论证的值，不是默认值。HDFS 的默认块大小是 128MB，MapReduce 的分片通常与块对齐，因为一个分片跨两个块就意味着要跨节点读。切得太碎，Task 数量暴涨，每个 Task 都要一次调度、一次进程启动、一次 shuffle 写出，调度开销吃掉并行收益；切得太大，并行度不够，而且任何一次失败重跑都要按分片粒度重来。实践中的取法是让单个 Task 的处理时间落在几十秒到几分钟这个量级——低于它，调度与启动占主导；高于它，长尾与重试的代价开始变贵。</p>
+<p>任务被派到哪台机器由调度器决定，但计算框架会向调度器提要求。数据局部性分三档，代价差一个量级：</p>
+<table>
+  <thead>
+    <tr><th scope="col">局部性档位</th><th scope="col">数据在哪</th><th scope="col">走什么链路</th><th scope="col">什么时候会落到这一档</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>node-local</td><td>与任务同节点</td><td>本地磁盘，不占网络</td><td>本地有空闲槽位，且数据刚被读过</td></tr>
+      <tr><td>rack-local</td><td>同机架的另一节点</td><td>机架内带宽</td><td>本地槽位被占，等过了 locality wait</td></tr>
+      <tr><td>off-rack</td><td>跨机架</td><td>跨机架链路，最贵</td><td>集群资源紧张，或数据刚写入还没分发完</td></tr>
+  </tbody>
+</table>
+<p>局部性做不好的现场很具体：作业能跑完，但读输入那一段普遍慢，Task 耗时分布均匀、整体墙钟时间却很长，监控上看到的是「CPU 不高、网络打满」。这类现象常被误判成数据量太大，实际是任务被派到了不该去的地方。调度器本身怎么选、怎么排队、怎么抢占，见分布式系统第 30 篇；这一篇只关心计算框架这一侧提出的偏好和它失效时的样子。</p>
+<p>分片切好了，每个任务在自己节点上读自己的那份输入，这一段不需要任何跨节点通信。但只要计算需要跨记录的视野——按 key 聚合、两张表 join、全局排序——就绕不开把中间结果搬到一起。谁来搬、搬到哪、搬错了怎么办，MapReduce 给出的答案至今仍是所有批处理框架的底座。</p>
+
+<h2 id="sd-31-2-二-mapreduce-把搬运写进框架-不给应用代码">二、MapReduce：把搬运写进框架，不给应用代码</h2>
+
+<p>MapReduce 只交给应用两个函数，<code>map</code> 和 <code>reduce</code>。中间那次通信由框架独占，应用代码碰不到——这个约束不是简化，是它能跑到上万台机器的根本原因。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-mapreduce-flow.svg" alt="MapReduce 的三段式数据流：map 在本地读分片并产出中间键值对，shuffle 把数据跨节点搬到按 key 分组的 reduce，reduce 只处理属于自己分区的数据" loading="lazy"><figcaption>MapReduce 的三段式数据流：map 在本地读分片并产出中间键值对，shuffle 把数据跨节点搬到按 key 分组的 reduce，reduce 只处理属于自己分区的数据</figcaption></figure>
+<p>三段各有明确职责。Map 阶段把输入切成若干分片，每台机器读自己的分片，对每条记录调用用户写的 map 函数，产出中间键值对，溢写到执行节点本地磁盘并按 key 分区。Shuffle 阶段由框架按分区把各执行节点的中间结果拉到对应的 reduce 节点，同一个 key 的数据必须汇到同一台机器。Reduce 阶段每台机器把属于自己分区的中间结果拉过来，调用用户写的 reduce 函数，输出最终结果——经典实现写回 HDFS。</p>
+<p>shuffle 贵在两层。物理上，数据要跨机器走，而网络带宽与磁盘 IO 通常是集群里最稀缺的资源。逻辑上，同一个 key 的数据必须落到同一台机器上处理，所以 map 的输出不能就地消费，必须先完整地分发出去。</p>
+<p>这套结构里有三条设计约束，共同决定了 MapReduce 的性格。记录是唯一的输入输出单位，中间没有别的形态。任务之间不能通信，整个计算过程中唯一的通信机会就是 map 与 reduce 之间那次 shuffle。框架知道每个任务的状态：master 周期性地向 worker 发心跳，某个 worker 超时未响应，master 就把它的任务重新分配给别人。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>第三条约束是白拿的容错。<strong>任务之间不能相互依赖，框架就永远知道「重跑这一个任务」是安全的</strong>——它不会污染别人的中间状态，也不需要理解应用逻辑。程序结构上的严格限制，换来的是框架侧的完备容错。</p>
+</aside>
+<p>shuffle 也不是纯负担。有它才能做全局聚合（reduce 才能看到某个 key 的全部数据）、全局排序和 join。MapReduce 里所有需要跨记录视野的操作都必须穿过 shuffle 这道门，费用是固定的；想绕开它，只能自己实现一套跨节点分发。</p>
+<p>这笔交易的代价写在这里：结构换来了极致的可扩展性，代价是表达力被压成 map-reduce 两段。落盘、串行、分钟级延迟都是为「在几千台廉价机器上跑完 PB 级离线任务」服务的正确设计，不是实现缺陷。当一个计算需要三层、四层不同的算子组合时，你只能拆成多个作业串起来跑，每个作业都要把中间结果完整写回存储层再读出来，代价立刻被放大。</p>
+<p>想换掉「每个作业必然落一次盘」和「只能两段」这两件事、又不想放弃框架兜底容错，Spark 就是照着这个清单改的。</p>
+
+<h2 id="sd-31-3-三-shuffle-这笔账-分片数-落盘倍数与长尾">三、shuffle 这笔账：分片数、落盘倍数与长尾</h2>
+
+<p>shuffle 的账要分三笔算：字节数、分片数、分布。字节总量等于 map 输出总量——每条记录只去一个下游分区，所以它不随扇出放大；真正按扇出放大的是传输分片数与连接数；决定墙钟时间的则是分布。</p>
+
+<h3 id="sd-31-3-1-分片数与落盘倍数">3.1 分片数与落盘倍数</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/comp-shuffle-fanout.svg" alt="shuffle 的扇出：M 个上游分区 × R 个下游分区，一个上游分区的输出要发给所有下游分区" loading="lazy"><figcaption>shuffle 的扇出：M 个上游分区 × R 个下游分区，一个上游分区的输出要发给所有下游分区</figcaption></figure>
+<p>图里那 9 条连线就是分片数 M × R。每个 map 任务都要把自己的输出切成 R 份写到本地磁盘，每个 reduce 任务都要向 M 个节点各发一次拉取请求。M 和 R 都取到几百时，分片数就是十万级，其中大量分片只有几十 KB，连接数、请求次数、磁盘上的小文件数一起往上涨。Spark 3 的自适应查询执行（AQE）做 shuffle 分区合并，省的正是这一笔——把过多的小分区合并，减少网络连接数与调度开销——而不是省字节。</p>
+<p>第二笔是落盘。map 端溢写本地磁盘，reduce 端拉回来再排序、必要时再溢写一次，所以一次 shuffle 的磁盘 IO 至少是数据量的两倍。这也是为什么「中间结果能不能不落盘」会成为一代引擎的分水岭。</p>
+
+<h3 id="sd-31-3-2-分布-长尾的诊断与治法">3.2 分布：长尾的诊断与治法</h3>
+
+<p>第三笔是分布。数据倾斜的典型现场是同一个 Stage 内大部分 Task 几十秒跑完，个别 Task 跑几十分钟，整个 Stage 卡在那一个 Task 上。判定口径很明确：同一个 Stage 内最大 Task 耗时与中位 Task 耗时的比值超过 3 就该警惕。一个只占 1% 数据的热点键，能让整个 Stage 的墙钟时间翻倍。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-skew-func.svg" alt="数据倾斜的三个来源与对应治法：热点业务键靠加盐打散或上游预聚合，默认值集中靠过滤加随机前缀或自定义分区函数，join 两侧分布不一致靠广播小表或 AQE 拆分倾斜分区" loading="lazy"><figcaption>数据倾斜的三个来源与对应治法：热点业务键靠加盐打散或上游预聚合，默认值集中靠过滤加随机前缀或自定义分区函数，join 两侧分布不一致靠广播小表或 AQE 拆分倾斜分区</figcaption></figure>
+<p>三类来源对应三种治法。热点业务键（某个大商家、某个爆款商品）靠加盐打散或上游预聚合；默认值集中（大量 null 被分区函数映射到同一个分区）靠先过滤再补随机前缀，或者换自定义分区函数；join 两侧分布不一致靠广播小表或 AQE 拆分倾斜分区。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>shuffle 的成本由数据分布决定，不由引擎决定。</strong> 换引擎换不掉 shuffle，调参数调不平分布。加盐打散要把一个 key 的数据拆到多个分区、处理端再做一次合并，多一轮网络；广播小表是把小表复制到每个 executor，规模有上限，超限就退化成普通 shuffle；AQE 拆分倾斜分区只在运行时生效，对批作业还取决于它能不能在作业结束前观察到倾斜。它们都在数据已经被分错区之后补救，而分区键的设计发生在更早的地方。</p>
+</aside>
+<p>诊断不要靠猜。Spark UI 里看 Stage 内每个 Task 的耗时分布，Flink 里看每个 subtask 的 busy time 与 backpressured time 的分布。长尾先查数据分布，再查引擎配置——调参只能缓解分不均，治不了不均。</p>
+<p>账算清楚了就会发现：谁能把落盘和「只能两段」这两件事换掉，谁就能省下大部分 IO。这正是 Spark 的全部动机。</p>
+
+<h2 id="sd-31-4-四-spark-换掉了落盘和形状-shuffle-照旧">四、Spark 换掉了落盘和形状，shuffle 照旧</h2>
+
+<p>Spark 保留了 MapReduce 的核心假设——数据不可变、算子组合成图、框架负责容错——换掉的是两件事：计算不再被限制在两层，中间结果不再必须落盘。</p>
+<p>计算被表达成一棵有向无环图。算子分两类：窄依赖（每个子分区只依赖一个父分区，如 map、filter）不需要 shuffle，可以在同一个 stage 内流水线执行；宽依赖（如 groupByKey、join）需要 shuffle。Spark 以宽依赖为界把图切成 Stage，每个 Stage 内部再按分区切成若干 Task，Task 是调度的最小单元。<strong>Stage 之间的边界，就是数据必须落地的边界。</strong></p>
+<p>内存计算让中间结果尽量留在 executor 的堆里，不够再溢写磁盘。迭代算法因此可以把中间结果跨迭代复用，不必每一轮都从存储层重新读一遍。容错靠弹性数据集与血统：每个数据集记录着它是从哪些父数据集、经过什么算子算出来的，某个分区丢了不需要备份数据，按血统重算即可。</p>
+<p>推测执行是 Spark 补上对付慢节点的零件。集群里总有几台机器慢：磁盘老化、CPU 被邻居抢走、虚拟机被宿主机抢占。Spark 监控各 Task 的耗时，某个 Task 明显拖后于同 Stage 的中位数时启动一个副本，谁先跑完用谁的结果。代价有三：多起一个 Task 白烧一份 CPU 与内存；副本也会参与 shuffle 写出；如果算子有外部副作用（写数据库、发消息），被执行两次的那个副本会造成重复副作用——这类算子要么关掉推测执行，要么让写出本身幂等。开启条件通常取「同 Stage 内 Task 耗时中位数的 2 倍以上」这类阈值，不建议无条件打开。</p>
+<p>Spark SQL 与 DataFrame 是另一个方向的演进。把计算表达成结构化的关系代数之后，Catalyst 优化器可以做基于规则的改写（谓词下推、常量折叠、列裁剪），并把这些改写下推到存储引擎——Parquet、ORC 的分区裁剪与谓词下推让引擎只读真正需要的数据块。这一步让 Spark 从「快的批处理框架」变成「通用数据引擎」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">MapReduce</th><th scope="col">Spark</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>中间结果</td><td>每个作业结束必然落盘一次</td><td>只在 Stage 边界落地，其余留在内存</td></tr>
+      <tr><td>表达形状</td><td>map-reduce 两段，多步要拆成多个作业</td><td>任意 DAG，一次作业表达多步</td></tr>
+      <tr><td>迭代计算</td><td>每轮重新从存储层读</td><td>中间结果可跨迭代复用</td></tr>
+      <tr><td>容错粒度</td><td>重跑任务，任务之间无依赖</td><td>按血统重算丢失分区；重试会连带重算上游 Stage</td></tr>
+      <tr><td>延迟量级</td><td>分钟级，含启动、调度与落盘</td><td>秒到分钟级，取决于 Stage 数与是否命中内存</td></tr>
+      <tr><td>shuffle</td><td>有，且必须落盘</td><td>有，一分没少</td></tr>
+      <tr><td>优化器</td><td>无</td><td>Catalyst 改写并下推到存储引擎</td></tr>
+  </tbody>
+</table>
+<p>代价在这一栏里也写得清楚。Stage 越多，落地点越多，一轮作业的落盘次数越接近迭代轮数；内存优先意味着 executor 的堆一旦紧张就出现 spill，性能会突然掉一个台阶而不是线性下降。<strong>「用了 Spark 就是快」这个误判的根源就在这里</strong>：Spark 消除的是中间落盘，shuffle 一点没变少，同样的倾斜会让 Spark 一样慢。优化器能把倾斜的代价减小，但改不了业务键本身的分布。</p>
+<p>批处理这条路走到头，延迟量级停在分钟级。想把反馈压到秒级，只能换数据边界——把「等数据齐了再算」改成「算到哪算到哪」。这一换，状态就从临时变成了长期负债。</p>
+
+<h2 id="sd-31-5-五-流处理-状态从临时变成长期负债">五、流处理：状态从临时变成长期负债</h2>
+
+<p>流处理不是更快的批处理，它换的是数据边界。批处理读的是一个有界的、静止的数据集，流处理读的是一个无界的、持续到来的数据流；把流处理的数据源截断到某个时刻，它就退化成了一个批处理作业。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-batch-stream-layers.svg" alt="批处理与流处理在数据边界、延迟口径、状态、容错方式、适用场景五个维度上的对照" loading="lazy"><figcaption>批处理与流处理在数据边界、延迟口径、状态、容错方式、适用场景五个维度上的对照</figcaption></figure>
+<p>五个维度里，真正改变问题性质的是状态那一行。批处理的状态是任务级的：中间结果、聚合累加器随作业结束一起释放，作业之间互不相干，一次失败重跑整个任务即可。流处理的状态是算子级、跨记录、长期的：窗口内的计数、去重集合、会话状态要一直维护在内存或磁盘上，而且这份状态必须能被序列化、被持久化、被恢复。</p>
+<p>背压是流处理独有的机制，也是状态问题的一部分。下游处理不过来时，上游不能无限制地往队列里塞数据，否则要么 OOM，要么延迟无限增长。背压把压力沿数据流向上游传导：下游慢，上游就少拉一点、少处理一点。Flink 1.13 之后用的是基于信用的流控（credit-based flow control），把流控从 TCP 层显式提到了算子之间。</p>
+<p>背压是保护，不是免费午餐。它生效时整个作业的处理速率会掉下来，表现为端到端延迟上升、积压增长。<strong>如果监控只看 QPS 不看积压，一个被背压压住的流作业看起来仍然很健康</strong>——它只是处理得慢，而且慢得没有告警。</p>
+<p>两边的账很清楚：批处理用分钟级延迟换来了简单的状态模型与批式的成本摊销；流处理用长期驻留的状态换来了秒级反馈。边界在状态规模——状态能塞进内存时流作业是最省资源的，状态一旦大到必须落盘，检查点时长、恢复时长和存储成本会同时上升。</p>
+<p>状态既然长期驻留，就必须回答三个问题：什么时候算（时间语义）、放哪（状态后端）、多久存一次（检查点）。</p>
+
+<h2 id="sd-31-6-六-什么时候算-状态放哪-多久存一次">六、什么时候算、状态放哪、多久存一次</h2>
+
+<p>流作业的三个参数互相牵制：水位线决定窗口何时关闭，状态后端决定状态能有多大，检查点间隔决定恢复要付多少时间。三个都往松里调，作业就会在某个时刻开始永远追赶。</p>
+
+<h3 id="sd-31-6-1-时间语义-事件时间与水位线">6.1 时间语义：事件时间与水位线</h3>
+
+<p>事件携带自己的时间戳（订单创建时间、日志产生时间），这是事件时间；引擎实际处理到它的时间是处理时间。两者的差距在网络抖动、积压、重启之后可能很大。风控要按事件时间算「一小时内下单超过 5 次」，如果用处理时间，重启期间积压的事件会被压缩到同一秒触发，规则直接失效。</p>
+<p>网络延迟、多个上游、并行采集都会让事件乱序到达。水位线是引擎对时间的承诺：发出水位线 W，意味着「我预计不会再收到事件时间 ≤ W 的数据了」。窗口什么时候关闭由水位线决定，而不是由处理进度决定。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-watermark-flow.svg" alt="水位线：窗口何时关闭由它决定，不由处理进度决定" loading="lazy"><figcaption>水位线：窗口何时关闭由它决定，不由处理进度决定</figcaption></figure>
+<p>取值是延迟与正确性之间的取舍。设得松（容忍的乱序上限大），窗口关得晚、延迟高、状态存得久；设得紧，早到的迟到数据会被丢弃或打到侧输出流——所以侧输出流必须有人接，接不住就等于静默丢数据。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>水位线最经典的事故形态是<strong>上游某个分区没数据了</strong>。它的水位线不再推进，下游窗口永远等不到关闭条件，整个作业的 checkpoint 都跟着卡住。Flink 的对策是给空闲源打「空闲标记」，把它从水位线计算里摘出去；但这会带来一个副作用——判断「真的没数据」还是「暂时没数据」本身就是猜测，摘错了就是一次窗口提前关闭。</p>
+</aside>
+
+<h3 id="sd-31-6-2-状态后端与检查点">6.2 状态后端与检查点</h3>
+
+<p>状态放哪由状态规模决定，不由引擎版本新旧决定。堆内的 HashMap 状态后端访问快，但状态受堆大小限制，做检查点时要遍历并序列化整个状态，大状态下停顿明显。嵌入式 RocksDB 状态后端把状态放本地磁盘、支持增量检查点，能突破堆内存限制，代价是访问延迟更高、磁盘占用更大。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">堆内 HashMap 后端</th><th scope="col">嵌入式 RocksDB 后端</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>状态放哪</td><td>executor 的 JVM 堆</td><td>本地磁盘，可配内存块缓存</td></tr>
+      <tr><td>访问延迟</td><td>最低，直接是内存操作</td><td>更高，多一次序列化与磁盘查找</td></tr>
+      <tr><td>状态上限</td><td>受堆大小限制</td><td>受本地磁盘限制</td></tr>
+      <tr><td>检查点</td><td>全量快照，大状态停顿明显</td><td>支持增量检查点，只传变化的增量</td></tr>
+      <tr><td>什么情况下会出事</td><td>状态涨到堆吃紧，GC 停顿与 OOM</td><td>磁盘写满，随机读写把 IO 打满</td></tr>
+  </tbody>
+</table>
+<p>定时器是容易被忽略但很关键的能力：它让算子能在处理时间或事件时间的某个时刻触发一次动作——窗口关闭时输出、30 分钟无订单就关闭会话。没有定时器，「一段时间没有数据」这类逻辑只能靠业务自己维护时间轮。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p><strong>一个 checkpoint 时长超过其间隔的作业，等于永远在追赶。</strong> 它追不上实时水位，状态会持续增长，积压会持续扩大。监控上要盯的不是「checkpoint 有没有成功」，而是「checkpoint 时长与间隔的比值」——这个比值接近 1 时，故障恢复已经不可能追上进度了。</p>
+</aside>
+<p>三个参数的失效表现各不相同：水位线失灵表现为窗口迟迟不关，状态后端选错表现为 checkpoint 时长飙升或直接失败，检查点间隔设得太大表现为恢复时间以小时计。</p>
+<p>状态和位点都存下来了，剩下的问题是失败那一刻，这两者能不能对得上。</p>
+
+<h2 id="sd-31-7-七-失败之后-重试-推测执行与重放">七、失败之后：重试、推测执行与重放</h2>
+
+<p>恢复的难点不在把进程拉起来，而在把「算到哪了」可靠地存下来，并且保证恢复时状态与输入位点来自同一个切面。三种手段的粒度依次递增。</p>
+<p>任务重试是最细的粒度。MapReduce 的 master 心跳超时会把任务重新分配，Spark 也会重跑失败的 Task。代价是连锁放大：Spark 里一个后期 Task 失败，会触发它依赖的整个 Stage 重算，上游算子全部再跑一遍。<strong>Stage 越多，重试的放大倍数越大。</strong></p>
+<p>推测执行针对的是「慢」而不是「错」：给拖后的 Task 起一个副本，谁先完成用谁的结果。它的边界是幂等——副本会带来重复副作用，所以有外部写副作用的算子要么关掉推测执行，要么让写出本身幂等。</p>
+<p>检查点重放是流处理的主要手段。检查点保存的是「某个时刻，所有算子的状态 + 输入源的读取位点」的原子快照。故障时从最近一个成功的检查点恢复，把源从这个位点之后的数据重放一遍，重新算出这段数据。因为状态和位点是配套的，重放出来的结果和故障前一致。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-flink-checkpoint-cycle.svg" alt="Flink 的检查点与故障恢复回路：周期快照把算子状态与源位点原子地存下，节点故障后从最近快照回滚位点重放，恢复完成后继续按同样周期取下一轮快照" loading="lazy"><figcaption>Flink 的检查点与故障恢复回路：周期快照把算子状态与源位点原子地存下，节点故障后从最近快照回滚位点重放，恢复完成后继续按同样周期取下一轮快照</figcaption></figure>
+<p>图里的关键在「原子」二字。状态和位点必须来自同一个时刻的切面，否则恢复后会多放或漏放一段数据。Flink 的做法是在数据流里插入 checkpoint barrier，与 barrier 一起流过的数据构成一个一致切面。</p>
+<p>恢复耗时有一个可以算的近似式：恢复耗时 ≈ 检查点间隔 + 状态重放时间，而状态重放时间随状态体积与源位点回退幅度增长。检查点间隔设成 10 分钟，就意味着每次故障最多要重算 10 分钟的输入。</p>
+<p>故障的影响面是另一半。同一 executor 里的多个 Task 共享一份 JVM 堆，一个 Task 申请了超大数组就能把整个 executor 的内存打爆，导致同一 executor 上所有作业的 Task 一起失败。这不是 bug，是共享内存的必然结果。隔离手段从软到硬：作业队列与资源配额、独立的 executor 池、按业务线的命名空间与节点池。判据只有一条——一个作业的故障能不能被限制在自己的边界内。资源怎么分池、怎么抢占，属于调度层的决策，见分布式系统第 30 篇。</p>
+<p>这三种手段救的都是「进程没了」，救不了「算错了」。重放能保证结果与故障前一致，前提是算子本身的逻辑没有缺陷。</p>
+<p>重放能保证「算得一样」，但不重不漏还要写出侧配合——而这一步通常在框架的控制范围之外。</p>
+
+<h2 id="sd-31-8-八-exactly-once-的前提在框架边界上">八、exactly-once 的前提在框架边界上</h2>
+
+<p>框架内部的不重不漏几乎免费，出了框架边界就要 sink 自己配合。文档里笼统写 exactly-once 的人，通常不会告诉你它在哪里不成立。</p>
+<p>机制是这样串起来的。Flink 在数据流里插入 checkpoint barrier，与 barrier 一起流过的数据构成一个一致切面，把所有算子此刻的状态拍成快照存到状态后端，源算子把当前读取位点一起写进快照。sink 收到 barrier 时先做预提交（pre-commit），等这个检查点全局完成后才真正提交（commit）。这样要么两边都成功，要么两边都不生效。</p>
+<figure class="sd-figure"><img src="/images/system-design/comp-sink-2pc-sequence.svg" alt="检查点与 sink 的两阶段提交：barrier 插入数据流、算子状态与源位点写入同一快照、sink 预提交、检查点完成后提交" loading="lazy"><figcaption>检查点与 sink 的两阶段提交：barrier 插入数据流、算子状态与源位点写入同一快照、sink 预提交、检查点完成后提交</figcaption></figure>
+<p>图里最容易被跳过的是第三步：源读取位点和算子状态写进的是同一个快照。少了这一条，恢复时状态是新的、位点是旧的，中间那段数据就会被算两遍或者漏掉。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>端到端 exactly-once 的前提是端到端可控。</strong> 它建立在两件事的配合上：源能把自己的读取位点写进检查点（读多少、能重放多少都由框架知道），以及 sink 能配合两阶段提交或幂等写入。在框架内部它几乎免费，出了框架的边界它就不再免费。</p>
+</aside>
+<p>前提要逐个环节检查：</p>
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">exactly-once 的前提</th><th scope="col">不满足时的表现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>源</td><td>读取位点可持久化、可回退、可重放</td><td>重启后从旧位点继续，多算或漏算一段</td></tr>
+      <tr><td>算子</td><td>状态可序列化、可做一致切面快照；算子逻辑确定</td><td>快照切面不一致，恢复后结果与故障前不同</td></tr>
+      <tr><td>sink</td><td>支持两阶段提交，或写入本身幂等（唯一键去重）</td><td>重放产生重复写入，下游看到重复单据</td></tr>
+      <tr><td>端到端</td><td>整条链路都在同一套语义内</td><td>中间经过消息队列、缓存、外部系统时语义断裂</td></tr>
+  </tbody>
+</table>
+<p>如果 sink 是一个完全不受框架控制的系统——比如只提供普通写接口的第三方 HTTP 服务——这个链条就断了：框架只能保证「不重复写」或「不丢」，不能两者兼得，除非那个接口本身幂等。</p>
+<p>落地上只有一条路：逐个 sink 标注一致性级别，哪些是真 exactly-once，哪些是「不重复写但可能丢」，哪些只是「至少一次」。改用幂等写入则要求下游有唯一键约束，并且幂等键的生成规则要能跨重放保持一致——用处理时间或者随机数生成的幂等键，重放一次就换了一批，等于没有幂等。幂等机制本身怎么设计，见分布式系统第 28 篇。</p>
+<p>这些前提都写在配置和 sink 的能力里，读文档读不出来，只能靠实验。</p>
+
+<h2 id="sd-31-9-九-怎么验证-四个必须做的实验">九、怎么验证：四个必须做的实验</h2>
+
+<p>分布式计算的故障几乎都表现为「某个阶段慢」而不是「某个地方报错」，所以验收必须分两层：作业级回答「要不要告警」，阶段级回答「慢在哪一步」。只做作业级，最常见的误判是把「作业活着但很慢」当成正常——一个持续落后、积压不断增长的流作业，状态是 running，QPS 看起来完全健康。</p>
+<table>
+  <thead>
+    <tr><th scope="col">层次</th><th scope="col">看什么</th><th scope="col">典型指标</th><th scope="col">用来回答</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>作业级</td><td>整体健康度</td><td>作业状态、重启次数、总处理条数、端到端延迟、积压量</td><td>要不要告警？业务链路断没断？</td></tr>
+      <tr><td>阶段级</td><td>瓶颈定位</td><td>shuffle 读写字节、spill 内存与磁盘、Task 耗时分布、GC 时间、checkpoint 时长、背压时长</td><td>慢在哪一步？为什么慢？</td></tr>
+  </tbody>
+</table>
+<p>四个实验，每个都要有可验收的口径：</p>
+<ol>
+<li><strong>注入节点宕机，看恢复。</strong> 在 Flink 里 kill 掉一个 TaskManager 进程，在 Spark 里 kill 掉一个 executor。观察三件事：作业是否自动重启、重启耗时多久、重启后的处理条数与位点是否与宕机前连续。最后一项才是重点——只看到「作业恢复了」不能证明没有重复处理。验收口径：下游落库按业务唯一键去重后，总条数与输入条数严格相等。</li>
+<li><strong>构造数据倾斜，看长尾。</strong> 往测试数据里灌一个占比 1% 的热点键，跑同一个作业，对比倾斜前后的 Stage 耗时。如果倾斜让作业耗时翻了五倍而不是增加 1%，倾斜就被定位了；此时再看 Task 级耗时分布，确认长尾集中在个别 Task 上。</li>
+<li><strong>中途触发一次恢复，然后对账。</strong> 这件事不能靠「跑完没报错」来验收。做法是在 sink 端按唯一 ID 做幂等写入并记录计数，或者跑一个独立的对账作业，比对「期望条数 = 实际条数 = 去重后条数」。流式作业必须在运行中途主动 kill 一次进程，再对账。</li>
+<li><strong>压 shuffle 阶段，确认瓶颈落在预期位置。</strong> 很多「Spark 很慢」的工单，真正的答案是「瓶颈不在计算，在 shuffle」。看 Stage 指标里的 shuffle 读写字节数、spill 磁盘量与分片大小分布：shuffle 字节远大于输入量，说明 map 端在膨胀（列转行、重复读取、多轮 shuffle 叠加），先查 map 输出为什么这么大；分片数过多、大量分片只有几十 KB，说明扇出太大，该合并分区；spill 频繁，说明内存不足；Task 耗时普遍均匀但总时长长，说明瓶颈在计算而不在并行度。四种情况四种药方，混淆了就是白优化。</li>
+</ol>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>这四个实验不该是上线前做一次的事。把它们做成常驻的演练脚本、挂进发布流程：每次升级引擎版本、每次调整并行度或分区数之后重跑一遍，结论写回文档。故障复盘出来的新失效形态，再回填成新的条款。</p>
+</aside>
+<figure class="sd-figure"><img src="/images/system-design/comp-checklist-cycle.svg" alt="把验证固化成机制：写成规范、进门禁、故障复盘回填条款、按真实频率重排优先级" loading="lazy"><figcaption>把验证固化成机制：写成规范、进门禁、故障复盘回填条款、按真实频率重排优先级</figcaption></figure>
+<p>适用边界也要说清。数据量小到单机几十分钟能跑完时，引入分布式框架是把调度与 shuffle 的复杂度换回来一个不需要的容错；批处理的分钟级延迟对交互式分析不成立，这类负载要么走预计算，要么走列存加向量化引擎；流处理的秒级承诺在「状态必须落盘且检查点时长已接近间隔」时不成立——那时它只是一个跑得很慢的批处理。</p>
+
+<h2 id="sd-31-10-自检清单">自检清单</h2>
+
+<p>对着你负责的计算任务过一遍：</p>
+<ul>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 数据在哪、状态在哪、失败了怎么办这三个问题，各自的答案写下来了吗？答案在配置里，还是只在文档里？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 分片大小是按「单个 Task 几十秒到几分钟」定的，还是沿用了默认值？改过之后看过 Task 数量吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 读输入阶段有没有出现「CPU 不高、网络打满」？任务拿到的是 node-local 槽位还是跨机架？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> shuffle 的传输分片数（M × R）算过吗？有没有大量几十 KB 的小分片？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> Stage 内最大 Task 耗时与中位 Task 耗时的比值是多少？超过 3 就是在为倾斜付钱。</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 迭代算法有几轮？每轮的中间结果是真的被复用了，还是仍然全量落盘重算？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 流式作业的 checkpoint 时长与间隔的比值是多少？状态后端的选择与状态规模匹配吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 水位线的乱序容忍度是按业务定的，还是随手填的默认值？上游空闲的场景处理了吗？侧输出流有人接吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 每个 sink 的一致性级别标注清楚了吗？跨系统写出用的是两阶段提交还是幂等？幂等键能跨重放保持一致吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 一个作业的 Task 撑爆内存，会不会带走同一 executor 上别人的 Task？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 阶段级指标（shuffle 字节、spill、Task 耗时分布、checkpoint 时长、背压时长）能查到吗？</li>
+<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 注入过一次节点宕机吗？恢复后的结果做过条数对账，确认不重不漏吗？</li>
+</ul>
+
+<h2 id="sd-31-11-小结">小结</h2>
+
+<p>分布式计算的三笔账各有记账单位：数据怎么搬算网络字节，状态怎么管算状态体积，失败怎么恢复算恢复时间。MapReduce 用最严格的程序结构换来了最可靠的容错，代价是中间落盘、作业串行和分钟级延迟；Spark 拆掉了这两样，把 DAG、内存计算和血统补上，但 shuffle 一分没少，而 shuffle 的成本由数据分布决定，不由引擎决定——这也是为什么倾斜只能靠分区键设计和上游预聚合来治，调参只能缓解。</p>
+<p>流处理换掉的是数据边界，状态随之从临时变成长期负债：事件时间与水位线决定什么时候算，状态后端决定状态能有多大，检查点间隔决定恢复要付多少时间。三个参数互相牵制，任何一个往松里调过头，作业就会从「慢」滑到「永远在追赶」。而恢复能保证的只是「算得和故障前一样」，不重不漏还要写出侧配合——源位点要能写进快照，sink 要支持两阶段提交或幂等写入。框架内部这一段几乎免费，出了框架边界就得自己付。</p>
+<p>真正决定成败的往往不是选了哪个框架。倾斜、隔离、阶段级可观测性、演练，这几件事做扎实了，MapReduce 也能跑得很稳；做不扎实，Spark 和 Flink 一样会以一次故障的形式来纠正你。这些结论都不接受文档作为证据——注入一次故障、对一次账、看一次 Task 耗时分布，比读十份设计文档更快知道自己在哪。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-31-1-一-算不完之后-先决定搬数据还是搬计算">一、算不完之后：先决定搬数据还是搬计算</a><a class="reading-toc-link level-2" href="#sd-31-2-二-mapreduce-把搬运写进框架-不给应用代码">二、MapReduce：把搬运写进框架，不给应用代码</a><a class="reading-toc-link level-2" href="#sd-31-3-三-shuffle-这笔账-分片数-落盘倍数与长尾">三、shuffle 这笔账：分片数、落盘倍数与长尾</a><a class="reading-toc-link level-3" href="#sd-31-3-1-分片数与落盘倍数">3.1 分片数与落盘倍数</a><a class="reading-toc-link level-3" href="#sd-31-3-2-分布-长尾的诊断与治法">3.2 分布：长尾的诊断与治法</a><a class="reading-toc-link level-2" href="#sd-31-4-四-spark-换掉了落盘和形状-shuffle-照旧">四、Spark 换掉了落盘和形状，shuffle 照旧</a><a class="reading-toc-link level-2" href="#sd-31-5-五-流处理-状态从临时变成长期负债">五、流处理：状态从临时变成长期负债</a><a class="reading-toc-link level-2" href="#sd-31-6-六-什么时候算-状态放哪-多久存一次">六、什么时候算、状态放哪、多久存一次</a><a class="reading-toc-link level-3" href="#sd-31-6-1-时间语义-事件时间与水位线">6.1 时间语义：事件时间与水位线</a><a class="reading-toc-link level-3" href="#sd-31-6-2-状态后端与检查点">6.2 状态后端与检查点</a><a class="reading-toc-link level-2" href="#sd-31-7-七-失败之后-重试-推测执行与重放">七、失败之后：重试、推测执行与重放</a><a class="reading-toc-link level-2" href="#sd-31-8-八-exactly-once-的前提在框架边界上">八、exactly-once 的前提在框架边界上</a><a class="reading-toc-link level-2" href="#sd-31-9-九-怎么验证-四个必须做的实验">九、怎么验证：四个必须做的实验</a><a class="reading-toc-link level-2" href="#sd-31-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-31-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-30-distributed-job/"><small>← 上一篇</small><span>分布式任务</span></a></div><div><a href="/2026/12/25/system-design-32-distributed-trace/"><small>下一篇 →</small><span>分布式链路追踪</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
