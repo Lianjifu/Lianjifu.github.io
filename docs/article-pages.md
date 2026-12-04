@@ -47,7 +47,7 @@ node scripts/agent-platform/integrate.cjs
 | `observable-ops` | 智能系统运维产品设计手记 | 故障诊断与自动化执行 |
 | `digital-partner` | 企智搭 · 数字伙伴产品设计手记 | 企业级数字员工平台的岗位化设计 |
 | `agent-platform` | 企智搭 · 智能中台产品设计手记 | 十五个能力域的边界与实现 |
-| `system-design` | 软件系统设计笔记 | 架构基础、案例、分布式与微服务 |
+| `system-design` | 软件系统设计笔记 | 架构设计基础、案例、分布式与微服务 |
 
 这段文案最终来自 Hexo 源仓库的布局模板。重新生成 Hexo 输出前要在源仓库同步，否则会被覆盖回旧文案。
 

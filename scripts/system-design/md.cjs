@@ -18,26 +18,46 @@ const esc = (s) =>
 /* ---------- 编号换算 ---------- */
 
 const GROUP_ALIAS = {
-  架构基础: 'arch',
-  系统案例: 'case',
+  架构设计基础: 'arch',
+  架构系统案例: 'case',
   分布式系统: 'dist',
   微服务系统: 'ms',
 };
 
-/* 「架构基础第 08 篇」「分布式系统第 08」「分布式系统第 04–06 篇」 → 保留组名，编号换成连续号 */
-function rewriteRefs(text, flatOf) {
-  const re = /(架构基础|系统案例|分布式系统|微服务系统)(\s*第\s*)(\d{1,2})(\s*[–\-—]\s*(\d{1,2}))?(\s*篇)?/g;
-  return text.replace(re, (m, name, di, a, sep, b, unit) => {
-    const key = GROUP_ALIAS[name];
-    const fa = flatOf(key, Number(a));
-    if (!fa) return m;
-    let fb = null;
-    if (b) {
-      fb = flatOf(key, Number(b));
-      if (!fb) return m;
+/* 一组编号：单个 NN、区间 NN–MM，或用、分隔的若干个 */
+const LIST_RE = /(架构设计基础|架构系统案例|分布式系统|微服务系统)(\s*第\s*)(\d{1,2}(?:\s*[、,，]\s*\d{1,2})*(?:\s*[–\-—]\s*\d{1,2})?)(\s*篇)?/g;
+
+const pad2 = (n) => String(n).padStart(2, '0');
+
+/* 把一段编号列表里的每个号换成全站连续编号，保留原来的分隔符 */
+function rewriteNumberList(text, key, flatOf) {
+  const parts = text.split(/([、,，])/);
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 2 === 1) continue; // 分隔符原样保留
+    const m = parts[i].match(/^(\d{1,2})(\s*[–\-—]\s*(\d{1,2}))?$/);
+    if (!m) return null;
+    const a = flatOf(key, Number(m[1]));
+    if (!a) return null;
+    if (m[3] === undefined) {
+      parts[i] = pad2(a);
+      continue;
     }
-    const pad = (n) => String(n).padStart(2, '0');
-    return name + di + pad(fa) + (sep ? sep + pad(fb) : '') + (unit || '');
+    const b = flatOf(key, Number(m[3]));
+    if (!b) return null;
+    parts[i] = pad2(a) + m[2].replace(/\d+/, pad2(b));
+  }
+  return parts.join('');
+}
+
+/* 「架构设计基础第 08 篇」「分布式系统第 07、08 篇」「分布式系统第 04–06 篇」
+ * → 保留组名，编号换成全站连续号 */
+function rewriteRefs(text, flatOf) {
+  return text.replace(LIST_RE, (m, name, di, nums, unit) => {
+    const key = GROUP_ALIAS[name];
+    if (!key) return m;
+    const rewritten = rewriteNumberList(nums, key, flatOf);
+    if (rewritten === null) return m;
+    return name + di + rewritten + (unit || '');
   });
 }
 

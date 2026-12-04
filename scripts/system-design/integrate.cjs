@@ -27,7 +27,7 @@ const HERO = {
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
   intro:
-    '四十篇，从「架构是什么」一路写到「消息网关怎么设计」。四组并列：架构基础把概念、度量、视角、分层与模式讲成可验收的口径；系统案例复盘八个真实系统的架构演进；分布式系统处理多节点之后凭空出现的那批问题；微服务系统讲拆完之后耦合怎么解、契约怎么定、南北向入口与异步出口怎么落。每一篇都写清方案的代价、适用边界与失效现象。',
+    '四十篇，从「架构是什么」一路写到「消息网关怎么设计」。四组并列：架构设计基础把概念、度量、视角、分层与模式讲成可验收的口径；架构系统案例复盘八个真实系统的架构演进；分布式系统处理多节点之后凭空出现的那批问题；微服务系统讲拆完之后耦合怎么解、契约怎么定、南北向入口与异步出口怎么落。每一篇都写清方案的代价、适用边界与失效现象。',
   count: (n) => n,
 };
 
@@ -175,7 +175,7 @@ ${header}
         </aside>
         <details class="code-picker">
           <summary>
-            选择分组 · <span id="current-chapter">架构基础</span
+            选择分组 · <span id="current-chapter">架构设计基础</span
             ><span aria-hidden="true">⌄</span>
           </summary>
           <nav aria-label="移动分组导航">
@@ -257,7 +257,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
             ><span class="series-symbol indigo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="4.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="10.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="16.2" width="16.8" height="3.6" rx="1.2"/></svg></span>
             <div class="series-body">
               <h4>${series.SERIES}</h4>
-              <p>架构基础、案例、分布式与微服务</p>
+              <p>架构设计基础、案例、分布式与微服务</p>
             </div>
             <span class="series-count"
               >${String(total).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span

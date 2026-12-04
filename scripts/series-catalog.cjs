@@ -21,7 +21,7 @@ const SERIES = [
   { cat: 'observable-ops',      name: '智能系统运维产品设计手记',     short: '故障诊断与自动化执行',        dot: 'teal' },
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
-  { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构基础、案例、分布式与微服务', dot: 'indigo' },
+  { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构设计基础、案例、分布式与微服务', dot: 'indigo' },
 ];
 
 const byCat = {};

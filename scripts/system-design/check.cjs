@@ -90,17 +90,21 @@ series.CHAPTERS.forEach((c) => {
   if (body.includes('src="figs/') || body.includes('href="figs/')) fail(c.no + ' 还留着源稿相对路径');
 
   /* 5. 交叉引用 */
-  [...body.matchAll(/(架构基础|系统案例|分布式系统|微服务系统)\s*第\s*(\d{1,2})\s*篇/g)].forEach((m) => {
+  [...body.matchAll(/(架构设计基础|架构系统案例|分布式系统|微服务系统)\s*第\s*([\d、,，\u2013\-—\s]+?)\s*篇/g)].forEach((m) => {
     refCount++;
-    const n = Number(m[2]);
     const range = RANGE[m[1]];
     if (!range) return fail(c.no + ' 引用了不认识的组：' + m[1]);
-    if (n < range[0] || n > range[1]) {
-      fail(c.no + ' 交叉引用越界：' + m[0] + '（该组在全站是 ' + range[0] + '–' + range[1] + '）');
-    }
-    if (GROUP_OF_FLAT[n] !== m[1]) {
-      fail(c.no + ' 交叉引用指错组：' + m[0] + '（第 ' + n + ' 篇属于「' + GROUP_OF_FLAT[n] + '」）');
-    }
+    m[2].split(/[、,，]/).map((x) => x.trim()).filter(Boolean).forEach((x) => {
+      const nums = x.match(/\d{1,2}/g) || [];
+      nums.forEach((num) => {
+        const n = Number(num);
+        if (n < range[0] || n > range[1]) {
+          fail(c.no + ' 交叉引用越界：' + m[1] + ' 第 ' + num + ' 篇（该组在全站是 ' + range[0] + '–' + range[1] + '）');
+        } else if (GROUP_OF_FLAT[n] !== m[1]) {
+          fail(c.no + ' 交叉引用指错组：' + m[1] + ' 第 ' + num + ' 篇属于「' + GROUP_OF_FLAT[n] + '」');
+        }
+      });
+    });
   });
 });
 
