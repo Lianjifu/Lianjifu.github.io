@@ -1,5 +1,5 @@
 ---
-title: 分布式数据库 Bigtable
+title: 走进 Bigtable
 desc: 稀疏、有序、多版本的巨型 Map：读写路径、Bloom、Row Key 设计，以及 LSM-Tree 的读、写与空间三重放大。
 ---
 > **本章导读**：Bigtable 用一张稀疏、有序、多版本的巨型 Map 存海量数据。Master 管元数据与调度，Tablet Server 管一段 row range，底层用 GFS 持久化 WAL 与 SSTable；LSM-Tree 把随机写变成顺序写，代价是读放大、写放大与空间放大。本章按读写路径、Bloom、Row Key、Compaction 与容量估算展开。
