@@ -16,11 +16,11 @@
 
 图示改为按需加载后，浏览器检查不再等待图示渲染。要确认图示本身能画出来，需滚动经过图示再统计 `.mermaid svg` 数量：滚动到底后应有 `.mermaid svg` 与 `.mermaid` 数量相等、`.mermaid-error` 为 0。
 
-上一篇和下一篇依照九个专题页中的顺序生成，首尾不跨专题。旧正文中的章节导航保留在原始内容中但隐藏，避免与统一底部导航重复。
+上一篇和下一篇依照十个专题页中的顺序生成，首尾不跨专题。旧正文中的章节导航保留在原始内容中但隐藏，避免与统一底部导航重复。
 
 ## 博客面板文案
 
-全站每一页右上角的「博客」折叠面板里，九个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 246 个文件里（235 篇文章 + 归档、首页、关于、9 个专题页）。改文案要全量替换，不要只改专题页：
+全站每一页右上角的「博客」折叠面板里，十个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 271 个文件里（258 篇文章 + 归档、首页、关于、10 个专题页）。改文案要全量替换，不要只改专题页：
 
 ```bash
 grep -rl "旧文案" --include="*.html" . | xargs sed -i '' 's/旧文案/新文案/g'
@@ -31,11 +31,12 @@ grep -rl "旧文案" --include="*.html" . | xargs sed -i '' 's/旧文案/新文�
 ```bash
 node scripts/partner/integrate.cjs
 node scripts/agent-platform/integrate.cjs
+node scripts/system-design-practice/integrate.cjs
 ```
 
-即可把全站 246 个页面的面板、首页专题卡、归档目录与专题页「探索其他专题」一起对齐。
+即可把全站 271 个页面的面板、首页专题卡、归档目录与专题页「探索其他专题」一起对齐。
 
-当前九个专题（顺序即展示顺序）：
+当前十个专题（顺序即展示顺序）：
 
 | 分类 | 名称 | 面板副标题 |
 | --- | --- | --- |
@@ -48,12 +49,13 @@ node scripts/agent-platform/integrate.cjs
 | `digital-partner` | 企智搭 · 数字伙伴产品设计手记 | 企业级数字员工平台的岗位化设计 |
 | `agent-platform` | 企智搭 · 智能中台产品设计手记 | 十五个能力域的边界与实现 |
 | `system-design` | 软件系统设计笔记 | 架构设计基础、案例、分布式与微服务 |
+| `system-design-practice` | 系统设计实战手记 | 二十三道系统设计题，从需求走到兜底 |
 
 这段文案最终来自 Hexo 源仓库的布局模板。重新生成 Hexo 输出前要在源仓库同步，否则会被覆盖回旧文案。
 
 ## 正文排版口径
 
-全站正文首行统一空两字符（`text-indent: 2em`）。规则只作用于 `.post-body` 的直接子段落：引用块、列表项、思考笔记等嵌套段落不参与缩进。九个专题的写法不同，但口径一致：
+全站正文首行统一空两字符（`text-indent: 2em`）。规则只作用于 `.post-body` 的直接子段落：引用块、列表项、思考笔记等嵌套段落不参与缩进。十个专题的写法不同，但口径一致：
 
 - Claude Code 源码手记、智能安全运营产品设计手记、智能系统运维产品设计手记：由 `css/article.css` 按 `data-series` 统一覆盖。
 - AI 编程工程实践手记五篇：在页面内联样式里定义，01–03 用 `.post-body > p`，04、05 用 `.post-body .content-block > p`。
@@ -62,6 +64,7 @@ node scripts/agent-platform/integrate.cjs
 - 「企智搭 · 数字伙伴产品设计手记」三十五篇：在 `css/partner-series.css` 里定义；专题入口页另用 `css/partner-index.css`。
 - 「企智搭 · 智能中台产品设计手记」四十一篇：在 `css/agent-platform-series.css` 里定义；专题入口页另用 `css/agent-platform-index.css`。
 - 「软件系统设计笔记」四十篇：在 `css/system-design-series.css` 里定义；专题入口页另用 `css/system-design-index.css`。
+- 「系统设计实战手记」二十三篇：在 `css/system-design-practice-series.css` 里定义；专题入口页另用 `css/system-design-practice-index.css`。目录只列六个大段（`data-toc-mode="h2"`），子小节带编号、正文里能扫到。
 
 展示性段落用类名排除，不参与缩进：文末的修订说明统一标记为 `note-meta`，AI 编程工程实践手记的分节摘要为 `section-summary`，OpenClaw 与 AI 智能体系统设计手记的导语、指标行、提示面板首行分别是 `oc-lead`、`oc-metric`、`oc-callout-lead`。
 

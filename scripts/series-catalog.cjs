@@ -1,14 +1,15 @@
 'use strict';
-/* 全站九个专题的名称、顺序与一句话简介：唯一事实源。
+/* 全站十个专题的名称、顺序与一句话简介：唯一事实源。
  *
  * 这一份清单决定三处必须一致的界面：
- *   1. 首页「八条路径，持续探索」专题卡
+ *   1. 首页「十条路径，持续探索」专题卡
  *   2. 每页右上角的博客面板
  *   3. 归档页的品类链接与「探索其他专题」
  *
  * 名称与顺序一旦改动，三个地方要一起改；改这里，再跑
  *   node scripts/partner/integrate.cjs
  *   node scripts/agent-platform/integrate.cjs
+ *   node scripts/system-design-practice/integrate.cjs
  * 即可把全站对齐。
  */
 
@@ -22,6 +23,7 @@ const SERIES = [
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
   { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构设计基础、案例、分布式与微服务', dot: 'indigo' },
+  { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十三道系统设计题，从需求走到兜底', dot: 'cyan' },
 ];
 
 const byCat = {};
@@ -29,7 +31,7 @@ SERIES.forEach((s) => {
   byCat[s.cat] = s;
 });
 
-/* 博客面板的八条入口，顺序与上面一致 */
+/* 博客面板的十条入口，顺序与上面一致 */
 const panelGrid = () =>
   SERIES.map(
     (s) =>

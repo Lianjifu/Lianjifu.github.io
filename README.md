@@ -9,8 +9,8 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-235-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
-[![专题](https://img.shields.io/badge/专题-8-f97316?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-258-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![专题](https://img.shields.io/badge/专题-10-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
 
@@ -52,7 +52,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 235 篇文章、9 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 258 篇文章、10 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -65,6 +65,7 @@
 | 企智搭 · 数字伙伴产品设计手记 | 35 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | 软件系统设计笔记 | 40 | 架构设计基础、架构系统案例、分布式系统与微服务系统四组并列：概念与度量、分层与演进、模式与三板斧，八个真实系统的演进复盘，以及分布式与微服务的设计取舍 | [分组目录](https://lianjifu.cn/categories/system-design/) |
+| 系统设计实战手记 | 23 | 一道系统设计题从需求走到兜底：六阶段作战循环打底，八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
 
@@ -72,7 +73,7 @@
 - [关于我](https://lianjifu.cn/about/)：技术方向、项目经历和公开资料。
 - [博客目录](https://lianjifu.cn/archives/)：按专题和阅读顺序查看全部文章。
 
-九个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再重跑 `node scripts/partner/integrate.cjs`、`node scripts/agent-platform/integrate.cjs` 与 `node scripts/system-design/integrate.cjs` 即可四处同步。
+十个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再重跑各专题的 integrate 脚本即可四处同步。
 
 ## ✦ 页面能力
 
@@ -130,8 +131,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── index.html                    # 首页
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
-├── categories/                   # 九个专题入口
-├── 2026/                         # 235 篇文章页面
+├── categories/                   # 十个专题入口
+├── 2026/                         # 258 篇文章页面
 │   ├── 05/21/                    # Claude Code 源码手记（28 篇）
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
@@ -140,7 +141,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
-│   └── 12/23–12/26/              # 软件系统设计笔记（40 篇）
+│   ├── 12/23–12/26/              # 软件系统设计笔记（40 篇）
+│   └── 12/27–12/31/              # 系统设计实战手记（23 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
 ├── images/                       # Logo、静态背景和文章配图
@@ -150,8 +152,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
 ├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
 ├── output/playwright/            # 浏览器检查留存的截图
-├── search.xml                    # 旧搜索页面使用的搜索索引（235 条）
-├── atom.xml                      # Atom 订阅文件（235 条）
+├── search.xml                    # 旧搜索页面使用的搜索索引（258 条）
+├── atom.xml                      # Atom 订阅文件（258 条）
 ├── tags/                         # 旧标签页
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md
@@ -166,7 +168,9 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [js/reading-index.js](./js/reading-index.js) | 博客目录交互 |
 | [js/article-reader.js](./js/article-reader.js) | 文章目录高亮、移动折叠和代码复制 |
 | [js/article-diagrams.js](./js/article-diagrams.js) | Mermaid 图示、放大和引导表折叠 |
-| [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 九个专题的名称、顺序与副标题的唯一事实源 |
+| [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 十个专题的名称、顺序与副标题的唯一事实源 |
+| [scripts/system-design-practice/build.cjs](./scripts/system-design-practice/build.cjs) | 「系统设计实战手记」23 篇文章页的生成器 |
+| [scripts/system-design-practice/integrate.cjs](./scripts/system-design-practice/integrate.cjs) | 该专题接进全站：专题页、面板、首页、归档、搜索与订阅 |
 
 ## ✦ 文档索引
 
@@ -180,13 +184,14 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十三篇系列的定位、篇目结构与术语口径 |
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记四十篇的分组结构、编号换算与生成流水线 |
+| [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十三篇的五层结构、编号换算与生成流水线 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
 
 ## ✦ 已知限制
 
 - atom.xml 的历史 XML 转义问题（`ATT&CK` 未写成 `ATT&amp;CK`）已于 2026-11-26 修复，`atom.xml` 与 `search.xml` 现可通过 `xmllint --noout` 严格解析。
-- /categories/ 没有分类总览页，请使用九个专题入口或 [/archives/](https://lianjifu.cn/archives/)。
+- /categories/ 没有分类总览页，请使用十个专题入口或 [/archives/](https://lianjifu.cn/archives/)。
 - Mermaid 使用 CDN 优先、本地资源回退，并在图示接近视口时才加载；网络不可用时，页面可能保留 Mermaid 源文本。
 
 ## ✦ 作者
