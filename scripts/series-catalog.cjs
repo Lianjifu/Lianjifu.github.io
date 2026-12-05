@@ -23,7 +23,7 @@ const SERIES = [
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
   { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构设计基础、案例、分布式与微服务', dot: 'indigo' },
-  { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十三道系统设计题，从需求走到兜底', dot: 'cyan' },
+  { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
 ];
 
 const byCat = {};

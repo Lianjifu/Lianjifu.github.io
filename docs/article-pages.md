@@ -1,6 +1,6 @@
 # 文章页维护
 
-235 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」四十一篇另加 `css/agent-platform-series.css`，「软件系统设计笔记」四十篇另加 `css/system-design-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
+260 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」四十一篇另加 `css/agent-platform-series.css`，「软件系统设计笔记」四十篇另加 `css/system-design-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
 
 站点 Logo 与 favicon 统一使用 `images/jifu-mark.svg` 的六边形 JL 标记，避免继续显示 NexT 默认 N 图标。
 
@@ -49,7 +49,7 @@ node scripts/system-design-practice/integrate.cjs
 | `digital-partner` | 企智搭 · 数字伙伴产品设计手记 | 企业级数字员工平台的岗位化设计 |
 | `agent-platform` | 企智搭 · 智能中台产品设计手记 | 十五个能力域的边界与实现 |
 | `system-design` | 软件系统设计笔记 | 架构设计基础、案例、分布式与微服务 |
-| `system-design-practice` | 系统设计实战手记 | 二十三道系统设计题，从需求走到兜底 |
+| `system-design-practice` | 系统设计实战手记 | 二十五道系统设计题，从需求走到兜底 |
 
 这段文案最终来自 Hexo 源仓库的布局模板。重新生成 Hexo 输出前要在源仓库同步，否则会被覆盖回旧文案。
 

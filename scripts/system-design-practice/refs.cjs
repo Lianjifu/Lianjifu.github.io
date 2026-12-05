@@ -80,4 +80,16 @@ function rewriteSecs(text, series) {
   });
 }
 
-module.exports = { rewriteRefs, rewriteSecs, cnToInt };
+/* 源稿里的章号简写：ch02 是读放大 → 第 04 篇是读放大 */
+const SHORT_RE = /\bch(\d{1,2})\b/g;
+
+function rewriteShorthand(text, series) {
+  return String(text).replace(SHORT_RE, (m, n) => {
+    const c = Number(n);
+    const flat = series.FLAT_OF_SRC[c];
+    if (!flat) return '原书第 ' + c + ' 章';
+    return '第 ' + String(flat).padStart(2, '0') + ' 篇';
+  });
+}
+
+module.exports = { rewriteRefs, rewriteSecs, rewriteShorthand, cnToInt };

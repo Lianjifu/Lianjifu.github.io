@@ -2,7 +2,7 @@
 /* 从冻结的源稿生成「系统设计实战手记」专题的文章页。
  *
  * 用法：
- *   node scripts/system-design-practice/build.cjs          全部 23 篇
+ *   node scripts/system-design-practice/build.cjs          全部 25 篇
  *   node scripts/system-design-practice/build.cjs 12       只生成第 12 篇
  *
  * 输入：
@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const { mdToHtml, esc } = require('../system-design/md.cjs');
-const { rewriteRefs, rewriteSecs } = require('./refs.cjs');
+const { rewriteRefs, rewriteSecs, rewriteShorthand } = require('./refs.cjs');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -99,7 +99,7 @@ function parseSource(text) {
 /* ---------- 正文上下文 ---------- */
 
 const ctx = {
-  rewriteRefs: (t) => rewriteSecs(rewriteRefs(t, series), series),
+  rewriteRefs: (t) => rewriteShorthand(rewriteSecs(rewriteRefs(t, series), series), series),
 };
 
 /* 代码块里的「§2.3.7」也要换：ASCII 图里的小节号是给人看的标签 */

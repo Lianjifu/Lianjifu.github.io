@@ -41,7 +41,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 
 ```bash
 # 正文基准
-node scripts/verify-articles.cjs           # 235 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 260 篇正文哈希与页面外壳
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
 node scripts/update-manifest.cjs --write    # 复核后重写基准
 
