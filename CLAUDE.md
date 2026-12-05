@@ -43,6 +43,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 # 正文基准
 node scripts/verify-articles.cjs           # 260 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
+node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
 node scripts/update-manifest.cjs --write    # 复核后重写基准
 
@@ -87,11 +88,12 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | --- | --- |
 | `verify-articles.cjs` | 输出 `260 exact article-body hashes and modern shells verified` |
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
+| `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致」：首页项目卡与「关于我」实践清单逐条对齐 |
 | `system-design/check.cjs` | 输出「40 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与交叉引用全部有效 |
 | `system-design-practice/check.cjs` | 输出「25 篇，1201 个锚点，全部通过」：六段结构、§ 小节引用与「第 NN 篇」交叉引用全部有效 |
 | `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十个专题」 |
-| `verify-series-order.js` | `passed` 44 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致 |
+| `verify-series-order.js` | `passed` 56 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short` |
 | `verify-articles-browser.js` | `pages` 260，`failures` 与 `errors` 均为空 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
