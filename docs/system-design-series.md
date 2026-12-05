@@ -46,7 +46,7 @@ node scripts/update-manifest.cjs --write       # 改正文后重算基准
 
 `build.cjs` 读源稿 → 解析 `##` 与 `###` 两级标题 → 生成锚点 id（`sd-<篇号>-<序号>-<标题 slug>`）与目录 → 套全站文章页外壳。`integrate.cjs` 是幂等的，重复跑不会重复插入。
 
-改专题名或顺序：`scripts/series-catalog.cjs` 是全站九个专题的唯一事实源，改完重跑 integrate 脚本，再用 `node scripts/verify-series-order.js` 核对首页专题卡、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处是否一致。
+改专题名或顺序：`scripts/series-catalog.cjs` 是全站十个专题的唯一事实源，改完重跑 integrate 脚本，再用 `node scripts/verify-series-order.js` 核对首页专题卡、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处是否一致。
 
 ## 页面样式
 

@@ -169,6 +169,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [js/article-reader.js](./js/article-reader.js) | 文章目录高亮、移动折叠和代码复制 |
 | [js/article-diagrams.js](./js/article-diagrams.js) | Mermaid 图示、放大和引导表折叠 |
 | [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 十个专题的名称、顺序与副标题的唯一事实源 |
+| [scripts/verify-links.cjs](./scripts/verify-links.cjs) | 全站站内链接与锚点体检 |
 | [scripts/system-design-practice/build.cjs](./scripts/system-design-practice/build.cjs) | 「系统设计实战手记」25 篇文章页的生成器 |
 | [scripts/system-design-practice/integrate.cjs](./scripts/system-design-practice/integrate.cjs) | 该专题接进全站：专题页、面板、首页、归档、搜索与订阅 |
 
