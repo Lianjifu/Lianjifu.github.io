@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const { mdToHtml, esc } = require('../system-design/md.cjs');
-const { rewriteRefs, rewriteSecs, rewriteShorthand } = require('./refs.cjs');
+const { rewriteRefs, rewriteSecs, rewriteShorthand, rewriteSelf } = require('./refs.cjs');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -99,22 +99,25 @@ function parseSource(text) {
 /* ---------- 正文上下文 ---------- */
 
 const ctx = {
-  rewriteRefs: (t) => rewriteShorthand(rewriteSecs(rewriteRefs(t, series), series), series),
+  rewriteRefs: (t) =>
+    rewriteSelf(rewriteShorthand(rewriteSecs(rewriteRefs(t, series), series), series)),
 };
 
 /* 代码块里的「§2.3.7」也要换：ASCII 图里的小节号是给人看的标签 */
 function rewriteCodeBlocks(html) {
   return html.replace(/<pre><code([^>]*)>([\s\S]*?)<\/code><\/pre>/g, (m, attrs, code) =>
-    '<pre><code' + attrs + '>' + rewriteSecs(code, series) + '</code></pre>'
+    '<pre><code' + attrs + '>' + rewriteSelf(rewriteSecs(code, series)) + '</code></pre>'
   );
 }
 
 /* 小节标题里的编号也跟着换：总纲第 02 章的「2.3.1」在本专题里是第 04 篇的「4.3.1」 */
 function remapTitle(title, src) {
-  if (typeof src !== 'number') return title;
-  const flat = series.FLAT_OF_SRC[src];
-  if (!flat) return title;
-  return title.replace(/^\d+(\.\d+)*/, (m) => m.replace(/^\d+/, String(flat)));
+  let t = title;
+  if (typeof src === 'number') {
+    const flat = series.FLAT_OF_SRC[src];
+    if (flat) t = t.replace(/^\d+(\.\d+)*/, (m) => m.replace(/^\d+/, String(flat)));
+  }
+  return rewriteSelf(t);
 }
 
 /* ---------- 组装正文 ---------- */

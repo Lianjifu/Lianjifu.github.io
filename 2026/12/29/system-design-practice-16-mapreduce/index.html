@@ -193,7 +193,8 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p><strong>本章导读</strong>：MapReduce 的难点不是写一个 map 和一个 reduce，而是让上千个任务在廉价机器上跑完且结果正确。Shuffle 按 key 重分布数据，容错靠重试与推测执行，瓶颈通常在数据倾斜与磁盘 IO，而不是算力。本章按分片与本地性、Shuffle 与溢写、容错与推测执行、倾斜治理展开。</p>
+  <p><strong>引言</strong>：MapReduce 的难点不是写一个 map 和一个 reduce，而是让上千个任务在廉价机器上跑完且结果正确。</p>
+  <p>Shuffle 按 key 重分布数据，这一步既是吞吐的瓶颈，也是正确性的瓶颈：数据倾斜会让一个 reduce 拖垮整轮，磁盘溢写会让机器慢到超时。容错靠重试与推测执行兜底，但倾斜和溢写要靠设计提前防住。</p>
 </blockquote>
 
 <h2 id="sdp-16-1-核心定义与业务定位">16.1 核心定义与业务定位</h2>
@@ -202,13 +203,13 @@
 <p><strong>业务定位</strong>：</p>
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">本章的答案</th></tr>
+    <tr><th scope="col">维度</th><th scope="col">本篇的答案</th></tr>
   </thead>
   <tbody>
       <tr><td>谁买单 / 省了谁的钱</td><td>数据平台与 SRE 买单，真正被省掉的是写分布式代码的人力。这份人力不出现在集群账单上，所以最容易被低估</td></tr>
       <tr><td>买的是什么</td><td>三件自己搞不定的事：容错（任务重试 + 推测执行 + Master checkpoint）、规模（10TB 输入、约 8 万 Map、2000 节点、2 小时 SLA）、正确性（作业 ID 幂等 + 输出临时目录原子提交）</td></tr>
       <tr><td>为什么不能只用单机</td><td>单机脚本没有分片、Shuffle、重试与推测执行。10TB 输入按 128MB Split 切是约 8 万个 Map，单作业 SLA 2 小时、集群 2000 节点，单机既撑不起并行度，也给不出失败可重跑</td></tr>
-      <tr><td>为什么不能只用开源方案</td><td>开源引擎各有边界。本章的落盘换容错换来的是磁盘 IO 多、迭代低效（§16.3.20）；Spark/Flink 的迭代与实时优势也换不来 MapReduce 的两阶段可重放。选型按作业形态走，不按谁更先进（§16.6.5）</td></tr>
+      <tr><td>为什么不能只用开源方案</td><td>开源引擎各有边界。本篇的落盘换容错换来的是磁盘 IO 多、迭代低效（§16.3.20）；Spark/Flink 的迭代与实时优势也换不来 MapReduce 的两阶段可重放。选型按作业形态走，不按谁更先进（§16.6.5）</td></tr>
       <tr><td>成本结构</td><td>集群算力最大，Shuffle IO 次之，存储居中，调度开销最小。输入 10TB 经 1.5 倍膨胀得中间数据约 15TB，按 0.5 压缩后 Shuffle 落盘约 7.5TB，单 Reduce 拉取约 3.75GB，8 万 Map ÷ 并行 2000 = 40 轮槽位</td></tr>
       <tr><td>供给约束</td><td>槽位与队列是硬约束。8 万 Map 在 2000 并行下要 40 轮才能跑完，且必须在 2 小时 SLA 内完成；队列额度不足表现为资源饥饿，大作业排队、小作业饿死，不是变慢而是排不上</td></tr>
       <tr><td>商业上的失败形态</td><td>数据平台退化成谁都能提交、谁都不敢信的一层：作业 ID 不幂等、输出直接覆盖生产目录、倾斜不治理。作业按时跑完，下游还在为重复数据做人工对账</td></tr>
@@ -504,7 +505,7 @@
 
 <h3 id="sdp-16-3-9-shuffle-环形缓冲-溢写与排序">16.3.9 Shuffle：环形缓冲、溢写与排序</h3>
 
-<p>Shuffle 是 Map 与 Reduce 之间的全量重分布，也是本章最贵的一段。Map 端把输出写入环形缓冲区，达到阈值后溢写到本地磁盘；溢写时按 <code>hash(key) % R</code> 分区、按 key 排序，可选的 Combiner 在落盘前做局部预聚合，减少后续网络传输。Reduce 端拉取各自分区后归并。</p>
+<p>Shuffle 是 Map 与 Reduce 之间的全量重分布，也是本篇最贵的一段。Map 端把输出写入环形缓冲区，达到阈值后溢写到本地磁盘；溢写时按 <code>hash(key) % R</code> 分区、按 key 排序，可选的 Combiner 在落盘前做局部预聚合，减少后续网络传输。Reduce 端拉取各自分区后归并。</p>
 <p>缓冲区阈值、溢写次数与合并因子直接决定 Map 端磁盘 IO。溢写文件过多时先合并再交给 Reduce 拉取，否则拉取阶段会被大量小文件拖慢。</p>
 
 <h3 id="sdp-16-3-10-reduce-拉取-归并与输出">16.3.10 Reduce：拉取、归并与输出</h3>
@@ -792,7 +793,7 @@ reason_code, degraded</code></pre>
 <p>四条假设里三条被证伪。只写「跑通了」的案例证明不了任何东西，能推翻自己结论的案例才是可迁移的工程经验。变体 A–D 是这组失败假设在四类真实输入上的复现，不是另外四个例子。</p>
 <table>
   <thead>
-    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本章的应对</th></tr>
+    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本篇的应对</th></tr>
   </thead>
   <tbody>
       <tr><td>A Reduce 倾斜</td><td>作业慢是算力不足，加机器、加 Reducer 就能解决</td><td>源头清洗 NULL 维度 + 只对 Top-K 热点 key 加盐两阶段；最大/中位 Task 耗时比告警（§16.3.17 / §16.4.3 / §16.5.2）</td></tr>

@@ -92,4 +92,12 @@ function rewriteShorthand(text, series) {
   });
 }
 
-module.exports = { rewriteRefs, rewriteSecs, rewriteShorthand, cnToInt };
+/* 自称：源稿是书的口吻，自称「本章」；本专题把每一章讲成一篇，
+ * 页面上的自称统一改成「本篇」，跟「第 NN 篇」「本系列」一致。 */
+const SELF_RE = /本章/g;
+
+function rewriteSelf(text) {
+  return String(text).replace(SELF_RE, '本篇');
+}
+
+module.exports = { rewriteRefs, rewriteSecs, rewriteShorthand, rewriteSelf, cnToInt };

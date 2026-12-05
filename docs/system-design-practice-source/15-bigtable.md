@@ -2,7 +2,10 @@
 title: 走进 Bigtable 的 LSM-Tree
 desc: 稀疏、有序、多版本的巨型 Map：读写路径、Bloom、Row Key 设计，以及 LSM-Tree 的读、写与空间三重放大。
 ---
-> **本章导读**：Bigtable 用一张稀疏、有序、多版本的巨型 Map 存海量数据。Master 管元数据与调度，Tablet Server 管一段 row range，底层用 GFS 持久化 WAL 与 SSTable；LSM-Tree 把随机写变成顺序写，代价是读放大、写放大与空间放大。本章按读写路径、Bloom、Row Key、Compaction 与容量估算展开。
+
+> **引言**：Bigtable 用一张稀疏、有序、多版本的巨型 Map 存海量数据。Master 管元数据与调度，Tablet Server 管一段 row range，底层用 GFS 持久化 WAL 与 SSTable。
+>
+> 它把随机写变成顺序写，代价是三重放大：读放大、写放大与空间放大。分层合并策略决定了这三样各自多大，容量估算决定这套配置在什么量级下成立。Bloom、Row Key 设计与 Compaction 也不是三个独立话题，而是同一套权衡的三个抓手。
 
 ### 13.1 核心定义与业务定位
 
