@@ -108,13 +108,13 @@ function run(ctx) {
       const desc = xmlEsc(descOf(c));
       const url = series.urlOf(c.no);
       const title = c.title;
-      const at2 = s.indexOf(TITLE + title + TITLE_END);
-      if (at2 >= 0) {
-        /* 已有这一条：就地更新字段，不重复插入 */
-        const eStart = s.lastIndexOf('  <entry>', at2);
-        const eEnd = s.indexOf('  </entry>', at2) + '  </entry>'.length;
+      /* 按地址认条目：改标题时原地更新，不会多出一条 */
+      const uAt = s.indexOf('<url>' + url + '</url>');
+      if (uAt >= 0) {
+        const eStart = s.lastIndexOf('  <entry>', uAt);
+        const eEnd = s.indexOf('  </entry>', uAt) + '  </entry>'.length;
         let entry = s.slice(eStart, eEnd);
-        entry = swap(entry, URL, URL_END, url);
+        entry = swap(entry, TITLE, TITLE_END, title);
         entry = swap(entry, CDATA_OPEN, CDATA_END, desc);
         entry = swap(entry, CAT, CAT_END, series.SERIES);
         entry = swap(entry, TAG, TAG_END, 'system-design-practice');
@@ -152,15 +152,16 @@ function run(ctx) {
       const url = series.urlOf(c.no);
       const date = series.dateOf(c.no);
       const title = c.title;
-      const at2 = s.indexOf(TITLE + title + TITLE_END);
-      if (at2 >= 0) {
-        const eStart = s.lastIndexOf('<entry>', at2);
-        const eEnd = s.indexOf('</entry>', at2) + '</entry>'.length;
+      const uAt = s.indexOf('http://lianjifu.cn' + url + '</id>');
+      if (uAt >= 0) {
+        const eStart = s.lastIndexOf('<entry>', uAt);
+        const eEnd = s.indexOf('</entry>', uAt) + '</entry>'.length;
         let entry = s.slice(eStart, eEnd);
+        entry = swap(entry, TITLE, TITLE_END, title);
         entry = swap(entry, SUMMARY, SUMMARY_END, desc);
         entry = entry.replace(TERMS_RE, TERMS_NEW);
-        entry = entry.replace(/2026-12-23T10:00:00.000Z/g, date + 'T10:00:00.000Z');
-        entry = entry.replace(/2026-12-23T12:00:00.000Z/g, date + 'T12:00:00.000Z');
+        entry = entry.replace(/2026-12-2[0-9]T10:00:00.000Z/g, date + 'T10:00:00.000Z');
+        entry = entry.replace(/2026-12-2[0-9]T12:00:00.000Z/g, date + 'T12:00:00.000Z');
         s = s.slice(0, eStart) + entry + s.slice(eEnd);
         updated++;
         return;
@@ -190,6 +191,17 @@ function run(ctx) {
       console.log('  正文基准清掉本专题旧行 ' + (rows.length - keep.length) + ' 条');
       rows = keep;
     }
+    /* 标题改了，正文基准里的 title 也要跟着改 */
+    let renamed = 0;
+    rows.forEach((r) => {
+      if (r.series !== series.CAT) return;
+      const c = series.byNo[String(r.order).padStart(2, '0')];
+      if (c && r.title !== c.title) {
+        r.title = c.title;
+        renamed++;
+      }
+    });
+    if (renamed) console.log('  正文基准更新标题 ' + renamed + ' 条');
     const wired = new Set(
       rows.filter((r) => r.series === series.CAT).map((r) => String(r.order).padStart(2, '0'))
     );
