@@ -23,7 +23,7 @@ series.CHAPTERS.forEach((c) => {
   const src = fs.readFileSync(file, 'utf8');
   const body = src.slice(src.indexOf('<div class="post-body'), src.indexOf('<aside class="article-toc-aside">'));
 
-  const secs = [...body.matchAll(/<h3 id="sec-(\d+)\.(\d+)">([^<]+)<\/h3>\s*<div class="oc-keypoint">\s*<h3>本章要点<\/h3>\s*<p>([\s\S]*?)<\/p>\s*<\/div>\s*<div class="thinking-note">\s*<h3>思考笔记<\/h3>\s*<p>([\s\S]*?)<\/p>/g)];
+  const secs = [...body.matchAll(/<h3 id="sec-(\d+)\.(\d+)">([^<]+)<\/h3>\s*<div class="oc-keypoint">\s*<h3>本篇要点<\/h3>\s*<p>([\s\S]*?)<\/p>\s*<\/div>\s*<div class="thinking-note">\s*<h3>思考笔记<\/h3>\s*<p>([\s\S]*?)<\/p>/g)];
   const h4 = [...body.matchAll(/<h4 id="sec-[\d.]+"/g)].length;
   const tables = [...body.matchAll(/<table>/g)].length;
   const code = [...body.matchAll(/<pre>/g)].length;

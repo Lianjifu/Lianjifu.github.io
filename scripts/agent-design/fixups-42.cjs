@@ -27,7 +27,7 @@ const path = require('path');
 const SRC = path.join(__dirname, '..', '..', 'docs', 'agent-design-source', '42-digital-finance.md');
 const RAW = fs.readFileSync(SRC, 'utf8');
 const CUT = RAW.indexOf('\n## 方法论工具箱');
-const APPENDIX = RAW.slice(CUT);
+const APPENDIX = CUT >= 0 ? RAW.slice(CUT) : '';
 
 /* 站内链接常量：跨章引用一律用博客篇号与站内链接 */
 const T2SQL = '<a href="/2026/11/26/agent-design-01-text2sql/">第 1 章 · 问数 Agent</a>';
@@ -43,9 +43,7 @@ const GUIDE = '<a href="/2026/12/01/agent-design-14-digital-shopping-guide/">第
 const TEACH = '<a href="/2026/12/01/agent-design-16-digital-teacher/">第 16 章 · 虚拟数字教师</a>';
 const HR = '<a href="/2026/12/01/agent-design-17-digital-hr/">第 17 章 · 虚拟数字 HR</a>';
 
-module.exports = [
-  // 先摘掉冻结源稿末尾的通用附录
-  [APPENDIX, ''],
+const FIXUPS = [
 
   // 源稿第 17 行
   [
@@ -708,3 +706,8 @@ module.exports = [
     '> **路由不在一张「AI 能力」清单上，却决定了**',
   ],
 ];
+
+/* 冻结源稿末尾若还留着总纲的通用方法论附录，生成前先摘掉 */
+if (APPENDIX) FIXUPS.unshift([APPENDIX, '']);
+
+module.exports = FIXUPS;

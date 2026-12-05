@@ -18,6 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const { mdToHtml } = require('./md.cjs');
 const series = require('./series.cjs');
+const { renameTerms } = require('./terms.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/agent-design-source');
@@ -77,7 +78,18 @@ function buildBody(plan, src, chapterNo) {
   const out = [];
   const toc = [];
 
-  out.push('<p class="oc-lead">\n  ' + plan.lead + '\n</p>');
+  /* 章首导语：三段式「引言」，第一段带「引言」标签 */
+  const leadParas = String(plan.lead)
+    .split(/\n{2,}/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  out.push(
+    '<div class="oc-lead">\n' +
+      leadParas
+        .map((x, i) => '  <p>' + (i === 0 ? '<strong>引言</strong>：' : '') + x + '</p>')
+        .join('\n') +
+      '\n</div>'
+  );
   out.push(renderGuide(plan.guide));
   out.push(renderOverview(plan.overview));
   out.push(renderRoute(plan.route));
@@ -102,7 +114,7 @@ function buildBody(plan, src, chapterNo) {
       const secTitle = chapterNo + '.' + segNo + '.' + (ki + 1) + ' ' + sec.title;
       out.push(
         '<h3 id="' + secId + '">' + secTitle + '</h3>' +
-          '<div class="oc-keypoint">\n<h3>本章要点</h3>\n<p>' + sec.key + '</p>\n</div>' +
+          '<div class="oc-keypoint">\n<h3>本篇要点</h3>\n<p>' + sec.key + '</p>\n</div>' +
           '<div class="thinking-note">\n<h3>思考笔记</h3>\n<p>' + sec.note + '</p>\n</div>'
       );
       toc.push({ level: 3, id: secId, text: secTitle });
@@ -137,19 +149,19 @@ function buildBody(plan, src, chapterNo) {
   const c = plan.closing;
   out.push(
     '<h2 id="' + segId + '">' + segTitle + '</h2>' +
-      '<div class="oc-part-lead"><strong>总结</strong>把这一章收成一页纸：结论、边界，以及下一章要解决什么。</div>'
+      '<div class="oc-part-lead"><strong>总结</strong>把这一篇收成一页纸：结论、边界，以及下一篇要解决什么。</div>'
   );
   toc.push({ level: 2, id: segId, text: segTitle });
 
   const subs = [
     ['一句话总结', '<div class="thinking-note">\n<h3>思考笔记</h3>\n<p>' + c.summary + '</p>\n</div>'],
     [
-      '本章结论',
+      '本篇结论',
       '<ol class="oc-points">\n' +
         c.points.map((p) => '  <li><strong>' + p[0] + '</strong>' + p[1] + '</li>').join('\n') +
         '\n</ol>',
     ],
-    ['下一章', '<p>' + c.next + '</p>'],
+    ['下一篇', '<p>' + c.next + '</p>'],
     [
       '相关阅读',
       '<ul>\n' +
@@ -201,7 +213,7 @@ function renderGuide(guide) {
 function renderOverview(rows) {
   return [
     '<div class="oc-keypoint">',
-    '  <h3>本章全景</h3>',
+    '  <h3>本篇全景</h3>',
     ...rows.map((r) => '  <p><strong>' + r[0] + '</strong>：' + r[1] + '</p>'),
     '</div>',
     '',
@@ -279,7 +291,7 @@ function buildPage(chapter, plan, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=13">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/agent-design.css?v=1">
+  <link rel="stylesheet" href="/css/agent-design.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=2" defer></script>
 </head>
@@ -323,7 +335,7 @@ const i = order.indexOf(no);
 const prev = i > 0 ? { url: series.urlOf(order[i - 1]), title: series.byNo[order[i - 1]].title } : null;
 const next = i < order.length - 1 ? { url: series.urlOf(order[i + 1]), title: series.byNo[order[i + 1]].title } : null;
 
-const page = buildPage(chapter, plan, body, toc, prev, next);
+const page = renameTerms(buildPage(chapter, plan, body, toc, prev, next));
 const outDir = path.join(ROOT, series.dateOf(no).replace(/-/g, '/'), series.slugOf(no));
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, 'index.html'), page);

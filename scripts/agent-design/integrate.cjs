@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
+const { renameTerms } = require('./terms.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
@@ -134,7 +135,7 @@ built.forEach((c) => {
     url: series.urlOf(c.no),
     file: dirOf(c.no) + '/' + series.slugOf(c.no) + '/index.html',
     title: c.title,
-    desc: plan.desc,
+    desc: renameTerms(plan.desc),
   };
 });
 

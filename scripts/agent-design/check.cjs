@@ -5,7 +5,7 @@
  *   1. 正文里不残留源稿的 §编号
  *   2. 标题里没有 undefined / 空字段
  *   3. 侧栏目录条目数 = 页面里带 id 的 h2/h3 数
- *   4. 本章要点与思考笔记各等于小节数
+ *   4. 本篇要点与思考笔记各等于小节数
  *   5. 跨篇引用用的是博客篇号，不是总纲章号
  */
 const fs = require('fs');
@@ -46,13 +46,13 @@ const headingCount = [...body.matchAll(/<h([23])\b([^>]*)>/g)].filter(
 if (tocCount !== headingCount)
   problems.push('目录 ' + tocCount + ' 条 ≠ 带 id 的 h2/h3 ' + headingCount + ' 个');
 
-// 4. 面板数量：正文段的小节每个都要有本章要点与思考笔记；结尾四小节不算
+// 4. 面板数量：正文段的小节每个都要有本篇要点与思考笔记；结尾四小节不算
 const segIds = [...new Set([...body.matchAll(/<h3 id="sec-(\d+)\.\d+"/g)].map((m) => m[1]))];
 const lastSeg = segIds[segIds.length - 1];
 const secCount = [...body.matchAll(/<h3 id="sec-(\d+)\.\d+"/g)].filter((m) => m[1] !== lastSeg).length;
-const keypoints = (body.match(/<div class="oc-keypoint">\s*<h3>本章要点<\/h3>/g) || []).length;
+const keypoints = (body.match(/<div class="oc-keypoint">\s*<h3>本篇要点<\/h3>/g) || []).length;
 const thinking = (body.match(/<div class="thinking-note">\s*<h3>思考笔记<\/h3>/g) || []).length;
-if (keypoints !== secCount) problems.push('本章要点 ' + keypoints + ' 个 ≠ 正文小节 ' + secCount + ' 个');
+if (keypoints !== secCount) problems.push('本篇要点 ' + keypoints + ' 个 ≠ 正文小节 ' + secCount + ' 个');
 if (thinking !== secCount + 1) problems.push('思考笔记 ' + thinking + ' 个 ≠ 正文小节 ' + secCount + ' + 结尾 1 = ' + (secCount + 1));
 
 // 5. 跨篇引用

@@ -22,7 +22,7 @@ series.CHAPTERS.forEach((c) => {
   const body = src.slice(src.indexOf('<div class="post-body'), src.indexOf('<aside class="article-toc-aside">'));
   const secs = [
     ...body.matchAll(
-      /<h3 id="sec-(\d+\.\d+)">([^<]+)<\/h3>\s*<div class="oc-keypoint">\s*<h3>本章要点<\/h3>\s*<p>([\s\S]*?)<\/p>\s*<\/div>\s*<div class="thinking-note">\s*<h3>思考笔记<\/h3>\s*<p>([\s\S]*?)<\/p>/g
+      /<h3 id="sec-(\d+\.\d+)">([^<]+)<\/h3>\s*<div class="oc-keypoint">\s*<h3>本篇要点<\/h3>\s*<p>([\s\S]*?)<\/p>\s*<\/div>\s*<div class="thinking-note">\s*<h3>思考笔记<\/h3>\s*<p>([\s\S]*?)<\/p>/g
     ),
   ];
   secs.forEach((m) => all.push({ no: c.no, id: m[1], title: strip(m[2]), key: strip(m[3]), note: strip(m[4]) }));
