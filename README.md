@@ -161,27 +161,6 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 └── README.md
 ~~~
 
-主要入口脚本：
-
-| 文件 | 作用 |
-| --- | --- |
-| [js/portal.js](./js/portal.js) | 公共导航、移动菜单和首页动效生命周期 |
-| [js/thought-space.js](./js/thought-space.js) | 首页 Three.js 场景 |
-| [js/reading-index.js](./js/reading-index.js) | 博客目录交互 |
-| [js/article-reader.js](./js/article-reader.js) | 文章目录高亮、移动折叠和代码复制 |
-| [js/article-diagrams.js](./js/article-diagrams.js) | Mermaid 图示、放大和引导表折叠 |
-| [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 十个专题的名称、顺序与副标题的唯一事实源 |
-| [scripts/verify-links.cjs](./scripts/verify-links.cjs) | 全站站内链接与锚点体检 |
-| [scripts/verify-projects.cjs](./scripts/verify-projects.cjs) | 首页项目卡与「关于我」实践清单的文案对齐体检 |
-| [scripts/verify-articles.cjs](./scripts/verify-articles.cjs) | 260 篇正文哈希与页面外壳体检 |
-| [scripts/verify-series-order.js](./scripts/verify-series-order.js) | 十个专题的名称、顺序与副标题在四处是否一致 |
-| [scripts/agent-design/build.cjs](./scripts/agent-design/build.cjs) | 「AI 智能体系统设计手记」18 篇文章页的生成器 |
-| [scripts/partner/build.cjs](./scripts/partner/build.cjs) | 「企智搭 · 数字伙伴产品设计手记」35 篇文章页的生成器 |
-| [scripts/agent-platform/build.cjs](./scripts/agent-platform/build.cjs) | 「企智搭 · 智能中台产品设计手记」41 篇文章页的生成器 |
-| [scripts/system-design/build.cjs](./scripts/system-design/build.cjs) | 「软件系统设计笔记」40 篇文章页的生成器 |
-| [scripts/system-design-practice/build.cjs](./scripts/system-design-practice/build.cjs) | 「系统设计实战手记」25 篇文章页的生成器 |
-| [scripts/system-design-practice/integrate.cjs](./scripts/system-design-practice/integrate.cjs) | 该专题接进全站：专题页、面板、首页、归档、搜索与订阅 |
-
 ## ✦ 文档索引
 
 | 文档 | 用途 |
@@ -197,12 +176,6 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
-
-## ✦ 已知限制
-
-- atom.xml 的历史 XML 转义问题（`ATT&CK` 未写成 `ATT&amp;CK`）已于 2026-11-26 修复，`atom.xml` 与 `search.xml` 现可通过 `xmllint --noout` 严格解析。
-- /categories/ 没有分类总览页，请使用十个专题入口或 [/archives/](https://lianjifu.cn/archives/)。
-- Mermaid 使用 CDN 优先、本地资源回退，并在图示接近视口时才加载；网络不可用时，页面可能保留 Mermaid 源文本。
 
 ## ✦ 作者
 
