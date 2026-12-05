@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存 Hexo 生成后的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性，以及企智搭数字伙伴与智能中台两套产品的长期研究。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 260 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴与智能中台两套产品的长期研究。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -41,9 +41,9 @@
 
 | 项目 | 回答的问题 | 主要技术 |
 | --- | --- | --- |
-| [智能系统运维 · 可观测平台](https://github.com/Lianjifu/intelligent-operations-observability-platform) | 故障感知、诊断与决策如何闭环 | Vue · AIOps · 可观测性 |
-| [企智搭 · 数字伙伴平台](https://github.com/Lianjifu/QiZhiDaPartnerPlatform) | 企业如何获得 7×24 小时的陪伴式协作 | Go · React |
-| [企智搭 · 智能体平台](https://github.com/Lianjifu/QiZhiDaAgentPlatform) | 中小企业如何搭建并运营自己的智能体 | Python · FastAPI · React |
+| [智能系统运维 · 可观测平台](https://github.com/Lianjifu/intelligent-operations-observability-platform) | 故障感知、诊断与决策如何闭环 | Vue · Python · AIOps |
+| [企智搭 · 数字伙伴平台](https://github.com/Lianjifu/QiZhiDaPartnerPlatform) | 企业如何获得 7×24 小时的陪伴式协作 | Go · TypeScript |
+| [企智搭 · 智能体平台](https://github.com/Lianjifu/QiZhiDaAgentPlatform) | 中小企业如何搭建并运营自己的智能体 | Python · TypeScript |
 | [企智搭 · 代码平台](https://github.com/Lianjifu/QiZhiDaCodePlatform) | Agent 如何在代码工作区里真的动手，并对每次动手负责 | Python · FastAPI · React |
 
 代码平台覆盖代码生成、评审、部署全流程：改代码自动放行，跑命令与联网要人批，破坏性操作永远要人批，每一次能力调用都留痕可查；失败会变成复盘，改进落进记忆 / 技能 / 提示词三层。
@@ -69,11 +69,11 @@
 
 完整阅读入口：
 
-- [博客首页](https://lianjifu.cn/)：个人介绍、项目、精选文章和专题入口。
+- [博客首页](https://lianjifu.cn/)：个人介绍、项目、札记摘记和专题入口。
 - [关于我](https://lianjifu.cn/about/)：技术方向、项目经历和公开资料。
 - [博客目录](https://lianjifu.cn/archives/)：按专题和阅读顺序查看全部文章。
 
-十个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再重跑各专题的 integrate 脚本即可四处同步。
+十个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序；卡片与面板上那句副标题也取自同一份清单。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再重跑各专题的 integrate 脚本即可四处同步，`node scripts/verify-series-order.js` 可以核对。
 
 ## ✦ 页面能力
 
@@ -91,7 +91,7 @@
 
 | 层次 | 当前实现 |
 | --- | --- |
-| 站点来源 | Hexo + NexT（Pisces）生成的静态输出 |
+| 站点来源 | 早期文章页由 Hexo 生成，后五辑专题页由本仓库的生成脚本产出；两者共用同一套页面外壳与样式 |
 | 页面层 | 独立 HTML、CSS 与原生 JavaScript，无构建步骤 |
 | 首页场景 | 本地 Three.js 0.169.0（MIT），只在首页按需加载 |
 | 文章图示 | Mermaid，按需加载，CDN 优先、本地资源回退 |
@@ -108,6 +108,8 @@
 - Markdown 原文和主题模板
 
 源文和生成配置在独立的 Hexo 源仓库维护。修改文章或模板时，先在源仓库完成写作和生成，再把静态输出与本仓库已有页面定制进行核对。
+
+近五辑专题（AI 智能体系统设计手记、企智搭两个专题、软件系统设计笔记、系统设计实战手记）的源稿与生成器在本仓库内：源稿冻结在 `docs/<专题>-source/`，生成脚本在 `scripts/<专题>/`，改完跑一次生成脚本与 integrate 即可。
 
 ~~~text
 Hexo 源仓库 Markdown / 模板
@@ -171,6 +173,12 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [scripts/series-catalog.cjs](./scripts/series-catalog.cjs) | 十个专题的名称、顺序与副标题的唯一事实源 |
 | [scripts/verify-links.cjs](./scripts/verify-links.cjs) | 全站站内链接与锚点体检 |
 | [scripts/verify-projects.cjs](./scripts/verify-projects.cjs) | 首页项目卡与「关于我」实践清单的文案对齐体检 |
+| [scripts/verify-articles.cjs](./scripts/verify-articles.cjs) | 260 篇正文哈希与页面外壳体检 |
+| [scripts/verify-series-order.js](./scripts/verify-series-order.js) | 十个专题的名称、顺序与副标题在四处是否一致 |
+| [scripts/agent-design/build.cjs](./scripts/agent-design/build.cjs) | 「AI 智能体系统设计手记」18 篇文章页的生成器 |
+| [scripts/partner/build.cjs](./scripts/partner/build.cjs) | 「企智搭 · 数字伙伴产品设计手记」35 篇文章页的生成器 |
+| [scripts/agent-platform/build.cjs](./scripts/agent-platform/build.cjs) | 「企智搭 · 智能中台产品设计手记」41 篇文章页的生成器 |
+| [scripts/system-design/build.cjs](./scripts/system-design/build.cjs) | 「软件系统设计笔记」40 篇文章页的生成器 |
 | [scripts/system-design-practice/build.cjs](./scripts/system-design-practice/build.cjs) | 「系统设计实战手记」25 篇文章页的生成器 |
 | [scripts/system-design-practice/integrate.cjs](./scripts/system-design-practice/integrate.cjs) | 该专题接进全站：专题页、面板、首页、归档、搜索与订阅 |
 
@@ -183,7 +191,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/ai-agent-series.md](./docs/ai-agent-series.md) | AI 编程工程实践手记五篇系列的顺序、定位和写作约束 |
 | [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码手记十篇系列的顺序、图示和写作约束 |
 | [docs/agent-design-series.md](./docs/agent-design-series.md) | AI 智能体系统设计手记十八篇系列的骨架、生成流水线与写作约束 |
-| [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十三篇系列的定位、篇目结构与术语口径 |
+| [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十五篇系列的定位、篇目结构与术语口径 |
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记四十篇的分组结构、编号换算与生成流水线 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
