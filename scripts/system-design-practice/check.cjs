@@ -48,9 +48,13 @@ series.CHAPTERS.forEach((chapter) => {
     errors.push(chapter.no + ' 缺少分组与编号的 kicker');
   }
 
-  /* 目录 */
+  /* 目录：条目数与正文里的小节数一致 */
   const tocIds = [...html.matchAll(/class="reading-toc-link level-\d" href="#([^"]+)"/g)].map((m) => m[1]);
-  if (tocIds.length !== 6) errors.push(chapter.no + ' 目录条目是 ' + tocIds.length + ' 条，应为 6 条');
+  const h2Count = (html.match(/<h2 id="sdp-/g) || []).length;
+  if (tocIds.length !== h2Count) {
+    errors.push(chapter.no + ' 目录条目 ' + tocIds.length + ' 条，正文小节 ' + h2Count + ' 个');
+  }
+  if (h2Count < 4) errors.push(chapter.no + ' 小节只有 ' + h2Count + ' 个，结构不完整');
 
   /* 锚点唯一 */
   const anchorIds = [...html.matchAll(/<(?:h2|h3) id="([^"]+)"/g)].map((m) => m[1]);
@@ -60,7 +64,7 @@ series.CHAPTERS.forEach((chapter) => {
     if (!anchorIds.includes(id)) errors.push(chapter.no + ' 目录指向不存在的锚点：' + id);
   });
 
-  /* 标题编号表：2.1 / 2.3.1 … */
+  /* 标题编号表：4.1 / 4.3.1 …（两篇方法论附录的标题不带编号） */
   const numbers = [...html.matchAll(/<(?:h2|h3) id="[^"]+">(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
 
   built.push({ chapter, html, body, numbers, anchorIds });
@@ -71,19 +75,21 @@ series.CHAPTERS.forEach((chapter) => {
 let refCount = 0;
 built.forEach((item) => {
   const { chapter, body, numbers } = item;
-  const refs = [...body.matchAll(/§(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
+  /* 「原书 §NN.x」指向本辑之外，不校验 */
+  const refs = [...body.matchAll(/§(\d+(?:\.\d+)*)/g)]
+    .filter((m) => body.slice(Math.max(0, m.index - 3), m.index) !== '原书 ')
+    .map((m) => m[1]);
   refs.forEach((ref) => {
     refCount++;
     const target = parseInt(ref.split('.')[0], 10);
     if (target < 1 || target > series.CHAPTERS.length) return; /* 指向后续章节，跳过 */
-    if (target === chapter.flat) {
-      if (!numbers.includes(ref)) {
-        errors.push(chapter.no + ' 引用 §' + ref + '，本篇没有这个小节');
-      }
+    const other = built.find((b) => b.chapter.flat === target);
+    if (!other) {
+      errors.push(chapter.no + ' 引用 §' + ref + '，没有第 ' + target + ' 篇');
       return;
     }
-    const other = built.find((b) => b.chapter.flat === target);
-    if (!other) return;
+    /* 只写章号的引用（如 §12）指整篇；带小节的引用要落到具体小节 */
+    if (ref.indexOf('.') < 0) return;
     if (!other.numbers.includes(ref)) {
       errors.push(
         chapter.no + ' 引用 §' + ref + '，第 ' + target + ' 篇没有这个小节'
@@ -120,7 +126,7 @@ notes.push('本专题交叉引用 ' + crossRefs + ' 处');
 let leftover = 0;
 built.forEach((item) => {
   const text = item.body.replace(/<a [^>]*>[^<]*<\/a>/g, '');
-  const hits = [...text.matchAll(/第\s*(\d{1,2})\s*章/g)].filter((m) => {
+  const hits = [...text.matchAll(/(?<!原书)第\s*(\d{1,2})\s*章/g)].filter((m) => {
     const n = Number(m[1]);
     return n >= 1 && n <= series.CHAPTERS.length;
   });
@@ -130,6 +136,7 @@ built.forEach((item) => {
   }
 });
 notes.push('本辑内残留章号引用 ' + leftover + ' 处');
+notes.push('指向后续章节的引用标成「原书第 NN 章」');
 
 /* ---------- 结果 ---------- */
 

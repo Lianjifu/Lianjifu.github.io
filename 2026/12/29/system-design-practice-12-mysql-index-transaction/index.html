@@ -1,0 +1,1014 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>存储与计算底座 12 · MySQL 索引与事务 | 系统设计实战手记</title>
+  <meta name="description" content="一条查询为什么走这个索引、一次并发为什么死锁、一个事务为什么看不到最新数据：MySQL 的三件事。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="存储与计算底座 12 · MySQL 索引与事务">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-12-mysql-index-transaction/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="一条查询为什么走这个索引、一次并发为什么死锁、一个事务为什么看不到最新数据：MySQL 的三件事。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design-practice">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-practice-12-mysql-index-transaction/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design-practice"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十三道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
+      <span class="article-kicker">存储与计算底座 12 ·</span>
+      <h1 class="post-title" itemprop="name headline">MySQL 索引与事务</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
+<blockquote>
+  <p><strong>本章导读</strong>：MySQL 的难点不在会写 SQL，而在解释三件事：一条查询为什么走这个索引，一次并发为什么死锁，一个事务为什么看不到最新数据。本章按 B+ 树与聚簇索引、联合索引与最左前缀、MVCC 与 ReadView、锁与死锁展开。</p>
+</blockquote>
+
+<h2 id="sdp-12-1-核心定义与业务定位">12.1 核心定义与业务定位</h2>
+
+<p><strong>定义</strong>：MySQL（InnoDB）以 B+ 树组织数据与索引，以 redo/undo 日志和 MVCC 实现事务，提供行级锁、四种隔离级别与崩溃恢复。</p>
+<p><strong>业务定位</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">本章的答案</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>谁买单</td><td>业务研发、DBA、SRE 三方分摊：业务研发出 SQL 与事务边界，DBA 出索引与加锁顺序，SRE 出主从切换与连接池。省下的是三笔账：一次全表扫描（5000 万行、单行 500B，数据约 25GB）、一次回表（一条 SQL 回表 10 万次就是 10 万次随机 IO）、一次长事务（undo 堆积直到 purge 滞后）</td></tr>
+      <tr><td>买的是什么</td><td>四件自己搞不定的事：读性能（点查 P99 &lt; 10ms、事务 P99 &lt; 50ms）、崩溃恢复（redo log + fsync）、并发（行级锁 + MVCC）、可观测（慢查询、锁等待、死锁全部留痕）</td></tr>
+      <tr><td>为什么不能只用单机</td><td>单机装得下：5000 万行 × 500B ≈ 25GB，加 3 个二级索引约 4.5GB，总存储约 30GB，64GB 缓冲池可全量缓存。但单机没有主从切换，主库宕机这一行唯一的兜底是提升从库，本场景配了 3 个从库</td></tr>
+      <tr><td>为什么不能让各业务方自己管索引和事务</td><td>各写各的结果是索引列各建各的、事务边界散落在业务代码里、慢查询与长事务没有统一口径。索引、事务、SQL、锁与死锁、主从与容量这五类护栏必须收敛在一处，分散到业务方手里就等于没有护栏</td></tr>
+      <tr><td>成本结构</td><td>存储与 IO 各占大头，连接/CPU 与复制居中。总存储约 30GB、缓冲池 64GB，最贵的不是磁盘而是随机 IO 的次数：一条 SQL 回表 10 万次就是 10 万次随机 IO（§12.3.9）</td></tr>
+      <tr><td>供给约束</td><td>单机的 IO 与锁：写 TPS 5000、事务时长 &lt; 50ms、慢查询阈值 100ms 是硬线。扩容靠 3 个从库读扩展与分库分表；中间件分片被划在边界之外，本章只管一台库内部</td></tr>
+      <tr><td>商业上的失败形态</td><td>退化成谁都能连、谁都不管的一层：SQL 拼接不参数化、索引每列都建、事务里塞远程调用、深分页继续用 offset。技术上跑得通，每个故障都要人肉定位，最后全公司都在等 DBA 看执行计划</td></tr>
+  </tbody>
+</table>
+<p>这台机器在物理上装得下 5000 万行：数据约 25GB、二级索引约 4.5GB、合计约 30GB，64GB 缓冲池可全量缓存。瓶颈却可能是回表带来的随机 IO。索引、覆盖索引、短事务这三件事不解决，加机器只是把随机 IO 摊到更多机器上，账仍按次付。本章的取舍顺序是先减少 IO 次数，再谈加机器。</p>
+<p><strong>核心目标</strong>：在保证 ACID 的前提下，用尽量少的磁盘 IO 完成点查、范围扫描与事务并发，并让锁与日志开销可控。</p>
+<p><strong>五类核心场景</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">场景</th><th scope="col">典型负载</th><th scope="col">主要风险</th><th scope="col">关键护栏</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>OLTP 交易</td><td>高并发短事务</td><td>锁冲突、死锁</td><td>短事务 + 合适索引</td></tr>
+      <tr><td>库存扣减</td><td>热点行更新</td><td>行锁排队</td><td>条件更新 + 分段</td></tr>
+      <tr><td>订单创建</td><td>多表写入</td><td>长事务</td><td>本地消息表</td></tr>
+      <tr><td>列表分页</td><td>深分页扫描</td><td>慢查询</td><td>延迟关联/游标</td></tr>
+      <tr><td>报表查询</td><td>大范围扫描</td><td>拖垮实例</td><td>只读副本 + 覆盖索引</td></tr>
+  </tbody>
+</table>
+<p><strong>典型用户</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">用户</th><th scope="col">诉求</th><th scope="col">关注点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务研发</td><td>正确、快</td><td>索引、事务边界</td></tr>
+      <tr><td>DBA</td><td>稳定、可控</td><td>慢查询、锁等待、复制</td></tr>
+      <tr><td>SRE</td><td>可用性</td><td>连接数、主从切换</td></tr>
+      <tr><td>审计</td><td>数据一致</td><td>事务与日志</td></tr>
+  </tbody>
+</table>
+<p><strong>与 NoSQL、搜索引擎的差异</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">MySQL</th><th scope="col">Redis</th><th scope="col">搜索引擎</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>模型</td><td>关系表</td><td>KV</td><td>文档</td></tr>
+      <tr><td>事务</td><td>ACID</td><td>单命令/有限</td><td>无</td></tr>
+      <tr><td>索引</td><td>B+ 树</td><td>无</td><td>倒排</td></tr>
+      <tr><td>扩展</td><td>分库分表</td><td>分片</td><td>分片</td></tr>
+      <tr><td>场景</td><td>交易</td><td>缓存</td><td>检索</td></tr>
+  </tbody>
+</table>
+<p><strong>系统边界</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">范围内</th><th scope="col">范围外</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>索引结构、优化器</td><td>操作系统 IO</td></tr>
+      <tr><td>事务、MVCC、锁</td><td>硬件与网络</td></tr>
+      <tr><td>日志与恢复</td><td>备份系统</td></tr>
+      <tr><td>复制与高可用</td><td>中间件分片</td></tr>
+  </tbody>
+</table>
+<p><strong>核心指标</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>查询 P99、锁等待</td></tr>
+      <tr><td>吞吐</td><td>QPS/TPS</td></tr>
+      <tr><td>质量</td><td>慢查询数、回表次数</td></tr>
+      <tr><td>并发</td><td>死锁数、锁等待时长</td></tr>
+      <tr><td>容量</td><td>连接数、缓冲池命中率</td></tr>
+  </tbody>
+</table>
+<p><strong>SLO 示例</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">目标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>点查 P99</td><td>小于 10ms</td></tr>
+      <tr><td>事务 P99</td><td>小于 50ms</td></tr>
+      <tr><td>慢查询占比</td><td>小于 0.1%</td></tr>
+      <tr><td>死锁率</td><td>小于 0.01%</td></tr>
+      <tr><td>缓冲池命中率</td><td>大于 99%</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-12-2-核心解读与关键矛盾">12.2 核心解读与关键矛盾</h2>
+
+<p>MySQL 的核心矛盾是用索引换读性能、用锁和日志换一致性：索引越多读越快但写越慢，隔离越强越安全但并发越低。</p>
+<p><strong>三个放大器</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">放大器</th><th scope="col">说明</th><th scope="col">后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>回表放大</td><td>二级索引命中多但需回表</td><td>随机 IO 翻倍</td></tr>
+      <tr><td>锁放大</td><td>范围条件触发 Next-Key Lock</td><td>锁范围大、死锁增多</td></tr>
+      <tr><td>长事务放大</td><td>undo 堆积、快照过旧</td><td>膨胀、purge 滞后</td></tr>
+  </tbody>
+</table>
+<p><strong>八组关键矛盾</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">矛盾</th><th scope="col">典型表现</th><th scope="col">默认策略</th><th scope="col">何时反转</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>读性能 vs 写性能</td><td>索引多读快写慢</td><td>按查询建索引</td><td>写密集可精简</td></tr>
+      <tr><td>一致性 vs 并发</td><td>串行化安全但慢</td><td>RR + MVCC</td><td>强一致场景升隔离</td></tr>
+      <tr><td>回表 vs 索引体积</td><td>覆盖索引免回表但占空间</td><td>联合索引覆盖</td><td>列多时权衡</td></tr>
+      <tr><td>范围查询 vs 锁范围</td><td>间隙锁防幻读但易冲突</td><td>RR 默认 Next-Key</td><td>RC 可减锁</td></tr>
+      <tr><td>短事务 vs 业务完整</td><td>拆事务复杂</td><td>短事务 + 补偿</td><td>强一致需单事务</td></tr>
+      <tr><td>分页深 vs 性能</td><td>offset 越大越慢</td><td>游标/延迟关联</td><td>小数据可 offset</td></tr>
+      <tr><td>自增 vs 分布式 ID</td><td>自增有序但单点</td><td>趋势递增 ID</td><td>分库用雪花</td></tr>
+      <tr><td>主从延迟 vs 读扩展</td><td>从库读旧数据</td><td>关键读走主库</td><td>可接受延迟则从库</td></tr>
+  </tbody>
+</table>
+<p><strong>四类正确性</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层次</th><th scope="col">要求</th><th scope="col">保障手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>原子</td><td>事务内全成功或全回滚</td><td>undo log</td></tr>
+      <tr><td>一致</td><td>约束与业务状态合法</td><td>约束 + 业务校验</td></tr>
+      <tr><td>隔离</td><td>并发事务互不干扰</td><td>锁 + MVCC</td></tr>
+      <tr><td>持久</td><td>提交后不丢</td><td>redo log + fsync</td></tr>
+  </tbody>
+</table>
+<p><strong>八类失败模式</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失败</th><th scope="col">表现</th><th scope="col">根因</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>索引失效</td><td>全表扫描</td><td>函数/隐式转换/前导 %</td><td>改写 SQL + explain</td></tr>
+      <tr><td>回表过多</td><td>随机 IO 高</td><td>二级索引不覆盖</td><td>覆盖索引</td></tr>
+      <tr><td>死锁</td><td>事务互相等待</td><td>加锁顺序不一致</td><td>固定顺序 + 短事务</td></tr>
+      <tr><td>锁等待</td><td>请求堆积</td><td>长事务/大范围更新</td><td>拆分 + 超时</td></tr>
+      <tr><td>幻读</td><td>两次读行数不同</td><td>当前读未加间隙锁</td><td>Next-Key/串行化</td></tr>
+      <tr><td>undo 膨胀</td><td>磁盘暴涨</td><td>长事务未提交</td><td>监控 + 拆分</td></tr>
+      <tr><td>主从延迟</td><td>读到旧数据</td><td>大事务/并行复制不足</td><td>关键读主库</td></tr>
+      <tr><td>连接耗尽</td><td>新请求失败</td><td>慢查询占连接</td><td>超时 + 连接池</td></tr>
+  </tbody>
+</table>
+<p><strong>六条设计原则</strong>：</p>
+<ul>
+<li>按查询建索引：从高频 SQL 反推，不是每列都建。</li>
+<li>尽量覆盖：能覆盖就不回表。</li>
+<li>短事务：事务内不做远程调用与等待。</li>
+<li>固定加锁顺序：降低死锁概率。</li>
+<li>可观测：慢查询、锁等待、死锁全部留痕。</li>
+<li>能降级：只读副本、缓存、限流兜底。</li>
+</ul>
+<p><strong>风险模型</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险</th><th scope="col">路径</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>SQL 注入</td><td>拼接字符串</td><td>参数化查询</td></tr>
+      <tr><td>越权读写</td><td>无行级权限</td><td>应用层鉴权 + 视图</td></tr>
+      <tr><td>误删误更</td><td>无条件更新</td><td>审核 + 软删除</td></tr>
+      <tr><td>慢查询拖垮</td><td>无索引大表扫描</td><td>限流 + 超时</td></tr>
+      <tr><td>备份泄露</td><td>明文备份</td><td>加密 + 权限</td></tr>
+  </tbody>
+</table>
+<p><strong>成本结构</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">成本项</th><th scope="col">占比量级</th><th scope="col">优化手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>存储</td><td>大</td><td>归档、压缩、分区</td></tr>
+      <tr><td>IO</td><td>大</td><td>索引、缓冲池</td></tr>
+      <tr><td>连接/CPU</td><td>中</td><td>连接池、短查询</td></tr>
+      <tr><td>复制</td><td>中</td><td>并行复制、只读副本</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-12-3-总体架构与方法论">12.3 总体架构与方法论</h2>
+
+<h3 id="sdp-12-3-1-4s-总览">12.3.1 4S 总览</h3>
+
+<pre><code>Scenario 定表规模、读写比、事务边界、一致性要求
+   → Service 定应用、连接池、主从、分片的边界
+      → Storage 定 B+ 树、聚簇/二级索引、日志、缓冲池
+         → Scale 定索引优化、分库分表、读写分离与降级</code></pre>
+
+<h3 id="sdp-12-3-2-scenario-场景与规模">12.3.2 Scenario：场景与规模</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>单表行数</td><td>5000 万</td></tr>
+      <tr><td>主键</td><td>自增 BIGINT</td></tr>
+      <tr><td>读 QPS</td><td>5 万</td></tr>
+      <tr><td>写 TPS</td><td>5000</td></tr>
+      <tr><td>事务时长</td><td>小于 50ms</td></tr>
+      <tr><td>慢查询阈值</td><td>100ms</td></tr>
+      <tr><td>从库数</td><td>3</td></tr>
+      <tr><td>缓冲池</td><td>64GB</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-3-service-服务与接口">12.3.3 Service：服务与接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步/异步</th><th scope="col">关键点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>应用</td><td>事务边界、SQL</td><td>同步</td><td>参数化</td></tr>
+      <tr><td>连接池</td><td>连接复用、超时</td><td>同步</td><td>上限与排队</td></tr>
+      <tr><td>中间件</td><td>分库分表、路由</td><td>同步</td><td>跨分片事务</td></tr>
+      <tr><td>主库</td><td>写入、当前读</td><td>同步</td><td>锁与日志</td></tr>
+      <tr><td>从库</td><td>只读扩展</td><td>异步</td><td>延迟监控</td></tr>
+      <tr><td>备份</td><td>全量/增量</td><td>异步</td><td>恢复演练</td></tr>
+  </tbody>
+</table>
+<p><strong>核心接口/命令</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">命令</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>EXPLAIN</code></td><td>查看执行计划</td></tr>
+      <tr><td><code>BEGIN/COMMIT/ROLLBACK</code></td><td>事务控制</td></tr>
+      <tr><td><code>SELECT ... FOR UPDATE</code></td><td>当前读加锁</td></tr>
+      <tr><td><code>SHOW ENGINE INNODB STATUS</code></td><td>锁与死锁信息</td></tr>
+      <tr><td><code>SHOW PROCESSLIST</code></td><td>连接与慢查询</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-4-storage-数据模型">12.3.4 Storage：数据模型</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>聚簇索引</td><td>主键 B+ 树</td><td>叶子存整行</td></tr>
+      <tr><td>二级索引</td><td>索引列 B+ 树</td><td>叶子存主键</td></tr>
+      <tr><td>undo log</td><td>回滚段</td><td>版本链</td></tr>
+      <tr><td>redo log</td><td>循环日志</td><td>崩溃恢复</td></tr>
+      <tr><td>binlog</td><td>归档日志</td><td>复制与恢复</td></tr>
+      <tr><td>缓冲池</td><td>内存</td><td>页缓存</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-5-scale-扩展与兜底">12.3.5 Scale：扩展与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">手段</th><th scope="col">触发条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>读</td><td>从库、缓存</td><td>读 QPS 上升</td></tr>
+      <tr><td>写</td><td>分库分表</td><td>单库写入瓶颈</td></tr>
+      <tr><td>索引</td><td>覆盖、联合</td><td>慢查询</td></tr>
+      <tr><td>事务</td><td>拆分、异步</td><td>锁等待</td></tr>
+      <tr><td>连接</td><td>池化、限流</td><td>连接耗尽</td></tr>
+      <tr><td>降级</td><td>只读、缓存兜底</td><td>故障</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-6-innodb-存储结构">12.3.6 InnoDB 存储结构</h3>
+
+<pre><code>表空间（.ibd）
+  → 段（Segment）
+     → 区（Extent，1MB = 64 页）
+        → 页（Page，16KB）
+           → 行记录（聚簇索引叶子）</code></pre>
+<p>页是 IO 的基本单位，16KB；B+ 树节点就是页。非叶子页只存键值与页号，扇出大、树矮。聚簇索引叶子存整行，二级索引叶子存索引列 + 主键。</p>
+
+<h3 id="sdp-12-3-7-b-树与页扇出">12.3.7 B+ 树与页扇出</h3>
+
+<p>页大小 16KB，主键 8B、指针 6B，单页约 1170 个孩子。叶子页之间用双向链表连接，范围扫描沿链表走，不需要回到根节点。容量推导以 §12.3.23 为准：3 层约 4400 万行；把 16 亿行当成 3 层容量，会高估一个数量级。</p>
+<p>选择 B+ 树而不是哈希或二叉树，原因有三条：树矮，磁盘 IO 少；叶子链表支持范围与排序；哈希不支持范围与排序，二叉结构层高过高。</p>
+
+<h3 id="sdp-12-3-8-聚簇索引与二级索引">12.3.8 聚簇索引与二级索引</h3>
+
+<p>聚簇索引按主键建 B+ 树，叶子存完整行。没有显式主键时，InnoDB 依次找唯一非空索引，否则生成 6 字节 ROWID。主键宜短、自增或趋势递增，减少页分裂与二级索引体积。</p>
+<p>二级索引的叶子存索引列 + 主键。查询非索引列时，先拿主键回聚簇索引取行，这一步就是回表。</p>
+
+<h3 id="sdp-12-3-9-覆盖索引与回表">12.3.9 覆盖索引与回表</h3>
+
+<p>所需列都在索引中（联合索引字段 + 主键），查询不需要回表，执行计划显示 <code>Using index</code>。回表次数是慢查询的常见根因：一条 SQL 回表 10 万次，等于 10 万次随机 IO。</p>
+
+<h3 id="sdp-12-3-10-索引下推">12.3.10 索引下推</h3>
+
+<p>索引下推（ICP）让存储引擎层先用索引字段过滤，再把剩余条件交给 Server 层，减少回表。它适合索引列上还有额外过滤条件的查询，对已覆盖的查询收益有限。执行计划中表现为 <code>Using index condition</code>。</p>
+
+<h3 id="sdp-12-3-11-索引类型">12.3.11 索引类型</h3>
+
+<p>主键、唯一、普通、联合、前缀、全文，Memory 引擎另有哈希索引。主键唯一且非空；唯一索引允许一个 NULL（视版本）。前缀索引节省空间，但无法覆盖完整列，排序也可能失效。全文索引适合文本检索，复杂检索仍应交给搜索引擎。</p>
+
+<h3 id="sdp-12-3-12-联合索引与最左前缀">12.3.12 联合索引与最左前缀</h3>
+
+<p>联合索引 <code>(a, b, c)</code> 按 a → b → c 排序，条件必须从最左列开始连续匹配。<code>a = 1 AND b &gt; 2 AND c = 3</code> 中，c 无法继续用于索引范围定位；MySQL 8.0 的 Index Skip Scan 在特定基数下能缓解部分非最左匹配。</p>
+<p>设计顺序是等值列在前、范围列在后、排序列尽量靠后。选择性 = 不同值 / 总行数，选择性高的列更适合建索引。</p>
+
+<h3 id="sdp-12-3-13-选择性与索引设计">12.3.13 选择性与索引设计</h3>
+
+<p>用户 ID、订单号这类高选择性列适合建索引；性别、状态这类低基数列单独建索引收益低，适合放在联合索引后位。索引不是越多越好，每个索引都增加写放大与优化器选择成本。</p>
+
+<h3 id="sdp-12-3-14-使用原则与-explain">12.3.14 使用原则与 EXPLAIN</h3>
+
+<p>高频查询、排序、连接字段建索引；避免函数包裹索引列、隐式类型转换、前导 <code>%</code>；控制索引数量；用 <code>EXPLAIN</code> 看 type、key、rows、Extra；深分页改用延迟关联或游标。</p>
+<table>
+  <thead>
+    <tr><th scope="col">列</th><th scope="col">关注点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>type</td><td><code>const/eq_ref/ref/range</code> 好，<code>ALL</code> 差</td></tr>
+      <tr><td>key</td><td>实际使用的索引</td></tr>
+      <tr><td>rows</td><td>预估扫描行数</td></tr>
+      <tr><td>Extra</td><td><code>Using index</code> 覆盖；<code>Using filesort/temporary</code> 需优化</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-15-分页优化">12.3.15 分页优化</h3>
+
+<p><code>LIMIT 100000, 20</code> 会扫描并丢弃前 10 万行。延迟关联先用覆盖索引取主键，再回表取详情；游标分页用 <code>WHERE id &gt; last_id ORDER BY id LIMIT 20</code>，稳定且高效。</p>
+
+<h3 id="sdp-12-3-16-acid-与实现">12.3.16 ACID 与实现</h3>
+
+<p>原子性靠 undo log 回滚，一致性靠约束与业务校验保证状态合法，隔离性靠锁 + MVCC，持久性靠 redo log + fsync。两阶段提交按 redo（prepare）→ binlog → redo（commit）执行，保证主从一致。</p>
+
+<h3 id="sdp-12-3-17-隔离级别与异常现象">12.3.17 隔离级别与异常现象</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">级别</th><th scope="col">脏读</th><th scope="col">不可重复读</th><th scope="col">幻读</th><th scope="col">实现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>读未提交</td><td>可能</td><td>可能</td><td>可能</td><td>读不加锁，写加 X 锁</td></tr>
+      <tr><td>读已提交</td><td>避免</td><td>可能</td><td>可能</td><td>每条语句生成新 ReadView</td></tr>
+      <tr><td>可重复读（默认）</td><td>避免</td><td>避免</td><td>InnoDB 基本避免</td><td>事务内复用 ReadView + Next-Key Lock</td></tr>
+      <tr><td>串行化</td><td>避免</td><td>避免</td><td>避免</td><td>读加 S 锁，写加 X 锁</td></tr>
+  </tbody>
+</table>
+<p>RR 下幻读没有完全消失：快照读靠 MVCC，当前读靠 Next-Key Lock；先快照读再当前读的混合场景仍可能看到新行。</p>
+
+<h3 id="sdp-12-3-18-mvcc-与-readview">12.3.18 MVCC 与 ReadView</h3>
+
+<p>每行有隐藏的 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code>、<code>DB_ROW_ID</code>。ReadView 记录 <code>m_ids</code>、<code>min_trx_id</code>、<code>max_trx_id</code>、<code>creator_trx_id</code>，据此沿 undo 版本链判断可见性。RC 每条语句新建 ReadView，RR 在首次快照读创建后复用。快照读不加锁；<code>FOR UPDATE</code>、<code>UPDATE</code>、<code>DELETE</code> 属于当前读，读最新已提交版本并加锁。</p>
+
+<h3 id="sdp-12-3-19-锁-record-gap-next-key-与意向锁">12.3.19 锁：Record、Gap、Next-Key 与意向锁</h3>
+
+<ul>
+<li>Record Lock 锁单条索引记录。</li>
+<li>Gap Lock 锁索引记录之间的开区间，阻止插入；RC 下通常不加。</li>
+<li>Next-Key Lock 是 Record + Gap，左开右闭，RR 默认的行锁算法；唯一索引等值命中退化为记录锁，未命中退化为间隙锁。</li>
+<li>意向锁 IS/IX 是表级锁，用于快速判断表中是否有行锁，避免加表锁时逐行扫描。</li>
+</ul>
+
+<h3 id="sdp-12-3-20-死锁检测与重试">12.3.20 死锁检测与重试</h3>
+
+<p>InnoDB 自动检测死锁，回滚代价较小的事务。应用必须捕获死锁错误并重试，重试要有限次数并退避。降低概率靠固定加锁顺序、缩小事务、命中唯一索引。监控看 <code>SHOW ENGINE INNODB STATUS</code> 的 LATEST DETECTED DEADLOCK。</p>
+
+<h3 id="sdp-12-3-21-事务与消息一致">12.3.21 事务与消息一致</h3>
+
+<p>本地消息表把业务与消息写入同一事务，异步投递并重试；事务消息用半消息 + 回查，缩短不一致窗口。两条路都要求下游消费幂等。</p>
+
+<h3 id="sdp-12-3-22-事件-原因码与可观测">12.3.22 事件、原因码与可观测</h3>
+
+<p><strong>统一事件 Envelope</strong>：</p>
+<pre><code>trace_id, sql_hash, table, index_used, scan_rows,
+lock_wait_ms, deadlock, trx_id, trx_age_ms,
+isolation, reason_code, degraded</code></pre>
+<p><strong>核心事件</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">事件示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>查询</td><td><code>slow_query</code>、<code>full_scan</code>、<code>filesort</code>、<code>temp_table</code></td></tr>
+      <tr><td>事务</td><td><code>trx.begin</code>、<code>trx.commit</code>、<code>trx.rollback</code>、<code>trx.long_running</code></td></tr>
+      <tr><td>锁</td><td><code>lock.wait</code>、<code>lock.timeout</code>、<code>deadlock.detected</code></td></tr>
+      <tr><td>复制</td><td><code>replica.lag</code>、<code>replica.broken</code></td></tr>
+  </tbody>
+</table>
+<p><strong>原因码</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">前缀</th><th scope="col">示例</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>SQL_*</code></td><td><code>SQL_INDEX_MISSING</code>、<code>SQL_IMPLICIT_CAST</code></td><td>SQL 问题</td></tr>
+      <tr><td><code>LOCK_*</code></td><td><code>LOCK_WAIT_TIMEOUT</code>、<code>LOCK_DEADLOCK</code></td><td>锁问题</td></tr>
+      <tr><td><code>TRX_*</code></td><td><code>TRX_TOO_LONG</code>、<code>TRX_ROLLBACK</code></td><td>事务问题</td></tr>
+      <tr><td><code>REPL_*</code></td><td><code>REPL_LAG_HIGH</code></td><td>复制问题</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-3-23-容量估算">12.3.23 容量估算</h3>
+
+<p><strong>假设</strong>：5000 万行、单行 500B、主键 8B、二级索引 3 个、缓冲池 64GB。</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据大小</td><td>5000 万 × 500B</td><td>≈ 25GB</td></tr>
+      <tr><td>聚簇索引</td><td>约等于数据大小</td><td>≈ 25GB</td></tr>
+      <tr><td>二级索引</td><td>3 × 5000 万 × 约 30B</td><td>≈ 4.5GB</td></tr>
+      <tr><td>总存储</td><td>25 + 4.5</td><td>≈ 30GB</td></tr>
+      <tr><td>缓冲池覆盖</td><td>64GB</td><td>可全量缓存</td></tr>
+      <tr><td>3 层扇出</td><td>1170²</td><td>≈ 137 万叶子页</td></tr>
+      <tr><td>单页行数</td><td>16KB ÷ 500B</td><td>≈ 32 行</td></tr>
+      <tr><td>叶子容量</td><td>137 万 × 32</td><td>≈ 4400 万行（3 层）</td></tr>
+  </tbody>
+</table>
+<p>5000 万行约 3–4 层；缓冲池足够时可接近内存数据库性能。</p>
+
+<h2 id="sdp-12-4-工程落地与规则护栏">12.4 工程落地与规则护栏</h2>
+
+<h3 id="sdp-12-4-1-端到端链路">12.4.1 端到端链路</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">动作</th><th scope="col">关键校验</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>建表</td><td>主键、字符集、分区</td><td>主键短且递增</td></tr>
+      <tr><td>SQL</td><td>参数化、索引匹配</td><td>explain</td></tr>
+      <tr><td>事务</td><td>短事务、固定顺序</td><td>超时监控</td></tr>
+      <tr><td>提交</td><td>redo/binlog</td><td>两阶段提交</td></tr>
+      <tr><td>复制</td><td>从库应用</td><td>延迟监控</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-4-2-索引护栏">12.4.2 索引护栏</h3>
+
+<ul>
+<li>上线前 explain 检查 type/key/rows/Extra。</li>
+<li>禁止前导 <code>%</code>、函数包裹索引列、隐式类型转换。</li>
+<li>索引数量受控，定期清理无用索引。</li>
+<li>大表加索引用在线 DDL 或 gh-ost。</li>
+</ul>
+
+<h3 id="sdp-12-4-3-事务护栏">12.4.3 事务护栏</h3>
+
+<ul>
+<li>事务内禁止远程调用、文件 IO、长时间等待。</li>
+<li>事务超时与最大行数限制。</li>
+<li>固定加锁顺序。</li>
+<li>长事务监控与告警。</li>
+</ul>
+
+<h3 id="sdp-12-4-4-sql-护栏">12.4.4 SQL 护栏</h3>
+
+<ul>
+<li>参数化查询，禁止拼接。</li>
+<li>更新/删除必须带主键或索引条件。</li>
+<li>批量操作分批提交。</li>
+<li>深分页改游标。</li>
+</ul>
+
+<h3 id="sdp-12-4-5-锁与死锁护栏">12.4.5 锁与死锁护栏</h3>
+
+<ul>
+<li>捕获死锁并有限重试。</li>
+<li>缩小锁范围：命中唯一索引、减少范围条件。</li>
+<li>热点行用条件更新或分段。</li>
+<li>死锁日志纳入周报复盘。</li>
+</ul>
+
+<h3 id="sdp-12-4-6-主从与容量护栏">12.4.6 主从与容量护栏</h3>
+
+<ul>
+<li>关键读走主库或强制主库读。</li>
+<li>复制延迟告警；大事务拆分。</li>
+<li>连接池上限与排队超时。</li>
+<li>缓冲池命中率与磁盘 IO 监控。</li>
+</ul>
+
+<h3 id="sdp-12-4-7-降级与熔断">12.4.7 降级与熔断</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">依赖/环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>主库</td><td>故障</td><td>切换</td><td>提升从库</td></tr>
+      <tr><td>从库</td><td>延迟高</td><td>降级</td><td>关键读走主库</td></tr>
+      <tr><td>连接池</td><td>耗尽</td><td>限流</td><td>拒绝新请求</td></tr>
+      <tr><td>慢查询</td><td>拖垮实例</td><td>熔断</td><td>超时 + 缓存兜底</td></tr>
+      <tr><td>锁等待</td><td>堆积</td><td>超时</td><td>快速失败</td></tr>
+      <tr><td>复制</td><td>中断</td><td>重试</td><td>只读降级</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-4-8-观测与压测">12.4.8 观测与压测</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>性能</td><td>QPS/TPS、P99、慢查询</td></tr>
+      <tr><td>事务</td><td>长事务数、undo 大小</td></tr>
+      <tr><td>锁</td><td>等待时长、死锁数</td></tr>
+      <tr><td>复制</td><td>延迟、错误</td></tr>
+      <tr><td>资源</td><td>连接数、缓冲池命中</td></tr>
+  </tbody>
+</table>
+<p><strong>压测</strong>：热点行更新、深分页、大事务、死锁复现、主从切换。</p>
+
+<h3 id="sdp-12-4-9-上线检查">12.4.9 上线检查</h3>
+
+<ol>
+<li>主键是否短且趋势递增？</li>
+<li>高频 SQL 是否都有合适索引？</li>
+<li>是否避免回表与全表扫描？</li>
+<li>深分页是否用游标/延迟关联？</li>
+<li>事务是否足够短、无远程调用？</li>
+<li>加锁顺序是否固定？</li>
+<li>是否捕获死锁并重试？</li>
+<li>关键读是否走主库？</li>
+<li>是否有慢查询与长事务监控？</li>
+<li>是否演练过主从切换？</li>
+</ol>
+
+<h2 id="sdp-12-5-典型案例与端到端验证">12.5 典型案例与端到端验证</h2>
+
+<h3 id="sdp-12-5-1-案例-库存扣减与订单创建">12.5.1 案例：库存扣减与订单创建</h3>
+
+<ol>
+<li>表：<code>stock(sku_id, available, version)</code>，主键 <code>sku_id</code>。</li>
+<li>扣减：<code>UPDATE stock SET available = available - 1 WHERE sku_id = ? AND available &gt;= 1</code>。</li>
+<li>事务：扣库存 + 写订单 + 写本地消息表，同一事务提交。</li>
+<li>消息：异步投递，失败重试，消费幂等。</li>
+<li>热点：分段库存（<code>sku_id + shard</code>）降低单行锁冲突。</li>
+<li>死锁：固定顺序（先库存后订单），捕获重试。</li>
+<li>监控：锁等待、事务时长、消息积压。</li>
+</ol>
+<p>常见失败：先查后改导致超卖；事务内调用支付接口导致长事务；无条件更新全表。</p>
+<p><strong>这套设计验证了什么</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>「先查后改就行」</td><td>把 §12.5.2 的 <code>SELECT</code> 后 <code>UPDATE</code> 拆成两步，在高并发下重放，看库存会不会变负</td><td>证伪：<code>SELECT</code> 后 <code>UPDATE</code> 不是原子操作，库存会变负；必须条件更新或 <code>FOR UPDATE</code>，并配库存非负约束与对账（§12.5.2 / §12.5.1）</td></tr>
+      <tr><td>「死锁可以靠数据库兜住，应用不用管」</td><td>按 §12.3.20 的机制推演：InnoDB 自动检测后回滚代价较小的事务，应用侧是否还需要动作</td><td>证实，但结论反直觉：InnoDB 兜住的是不死锁，兜不住业务不重试；应用仍必须捕获死锁错误并重试（有限次数 + 退避）（§12.3.20 / §12.4.5）</td></tr>
+      <tr><td>「分页有 offset 就够了」</td><td>把 <code>LIMIT 100000,20</code> 的执行计划放进 §12.3.15 的扫描路径，看它到底读了多少行</td><td>证伪：深分页会扫描并丢弃前 10 万行；问题不是慢，是被丢掉的行就是不要的那一段（§12.3.15 / §12.5.4）</td></tr>
+      <tr><td>「主从延迟可以忽略」</td><td>写入后立刻从从库读，比对复制位点与 §12.3.4 的 redo/binlog 复制结构</td><td>证伪：从库异步复制必然有延迟，刚写入查不到；关键读必须走主库或强制主库读（§12.5.5 / §12.4.6）</td></tr>
+  </tbody>
+</table>
+<p>四条假设里三条被证伪。只写跑通了的案例证明不了任何东西，能推翻自己结论的案例才是可迁移的工程经验。</p>
+<p><strong>变体 A–D</strong> 对应 §12.2 八类失败模式里的四条，各自放进真实负载复现一次。</p>
+<table>
+  <thead>
+    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本章的应对</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>A 超卖</td><td>「先查后改就行」</td><td>条件更新 <code>WHERE sku_id = ? AND available &gt;= 1</code> + 分段库存降单行锁冲突 + 库存非负约束与对账（§12.5.1 / §12.4.5）</td></tr>
+      <tr><td>B 死锁</td><td>「死锁可以靠数据库兜住，应用不用管」</td><td>固定加锁顺序（先库存后订单）+ 短事务 + 捕获死锁有限重试 + 死锁日志纳入周报复盘（§12.4.5 / §12.3.20）</td></tr>
+      <tr><td>C 深分页慢</td><td>「分页有 offset 就够了」</td><td>游标分页 <code>WHERE id &gt; last_id ORDER BY id LIMIT 20</code>，或先用覆盖索引取主键再回表取详情（§12.3.15 / §12.4.4）</td></tr>
+      <tr><td>D 主从延迟读到旧数据</td><td>「主从延迟可以忽略」</td><td>关键读强制主库 + 会话粘滞 + 复制延迟告警与大事务拆分（§12.5.5 / §12.4.6）</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-5-2-变体-a-超卖">12.5.2 变体 A：超卖</h3>
+
+<p>库存变负。定位：<code>SELECT</code> 后 <code>UPDATE</code> 非原子。处置：条件更新或 <code>FOR UPDATE</code>。护栏：库存非负约束 + 对账。</p>
+
+<h3 id="sdp-12-5-3-变体-b-死锁">12.5.3 变体 B：死锁</h3>
+
+<p>并发下大量 <code>Deadlock found</code>。定位：加锁顺序不一致。处置：统一顺序 + 短事务 + 重试。护栏：死锁日志复盘。</p>
+
+<h3 id="sdp-12-5-4-变体-c-深分页慢">12.5.4 变体 C：深分页慢</h3>
+
+<p><code>LIMIT 100000,20</code> 超时。定位：扫描并丢弃大量行。处置：游标分页或延迟关联。护栏：慢查询阈值告警。</p>
+
+<h3 id="sdp-12-5-5-变体-d-主从延迟读到旧数据">12.5.5 变体 D：主从延迟读到旧数据</h3>
+
+<p>刚写入查不到。定位：从库复制延迟。处置：关键读走主库 / 会话粘滞。护栏：复制延迟监控。</p>
+
+<h3 id="sdp-12-5-6-故障与兜底">12.5.6 故障与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>主库宕机</td><td>写入中断</td><td>主从切换</td></tr>
+      <tr><td>从库延迟</td><td>读到旧数据</td><td>关键读主库</td></tr>
+      <tr><td>死锁</td><td>事务失败</td><td>重试</td></tr>
+      <tr><td>连接耗尽</td><td>新请求失败</td><td>限流、扩容</td></tr>
+      <tr><td>慢查询</td><td>实例抖动</td><td>熔断、缓存</td></tr>
+      <tr><td>磁盘满</td><td>写入失败</td><td>归档、扩容</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-5-7-扩容-10-倍-哪里先坏">12.5.7 扩容 10 倍，哪里先坏？</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>单库写入</td><td>TPS 打满</td><td>分库分表</td></tr>
+      <tr><td>2</td><td>热点行</td><td>锁等待</td><td>分段、条件更新</td></tr>
+      <tr><td>3</td><td>缓冲池</td><td>命中率下降</td><td>扩容内存</td></tr>
+      <tr><td>4</td><td>从库延迟</td><td>读旧数据</td><td>并行复制、主库读</td></tr>
+      <tr><td>5</td><td>连接数</td><td>排队</td><td>池化、限流</td></tr>
+      <tr><td>6</td><td>大表 DDL</td><td>锁表</td><td>在线 DDL</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-5-8-取舍复盘">12.5.8 取舍复盘</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>自增主键</td><td>单点/暴露量</td><td>有序、页分裂少</td><td>分库用雪花</td></tr>
+      <tr><td>联合索引</td><td>写放大</td><td>覆盖查询</td><td>列多需权衡</td></tr>
+      <tr><td>RR 默认</td><td>间隙锁冲突</td><td>一致性</td><td>RC 可减锁</td></tr>
+      <tr><td>短事务</td><td>业务复杂</td><td>并发高</td><td>强一致需单事务</td></tr>
+      <tr><td>读从库</td><td>延迟</td><td>扩展读</td><td>关键读主库</td></tr>
+      <tr><td>本地消息表</td><td>延迟</td><td>最终一致</td><td>强一致用 2PC</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-12-6-闭环演进与风险治理">12.6 闭环演进与风险治理</h2>
+
+<h3 id="sdp-12-6-1-演进路线">12.6.1 演进路线</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>L0</td><td>单机单表</td><td>起步</td><td>主键 + 索引</td></tr>
+      <tr><td>L1</td><td>索引优化</td><td>慢查询</td><td>explain、覆盖索引</td></tr>
+      <tr><td>L2</td><td>读写分离</td><td>读 QPS 高</td><td>从库</td></tr>
+      <tr><td>L3</td><td>分库分表</td><td>单库瓶颈</td><td>分片键、路由</td></tr>
+      <tr><td>L4</td><td>单元化/多活</td><td>异地容灾</td><td>数据同步</td></tr>
+      <tr><td>L5</td><td>HTAP/归档</td><td>分析需求</td><td>列存、冷热分离</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-6-2-指标体系">12.6.2 指标体系</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">指标</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>性能</td><td>P99、QPS</td><td>判断体验</td></tr>
+      <tr><td>事务</td><td>时长、undo</td><td>判断膨胀</td></tr>
+      <tr><td>锁</td><td>等待、死锁</td><td>判断冲突</td></tr>
+      <tr><td>复制</td><td>延迟</td><td>判断一致</td></tr>
+      <tr><td>资源</td><td>连接、命中率</td><td>判断容量</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-6-3-评测与演练">12.6.3 评测与演练</h3>
+
+<ul>
+<li>热点行并发压测。</li>
+<li>死锁复现与重试演练。</li>
+<li>主从切换演练。</li>
+<li>大表在线 DDL。</li>
+<li>慢查询回归。</li>
+</ul>
+
+<h3 id="sdp-12-6-4-成本优化">12.6.4 成本优化</h3>
+
+<ul>
+<li>归档冷数据、分区表。</li>
+<li>精简索引，降低写放大。</li>
+<li>覆盖索引减少回表。</li>
+<li>连接复用与超时控制。</li>
+</ul>
+
+<h3 id="sdp-12-6-5-方案对比">12.6.5 方案对比</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>InnoDB</td><td>事务 + B+ 树</td><td>OLTP</td></tr>
+      <tr><td>MyISAM</td><td>表锁、无事务</td><td>只读历史</td></tr>
+      <tr><td>PostgreSQL</td><td>MVCC 更彻底</td><td>复杂查询</td></tr>
+      <tr><td>TiDB</td><td>分布式事务</td><td>水平扩展</td></tr>
+      <tr><td>分库分表中间件</td><td>应用层分片</td><td>超大表</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-6-6-常见误区">12.6.6 常见误区</h3>
+
+<p><strong>三类风险，三种不同的地方兜</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险类型</th><th scope="col">典型例子</th><th scope="col">兜在哪</th><th scope="col">发现机制</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会出事故的风险（实例被慢查询、锁等待、长事务拖垮，新请求成批失败）</td><td>一条无索引 SQL 触发全表扫描占满连接；长事务不提交导致 undo 堆积与 purge 滞后；范围条件在 RR 下触发 Next-Key Lock 造成锁范围扩大</td><td>§12.4 护栏（索引 / 事务 / SQL / 锁与死锁 / 主从与容量）+ §12.4.7 降级与熔断</td><td>事前拦截（改代码 + 开关）</td></tr>
+      <tr><td>会算错钱的风险（把容量、成本与数据量算错，账实不符）</td><td>把 5000 万行按 ≈ 25GB 当成全部占用，漏掉 3 个二级索引的 ≈ 4.5GB；把「3 层 B+ 树 ≈ 16 亿行」当成表的容量口径，而 §12.3.23 的叶子容量只有 ≈ 4400 万行（3 层）；复制延迟导致「刚写入查不到」被当成丢单重复补单</td><td>§12.3.23 容量估算 + §12.6.2 指标体系</td><td>事后发现（对账时才发现差了一点）</td></tr>
+      <tr><td>会答错题的风险（把跑通了当成设计对了，把技术直觉当公理）</td><td>「每列都建索引」「先查后改就行」「深分页 offset 就够」「RR 一定无幻读」「从库读关键数据」</td><td>下面这张误区表</td><td>认知纠偏（读一次就记住）</td></tr>
+  </tbody>
+</table>
+<p>三类风险的发现机制不同，混用会出事：只做对账不做护栏，每个月都在为全表扫描和长事务付账；只做护栏不做对账，表涨到 5000 万行才发现 3 层 B+ 树实际只放得下约 4400 万行，谁也说不清差在哪；只读误区表不做前两者，认知提高了，线上照样每列建索引、照样先查后改。</p>
+<table>
+  <thead>
+    <tr><th scope="col">误区</th><th scope="col">问题</th><th scope="col">正确做法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>每列都建索引</td><td>写放大</td><td>按查询建</td></tr>
+      <tr><td>前导 % 模糊查</td><td>索引失效</td><td>前缀/全文/搜索</td></tr>
+      <tr><td>函数包索引列</td><td>索引失效</td><td>改写条件</td></tr>
+      <tr><td>隐式类型转换</td><td>索引失效</td><td>类型一致</td></tr>
+      <tr><td>先查后改</td><td>超卖/丢失更新</td><td>条件更新/锁</td></tr>
+      <tr><td>长事务</td><td>undo 膨胀</td><td>拆短</td></tr>
+      <tr><td>事务内调远程</td><td>锁持有过久</td><td>移出事务</td></tr>
+      <tr><td>深分页 offset</td><td>扫描大</td><td>游标</td></tr>
+      <tr><td>RR 一定无幻读</td><td>特殊场景仍有</td><td>具体分析</td></tr>
+      <tr><td>从库读关键数据</td><td>读到旧值</td><td>走主库</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-12-6-7-高频追问">12.6.7 高频追问</h3>
+
+<ul>
+<li>为什么用 B+ 树？矮胖、叶子链表支持范围与排序、磁盘 IO 少。</li>
+<li>聚簇与二级索引区别？聚簇叶子存整行，二级索引叶子存主键，非覆盖需回表。</li>
+<li>什么是覆盖索引？查询列都在索引中，<code>Using index</code> 免回表。</li>
+<li>最左前缀？联合索引按定义顺序连续匹配，范围会截断后续列。</li>
+<li>ICP 是什么？存储引擎层用索引列提前过滤，减少回表。</li>
+<li>ACID 怎么实现？undo（A）、约束业务（C）、锁+MVCC（I）、redo+fsync（D）。</li>
+<li>RC 与 RR 的 ReadView 区别？RC 每条语句新建，RR 事务内复用。</li>
+<li>Next-Key Lock 何时退化？唯一索引等值命中退化为记录锁，未命中退化为间隙锁。</li>
+<li>RR 还会幻读吗？快照读不会，当前读靠 Next-Key；混合场景仍可能。</li>
+<li>死锁怎么处理？捕获重试、固定顺序、短事务。</li>
+<li>深分页怎么优化？游标或延迟关联。</li>
+<li>事务与消息怎么一致？本地消息表/事务消息 + 幂等消费。</li>
+</ul>
+
+<h3 id="sdp-12-6-8-一页纸速记">12.6.8 一页纸速记</h3>
+
+<p><strong>索引结构</strong></p>
+<p>B+ 树扇出：16KB 页、8B 主键 + 6B 指针，单页约 1170 个孩子；3 层约 4400 万行，5000 万行约 3–4 层。</p>
+<ul>
+<li>聚簇索引叶子存整行；二级索引叶子存主键；覆盖索引免回表。</li>
+<li>联合索引最左前缀；范围截断后续列；选择性 = 不同值 / 总行数。</li>
+<li>原则：高频/排序/连接建索引；避免函数、隐式转换、前导 %；explain 看 type/key/rows/Extra；深分页用游标。</li>
+</ul>
+<p><strong>事务与锁</strong></p>
+<ul>
+<li>ACID：undo（A）、约束（C）、锁+MVCC（I）、redo（D）。</li>
+<li>隔离级别：RU 脏读、RC 不可重复读、RR 默认（MVCC + 间隙锁）、串行化。</li>
+<li>MVCC：<code>DB_TRX_ID</code>/<code>DB_ROLL_PTR</code> + ReadView；RC 每语句新建，RR 复用。</li>
+<li>锁：Record、Gap、Next-Key（左开右闭）、IS/IX；唯一等值命中退化记录锁。</li>
+</ul>
+<p><strong>应用护栏</strong></p>
+<ul>
+<li>应用：短事务、固定顺序、本地消息表。</li>
+</ul>
+<p><strong>常见扣分点</strong>：每列建索引、前导 %、函数包列、先查后改、长事务、事务内调远程、深分页 offset、从库读关键数据。</p>
+<hr>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-12-1-核心定义与业务定位">12.1 核心定义与业务定位</a><a class="reading-toc-link level-2" href="#sdp-12-2-核心解读与关键矛盾">12.2 核心解读与关键矛盾</a><a class="reading-toc-link level-2" href="#sdp-12-3-总体架构与方法论">12.3 总体架构与方法论</a><a class="reading-toc-link level-2" href="#sdp-12-4-工程落地与规则护栏">12.4 工程落地与规则护栏</a><a class="reading-toc-link level-2" href="#sdp-12-5-典型案例与端到端验证">12.5 典型案例与端到端验证</a><a class="reading-toc-link level-2" href="#sdp-12-6-闭环演进与风险治理">12.6 闭环演进与风险治理</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-11-recommendation-system/"><small>← 上一篇</small><span>推荐系统设计：信息流与商品推荐</span></a></div><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>下一篇 →</small><span>数据库扩展与一致性哈希</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

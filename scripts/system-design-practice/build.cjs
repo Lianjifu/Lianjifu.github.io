@@ -18,7 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const { mdToHtml, esc } = require('../system-design/md.cjs');
-const { rewriteRefs } = require('./refs.cjs');
+const { rewriteRefs, rewriteSecs } = require('./refs.cjs');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -99,30 +99,47 @@ function parseSource(text) {
 /* ---------- 正文上下文 ---------- */
 
 const ctx = {
-  rewriteRefs: (t) => rewriteRefs(t, series),
+  rewriteRefs: (t) => rewriteSecs(rewriteRefs(t, series), series),
 };
+
+/* 代码块里的「§2.3.7」也要换：ASCII 图里的小节号是给人看的标签 */
+function rewriteCodeBlocks(html) {
+  return html.replace(/<pre><code([^>]*)>([\s\S]*?)<\/code><\/pre>/g, (m, attrs, code) =>
+    '<pre><code' + attrs + '>' + rewriteSecs(code, series) + '</code></pre>'
+  );
+}
+
+/* 小节标题里的编号也跟着换：总纲第 02 章的「2.3.1」在本专题里是第 04 篇的「4.3.1」 */
+function remapTitle(title, src) {
+  if (typeof src !== 'number') return title;
+  const flat = series.FLAT_OF_SRC[src];
+  if (!flat) return title;
+  return title.replace(/^\d+(\.\d+)*/, (m) => m.replace(/^\d+/, String(flat)));
+}
 
 /* ---------- 组装正文 ---------- */
 
-function buildBody(src, no) {
+function buildBody(src, no, srcChapter) {
   const out = [];
   const toc = [];
 
   src.sections.forEach((sec, si) => {
-    sec.id = 'sdp-' + no + '-' + (si + 1) + '-' + slugify(sec.title);
-    out.push('<h2 id="' + sec.id + '">' + esc(sec.title) + '</h2>');
-    toc.push({ level: 2, id: sec.id, text: sec.title });
-    const body = mdToHtml(sec.body, ctx);
+    const title = remapTitle(sec.title, srcChapter);
+    sec.id = 'sdp-' + no + '-' + (si + 1) + '-' + slugify(title);
+    out.push('<h2 id="' + sec.id + '">' + esc(title) + '</h2>');
+    toc.push({ level: 2, id: sec.id, text: title });
+    const body = rewriteCodeBlocks(mdToHtml(sec.body, ctx));
     if (body.trim()) out.push(body);
     sec.subs.forEach((sub, sj) => {
-      sub.id = 'sdp-' + no + '-' + (si + 1) + '-' + (sj + 1) + '-' + slugify(sub.title);
-      out.push('<h3 id="' + sub.id + '">' + esc(sub.title) + '</h3>');
-      const sbody = mdToHtml(sub.body, ctx);
+      const subTitle = remapTitle(sub.title, srcChapter);
+      sub.id = 'sdp-' + no + '-' + (si + 1) + '-' + (sj + 1) + '-' + slugify(subTitle);
+      out.push('<h3 id="' + sub.id + '">' + esc(subTitle) + '</h3>');
+      const sbody = rewriteCodeBlocks(mdToHtml(sub.body, ctx));
       if (sbody.trim()) out.push(sbody);
     });
   });
 
-  const lead = mdToHtml(src.lead, ctx);
+  const lead = rewriteCodeBlocks(mdToHtml(src.lead, ctx));
   if (lead.trim()) out.unshift(lead);
 
   return { body: out.join('\n\n'), toc };
@@ -233,7 +250,7 @@ targets.forEach((chapter) => {
     if (!fs.existsSync(srcFile)) throw new Error('缺源稿：' + path.relative(ROOT, srcFile));
     const { meta, body: text } = parseFrontMatter(fs.readFileSync(srcFile, 'utf8'));
     const src = parseSource(text);
-    const { body, toc } = buildBody(src, chapter.no);
+    const { body, toc } = buildBody(src, chapter.no, chapter.src);
     const i = series.CHAPTERS.findIndex((c) => c.no === chapter.no);
     const prev = i > 0 ? { url: series.urlOf(series.CHAPTERS[i - 1].no), title: series.CHAPTERS[i - 1].title } : null;
     const next =

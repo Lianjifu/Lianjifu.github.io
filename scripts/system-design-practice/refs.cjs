@@ -1,13 +1,14 @@
 'use strict';
-/* 交叉引用换算：把源稿里的「第 21 章」换成带链接的「第 21 篇」。
+/* 交叉引用换算：把源稿里的「第 21 章」「§2.3.8」换成本专题的「第 23 篇」「§4.3.8」。
  *
- * 源稿按原书编号写引用（中文数字与阿拉伯数字混用，还有「第 02–42 章」这种区间）。
- * 本专题收录第 01–23 篇，编号与原书一一对应，所以换算规则是：
- *   落在 01–23 内   → 换成「[第 NN 篇](站内 URL)」，指向本专题对应文章
- *   落在 01–23 外   → 保留原文（「第 25 章」），指向总纲的后续章节，专题页有一句说明
- *   区间            → 区间右端截到 23，左端照旧
+ * 源稿按总纲的原章号写引用（中文数字与阿拉伯数字混用，还有「第 02–42 章」这种区间），
+ * 本专题的篇号与总纲章号不同——总纲末尾的两篇方法论附录插在第 02、03 篇，
+ * 总纲第 02 章往后整体后移两位。换算靠 series.FLAT_OF_SRC：
  *
- * §x.y.z 这类小节引用原样保留：小节编号在各篇里没有变，锚点由构建脚本生成。
+ *   「第 c 章」   → 「[第 f 篇](站内 URL)」，f = FLAT_OF_SRC[c]
+ *   「§c.x.y」   → 「§f.x.y」，小节层级不变，只换章号
+ *   区间         → 两端各自换算，右端截到总纲收录的最后一章
+ *   落在总纲收录范围之外（「第 24 章」之后）→ 写成「原书第 NN 章」「原书 §NN.x」，指的是后续章节
  */
 
 const CN_NUM = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
@@ -22,33 +23,9 @@ function cnToInt(s) {
   return null;
 }
 
-/* 本专题只收录第 01–23 篇。第 24 章以后的引用改成书名号里的短标题：
- * 读者能看出指向哪道题，又不会点到站内不存在的文章。 */
-const OUT_OF_RANGE = {
-  24: '问答 AI Agent',
-  25: '问数 AI Agent',
-  26: '客服 AI Agent',
-  27: '办公文档写作 Agent',
-  28: '合同审查 Agent',
-  29: '营销 Agent',
-  30: '电商 Agent',
-  31: '供应链 Agent',
-  32: '文旅 Agent',
-  33: '系统运维 Agent（AIOps）',
-  34: '安全运营 Agent（SecOps）',
-  35: 'AIGC 内容生成平台',
-  36: '虚拟数字律师',
-  37: '虚拟数字医生',
-  38: '虚拟数字导购',
-  39: '虚拟数字导游',
-  40: '虚拟数字教师',
-  41: '虚拟数字 HR',
-  42: '虚拟数字财务',
-};
-
 const pad2 = (n) => String(n).padStart(2, '0');
 
-/* 一组编号：单个 NN、区间 NN–MM，或用、分隔的若干个 */
+/* 一组编号：单个 NN、区间 NN–MM */
 const REF_RE =
   /第\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})(?:\s*[–\-—]\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3}))?\s*章/g;
 
@@ -64,24 +41,43 @@ function makeLink(series, from, to) {
   return '[' + text + '](' + series.urlOf(pad2(from)) + ')';
 }
 
-/* series 需要提供 byNo 与 urlOf */
+/* 总纲收录到的最后一章 */
+function lastSrc(series) {
+  const nums = Object.keys(series.FLAT_OF_SRC).map(Number);
+  return Math.max.apply(null, nums);
+}
+
+/* 章号 → 篇号 */
 function rewriteRefs(text, series) {
-  const max = series.CHAPTERS.length;
+  const max = lastSrc(series);
   return String(text).replace(REF_RE, (m, a, b) => {
     const from = toInt(a);
     if (!from) return m;
     if (b === undefined) {
-      /* 落在本辑之外的引用保留原样（「第 25 章」），专题页有一句说明这些指向后续章节 */
-      if (from < 1 || from > max) return m;
-      return makeLink(series, from, from);
+      /* 总纲收录范围之外的章（第 24 章之后）：标成「原书第 NN 章」，别跟本专题的篇号混 */
+      if (from < 1 || from > max) return '原书第 ' + from + ' 章';
+      return makeLink(series, series.FLAT_OF_SRC[from], series.FLAT_OF_SRC[from]);
     }
     const to = toInt(b);
     if (!to) return m;
-    /* 区间：左端照旧，右端截到本专题最后一篇 */
+    /* 区间：左端照旧，右端截到总纲收录的最后一章 */
     const hi = Math.min(to, max);
-    if (from < 1 || from > max || hi < from) return m;
-    return makeLink(series, from, hi);
+    if (from < 1 || from > max || hi < from) return '原书第 ' + from + '–' + hi + ' 章';
+    return makeLink(series, series.FLAT_OF_SRC[from], series.FLAT_OF_SRC[hi]);
   });
 }
 
-module.exports = { rewriteRefs, cnToInt, OUT_OF_RANGE };
+/* 小节引用：§2.3.8 → §4.3.8（章号换成篇号，小节层级不动） */
+const SEC_RE = /§(\d{1,2})(\.\d+(?:\.\d+)*)/g;
+
+function rewriteSecs(text, series) {
+  return String(text).replace(SEC_RE, (m, chapter, rest) => {
+    const c = Number(chapter);
+    const flat = series.FLAT_OF_SRC[c];
+    /* 总纲收录范围之外的小节：标成「原书 §NN.x」，别跟本专题的篇号混 */
+    if (!flat) return '原书 ' + m;
+    return '§' + flat + (rest || '');
+  });
+}
+
+module.exports = { rewriteRefs, rewriteSecs, cnToInt };

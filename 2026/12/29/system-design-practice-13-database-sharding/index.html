@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>存储与计算底座 13 · 数据库扩展与一致性哈希 | 系统设计实战手记</title>
+  <meta name="description" content="怎么拆、怎么路由、怎么扩、扩容期间怎么仍然可用：单库单表撞到瓶颈后的四个问题与一致性哈希的解法。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="存储与计算底座 13 · 数据库扩展与一致性哈希">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-13-database-sharding/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="怎么拆、怎么路由、怎么扩、扩容期间怎么仍然可用：单库单表撞到瓶颈后的四个问题与一致性哈希的解法。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design-practice">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-practice-13-database-sharding/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design-practice"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十三道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
+      <span class="article-kicker">存储与计算底座 13 ·</span>
+      <h1 class="post-title" itemprop="name headline">数据库扩展与一致性哈希</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
+<blockquote>
+  <p><strong>本章导读</strong>：单库单表遇到容量、写入或可用性瓶颈时，扩展要回答四个问题：怎么拆、怎么路由、怎么扩、扩容期间怎么仍然可用。本章按拆分与分片键、路由与一致性哈希、扩容迁移、读写分离、限流与监控告警展开。</p>
+</blockquote>
+
+<h2 id="sdp-13-1-核心定义与业务定位">13.1 核心定义与业务定位</h2>
+
+<p><strong>定义</strong>：数据库扩展通过垂直拆分、水平分片、读写分离、路由与一致性哈希，把单库单表的容量、写入与可用性压力分散到多个节点，并在扩展过程中保持数据正确、可迁移、可回滚。</p>
+<p><strong>业务定位</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">本章的答案</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>谁买单</td><td>架构师、DBA、SRE 与业务研发共同承担，买单最多的是业务研发：分片键一改，80% 按 <code>user_id</code> 查询的 SQL 都要跟着改。这套系统省下两笔账：单库写入上限（峰值 10 万 QPS）与主库读压力（峰值 50 万 QPS、读写比 5:1）</td></tr>
+      <tr><td>买的是什么</td><td>容量（100 亿行 × 1KB ≈ 10TB，含索引与副本 ≈ 30TB）、写入（按容量与写入预留分片，100 亿行建议 4096 片）、读扩展（读写分离 + 缓存）、可扩容（一致性哈希把迁移量降到约 1%）</td></tr>
+      <tr><td>为什么不能只用单机</td><td>单机装得下 30TB，但没有「扩容」这个动作：单机扩容是停机与全量拷贝，分片扩容是双写、增量追平、校验、灰度切流，期间业务不中断。单机也没有读扩展，50 万 QPS 的读取峰值必须靠从库与缓存分摊</td></tr>
+      <tr><td>为什么不能只用分库分表中间件</td><td>中间件只解决路由与 SQL 改写，跨片查询受限、分布式事务代价高、全局 ID 与路由表仍要自己维护（§13.6.5）。扩容迁移、跨库对账、监控治理都在中间件之外</td></tr>
+      <tr><td>成本结构</td><td>存储最大，计算实例次之，监控存储居中，迁移与运维按项目计。30TB 存储之外还有一笔常被漏掉的账：1000 万 series、10s 采样约 100 万点/s，压缩后约 2MB/s，即 173GB/天。分片扩容后，监控成本往往比预期高一个量级</td></tr>
+      <tr><td>供给约束</td><td>按先后排三条：路由层 QPS（扩 10 倍第一个坏的就是它）、单分片写入与锁竞争、迁移带宽。另有一条硬约束：主从延迟 P99 &lt; 1s，异步复制决定了它不是「多久都行」</td></tr>
+      <tr><td>商业上的失败形态</td><td>退化成谁都能跨片查、谁都不负责对账的一层：中间件上线了，分片键却没定死，业务 SQL 继续不带分片键，最后靠广播查询撑着，分片带来的复杂度一分没省。第二种死法更隐蔽：分片键选错后没人敢改，因为改键要动全公司的 SQL，系统被锁死在第一次选择上</td></tr>
+  </tbody>
+</table>
+<p>分片的长期成本不在迁移，而在分片键选错之后没人敢改。一致性哈希已经把迁移量压到约 1%（100 节点扩到 101，只迁约 1/(N+1)），迁移在技术上已不是主要难点；难的是改分片键，那意味着所有业务方的 SQL 都要改，而业务方不会为你的扩容买单。所以「分片键即命运」不是修辞，它决定后面三年这套系统能不能动。分片的代价不在这套系统里，在调用方的代码里。</p>
+<p><strong>核心目标</strong>：在不显著增加业务复杂度的前提下，让数据层存得下、写得进、读得快、扩得动、坏得起。</p>
+<p><strong>六类核心场景</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">场景</th><th scope="col">典型问题</th><th scope="col">主要风险</th><th scope="col">关键护栏</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>单库容量瓶颈</td><td>表大、磁盘满、备份慢</td><td>迁移停机</td><td>分片 + 归档</td></tr>
+      <tr><td>写入瓶颈</td><td>单主写入上限</td><td>热点、锁竞争</td><td>分片 + 批量</td></tr>
+      <tr><td>读多写少</td><td>主库读压力</td><td>主从延迟</td><td>读写分离 + 缓存</td></tr>
+      <tr><td>缓存 / 服务分片</td><td>节点增减映射抖动</td><td>大面积失效</td><td>一致性哈希 + 虚拟节点</td></tr>
+      <tr><td>流量治理</td><td>突发流量打爆下游</td><td>级联故障</td><td>限流 + 熔断</td></tr>
+      <tr><td>监控告警</td><td>指标爆炸、告警风暴</td><td>误报、漏报</td><td>基数治理 + 降噪</td></tr>
+  </tbody>
+</table>
+<p><strong>典型用户</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">用户</th><th scope="col">诉求</th><th scope="col">关注点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务研发</td><td>透明路由、少改代码</td><td>分片键、跨片查询</td></tr>
+      <tr><td>DBA</td><td>可运维、可迁移</td><td>扩容、备份、一致性</td></tr>
+      <tr><td>SRE</td><td>可观测、可限流</td><td>延迟、热点、告警</td></tr>
+      <tr><td>架构师</td><td>扩展性与成本平衡</td><td>分片数、复制、选型</td></tr>
+  </tbody>
+</table>
+<p><strong>与单机数据库的差异</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">单机数据库</th><th scope="col">扩展后的数据层</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事务</td><td>本地 ACID</td><td>分布式事务 / 最终一致</td></tr>
+      <tr><td>查询</td><td>任意 join</td><td>跨片受限</td></tr>
+      <tr><td>扩容</td><td>升配 / 停机</td><td>分片迁移 / 重平衡</td></tr>
+      <tr><td>故障</td><td>单点</td><td>部分可用、脑裂风险</td></tr>
+      <tr><td>运维</td><td>简单</td><td>路由、对账、迁移</td></tr>
+  </tbody>
+</table>
+<p><strong>系统边界</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">范围内</th><th scope="col">范围外</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>拆分策略、分片键、路由</td><td>存储引擎内核</td></tr>
+      <tr><td>一致性哈希与迁移</td><td>云厂商托管实现</td></tr>
+      <tr><td>读写分离与延迟治理</td><td>复制协议底层</td></tr>
+      <tr><td>全局 ID、跨片查询方案</td><td>业务领域模型</td></tr>
+      <tr><td>限流器、监控与告警</td><td>监控 Agent 内核</td></tr>
+  </tbody>
+</table>
+<p><strong>核心指标</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量</td><td>单分片大小、增长率、剩余空间</td></tr>
+      <tr><td>性能</td><td>读 / 写 P99、慢查询、锁等待</td></tr>
+      <tr><td>一致性</td><td>主从延迟、对账差异、丢失 / 重复</td></tr>
+      <tr><td>扩展</td><td>迁移耗时、迁移失败率、倾斜度</td></tr>
+      <tr><td>稳定性</td><td>限流命中、熔断次数、告警准确率</td></tr>
+  </tbody>
+</table>
+<p><strong>SLO 示例</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">目标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由耗时 P99</td><td>小于 1ms</td></tr>
+      <tr><td>点查 P99</td><td>小于 50ms</td></tr>
+      <tr><td>写入 P99</td><td>小于 20ms</td></tr>
+      <tr><td>限流决策 P99</td><td>小于 5ms</td></tr>
+      <tr><td>迁移数据丢失</td><td>0</td></tr>
+      <tr><td>主从延迟 P99</td><td>小于 1s</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-13-2-核心解读与关键矛盾">13.2 核心解读与关键矛盾</h2>
+
+<p>数据库扩展的核心矛盾，是数据与流量持续增长，而一致性、事务、查询能力不能无限妥协。每拆一次，扩展性上升，跨片查询、事务与运维复杂度也上升。</p>
+<p><strong>三个放大器</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">放大器</th><th scope="col">说明</th><th scope="col">后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据量放大</td><td>单表从亿级到百亿级</td><td>索引膨胀、DDL 与备份不可行</td></tr>
+      <tr><td>热点放大</td><td>单分片 / 单 key 承载大部分流量</td><td>扩容无效、延迟飙升</td></tr>
+      <tr><td>迁移放大</td><td>一次扩容影响全量数据</td><td>停机和数据丢失风险</td></tr>
+  </tbody>
+</table>
+<p><strong>八组关键矛盾</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">矛盾</th><th scope="col">典型表现</th><th scope="col">默认策略</th><th scope="col">何时反转</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分片均匀 vs 查询局部性</td><td>哈希均匀但跨片查询多</td><td>业务键分片 + 冗余表</td><td>查询维度单一可换键</td></tr>
+      <tr><td>一致性哈希 vs 取模</td><td>取模简单但扩容全量迁移</td><td>一致性哈希 + 虚拟节点</td><td>节点固定可用取模</td></tr>
+      <tr><td>读写分离 vs 一致性</td><td>从库读到旧数据</td><td>核心读走主库</td><td>可容忍延迟走从库</td></tr>
+      <tr><td>强一致 vs 可用</td><td>跨库事务阻塞</td><td>最终一致 + 对账</td><td>资金场景强一致</td></tr>
+      <tr><td>扩容 vs 停机</td><td>数据迁移耗时</td><td>双写 / 影子表 / 在线迁移</td><td>小规模可停机</td></tr>
+      <tr><td>全局 ID vs 性能</td><td>集中发号成瓶颈</td><td>雪花 / 号段</td><td>单库自增足够</td></tr>
+      <tr><td>限流精度 vs 成本</td><td>分布式精确计数贵</td><td>令牌桶 + 本地兜底</td><td>强配额场景精确</td></tr>
+      <tr><td>监控基数 vs 成本</td><td>标签越多越贵</td><td>控制 tag 基数</td><td>排障期可临时加</td></tr>
+  </tbody>
+</table>
+<p><strong>四类正确性</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层次</th><th scope="col">要求</th><th scope="col">保障手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由正确</td><td>同一 key 永远到同一分片</td><td>路由表 + 哈希 + 校验</td></tr>
+      <tr><td>数据正确</td><td>不丢、不重、可对账</td><td>迁移校验 + 双写 + 对账</td></tr>
+      <tr><td>顺序正确</td><td>同一实体写有序</td><td>单分片单写 + 版本号</td></tr>
+      <tr><td>迁移正确</td><td>扩容期间读写不丢</td><td>双写 + 增量追平 + 切流</td></tr>
+  </tbody>
+</table>
+<p><strong>八类失败模式</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失败</th><th scope="col">表现</th><th scope="col">根因</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据倾斜</td><td>单分片过大</td><td>分片键基数低 / 热点</td><td>复合键 + 拆分热点</td></tr>
+      <tr><td>热点 key</td><td>单 key QPS 过高</td><td>明星数据</td><td>本地缓存 + 复制</td></tr>
+      <tr><td>跨片查询慢</td><td>广播 / 归并</td><td>查询不带分片键</td><td>冗余表 / 异构索引</td></tr>
+      <tr><td>主从延迟</td><td>读到旧数据</td><td>异步复制</td><td>核心读主 + 读己所写</td></tr>
+      <tr><td>扩容丢数据</td><td>迁移后缺行</td><td>增量未追平</td><td>双写 + 校验 + 灰度</td></tr>
+      <tr><td>ID 冲突</td><td>主键重复</td><td>多库自增</td><td>雪花 / 号段</td></tr>
+      <tr><td>告警风暴</td><td>值班被淹没</td><td>无分组抑制</td><td>Grouping + Inhibition</td></tr>
+      <tr><td>高基数爆炸</td><td>TSDB 内存打满</td><td>随机 tag</td><td>基数治理</td></tr>
+  </tbody>
+</table>
+<p><strong>六条设计原则</strong>（冲突时按序裁决）：</p>
+<ol>
+<li>先问是否必须拆：索引、归档、读写分离、缓存能解决前，不轻易分片。</li>
+<li>分片键即命运：选高基数、高频过滤、分布均匀的键；一次选错，后续迁移极贵。</li>
+<li>路由集中可观测：路由逻辑收敛到中间件或 SDK，记录命中与失败。</li>
+<li>扩容按「双写 + 追平 + 校验 + 切流」：任何一步都不能跳。</li>
+<li>一致性分级：资金强一致，展示可最终一致；把要求写进指标卡。</li>
+<li>可观测先于优化：延迟、延迟分布、热点、迁移进度先看得见。</li>
+</ol>
+<p><strong>风险模型</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险</th><th scope="col">路径</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分片键选错</td><td>大量跨片查询</td><td>建模前评估查询模式</td></tr>
+      <tr><td>迁移中断</td><td>数据不一致</td><td>断点续传 + 校验</td></tr>
+      <tr><td>路由表单点</td><td>全站不可用</td><td>多级缓存 + 本地路由</td></tr>
+      <tr><td>从库延迟</td><td>资金读错</td><td>强一致读主</td></tr>
+      <tr><td>限流误伤</td><td>正常用户被限</td><td>白名单 + 分级</td></tr>
+      <tr><td>告警误报</td><td>值班疲劳</td><td>多条件 + 抑制</td></tr>
+  </tbody>
+</table>
+<p><strong>成本结构</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">成本项</th><th scope="col">占比量级</th><th scope="col">优化手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>存储</td><td>最大</td><td>归档、压缩、冷热分层</td></tr>
+      <tr><td>计算 / 实例</td><td>大</td><td>分片规格、弹性</td></tr>
+      <tr><td>监控存储</td><td>中</td><td>降采样、TTL</td></tr>
+      <tr><td>迁移 / 运维</td><td>项目制</td><td>自动化、在线迁移</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-13-3-总体架构与方法论">13.3 总体架构与方法论</h2>
+
+<h3 id="sdp-13-3-1-4s-总览">13.3.1 4S 总览</h3>
+
+<pre><code>Scenario 定数据量、增长、读写比、一致性要求
+   → Service 定拆分、路由、读写分离、限流、监控的边界
+      → Storage 定分片、副本、索引、TSDB 的存储
+         → Scale 定扩容、迁移、热点治理、降噪</code></pre>
+
+<h3 id="sdp-13-3-2-scenario-场景与规模">13.3.2 Scenario：场景与规模</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>单表数据</td><td>100 亿行</td></tr>
+      <tr><td>单行大小</td><td>1KB</td></tr>
+      <tr><td>分片数</td><td>1024 或 4096</td></tr>
+      <tr><td>写入峰值</td><td>10 万 QPS</td></tr>
+      <tr><td>读取峰值</td><td>50 万 QPS</td></tr>
+      <tr><td>读写比</td><td>5:1</td></tr>
+      <tr><td>主从延迟</td><td>P99 小于 1s</td></tr>
+      <tr><td>监控 series</td><td>1000 万</td></tr>
+      <tr><td>采样间隔</td><td>10s</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-3-service-服务与接口">13.3.3 Service：服务与接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步 / 异步</th><th scope="col">关键点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Router</td><td>分片路由</td><td>同步</td><td>缓存、版本</td></tr>
+      <tr><td>Sharding Middleware</td><td>SQL 改写与归并</td><td>同步</td><td>跨片限制</td></tr>
+      <tr><td>ID Generator</td><td>全局 ID</td><td>同步</td><td>雪花 / 号段</td></tr>
+      <tr><td>Migration Service</td><td>扩容迁移</td><td>异步</td><td>双写、校验</td></tr>
+      <tr><td>Replication Manager</td><td>主从切换</td><td>异步</td><td>GTID、半同步</td></tr>
+      <tr><td>Rate Limiter</td><td>限流</td><td>同步</td><td>令牌桶、Lua</td></tr>
+      <tr><td>Metrics Gateway</td><td>指标接入</td><td>异步</td><td>批量、压缩</td></tr>
+      <tr><td>TSDB</td><td>时序存储与查询</td><td>同步</td><td>分区、降采样</td></tr>
+      <tr><td>Alert Engine</td><td>规则评估与通知</td><td>异步</td><td>分片、去重</td></tr>
+  </tbody>
+</table>
+<p><strong>核心 API</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>GET</td><td><code>/api/v1/orders/{id}</code></td><td>点查（带分片键）</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/orders?user_id=</code></td><td>按用户查询</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/migrations</code></td><td>发起迁移</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/migrations/{id}</code></td><td>迁移进度</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/metrics/query</code></td><td>指标查询</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/alert-rules</code></td><td>告警规则</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-4-storage-数据模型">13.3.4 Storage：数据模型</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务数据</td><td>MySQL 分片</td><td>分片键、本地索引</td></tr>
+      <tr><td>路由表</td><td>配置中心 / DB</td><td>版本、缓存</td></tr>
+      <tr><td>全局 ID</td><td>Redis / DB / 雪花</td><td>号段、时钟</td></tr>
+      <tr><td>迁移状态</td><td>MySQL</td><td>位点、校验结果</td></tr>
+      <tr><td>指标</td><td>TSDB</td><td>series、时间分区</td></tr>
+      <tr><td>告警状态</td><td>Redis / DB</td><td>状态机、去重</td></tr>
+      <tr><td>审计</td><td>日志 / 对象存储</td><td>不可篡改</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-5-scale-扩展与兜底">13.3.5 Scale：扩展与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">手段</th><th scope="col">触发条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量</td><td>分片、归档</td><td>单分片过大</td></tr>
+      <tr><td>写入</td><td>分片、批量</td><td>单主瓶颈</td></tr>
+      <tr><td>读</td><td>读写分离、缓存</td><td>读压力</td></tr>
+      <tr><td>路由</td><td>本地缓存、多级</td><td>路由 QPS 高</td></tr>
+      <tr><td>迁移</td><td>双写、并行</td><td>扩容</td></tr>
+      <tr><td>降级</td><td>限流、只读</td><td>故障</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-6-总体架构">13.3.6 总体架构</h3>
+
+<pre><code>客户端 / 业务服务
+  → 路由层（分片键解析、路由缓存）
+  → 分片中间件（SQL 改写、归并、跨片限制）
+  → 分片集群（主从、副本）
+      ├→ 全局 ID 服务
+      ├→ 迁移服务（双写、校验、切流）
+      └→ 对账服务
+  → 监控：Metrics Gateway → TSDB → Alert Engine</code></pre>
+
+<h3 id="sdp-13-3-7-数据库拆分-垂直-vs-水平">13.3.7 数据库拆分：垂直 vs 水平</h3>
+
+<p>垂直拆分按业务分库（用户、订单、商品），或按列分表把大字段、冷字段拆出去。水平拆分按行分片，分片键决定路由，解决单表数据量与写入瓶颈。拆分之后会出现跨库 join、分布式事务、全局 ID、跨片分页排序、扩容迁移与数据倾斜，这些是拆分的代价，不是可以事后补的细节。</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">垂直拆分</th><th scope="col">水平拆分</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>拆分依据</td><td>业务 / 列</td><td>行 / 分片键</td></tr>
+      <tr><td>解决问题</td><td>耦合、单库压力</td><td>单表数据量、写扩展</td></tr>
+      <tr><td>缺点</td><td>跨库查询</td><td>路由、事务、扩容复杂</td></tr>
+      <tr><td>典型</td><td>微服务分库</td><td>订单按 user_id 分 1024 表</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-8-分片策略">13.3.8 分片策略</h3>
+
+<p>Range 按 ID 或时间范围切，易扩容但有热点；Hash 分布均匀，扩容需迁移，一致性哈希可以减少迁移；目录服务用路由表集中管理，灵活但有单点风险。选择时先看查询模式：如果查询总带某个高基数维度，Hash 该维度；如果查询以时间范围为主，Range 更合适。Range 加子分片可以兼顾范围查询与扩展，Hash 加盐可以打散热点，但会牺牲同用户局部性。</p>
+
+<h3 id="sdp-13-3-9-分片键选择">13.3.9 分片键选择</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">候选键</th><th scope="col">优点</th><th scope="col">风险</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>user_id</code></td><td>用户维度查询集中</td><td>大卖家 / 大用户热点</td></tr>
+      <tr><td><code>order_id</code></td><td>高基数、均匀</td><td>按用户查订单需冗余</td></tr>
+      <tr><td><code>tenant_id</code></td><td>租户隔离</td><td>大租户倾斜</td></tr>
+      <tr><td>时间</td><td>易归档</td><td>写入集中最新分片</td></tr>
+  </tbody>
+</table>
+<p>分片键优先满足三条：查询必带、高基数、分布均匀。必要时用基因法把查询键嵌入主键，让第二维度也能定位到同一分片。</p>
+
+<h3 id="sdp-13-3-10-路由-基因法与异构索引">13.3.10 路由、基因法与异构索引</h3>
+
+<p>路由要么算 <code>shard = hash(key) % N</code>，要么查路由表，结果必须本地缓存。基因法把 <code>user_id</code> 的基因位写进 <code>order_id</code>，用 <code>order_id</code> 也能定位到同一分片；异构索引把跨片查询维度同步到 ES 或查询表，避免广播；冗余表按第二维度再存一份，写时双写、异步补偿。三种手段解决同一类问题：让查询在路由层就能落到一个分片，而不是把广播推迟到执行层。</p>
+
+<h3 id="sdp-13-3-11-一致性哈希-v1-环">13.3.11 一致性哈希 v1 环</h3>
+
+<p>一致性哈希把节点哈希到 <code>0 ~ 2^32</code> 的环上，key 顺时针找第一个节点，增删节点只影响相邻区间。实现是 <code>hash(key)</code> 取 32 位，在 <code>TreeMap</code> 里找 <code>ceilingEntry</code>。它适用于缓存分片、分布式存储与负载均衡；节点少时分布倾斜，热点 key 仍需本地缓存或多副本。</p>
+
+<h3 id="sdp-13-3-12-虚拟节点-v2">13.3.12 虚拟节点 v2</h3>
+
+<p>每个物理节点映射 N 个虚拟节点（常用每节点 100–200 个，如 150 个），让区间分布更均匀，并用权重控制容量。物理节点 N、每节点 V 个虚拟节点时，负载标准差约按 <code>1/√(N·V)</code> 下降。从 N 个节点扩到 N+1，理论上约 <code>1/(N+1)</code> 的 key 需要迁移，而不是全量重分布。</p>
+
+<h3 id="sdp-13-3-13-扩容迁移与数据重平衡">13.3.13 扩容迁移与数据重平衡</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">动作</th><th scope="col">校验</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>准备</td><td>新分片建表、路由登记</td><td>结构一致</td></tr>
+      <tr><td>全量</td><td>快照拷贝</td><td>行数 / 校验和</td></tr>
+      <tr><td>增量</td><td>双写或订阅 Binlog</td><td>位点追平</td></tr>
+      <tr><td>校验</td><td>抽样 + 全量比对</td><td>差异为 0</td></tr>
+      <tr><td>切流</td><td>灰度读新、再切写</td><td>延迟与错误率</td></tr>
+      <tr><td>回滚</td><td>路由切回、保留旧数据</td><td>可回退窗口</td></tr>
+  </tbody>
+</table>
+<p>迁移必须可断点续传，切流按百分比灰度，旧分片保留一段回滚窗口。任何一步跳过，都会把「扩容」变成「数据事故」。</p>
+
+<h3 id="sdp-13-3-14-读写分离与主从延迟治理">13.3.14 读写分离与主从延迟治理</h3>
+
+<p>主库写 Binlog，从库 I/O 线程拉取写入 Relay Log，SQL 线程重放；默认异步复制，所以存在延迟。治理分三层：核心读走主库（资金、状态机强校验）；会话级「读己所写」，写后 1–5 秒或按 GTID / 位点把该用户读路由到主库；半同步复制或 MGR 降低宕机丢数据风险，但会增加写延迟、影响可用性上限。监控要看 <code>Seconds_Behind_Master</code> 与 GTID 差距，大事务必须拆分，避免从库长时间重放。</p>
+
+<h3 id="sdp-13-3-15-全局-id">13.3.15 全局 ID</h3>
+
+<p>雪花 ID 由时间戳、机器 ID 与序列号组成，必须处理时钟回拨；号段模式批量取 ID，减少数据库压力。数据库自增简单但单点、扩展差；UUID 无中心但无序、占空间。选型的判据不是「哪个更先进」，而是业务是否需要趋势递增、是否能容忍时钟依赖、是否需要跨库唯一。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据库自增</td><td>简单</td><td>单点、扩展差</td></tr>
+      <tr><td>号段模式</td><td>批量、DB 压力小</td><td>服务重启浪费号段</td></tr>
+      <tr><td>雪花</td><td>趋势递增、性能高</td><td>依赖时钟</td></tr>
+      <tr><td>UUID</td><td>无中心</td><td>无序、占空间</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-16-跨片查询与分页">13.3.16 跨片查询与分页</h3>
+
+<p>分库后分页有两条路：各分片各查 N 条后归并排序，或把查询冗余到搜索 / 查询表。深分页优先 cursor，不用 offset。广播查询要限制分片数与超时，结果归并使用堆排序；跨片 count 昂贵，用近似或异步统计；查询尽量带分片键，避免全片扫描。</p>
+
+<h3 id="sdp-13-3-17-分布式事务与跨库一致">13.3.17 分布式事务与跨库一致</h3>
+
+<p>强一致用 2PC / XA，成本高、可用性差，适合少量资金场景；最终一致用本地消息表、事务消息、Saga / TCC；对账定时比对跨库状态并修复差异。三条路不是按先进程度选，而是按错误的代价选：资金错账必须强一致，展示数据可以最终一致。</p>
+
+<h3 id="sdp-13-3-18-限流器设计">13.3.18 限流器设计</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">算法</th><th scope="col">原理</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>固定窗口</td><td>每个窗口计数</td><td>简单</td><td>临界突刺</td></tr>
+      <tr><td>滑动窗口</td><td>按时间切片 / 日志</td><td>平滑</td><td>存储 / 计算成本</td></tr>
+      <tr><td>漏桶</td><td>恒定速率流出</td><td>平滑</td><td>不允许突发</td></tr>
+      <tr><td>令牌桶</td><td>匀速放令牌，允许积攒</td><td>允许突发</td><td>参数需调优</td></tr>
+  </tbody>
+</table>
+<p>分布式实现用 Redis + Lua 保证「读令牌数 + 补充 + 扣减」原子执行，<code>INCR + EXPIRE</code> 或 redis-cell 都可以。限流维度分用户、IP、接口、租户与全局，网关与服务两级同时生效；超限返回 429 加 <code>Retry-After</code>，记录指标并保留白名单。令牌桶按时间差补充令牌，取到令牌才放行。</p>
+
+<h3 id="sdp-13-3-19-实时监控系统-datadog-类">13.3.19 实时监控系统（DataDog 类）</h3>
+
+<p>链路是 Agent 采集、本地聚合、Kafka、流处理、TSDB、查询与告警。数据模型是 <code>metric + tags + timestamp + value</code>，tag 基数必须严格控制；存储按 series 与时间分区，配合 rollup 降采样与 TTL；查询按时间范围加 tag 过滤再聚合，预聚合与缓存降低延迟；告警用规则引擎按评估周期跑状态机 <code>OK → PENDING → ALERT</code>，并支持抑制、静默、去重。</p>
+<p>这条链路的难点不在写入，而在高基数、乱序与迟到数据、写入放大与查询延迟。TSDB 的 series 基数等于 metric 乘各 tag 取值组合数，所以一个随机 tag 就能把内存打满；rollup 做 1m / 5m / 1h 降采样，按时间分区并设置分级保留策略。</p>
+
+<h3 id="sdp-13-3-20-tsdb-写入优化与高基数治理">13.3.20 TSDB 写入优化与高基数治理</h3>
+
+<p>写入优化分三段。接入层让 Agent / SDK 用本地环形缓冲区，按批次、定时或背压阈值批量压缩上报，网关做限流、标签校验与分区路由；服务端先写内存中的活跃时间块，用时间增量编码与数值压缩降低内存与磁盘占用，满块或周期性刷盘；查询侧做降采样与多级保留，热数据保留原始粒度支撑秒级排障，温冷数据异步聚合为 5m / 1h，保留 <code>min/max/avg/sum/count</code>。</p>
+<p>高基数治理只有一条硬规则：<code>request_id</code>、<code>user_id</code>、<code>trace_id</code> 不要进 Metric Tag。它们属于 Logs / Traces，不属于 Metrics。Metrics 只留可控的标签，并对基数做监控与上限。</p>
+
+<h3 id="sdp-13-3-21-告警规则引擎与降噪">13.3.21 告警规则引擎与降噪</h3>
+
+<p>规则引擎按规则 ID 或目标分片把评估任务分给多个 Worker，定时拉取 TSDB 指标窗口，执行阈值、同比 / 环比、突刺或缺失数据评估。需要处理评估超时、TSDB 抖动导致的「无数据误报」，以及多实例重复触发的幂等控制。</p>
+<p>降噪分四层：Grouping 把同一服务、集群或根因维度的多条告警合并为一条；Inhibition 在宿主机宕机或核心数据库不可用时抑制上层衍生告警，聚焦根因；Silencing 处理维护窗口；Repeat Interval 与分级路由控制通知频率与对象。根因告警优先，衍生告警收敛，恢复时发 Resolved。</p>
+
+<h3 id="sdp-13-3-22-事件-原因码与可观测">13.3.22 事件、原因码与可观测</h3>
+
+<p><strong>统一事件 Envelope</strong>：</p>
+<pre><code>trace_id, shard_id, table, key_hash, op,
+latency_ms, rows, route_source,
+migration_id, lag_seconds, reason_code, degraded</code></pre>
+<p><strong>核心事件</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">事件示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由</td><td><code>route.hit</code>、<code>route.miss</code>、<code>route.broadcast</code></td></tr>
+      <tr><td>读写</td><td><code>query.slow</code>、<code>write.conflict</code>、<code>replica.lag</code></td></tr>
+      <tr><td>迁移</td><td><code>migration.started</code>、<code>migration.caught_up</code>、<code>migration.cutover</code></td></tr>
+      <tr><td>限流 / 告警</td><td><code>rate_limited</code>、<code>alert.fired</code>、<code>alert.grouped</code></td></tr>
+  </tbody>
+</table>
+<p><strong>原因码</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">前缀</th><th scope="col">示例</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>ROUTE_*</code></td><td><code>ROUTE_NO_KEY</code>、<code>ROUTE_TABLE_MISS</code></td><td>路由问题</td></tr>
+      <tr><td><code>SHARD_*</code></td><td><code>SHARD_HOTSPOT</code>、<code>SHARD_FULL</code></td><td>分片问题</td></tr>
+      <tr><td><code>MIG_*</code></td><td><code>MIG_LAG</code>、<code>MIG_CHECKSUM</code></td><td>迁移问题</td></tr>
+      <tr><td><code>REPL_*</code></td><td><code>REPL_LAG</code>、<code>REPL_DOWN</code></td><td>复制问题</td></tr>
+      <tr><td><code>RATE_*</code></td><td><code>RATE_LIMITED</code></td><td>限流</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-3-23-容量估算">13.3.23 容量估算</h3>
+
+<p><strong>假设</strong>：订单 100 亿行、单行 1KB、写入峰值 10 万 QPS、读取峰值 50 万 QPS；监控 1000 万 series、10s 采样。</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>原始数据量</td><td>100 亿 × 1KB</td><td>≈ 10TB</td></tr>
+      <tr><td>含索引与副本</td><td>10TB × 3</td><td>≈ 30TB</td></tr>
+      <tr><td>1024 分片</td><td>10TB ÷ 1024</td><td>≈ 10GB/分片</td></tr>
+      <tr><td>4096 分片</td><td>10TB ÷ 4096</td><td>≈ 2.5GB/分片</td></tr>
+      <tr><td>写入带宽</td><td>10 万 × 1KB</td><td>≈ 100MB/s</td></tr>
+      <tr><td>读取带宽</td><td>50 万 × 1KB</td><td>≈ 500MB/s</td></tr>
+      <tr><td>监控采样点</td><td>1000 万 ÷ 10s</td><td>≈ 100 万点/s</td></tr>
+      <tr><td>监控压缩后</td><td>2B/点</td><td>≈ 2MB/s ≈ 173GB/天</td></tr>
+      <tr><td>虚拟节点标准差</td><td>1/√(N·V)，N=100、V=150</td><td>约 0.8%</td></tr>
+      <tr><td>扩容迁移比例</td><td>1/(N+1)，N=100</td><td>约 1%</td></tr>
+  </tbody>
+</table>
+<p>分片数按容量与写入预留，100 亿行建议 4096 片；监控瓶颈在高基数与查询，需降采样与 TTL。这两件事必须一起算，否则会出现「分片扩了、监控账单涨得更快」的结果。</p>
+
+<h2 id="sdp-13-4-工程落地与规则护栏">13.4 工程落地与规则护栏</h2>
+
+<h3 id="sdp-13-4-1-端到端链路">13.4.1 端到端链路</h3>
+
+<pre><code>业务请求（带分片键）
+  → 路由层（缓存 / 路由表）
+  → 分片中间件（SQL 改写、归并）
+  → 主库写 / 从库读
+  → 迁移服务（双写、追平、校验、切流）
+  → 监控（指标、延迟、热点、迁移进度）
+  → 告警（分组、抑制、分级）</code></pre>
+
+<h3 id="sdp-13-4-2-拆分与路由护栏">13.4.2 拆分与路由护栏</h3>
+
+<ul>
+<li>拆分前评估查询模式与增长曲线。</li>
+<li>分片键写入规范，禁止无键查询。</li>
+<li>路由逻辑集中，记录命中来源。</li>
+<li>跨片查询限分片数与超时。</li>
+<li>路由表多级缓存 + 版本。</li>
+</ul>
+
+<h3 id="sdp-13-4-3-扩容迁移护栏">13.4.3 扩容迁移护栏</h3>
+
+<ul>
+<li>双写开关可独立控制。</li>
+<li>全量 + 增量 + 校验 + 灰度切流。</li>
+<li>迁移可暂停、可回滚、可断点续传。</li>
+<li>切流期间监控延迟与错误率。</li>
+<li>旧分片保留回滚窗口。</li>
+</ul>
+
+<h3 id="sdp-13-4-4-读写分离护栏">13.4.4 读写分离护栏</h3>
+
+<ul>
+<li>核心读强制走主库。</li>
+<li>读己所写窗口或 GTID 路由。</li>
+<li>从库延迟超阈值自动摘除。</li>
+<li>大事务拆分，避免复制堆积。</li>
+</ul>
+
+<h3 id="sdp-13-4-5-限流护栏">13.4.5 限流护栏</h3>
+
+<ul>
+<li>网关 + 服务两级限流。</li>
+<li>令牌桶参数压测后确定。</li>
+<li>429 带 <code>Retry-After</code>，白名单。</li>
+<li>限流指标与告警联动。</li>
+</ul>
+
+<h3 id="sdp-13-4-6-监控与告警护栏">13.4.6 监控与告警护栏</h3>
+
+<ul>
+<li>Tag 白名单与基数上限。</li>
+<li>分级保留与 rollup。</li>
+<li>告警分组、抑制、静默、恢复通知。</li>
+<li>规则评估幂等，防重复触发。</li>
+<li>No Data 与抖动单独处理。</li>
+</ul>
+
+<h3 id="sdp-13-4-7-降级与熔断">13.4.7 降级与熔断</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">依赖 / 环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由服务</td><td>不可用</td><td>本地缓存</td><td>用缓存路由</td></tr>
+      <tr><td>主库</td><td>故障</td><td>切换</td><td>只读降级</td></tr>
+      <tr><td>从库</td><td>延迟高</td><td>摘除</td><td>读主库</td></tr>
+      <tr><td>迁移</td><td>异常</td><td>暂停</td><td>保持双写</td></tr>
+      <tr><td>TSDB</td><td>写入失败</td><td>缓冲</td><td>本地落盘补传</td></tr>
+      <tr><td>告警引擎</td><td>过载</td><td>采样</td><td>仅保 P0</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-4-8-观测与压测">13.4.8 观测与压测</h3>
+
+<p><strong>观测</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由</td><td>命中率、广播次数、P99</td></tr>
+      <tr><td>分片</td><td>大小、QPS、热点</td></tr>
+      <tr><td>复制</td><td>延迟、切换次数</td></tr>
+      <tr><td>迁移</td><td>进度、差异、切流比例</td></tr>
+      <tr><td>监控</td><td>series 数、写入延迟、告警量</td></tr>
+  </tbody>
+</table>
+<p><strong>压测</strong>：</p>
+<ul>
+<li>写入峰值 10 倍。</li>
+<li>热点分片与热点 key。</li>
+<li>迁移期间双写压力。</li>
+<li>主从切换。</li>
+<li>TSDB 高基数写入。</li>
+</ul>
+
+<h3 id="sdp-13-4-9-上线检查">13.4.9 上线检查</h3>
+
+<ol>
+<li>分片键是否高基数、查询必带？</li>
+<li>路由是否有缓存与降级？</li>
+<li>是否限制无键查询与跨片广播？</li>
+<li>迁移是否具备双写、校验、灰度、回滚？</li>
+<li>核心读是否走主库或读己所写？</li>
+<li>全局 ID 是否处理时钟回拨？</li>
+<li>限流是否覆盖网关与服务两级？</li>
+<li>监控 Tag 是否受控，是否有基数告警？</li>
+<li>告警是否分组、抑制、分级、恢复通知？</li>
+<li>是否定期演练扩容与主从切换？</li>
+</ol>
+
+<h2 id="sdp-13-5-典型案例与端到端验证">13.5 典型案例与端到端验证</h2>
+
+<h3 id="sdp-13-5-1-案例-订单表从-2-亿到-100-亿的分库分表">13.5.1 案例：订单表从 2 亿到 100 亿的分库分表</h3>
+
+<ol>
+<li><strong>评估</strong>：单表 2 亿、月增 1 亿、写入峰值 2 万 QPS，单库已接近上限。</li>
+<li><strong>选键</strong>：80% 查询按 <code>user_id</code>，选 <code>user_id</code> 分片；<code>order_id</code> 用基因法嵌入用户位。</li>
+<li><strong>分片</strong>：1024 片，按 <code>user_id % 1024</code>；路由表缓存到本地。</li>
+<li><strong>迁移</strong>：新库全量拷贝 → 双写 → Binlog 追平 → 校验 → 灰度读 → 切写。</li>
+<li><strong>跨片</strong>：运营按时间查询走 ES 异构索引；跨片分页用 cursor。</li>
+<li><strong>ID</strong>：雪花 ID，处理时钟回拨；号段兜底。</li>
+<li><strong>收尾</strong>：旧库保留 30 天回滚；对账差异归零后下线。</li>
+</ol>
+<p><strong>常见失败</strong>：分片键选 <code>order_id</code> 导致按用户查询广播；迁移只做全量不做增量；切写后回滚无数据。</p>
+<p><strong>这套设计验证了什么</strong>（哪些假设被证实、哪些被证伪）：</p>
+<table>
+  <thead>
+    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一致性哈希能解决扩容时的全量迁移</td><td>把缓存集群 100 节点扩到 101，代入 §13.3.12 的 <code>1/(N+1)</code> 算实际搬迁比例</td><td>证实：迁移量约 1%，不是全量重分布，增删节点只影响相邻区间（§13.3.12 / §13.5.2）</td></tr>
+      <tr><td>分片键选得均匀就够了</td><td>灌入 §13.5.3 的热点场景，比对单分片 QPS 与 10 万 QPS 均值</td><td>证伪：单分片 QPS 是均值的 10 倍；一致性哈希不能解决热点 key，仍需本地缓存、读多副本或按二级键再拆分（§13.5.2 / §13.5.3）</td></tr>
+      <tr><td>从库延迟可以忽略</td><td>下单后立刻从从库读，对照 §13.3.14 的异步复制路径</td><td>证伪：用户下单后立刻查询看不到订单；必须写后 1–5 秒读主、按 GTID 路由，或核心读直接走主库（§13.3.14 / §13.5.4）</td></tr>
+      <tr><td>监控多打几个 tag 更方便排查</td><td>把 <code>user_id</code> 放进 tag，代入 §13.3.23 的 series 数与采样点算 TSDB 写入与内存</td><td>证伪：1000 万 series、10s 采样约 100 万点/s，高基数 tag 会让 TSDB 内存飙升；高基数标识必须归 Logs / Traces（§13.3.20 / §13.5.5）</td></tr>
+  </tbody>
+</table>
+<p>四条假设里三条被证伪，这是案例段存在的意义。只写「跑通了」的案例证明不了任何东西，能推翻自己结论的案例才是可迁移的工程经验。</p>
+<p><strong>变体 A–D 的定位</strong>：把 §13.2 八类失败模式里的四条放进真实容量复现一次。</p>
+<table>
+  <thead>
+    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本章的应对</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>A 一致性哈希扩容</td><td>一致性哈希能解决扩容时的全量迁移</td><td>每节点 150 个虚拟节点（常用 100–200），新增节点只接管相邻区间，迁移量约 <code>1/(N+1)</code> ≈ 1%；热点 key 另走缓存 / 副本 / 二次拆分（§13.3.12 / §13.5.2）</td></tr>
+      <tr><td>B 热点用户 / 热点 key</td><td>分片键选得均匀就够了</td><td>热点数据本地缓存 + 读多副本 + 按二级键再拆分；护栏是分片水位与热点监控（§13.5.3 / §13.4.2）</td></tr>
+      <tr><td>C 主从延迟导致读旧数据</td><td>从库延迟可以忽略</td><td>写后 1–5 秒读主或按 GTID / 位点路由 + 核心读强制主库 + 从库延迟超阈值自动摘除（§13.3.14 / §13.4.4）</td></tr>
+      <tr><td>D 监控高基数与告警风暴</td><td>监控多打几个 tag 更方便排查</td><td>移除高基数 tag（归 Logs / Traces）+ Grouping / Inhibition / Silencing + Tag 白名单与基数上限 + 恢复通知（§13.3.20 / §13.3.21 / §13.4.6）</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-5-2-变体-a-一致性哈希扩容">13.5.2 变体 A：一致性哈希扩容</h3>
+
+<p>缓存集群 100 节点扩到 101，每节点 150 个虚拟节点，新增节点只接管相邻区间。迁移量约 <code>1/(N+1)</code> ≈ 1%，不是全量。热点 key 不会因扩容自动分散，需要复制或拆分。</p>
+
+<h3 id="sdp-13-5-3-变体-b-热点用户-热点-key">13.5.3 变体 B：热点用户/热点 key</h3>
+
+<p>单分片 QPS 是均值 10 倍，定位到大卖家或明星数据。处置用热点数据本地缓存、读多副本、按二级键再拆分；护栏是分片水位与热点监控。</p>
+
+<h3 id="sdp-13-5-4-变体-c-主从延迟导致读旧数据">13.5.4 变体 C：主从延迟导致读旧数据</h3>
+
+<p>用户下单后立刻查询看不到订单，根因是异步复制延迟。处置是写后 1–5 秒读主、按 GTID 路由、核心读主；护栏是延迟监控与自动摘除。</p>
+
+<h3 id="sdp-13-5-5-变体-d-监控高基数与告警风暴">13.5.5 变体 D：监控高基数与告警风暴</h3>
+
+<p>TSDB 内存飙升、告警刷屏，定位到 <code>user_id</code> 进 tag 与宿主机故障衍生大量告警。处置是移除高基数 tag、分组 + 抑制 + 静默；护栏是基数上限、告警分级、恢复通知。</p>
+
+<h3 id="sdp-13-5-6-故障与兜底">13.5.6 故障与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由表不可用</td><td>无法定位</td><td>本地缓存路由</td></tr>
+      <tr><td>主库宕机</td><td>写入失败</td><td>切换、只读降级</td></tr>
+      <tr><td>从库延迟</td><td>脏读</td><td>读主、摘除</td></tr>
+      <tr><td>迁移中断</td><td>双写不一致</td><td>断点续传、校验</td></tr>
+      <tr><td>全局 ID 时钟回拨</td><td>ID 冲突</td><td>等待 / 备用序列</td></tr>
+      <tr><td>TSDB 写入失败</td><td>指标丢失</td><td>本地缓冲补传</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-5-7-扩容-10-倍-哪里先坏">13.5.7 扩容 10 倍，哪里先坏？</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>路由层</td><td>QPS / 延迟</td><td>本地缓存、扩容</td></tr>
+      <tr><td>2</td><td>单分片写入</td><td>锁竞争</td><td>再分片、批量</td></tr>
+      <tr><td>3</td><td>从库延迟</td><td>读到旧数据</td><td>读主、加副本</td></tr>
+      <tr><td>4</td><td>迁移带宽</td><td>追平慢</td><td>限速、并行</td></tr>
+      <tr><td>5</td><td>监控写入</td><td>高基数</td><td>降采样、治理</td></tr>
+      <tr><td>6</td><td>告警引擎</td><td>评估超时</td><td>分片、采样</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-5-8-取舍复盘">13.5.8 取舍复盘</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1024 分片</td><td>运维复杂</td><td>容量与写入扩展</td><td>数据量小可用更少</td></tr>
+      <tr><td>一致性哈希</td><td>实现复杂</td><td>扩容迁移少</td><td>节点固定可用取模</td></tr>
+      <tr><td>读写分离</td><td>延迟风险</td><td>读扩展</td><td>强一致场景读主</td></tr>
+      <tr><td>雪花 ID</td><td>依赖时钟</td><td>高性能</td><td>时钟不可靠用号段</td></tr>
+      <tr><td>最终一致</td><td>短时不一致</td><td>可用性高</td><td>资金场景强一致</td></tr>
+      <tr><td>告警抑制</td><td>可能漏报</td><td>降噪</td><td>核心告警单独通道</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-13-6-闭环演进与风险治理">13.6 闭环演进与风险治理</h2>
+
+<h3 id="sdp-13-6-1-演进路线">13.6.1 演进路线</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>L0</td><td>单库单表</td><td>起步</td><td>索引、归档</td></tr>
+      <tr><td>L1</td><td>读写分离</td><td>读压力</td><td>主从、缓存</td></tr>
+      <tr><td>L2</td><td>垂直拆分</td><td>业务耦合</td><td>分库</td></tr>
+      <tr><td>L3</td><td>水平分片</td><td>单表瓶颈</td><td>分片键、路由</td></tr>
+      <tr><td>L4</td><td>在线迁移</td><td>持续增长</td><td>双写、校验</td></tr>
+      <tr><td>L5</td><td>自治数据平台</td><td>规模与合规</td><td>自动扩缩、热点治理</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-6-2-指标体系">13.6.2 指标体系</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">指标</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量</td><td>分片大小、增长率</td><td>判断扩容</td></tr>
+      <tr><td>性能</td><td>P99、慢查询、锁等待</td><td>判断健康</td></tr>
+      <tr><td>一致性</td><td>延迟、对账差异</td><td>判断正确</td></tr>
+      <tr><td>迁移</td><td>进度、差异、回滚</td><td>判断风险</td></tr>
+      <tr><td>监控</td><td>series、告警量、准确率</td><td>判断可观测</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-6-3-评测与演练">13.6.3 评测与演练</h3>
+
+<ul>
+<li>分片路由单测与全链路压测。</li>
+<li>迁移演练：全量、增量、切流、回滚。</li>
+<li>主从切换演练。</li>
+<li>热点注入与限流验证。</li>
+<li>告警风暴演练：分组与抑制是否生效。</li>
+</ul>
+
+<h3 id="sdp-13-6-4-成本优化">13.6.4 成本优化</h3>
+
+<ul>
+<li>归档冷数据，热表只留活跃数据。</li>
+<li>压缩与列存，降低存储。</li>
+<li>监控降采样与 TTL。</li>
+<li>分片规格按水位弹性调整。</li>
+</ul>
+
+<h3 id="sdp-13-6-5-方案对比">13.6.5 方案对比</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分区表</td><td>单库内分区</td><td>中等数据量</td></tr>
+      <tr><td>分库分表中间件</td><td>路由 + 改写</td><td>大规模业务</td></tr>
+      <tr><td>分布式数据库</td><td>原生分片</td><td>强一致与弹性</td></tr>
+      <tr><td>一致性哈希</td><td>节点稳定映射</td><td>缓存 / 存储集群</td></tr>
+      <tr><td>异构索引</td><td>ES / 查询表</td><td>多维度查询</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-6-6-常见误区">13.6.6 常见误区</h3>
+
+<p><strong>三类风险，三种不同的地方兜</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险类型</th><th scope="col">典型例子</th><th scope="col">兜在哪</th><th scope="col">发现机制</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会出事故的风险（迁移做一半、路由表挂掉、告警风暴掩盖真故障）</td><td>迁移只做全量不做增量，双写不一致；路由服务不可用导致全站定位失败；宿主机故障衍生几十条告警刷屏</td><td>§13.4 护栏（拆分与路由 / 扩容迁移 / 读写分离 / 限流 / 监控与告警）+ §13.4.7 降级与熔断</td><td>事前拦截（改代码 + 开关）</td></tr>
+      <tr><td>会算错钱的风险（容量、成本与迁移代价算错）</td><td>把 10TB 原始数据当成总成本，漏掉 ×3 的索引与副本（约 30TB）；把 1024 分片当终局；漏算监控 1000 万 series、10s 采样约 173GB/天</td><td>§13.3.23 容量估算 + §13.6.2 指标体系</td><td>事后发现（分片水位与预估差一截、监控账单比预期高一个量级）</td></tr>
+      <tr><td>会答错题的风险（把「跑通了」当成「设计对了」）</td><td>一上来就分片、取模后临时扩容、迁移只做全量、从库读资金、高基数 tag 无所谓、告警不分组</td><td>下面这张误区表</td><td>认知纠偏</td></tr>
+  </tbody>
+</table>
+<p>三类风险的发现机制不同，混用会出事：只做对账不做护栏，每个月都在为迁移中断和路由表不可用付账；只做护栏不做对账，磁盘占用一直比预估高一个量级，却没人知道差在副本还是监控；只读误区表不做前两者，认知提高了，线上照样一上来就分片、照样拿 <code>order_id</code> 当分片键。</p>
+<table>
+  <thead>
+    <tr><th scope="col">误区</th><th scope="col">问题</th><th scope="col">正确做法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一上来就分片</td><td>复杂度高</td><td>先索引 / 归档 / 读写分离</td></tr>
+      <tr><td>分片键选错</td><td>跨片查询多</td><td>按查询模式选键</td></tr>
+      <tr><td>取模后临时扩容</td><td>全量迁移</td><td>预分片 / 一致性哈希</td></tr>
+      <tr><td>迁移只做全量</td><td>丢增量</td><td>双写 + 追平</td></tr>
+      <tr><td>从库读资金</td><td>读到旧数据</td><td>核心读主</td></tr>
+      <tr><td>全局 ID 用自增</td><td>冲突</td><td>雪花 / 号段</td></tr>
+      <tr><td>高基数 tag</td><td>TSDB 爆炸</td><td>基数治理</td></tr>
+      <tr><td>告警不分组</td><td>风暴</td><td>Grouping + 抑制</td></tr>
+      <tr><td>忽略 No Data</td><td>误报</td><td>抖动与缺失处理</td></tr>
+      <tr><td>迁移不演练</td><td>上线出事</td><td>演练 + 回滚</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-13-6-7-高频追问">13.6.7 高频追问</h3>
+
+<ul>
+<li>垂直与水平拆分怎么选？先按业务 / 列拆耦合，再按行解决单表容量与写入。</li>
+<li>分片键怎么定？高基数、分布均匀、查询必带；必要时基因法。</li>
+<li>一致性哈希为什么减少迁移？增删节点只影响相邻区间，迁移约 <code>1/(N+1)</code>。</li>
+<li>虚拟节点解决什么？节点少时的倾斜；标准差约 <code>1/√(N·V)</code>。</li>
+<li>一致性哈希能解决热点吗？不能；热点 key 仍需缓存、复制或拆分。</li>
+<li>扩容如何不停机？双写 + 增量追平 + 校验 + 灰度切流。</li>
+<li>主从延迟怎么办？核心读主、读己所写、半同步 / MGR。</li>
+<li>分库后如何分页？各片取 N 条归并，或异构索引；深分页 cursor。</li>
+<li>限流算法怎么选？允许突发用令牌桶，强平滑用漏桶，简单用固定窗口。</li>
+<li>令牌桶怎么原子实现？Redis Lua 读令牌 + 补充 + 扣减。</li>
+<li>TSDB 高基数怎么办？禁止随机 tag，高基数归 Logs / Traces。</li>
+<li>如何避免告警风暴？分组 + 依赖抑制 + 静默 + 分级 + 恢复通知。</li>
+</ul>
+
+<h3 id="sdp-13-6-8-一页纸速记">13.6.8 一页纸速记</h3>
+
+<p><strong>扩展顺序</strong></p>
+<ul>
+<li>索引 / 归档 → 读写分离 → 垂直拆 → 水平分片。</li>
+<li>分片键：高基数、均匀、查询必带；基因法解决第二维度。</li>
+<li>一致性哈希：环 + 虚拟节点；迁移约 <code>1/(N+1)</code>；标准差 <code>1/√(N·V)</code>。</li>
+</ul>
+<p><strong>分片与迁移</strong></p>
+<ul>
+<li>扩容：双写 + 增量 + 校验 + 灰度切流 + 回滚。</li>
+<li>主从：Binlog / Relay Log；核心读主、读己所写。</li>
+<li>全局 ID：雪花防回拨，号段减压力。</li>
+<li>限流：固定 / 滑动 / 漏桶 / 令牌桶；Redis Lua 原子。</li>
+</ul>
+<p><strong>可观测与告警</strong></p>
+<ul>
+<li>监控：metric + tags + ts + value；控基数。</li>
+<li>TSDB：时间块 + 压缩 + rollup + TTL。</li>
+<li>告警：Grouping + Inhibition + Silencing + 分级 + Resolved。</li>
+</ul>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-13-1-核心定义与业务定位">13.1 核心定义与业务定位</a><a class="reading-toc-link level-2" href="#sdp-13-2-核心解读与关键矛盾">13.2 核心解读与关键矛盾</a><a class="reading-toc-link level-2" href="#sdp-13-3-总体架构与方法论">13.3 总体架构与方法论</a><a class="reading-toc-link level-2" href="#sdp-13-4-工程落地与规则护栏">13.4 工程落地与规则护栏</a><a class="reading-toc-link level-2" href="#sdp-13-5-典型案例与端到端验证">13.5 典型案例与端到端验证</a><a class="reading-toc-link level-2" href="#sdp-13-6-闭环演进与风险治理">13.6 闭环演进与风险治理</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-12-mysql-index-transaction/"><small>← 上一篇</small><span>MySQL 索引与事务</span></a></div><div><a href="/2026/12/29/system-design-practice-14-gfs/"><small>下一篇 →</small><span>分布式文件系统（GFS）</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

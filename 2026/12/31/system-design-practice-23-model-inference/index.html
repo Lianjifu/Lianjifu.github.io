@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 平台与基础设施 23 · 机器学习基础设施：模型推理服务 | 系统设计实战手记</title>
+  <meta name="description" content="Prefill 决定首字快不快、Decode 决定读得顺不顺、KV Cache 决定能同时服务多少人：延迟、吞吐与成本的三角约束。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 平台与基础设施 23 · 机器学习基础设施：模型推理服务">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/31/system-design-practice-23-model-inference/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="Prefill 决定首字快不快、Decode 决定读得顺不顺、KV Cache 决定能同时服务多少人：延迟、吞吐与成本的三角约束。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-31T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-31T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design-practice">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/31/system-design-practice-23-model-inference/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design-practice"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十三道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
+      <span class="article-kicker">AI 平台与基础设施 23 ·</span>
+      <h1 class="post-title" itemprop="name headline">机器学习基础设施：模型推理服务</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-31T10:00:00+08:00">2026-12-31</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
+<blockquote>
+  <p><strong>本章导读</strong>：推理服务的难点不是把模型跑起来，而是在延迟、吞吐、成本三角约束下稳定地跑。Prefill 决定首字快不快，Decode 决定读得顺不顺，KV Cache 决定能同时服务多少人，批处理与调度决定每块 GPU 的产出。本章按两阶段、KV 管理、缓存、量化与容量估算展开。</p>
+</blockquote>
+
+<h2 id="sdp-23-1-核心定义与业务定位">23.1 核心定义与业务定位</h2>
+
+<p><strong>定义</strong>：模型推理服务把训练完成的模型部署为在线服务。它负责请求接入、调度排队、批处理、GPU 资源管理、权重与缓存管理，并在给定 SLO 下输出 token 或向量。</p>
+<p><strong>业务定位</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">本章的答案</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>谁买单 / 省了谁的钱</td><td>平台 GPU 预算与业务方共同承担。业务方省下自己找卡、调批处理、扛冷启动的时间与失败率；平台省下按吞吐买卡、按均值估并发的错账（§23.3.20）</td></tr>
+      <tr><td>买的是什么</td><td>给定 SLO 下可预测的每千 token 成本：TTFT P99 &lt; 800ms、TPOT P99 &lt; 50ms、排队 P99 &lt; 300ms、错误率 &lt; 0.5%、可用性 99.9%</td></tr>
+      <tr><td>为什么不买托管 API</td><td>托管 API 免运维、按量计费，但降本主路径（批处理、Prefix 缓存、KV 量化、PagedAttention）不由你控制。自建付出的是冷启动分钟级、权重加载与编译时间，前者是永久支出，后者是一次性支出</td></tr>
+      <tr><td>为什么业务方不能直连</td><td>70B 模型 8 卡一副本、80GB 级显存，扩容是分钟级冷启动。业务方直连等于每个团队各写一个调度器、各自踩 OOM 与冷启动；合法通道只有本章的 API 网关</td></tr>
+      <tr><td>成本结构</td><td>GPU 卡时最大；显存与带宽次之；网络与存储居中；运维人力最小（§23.2 成本结构）</td></tr>
+      <tr><td>供给约束</td><td>供给是显存里的 KV 槽位，不是算力。上下文越长，单卡能装的序列越少，这张表是产能上限（§23.3.12）</td></tr>
+      <tr><td>商业上的失败形态</td><td>① 沦为 GPU 采购速度的瓶颈：卡按吞吐买，显存线却要更多，SLO 只能靠排队兜；② 沦为按 token 计费但账单对不上的服务：计量不幂等、缓存不带版本，重试重复计费</td></tr>
+  </tbody>
+</table>
+<p>产能由显存决定，不由算力决定：按吞吐算 88 卡，按显存算是 162 卡（§23.3.20）。所以先扩卡是错的，第一反应应是 GQA、KV 量化、Prefix 缓存与缩短上下文。售卖单位也因此不是每秒多少 token，而是每千 token 成本加 SLO 内能并发多少条会话。</p>
+<p><strong>核心目标</strong>：在 TTFT、TPOT、吞吐与每千 token 成本之间取得业务可接受的最优平衡，并保证多租户隔离与故障可控。</p>
+<p><strong>五类核心场景</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">场景</th><th scope="col">典型负载</th><th scope="col">主要风险</th><th scope="col">关键护栏</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>对话/助手</td><td>长输出、流式、低 TTFT</td><td>排队抖动、显存不足</td><td>连续批处理 + PD 分离</td></tr>
+      <tr><td>RAG 问答</td><td>长输入、短输出</td><td>Prefill 阻塞 Decode</td><td>Prefix 缓存 + 长短隔离</td></tr>
+      <tr><td>批量离线推理</td><td>高吞吐、可延迟</td><td>GPU 利用率低</td><td>大 batch + 低优先级队列</td></tr>
+      <tr><td>Embedding/向量化</td><td>短文本、海量请求</td><td>小请求把 GPU 打空</td><td>动态批 + 结果缓存</td></tr>
+      <tr><td>多模态/图像</td><td>单请求重计算</td><td>显存峰值高、超时</td><td>配额 + 超时 + 降级</td></tr>
+  </tbody>
+</table>
+<p><strong>典型用户</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">用户</th><th scope="col">诉求</th><th scope="col">关注点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务方</td><td>低延迟、稳定质量</td><td>TTFT、错误率、模型版本</td></tr>
+      <tr><td>算法团队</td><td>快速上线新模型</td><td>灰度、回滚、评测</td></tr>
+      <tr><td>平台/SRE</td><td>GPU 利用率与成本</td><td>显存水位、排队、扩容</td></tr>
+      <tr><td>安全/合规</td><td>隔离与审计</td><td>租户隔离、日志留存</td></tr>
+  </tbody>
+</table>
+<p><strong>与训练平台、传统微服务的差异</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">训练平台</th><th scope="col">传统微服务</th><th scope="col">推理服务</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>资源</td><td>长时间占卡</td><td>CPU 为主</td><td>GPU 显存 + 算力</td></tr>
+      <tr><td>延迟</td><td>小时级</td><td>毫秒级</td><td>首 token 百毫秒级</td></tr>
+      <tr><td>扩容</td><td>任务级</td><td>无状态副本</td><td>冷启动分钟级</td></tr>
+      <tr><td>状态</td><td>Checkpoint</td><td>无状态</td><td>KV Cache 有状态</td></tr>
+      <tr><td>成本</td><td>卡时</td><td>核时</td><td>每千 token</td></tr>
+  </tbody>
+</table>
+<p><strong>系统边界</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">范围内</th><th scope="col">范围外</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>接入、调度、批处理</td><td>模型训练与微调</td></tr>
+      <tr><td>GPU/显存管理与扩缩容</td><td>GPU 驱动与硬件</td></tr>
+      <tr><td>权重版本、灰度、回滚</td><td>模型算法效果</td></tr>
+      <tr><td>KV/Prefix/结果缓存</td><td>向量数据库本身</td></tr>
+      <tr><td>计量、配额、可观测</td><td>业务 Prompt 设计</td></tr>
+  </tbody>
+</table>
+<p><strong>核心指标</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>TTFT P99、TPOT P99、端到端 P99</td></tr>
+      <tr><td>吞吐</td><td>输出 tokens/s、请求 QPS</td></tr>
+      <tr><td>资源</td><td>GPU 利用率、显存水位、排队长度</td></tr>
+      <tr><td>质量</td><td>错误率、截断率、降级率</td></tr>
+      <tr><td>成本</td><td>每千 token GPU 成本</td></tr>
+  </tbody>
+</table>
+<p><strong>SLO 示例</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">目标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>TTFT P99</td><td>小于 800ms</td></tr>
+      <tr><td>TPOT P99</td><td>小于 50ms</td></tr>
+      <tr><td>可用性</td><td>99.9%</td></tr>
+      <tr><td>错误率</td><td>小于 0.5%</td></tr>
+      <tr><td>排队时间 P99</td><td>小于 300ms</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-23-2-核心解读与关键矛盾">23.2 核心解读与关键矛盾</h2>
+
+<p>推理服务的核心矛盾是延迟、吞吐、成本三角：批越大吞吐越高但延迟越高；精度越高效果越好但显存与算力越贵；上下文越长体验越好但 KV Cache 越占显存。</p>
+<p><strong>三个放大器</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">放大器</th><th scope="col">说明</th><th scope="col">后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>长上下文放大</td><td>KV Cache 随序列长度线性增长</td><td>并发数骤降、显存 OOM</td></tr>
+      <tr><td>批处理放大</td><td>批越大单次计算越满，但尾延迟变长</td><td>P99 抖动、长请求拖累短请求</td></tr>
+      <tr><td>多租户放大</td><td>大租户抢占算力与队列</td><td>吵闹邻居、SLO 互相踩踏</td></tr>
+  </tbody>
+</table>
+<p><strong>八组关键矛盾</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">矛盾</th><th scope="col">典型表现</th><th scope="col">默认策略</th><th scope="col">何时反转</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟 vs 吞吐</td><td>大批省卡但慢</td><td>按 SLO 设最大批与等待窗口</td><td>离线任务可纯吞吐优先</td></tr>
+      <tr><td>Prefill vs Decode</td><td>长 Prompt 阻塞解码</td><td>PD 分离、长短隔离</td><td>小模型可混部</td></tr>
+      <tr><td>显存 vs 并发</td><td>KV Cache 挤爆显存</td><td>PagedAttention、量化</td><td>短上下文可放宽</td></tr>
+      <tr><td>质量 vs 成本</td><td>量化/蒸馏有损</td><td>评测集把关 + 灰度</td><td>高风险场景用全精度</td></tr>
+      <tr><td>缓存 vs 一致性</td><td>Prefix 命中快但可能过期</td><td>版本化 key + TTL</td><td>强实时可禁用缓存</td></tr>
+      <tr><td>隔离 vs 利用率</td><td>独占副本浪费卡</td><td>配额 + 优先级 + 共享池</td><td>大客户可独占</td></tr>
+      <tr><td>冷启动 vs 弹性</td><td>扩容快但加载慢</td><td>预热池、镜像与权重缓存</td><td>流量平稳可缩小池</td></tr>
+      <tr><td>中心调度 vs 本地批</td><td>全局最优但开销大</td><td>中心排队 + 本地组批</td><td>超大规模可分层调度</td></tr>
+  </tbody>
+</table>
+<p><strong>四类正确性</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层次</th><th scope="col">要求</th><th scope="col">保障手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>语义正确</td><td>输出与模型版本一致</td><td>版本锁定、灰度、回滚</td></tr>
+      <tr><td>数值无损</td><td>量化/投机不改变分布</td><td>评测集验证、接受率监控</td></tr>
+      <tr><td>请求完整</td><td>不丢请求、不重复计费</td><td>幂等 request_id、确认机制</td></tr>
+      <tr><td>SLO 达成</td><td>尾延迟可控</td><td>排队上限、超时、降级</td></tr>
+  </tbody>
+</table>
+<p><strong>八类失败模式</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失败</th><th scope="col">表现</th><th scope="col">根因</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>显存 OOM</td><td>Worker 崩溃、请求失败</td><td>KV Cache 超限、碎片</td><td>水位告警、PagedAttention、限并发</td></tr>
+      <tr><td>排队雪崩</td><td>TTFT 飙升</td><td>到达率超容量</td><td>队列上限、限流、快速扩容</td></tr>
+      <tr><td>长短请求互扰</td><td>短请求被长 Prompt 拖慢</td><td>混部、无隔离</td><td>长短队列隔离、PD 分离</td></tr>
+      <tr><td>批处理尾延迟</td><td>P99 远高于均值</td><td>等最长序列</td><td>最大批 + 最大等待时间</td></tr>
+      <tr><td>冷启动抖动</td><td>扩容后仍超时</td><td>权重加载慢</td><td>预热池、本地权重缓存</td></tr>
+      <tr><td>缓存脏读</td><td>输出基于旧前缀</td><td>key 未含版本</td><td>版本化 key、TTL</td></tr>
+      <tr><td>降级误判</td><td>好请求被降级</td><td>阈值过激</td><td>分级降级、可观测</td></tr>
+      <tr><td>多租户抢占</td><td>小租户饿死</td><td>无公平调度</td><td>配额、加权公平队列</td></tr>
+  </tbody>
+</table>
+<p><strong>六条设计原则</strong>：</p>
+<ul>
+<li>按 SLO 定批：先定 TTFT/TPOT，再定最大批与等待窗口。</li>
+<li>Prefill 与 Decode 分开算账：一个算力受限，一个带宽受限。</li>
+<li>显存优先于算力：并发上限通常由 KV Cache 决定。</li>
+<li>缓存要有版本：Prefix/结果缓存的 key 必须含模型版本与 Prompt 哈希。</li>
+<li>隔离关键路径：长请求、批任务、低优先级流量不进同一队列。</li>
+<li>降级要预演：小模型、截断、限流、排队提示都要演练。</li>
+</ul>
+<p><strong>风险模型</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险</th><th scope="col">路径</th><th scope="col">防线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>越权调用</td><td>无配额调高价模型</td><td>租户鉴权 + 配额 + 模型白名单</td></tr>
+      <tr><td>提示注入</td><td>用户输入劫持系统指令</td><td>输入隔离、工具权限最小化</td></tr>
+      <tr><td>资源耗尽</td><td>超长上下文刷爆显存</td><td>输入长度上限、单租户并发上限</td></tr>
+      <tr><td>权重泄露</td><td>模型文件被下载</td><td>权重仅内网、加密存储、审计</td></tr>
+      <tr><td>数据残留</td><td>缓存跨租户复用</td><td>缓存 key 带租户、隔离池</td></tr>
+      <tr><td>计费失真</td><td>重试重复计量</td><td>request_id 幂等计量</td></tr>
+  </tbody>
+</table>
+<p><strong>成本结构</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">成本项</th><th scope="col">占比量级</th><th scope="col">优化手段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>GPU 卡时</td><td>最大</td><td>批处理、量化、缓存、利用率</td></tr>
+      <tr><td>显存/带宽</td><td>大</td><td>GQA、PagedAttention、KV 量化</td></tr>
+      <tr><td>网络与存储</td><td>中</td><td>权重本地缓存、就近部署</td></tr>
+      <tr><td>运维与人力</td><td>小</td><td>自动化扩缩容与灰度</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-23-3-总体架构与方法论">23.3 总体架构与方法论</h2>
+
+<h3 id="sdp-23-3-1-4s-总览">23.3.1 4S 总览</h3>
+
+<pre><code>Scenario 定 QPS、输入输出长度、TTFT/TPOT SLO、模型规模、租户
+   → Service 定网关、调度器、推理 Worker、模型仓库、缓存与计量的边界
+      → Storage 定权重、KV Cache、Prefix 缓存、请求日志、配额的存储
+         → Scale 定批处理、PD 分离、扩缩容、降级与多租户隔离</code></pre>
+
+<h3 id="sdp-23-3-2-scenario-场景与规模">23.3.2 Scenario：场景与规模</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>日活</td><td>50 万</td></tr>
+      <tr><td>人均请求</td><td>10 次/日</td></tr>
+      <tr><td>日均请求</td><td>500 万</td></tr>
+      <tr><td>平均 QPS</td><td>约 58</td></tr>
+      <tr><td>峰值系数</td><td>6</td></tr>
+      <tr><td>峰值 QPS</td><td>约 347</td></tr>
+      <tr><td>平均输入</td><td>800 token</td></tr>
+      <tr><td>平均输出</td><td>300 token</td></tr>
+      <tr><td>上下文上限</td><td>8k</td></tr>
+      <tr><td>模型规模</td><td>70B（主）+ 7B（降级）</td></tr>
+      <tr><td>GPU</td><td>80GB 级，8 卡一副本</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-3-3-service-服务与接口">23.3.3 Service：服务与接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步/异步</th><th scope="col">关键点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>API 网关</td><td>鉴权、配额、限流、路由</td><td>同步</td><td>租户与模型白名单</td></tr>
+      <tr><td>调度器</td><td>排队、优先级、组批、路由</td><td>同步</td><td>队列上限与超时</td></tr>
+      <tr><td>推理 Worker</td><td>Prefill/Decode、KV 管理</td><td>同步</td><td>显存水位</td></tr>
+      <tr><td>模型仓库</td><td>权重版本、校验、分发</td><td>异步</td><td>版本与校验和</td></tr>
+      <tr><td>缓存服务</td><td>Prefix/结果/Embedding</td><td>同步</td><td>版本化 key</td></tr>
+      <tr><td>计量服务</td><td>token 计量、配额扣减</td><td>异步</td><td>request_id 幂等</td></tr>
+      <tr><td>扩缩容控制器</td><td>队列长度/利用率驱动</td><td>异步</td><td>预热池</td></tr>
+  </tbody>
+</table>
+<p><strong>核心 API</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">接口</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>POST /v1/chat/completions</code></td><td>对话补全，支持 <code>stream=true</code></td></tr>
+      <tr><td><code>POST /v1/completions</code></td><td>文本补全</td></tr>
+      <tr><td><code>POST /v1/embeddings</code></td><td>向量化</td></tr>
+      <tr><td><code>GET /v1/models</code></td><td>模型与版本列表</td></tr>
+      <tr><td><code>GET /healthz</code></td><td>健康检查（含显存水位）</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-3-4-storage-数据模型">23.3.4 Storage：数据模型</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>模型权重</td><td>对象存储 + 本地缓存</td><td>分片、校验和、版本目录</td></tr>
+      <tr><td>KV Cache</td><td>GPU 显存（可分页）</td><td>Block Table、按需分配</td></tr>
+      <tr><td>Prefix 缓存</td><td>显存/内存</td><td>前缀哈希 + 模型版本</td></tr>
+      <tr><td>结果缓存</td><td>Redis</td><td>请求指纹 + TTL</td></tr>
+      <tr><td>请求日志</td><td>日志/数仓</td><td>只记元数据，不落敏感原文</td></tr>
+      <tr><td>配额与计量</td><td>Redis/MySQL</td><td>租户 + 周期窗口</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-3-5-scale-扩展与兜底">23.3.5 Scale：扩展与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">手段</th><th scope="col">触发条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>副本</td><td>HPA 按队列长度/利用率</td><td>排队超阈值</td></tr>
+      <tr><td>批</td><td>动态批 + 连续批处理</td><td>吞吐不足</td></tr>
+      <tr><td>显存</td><td>量化、GQA、PagedAttention</td><td>并发受限</td></tr>
+      <tr><td>架构</td><td>PD 分离、长短隔离</td><td>相互干扰</td></tr>
+      <tr><td>租户</td><td>配额、加权公平队列</td><td>抢占</td></tr>
+      <tr><td>降级</td><td>小模型、截断、限流</td><td>过载/故障</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-3-6-架构">23.3.6 架构</h3>
+
+<pre><code>API 网关（鉴权、配额、限流）
+  → 调度器（队列、优先级、组批、路由）
+      ├→ Prefill 节点池（算力密集）
+      └→ Decode 节点池（带宽密集）
+  → 模型仓库 / 权重缓存
+  → Prefix / 结果缓存
+  → 计量与可观测</code></pre>
+<p>模型服务负责加载、版本管理、健康检查与指标上报；多租户靠配额、隔离与优先级。</p>
+
+<h3 id="sdp-23-3-7-请求调度与任务分发">23.3.7 请求调度与任务分发</h3>
+
+<p>队列与批处理负责削峰，优先级与公平调度负责隔离，SLA 分级决定谁能先被服务。路由按模型、版本与租户分发到有副本的节点，尽量保持模型本地性，避免权重来回加载。冷启动靠预加载、预热、模型缓存与扩缩容策略。工程上每租户一个加权队列，队列设长度与等待上限，超限直接快速失败而不是无限排队。</p>
+
+<h3 id="sdp-23-3-8-gpu-资源管理与利用率">23.3.8 GPU 资源管理与利用率</h3>
+
+<p>显存是核心约束，KV Cache 占用必须计入容量。MIG 切分与多模型共享能提升小模型利用率。提升利用率的组合是动态批处理、continuous batching、PagedAttention、量化、蒸馏与投机解码。监控看 GPU 利用率、显存、队列长度与 tokens/s；GPU 利用率高不等于服务健康，显存水位与排队长度更早预警。</p>
+
+<h3 id="sdp-23-3-9-批处理演进">23.3.9 批处理演进</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">机制</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>静态批</td><td>凑齐一批再推理，等整批结束</td><td>实现简单</td><td>短请求等长请求，延迟高</td></tr>
+      <tr><td>动态批</td><td>短窗口聚合后成批</td><td>兼顾延迟与吞吐</td><td>窗口参数敏感</td></tr>
+      <tr><td>Continuous Batching</td><td>以 iteration 为单位动态加入/移出</td><td>槽位不空转，吞吐最高</td><td>调度复杂，需 KV 管理</td></tr>
+  </tbody>
+</table>
+<p>批越大吞吐越高、延迟越高，按 SLO 设最大批与最大等待时间。长请求与短请求混批会拉高尾延迟，需按输出长度分桶或隔离。</p>
+
+<h3 id="sdp-23-3-10-prefill-与-decode-两阶段">23.3.10 Prefill 与 Decode 两阶段</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">做什么</th><th scope="col">瓶颈</th><th scope="col">决定指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Prefill</td><td>一次性并行计算输入 Prompt 的 Attention 与 KV Cache</td><td>计算密集（Compute-bound）</td><td>TTFT</td></tr>
+      <tr><td>Decode</td><td>逐个生成输出 Token，每步只处理一个新 Token</td><td>显存带宽受限（Memory-bandwidth-bound）</td><td>TPOT、TPS</td></tr>
+  </tbody>
+</table>
+<p>长 Prompt 的 Prefill 会阻塞正在 Decode 的请求，TTFT 与 TPOT 互相干扰。高吞吐架构把两阶段分离部署，通过高速网络传输 KV Cache，按算力与显存配比独立扩缩容。</p>
+
+<h3 id="sdp-23-3-11-调度策略与-pd-分离">23.3.11 调度策略与 PD 分离</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">依据</th><th scope="col">适用</th><th scope="col">风险</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>FCFS</td><td>到达顺序</td><td>简单场景</td><td>长请求队头阻塞</td></tr>
+      <tr><td>SJF/最短输出预测</td><td>预测输出长度</td><td>长短混合</td><td>长请求饿死</td></tr>
+      <tr><td>优先级/等待时间</td><td>SLA 等级</td><td>多租户</td><td>低优先级饥饿</td></tr>
+      <tr><td>抢占与预算控制</td><td>剩余时间预算</td><td>严格 SLO</td><td>实现复杂</td></tr>
+      <tr><td>PD 分离</td><td>阶段资源特征</td><td>高吞吐</td><td>KV 传输开销</td></tr>
+  </tbody>
+</table>
+<p>PD 分离让 Prefill 池堆算力、Decode 池堆显存带宽，各自扩缩容。代价是 KV Cache 跨节点传输占用网络，需要高带宽互联与失败重试。</p>
+
+<h3 id="sdp-23-3-12-kv-cache-原理与估算">23.3.12 KV Cache 原理与估算</h3>
+
+<p>历史 Token 的 Key/Value 在后续生成中不变，缓存可避免重复计算。显存占用随 <code>Batch Size × 序列长度 × 层数 × 头数 × 维度</code> 线性增长，是长上下文并发的瓶颈。每 token 约 <code>2 × layers × kv_heads × head_dim × 2 bytes</code>。</p>
+<p>以 32 层、32 头、head_dim=128、FP16 为例，约 0.5MB/token；4k 上下文单请求约 2GB。</p>
+<table>
+  <thead>
+    <tr><th scope="col">上下文</th><th scope="col">每 token</th><th scope="col">单请求 KV</th><th scope="col">80GB 卡可容纳（按 60GB 可用）</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>2k</td><td>0.5MB</td><td>1GB</td><td>约 60 序列</td></tr>
+      <tr><td>4k</td><td>0.5MB</td><td>2GB</td><td>约 30 序列</td></tr>
+      <tr><td>8k</td><td>0.5MB</td><td>4GB</td><td>约 15 序列</td></tr>
+      <tr><td>32k</td><td>0.5MB</td><td>16GB</td><td>约 3–4 序列</td></tr>
+  </tbody>
+</table>
+<p>使用 GQA（kv_heads 小于 heads）或 KV 量化可显著降低每 token 占用；表中按 MHA 参数计算。</p>
+
+<h3 id="sdp-23-3-13-pagedattention">23.3.13 PagedAttention</h3>
+
+<p>PagedAttention 借鉴操作系统虚拟内存与分页，把 KV Cache 切成固定大小物理块，用 Block Table 建立逻辑块到物理块的映射，允许非连续显存存储同一序列，降低内外碎片。它还支持跨请求共享相同前缀（Beam Search、并行采样、共享 System Prompt）。收益是同样显存承载更多并发，代价是块表管理与碎片整理带来少量开销。</p>
+
+<h3 id="sdp-23-3-14-prefix-caching">23.3.14 Prefix Caching</h3>
+
+<p>多个请求共享 System Prompt、Few-shot 示例或公共文档前缀时，只计算一次该前缀的 KV Cache 并驻留，后续请求直接复用。它降低 TTFT 与 Prefill 算力，是 RAG 场景的第一优化项。缓存 key 必须包含模型版本、分词结果与租户，避免脏读。</p>
+
+<h3 id="sdp-23-3-15-量化">23.3.15 量化</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">位宽</th><th scope="col">收益</th><th scope="col">风险</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>FP16/BF16</td><td>16</td><td>基线精度</td><td>显存占用大</td></tr>
+      <tr><td>FP8</td><td>8</td><td>显存减半、带宽减半</td><td>部分模型精度损失</td></tr>
+      <tr><td>INT8</td><td>8</td><td>成熟、部署广</td><td>激活离群值需处理</td></tr>
+      <tr><td>INT4/AWQ/GPTQ</td><td>4</td><td>显存大幅下降</td><td>质量下降明显，需评测</td></tr>
+  </tbody>
+</table>
+<p>量化降低权重、激活与 KV Cache 位宽，减少显存与访存带宽压力，提升吞吐与成本效益。精度损失需评测集验证。</p>
+
+<h3 id="sdp-23-3-16-投机采样">23.3.16 投机采样</h3>
+
+<p>轻量 Draft Model 或草稿头一次提议未来 K 个候选 Token，主模型单次前向并行校验，接受符合分布的前缀，拒绝首个分歧 Token 并重采样。它在保持输出分布一致（无损加速）的前提下，减少 Decode 阶段的串行访存，降低生成延迟。关键指标是接受率；接受率过低时，草稿开销会吃掉收益。</p>
+
+<h3 id="sdp-23-3-17-little-s-law-与并发估算">23.3.17 Little's Law 与并发估算</h3>
+
+<p>并发数约等于到达率乘平均延迟。以 347 QPS、平均 15.8s（TTFT 0.8s + 300 token × 50ms）计算，在途请求约 5,500 个。在途请求数决定 KV Cache 总需求：5,500 × 1.75GB ≈ 9.6TB，远超按吞吐估算的卡数。推理容量要同时按吞吐与显存两条线估算，取较大者（§23.3.20）。</p>
+
+<h3 id="sdp-23-3-18-缓存体系">23.3.18 缓存体系</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">缓存</th><th scope="col">命中收益</th><th scope="col">失效策略</th><th scope="col">注意</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>KV Cache</td><td>避免重复计算历史 token</td><td>请求结束释放</td><td>显存管理</td></tr>
+      <tr><td>Prefix 缓存</td><td>降低 TTFT 与 Prefill 成本</td><td>版本 + TTL + LRU</td><td>租户隔离</td></tr>
+      <tr><td>Embedding 缓存</td><td>省一次前向</td><td>文本哈希 + TTL</td><td>模型版本</td></tr>
+      <tr><td>结果缓存</td><td>直接返回，成本趋零</td><td>指纹 + TTL</td><td>不适合高随机性</td></tr>
+  </tbody>
+</table>
+<p>缓存要同时看命中率与一致性。命中率低时，先怀疑 key 设计，而不是容量。</p>
+
+<h3 id="sdp-23-3-19-事件-原因码与可观测">23.3.19 事件、原因码与可观测</h3>
+
+<p><strong>统一事件 Envelope</strong>：</p>
+<pre><code>trace_id, request_id, tenant_id, model, model_version,
+replica_id, batch_id, queue_ms, prefill_ms,
+input_tokens, output_tokens, ttft_ms, tpot_ms,
+cache_hit, reason_code, degraded</code></pre>
+<p><strong>核心事件</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">事件示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>接入</td><td><code>request.admitted</code>、<code>request.rejected</code>、<code>quota.exceeded</code></td></tr>
+      <tr><td>调度</td><td><code>queue.enqueued</code>、<code>batch.formed</code>、<code>request.preempted</code></td></tr>
+      <tr><td>推理</td><td><code>prefill.done</code>、<code>token.emitted</code>、<code>request.finished</code></td></tr>
+      <tr><td>资源</td><td><code>gpu.oom</code>、<code>kv.evicted</code>、<code>replica.cold_start</code></td></tr>
+      <tr><td>缓存</td><td><code>prefix.hit</code>、<code>prefix.miss</code>、<code>result.hit</code></td></tr>
+  </tbody>
+</table>
+<p><strong>原因码</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">前缀</th><th scope="col">示例</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>REQ_*</code></td><td><code>REQ_TOO_LONG</code>、<code>REQ_TIMEOUT</code></td><td>请求问题</td></tr>
+      <tr><td><code>QUOTA_*</code></td><td><code>QUOTA_EXCEEDED</code>、<code>QUOTA_RATE_LIMITED</code></td><td>配额与限流</td></tr>
+      <tr><td><code>GPU_*</code></td><td><code>GPU_OOM</code>、<code>GPU_UNHEALTHY</code></td><td>资源问题</td></tr>
+      <tr><td><code>CACHE_*</code></td><td><code>CACHE_STALE</code>、<code>CACHE_MISS</code></td><td>缓存问题</td></tr>
+      <tr><td><code>MODEL_*</code></td><td><code>MODEL_NOT_LOADED</code>、<code>MODEL_VERSION_MISMATCH</code></td><td>模型问题</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-3-20-容量估算">23.3.20 容量估算</h3>
+
+<p><strong>假设</strong>：峰值 347 QPS、输入 800 token、输出 300 token、TTFT 800ms、TPOT 50ms、70B 模型、8 卡一副本。</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>峰值输出吞吐</td><td>347 × 300</td><td>≈ 10.4 万 token/s</td></tr>
+      <tr><td>单副本吞吐</td><td>8 卡 continuous batching</td><td>≈ 1 万 token/s</td></tr>
+      <tr><td>按吞吐所需副本</td><td>10.4 万 ÷ 1 万</td><td>≈ 11 副本（88 卡）</td></tr>
+      <tr><td>在途请求</td><td>347 × 15.8s</td><td>≈ 5500</td></tr>
+      <tr><td>单请求 KV</td><td>3.5k × 0.5MB</td><td>≈ 1.75GB</td></tr>
+      <tr><td>KV 总需求</td><td>5500 × 1.75GB</td><td>≈ 9.6TB</td></tr>
+      <tr><td>单卡可容纳序列</td><td>60GB ÷ 1.75GB</td><td>≈ 34</td></tr>
+      <tr><td>按显存所需卡数</td><td>5500 ÷ 34</td><td>≈ 162 卡</td></tr>
+      <tr><td>结论</td><td>取较大者</td><td>显存是瓶颈</td></tr>
+  </tbody>
+</table>
+<p>吞吐线只需 88 卡，显存线需要约 162 卡。应通过 GQA、KV 量化、Prefix 缓存与缩短上下文把显存线压下来，而不是盲目扩卡。</p>
+
+<h2 id="sdp-23-4-工程落地与规则护栏">23.4 工程落地与规则护栏</h2>
+
+<h3 id="sdp-23-4-1-端到端链路">23.4.1 端到端链路</h3>
+
+<pre><code>客户端
+  → 网关（鉴权、配额、限流、模型白名单）
+  → 调度器（排队、优先级、组批、路由）
+  → Prefill/Decode Worker（KV Cache、PagedAttention）
+  → 流式返回 token
+  → 计量（request_id 幂等）
+  → 日志与指标</code></pre>
+
+<h3 id="sdp-23-4-2-网关护栏">23.4.2 网关护栏</h3>
+
+<ul>
+<li>鉴权与租户识别，模型白名单。</li>
+<li>配额（QPS、并发、token/日）与限流分层。</li>
+<li>输入长度上限与请求体大小限制。</li>
+<li>幂等 <code>request_id</code>，重试不重复计费。</li>
+</ul>
+
+<h3 id="sdp-23-4-3-调度护栏">23.4.3 调度护栏</h3>
+
+<ul>
+<li>队列长度上限与最大等待时间，超限快速失败。</li>
+<li>长短请求分桶，批任务走独立低优先队列。</li>
+<li>加权公平队列，防大租户饿死小租户。</li>
+<li>超时与取消要释放 GPU 与 KV 显存。</li>
+</ul>
+
+<h3 id="sdp-23-4-4-gpu-显存护栏">23.4.4 GPU/显存护栏</h3>
+
+<ul>
+<li>显存水位告警（如 85%），超过阈值停止接新请求。</li>
+<li>严格限制单请求最大上下文与最大输出 token。</li>
+<li>OOM 后隔离坏 Worker，避免雪崩式重启。</li>
+<li>版本升级滚动替换，保留旧副本承接流量。</li>
+</ul>
+
+<h3 id="sdp-23-4-5-批处理护栏">23.4.5 批处理护栏</h3>
+
+<ul>
+<li>最大批大小与最大等待窗口双约束。</li>
+<li>按输出长度分桶，减少等最长序列。</li>
+<li>监控批内平均与最大长度差，差过大说明分桶失效。</li>
+<li>离线任务与在线任务不共享批。</li>
+</ul>
+
+<h3 id="sdp-23-4-6-缓存护栏">23.4.6 缓存护栏</h3>
+
+<ul>
+<li>缓存 key = 模型版本 + 分词后前缀哈希 + 租户。</li>
+<li>Prefix 缓存设容量上限与 LRU 淘汰，防挤占 KV。</li>
+<li>结果缓存只用于确定性请求（temperature=0 且语义稳定）。</li>
+<li>缓存命中率、穿透率纳入指标。</li>
+</ul>
+
+<h3 id="sdp-23-4-7-降级与熔断">23.4.7 降级与熔断</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">依赖/环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调度器</td><td>过载</td><td>限流</td><td>快速失败 + 排队提示</td></tr>
+      <tr><td>主模型副本</td><td>不可用</td><td>摘除</td><td>切小模型/备用版本</td></tr>
+      <tr><td>显存不足</td><td>OOM 风险</td><td>拒绝新请求</td><td>降低并发、缩短上下文</td></tr>
+      <tr><td>缓存</td><td>不可用</td><td>跳过</td><td>直连推理，接受成本上升</td></tr>
+      <tr><td>计量</td><td>不可用</td><td>本地缓冲</td><td>恢复后补记</td></tr>
+      <tr><td>网络</td><td>KV 传输失败</td><td>重试</td><td>回退同机 PD</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-4-8-观测与压测">23.4.8 观测与压测</h3>
+
+<p><strong>观测</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>TTFT、TPOT、端到端、排队时间</td></tr>
+      <tr><td>吞吐</td><td>输出 tokens/s、QPS、批大小分布</td></tr>
+      <tr><td>资源</td><td>GPU 利用率、显存水位、KV 使用率</td></tr>
+      <tr><td>质量</td><td>错误率、截断率、接受率（投机）</td></tr>
+      <tr><td>缓存</td><td>Prefix/结果命中率</td></tr>
+  </tbody>
+</table>
+<p><strong>压测</strong>：长 Prompt 洪峰（RAG）、长短混合流量的 P99、显存打满与 OOM 恢复、冷启动扩容时延、多租户抢占与公平性。</p>
+
+<h3 id="sdp-23-4-9-上线检查">23.4.9 上线检查</h3>
+
+<ol>
+<li>TTFT/TPOT 的 SLO 是否量化并监控？</li>
+<li>最大批与最大等待时间是否按 SLO 设定？</li>
+<li>KV Cache 显存是否纳入容量规划？</li>
+<li>是否限制单请求上下文与输出长度？</li>
+<li>Prefix/结果缓存 key 是否含模型版本与租户？</li>
+<li>是否具备小模型/截断/限流三级降级？</li>
+<li>冷启动是否有预热池与权重本地缓存？</li>
+<li>多租户是否有配额与公平队列？</li>
+<li>计量是否按 request_id 幂等？</li>
+<li>是否演练过显存打满与副本雪崩？</li>
+</ol>
+
+<h2 id="sdp-23-5-典型案例与端到端验证">23.5 典型案例与端到端验证</h2>
+
+<h3 id="sdp-23-5-1-案例-设计日活-50-万的对话推理服务">23.5.1 案例：设计日活 50 万的对话推理服务</h3>
+
+<ol>
+<li>需求：流式对话、TTFT &lt; 800ms、TPOT &lt; 50ms、多租户。</li>
+<li>容量：峰值 347 QPS，输出吞吐约 10.4 万 token/s。</li>
+<li>架构：网关 → 调度器 → PD 分离的 Prefill/Decode 池。</li>
+<li>批处理：continuous batching，最大批 32、最大等待 20ms。</li>
+<li>显存：PagedAttention + GQA + FP8，KV Cache 按 60GB 可用规划。</li>
+<li>缓存：System Prompt Prefix 缓存，key 带模型版本与租户。</li>
+<li>降级：过载切 7B 小模型；超长请求截断并提示。</li>
+<li>观测：TTFT/TPOT P99、显存水位、排队长度、缓存命中率。</li>
+</ol>
+<p><strong>常见失败</strong>：只按吞吐估算卡数导致显存打满；长短请求混批导致 P99 失控；Prefix 缓存未带版本导致输出漂移。</p>
+<p><strong>这套设计验证了什么</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>按吞吐算卡就够了，显存只是放权重的地方</td><td>按 §23.3.20 做双线估算：吞吐线 347 QPS × 300 token ≈ 10.4 万 token/s ÷ 单副本 1 万 token/s ≈ 11 副本（88 卡）；显存线 347 × 15.8s ≈ 5500 在途 × 1.75GB ≈ 9.6TB ÷（60GB ÷ 1.75GB，单卡约 34 条序列）≈ 162 卡</td><td>证伪：显存线接近吞吐线的两倍，瓶颈是 KV Cache 而不是算力</td></tr>
+      <tr><td>静态批凑齐一批再推理就够</td><td>把静态批换成 continuous batching，比对批内长度差与 P99</td><td>证伪：静态批短请求要等长请求；continuous batching 以 iteration 为单位动态进出，长短混批还必须按输出长度分桶（§23.3.9 / §23.4.5）</td></tr>
+      <tr><td>共享一个队列，谁先来谁先服务就行</td><td>让一个大租户灌满队列，观察小租户的 TTFT</td><td>证伪：必须每租户一个加权队列 + 队列长度与等待上限，超限快速失败；大租户可独占副本（§23.3.7 / §23.4.3）</td></tr>
+      <tr><td>PD 分离能同时优化 TTFT 与吞吐</td><td>按 §23.3.10 的资源特征拆池：Prefill 算力密集、Decode 显存带宽密集，分别配比扩缩容</td><td>证实：两个池互不干扰（§23.3.11）；代价是 KV Cache 跨节点传输要靠高带宽互联与失败重试</td></tr>
+  </tbody>
+</table>
+<p>四条假设里三条被证伪。只写跑通了的案例证明不了任何东西；能推翻自己结论的案例才是可迁移的工程经验。</p>
+<p><strong>变体 A–D 的定位</strong>：把 §23.6.6 的误区和上表被证伪的假设放进真实故障复现一次。</p>
+<table>
+  <thead>
+    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本章的应对</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>A 长上下文导致 TTFT 高</td><td>PD 分离能同时优化 TTFT 与吞吐</td><td>Prefix 缓存复用文档前缀 + Prefill 池扩容 + 限制输入长度与 Prefill 队列隔离；长上下文下 KV 传输本身会吃掉 PD 分离的收益（§23.5.2 / §23.4.4 / §23.3.14）</td></tr>
+      <tr><td>B 吞吐上不去</td><td>静态批凑齐一批再推理就够</td><td>continuous batching + 按输出长度分桶 + 压测调参，批大小与最大等待时间双约束监控（§23.5.3 / §23.4.5）</td></tr>
+      <tr><td>C 显存 OOM 与碎片</td><td>按吞吐算卡就够了</td><td>PagedAttention + KV 量化 + 限制单请求上下文与并发，显存水位 85% 告警并停止接新请求，OOM 后隔离坏 Worker（§23.5.4 / §23.4.4 / §23.3.13）</td></tr>
+      <tr><td>D 多租户相互影响</td><td>共享一个队列，谁先来谁先服务</td><td>加权公平队列 + 租户并发上限 + 隔离副本，租户级 TTFT 与错误率单独出看板（§23.5.5 / §23.4.3）</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-5-2-变体-a-长上下文导致-ttft-高">23.5.2 变体 A：长上下文导致 TTFT 高</h3>
+
+<p>现象：RAG 场景 TTFT P99 超过 2s。定位：Prefill 计算量大，叠加排队等待。处置：Prefix 缓存复用文档前缀、Prefill 池扩容、限制输入长度。护栏：输入长度上限与 Prefill 队列隔离。</p>
+
+<h3 id="sdp-23-5-3-变体-b-吞吐上不去">23.5.3 变体 B：吞吐上不去</h3>
+
+<p>现象：GPU 利用率低、tokens/s 不达标。定位：静态批等待、批内长度差异大。处置：continuous batching + 按长度分桶 + 压测调参。护栏：批大小与等待时间双约束监控。</p>
+
+<h3 id="sdp-23-5-4-变体-c-显存-oom-与碎片">23.5.4 变体 C：显存 OOM 与碎片</h3>
+
+<p>现象：间歇性 Worker 崩溃。定位：KV Cache 峰值超限、碎片化。处置：PagedAttention、KV 量化、限制并发与上下文。护栏：显存水位告警与拒绝策略。</p>
+
+<h3 id="sdp-23-5-5-变体-d-多租户相互影响">23.5.5 变体 D：多租户相互影响</h3>
+
+<p>现象：大租户流量上来后小租户超时。定位：共享队列无公平调度。处置：加权公平队列 + 租户并发上限 + 隔离副本。护栏：租户级 TTFT 与错误率看板。</p>
+
+<h3 id="sdp-23-5-6-故障与兜底">23.5.6 故障与兜底</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>主模型副本故障</td><td>部分请求失败</td><td>摘除 + 重路由</td></tr>
+      <tr><td>显存打满</td><td>OOM、请求失败</td><td>拒绝新请求、降并发</td></tr>
+      <tr><td>调度器过载</td><td>TTFT 飙升</td><td>限流、快速失败</td></tr>
+      <tr><td>冷启动慢</td><td>扩容无效</td><td>预热池、权重本地缓存</td></tr>
+      <tr><td>缓存失效</td><td>成本上升</td><td>直连推理、异步预热</td></tr>
+      <tr><td>计量故障</td><td>计费缺失</td><td>本地缓冲补记</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-5-7-扩容-10-倍-哪里先坏">23.5.7 扩容 10 倍，哪里先坏？</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>显存</td><td>KV 不足、OOM</td><td>量化、GQA、PagedAttention</td></tr>
+      <tr><td>2</td><td>调度器</td><td>队列积压</td><td>分片调度、分层队列</td></tr>
+      <tr><td>3</td><td>Prefill 池</td><td>TTFT 上升</td><td>PD 分离扩容、Prefix 缓存</td></tr>
+      <tr><td>4</td><td>权重分发</td><td>冷启动变慢</td><td>P2P 分发、本地缓存</td></tr>
+      <tr><td>5</td><td>网络</td><td>KV 传输拥塞</td><td>高速互联、就近部署</td></tr>
+      <tr><td>6</td><td>计量与日志</td><td>写入瓶颈</td><td>采样、批量异步</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-5-8-取舍复盘">23.5.8 取舍复盘</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>PD 分离</td><td>KV 传输开销</td><td>各自扩缩容</td><td>小规模可混部</td></tr>
+      <tr><td>量化 FP8</td><td>精度轻微损失</td><td>显存减半</td><td>高风险场景回退</td></tr>
+      <tr><td>Prefix 缓存</td><td>显存占用</td><td>TTFT 大幅下降</td><td>前缀不共享可关闭</td></tr>
+      <tr><td>结果缓存</td><td>一致性风险</td><td>成本趋零</td><td>高随机性禁用</td></tr>
+      <tr><td>小模型降级</td><td>质量下降</td><td>过载可用</td><td>质量敏感场景改排队</td></tr>
+      <tr><td>加权公平队列</td><td>实现复杂</td><td>租户隔离</td><td>单租户可简化</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sdp-23-6-闭环演进与风险治理">23.6 闭环演进与风险治理</h2>
+
+<h3 id="sdp-23-6-1-演进路线">23.6.1 演进路线</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>L0</td><td>单机单模型</td><td>起步</td><td>直接加载</td></tr>
+      <tr><td>L1</td><td>网关 + 多副本</td><td>流量上升</td><td>负载均衡、健康检查</td></tr>
+      <tr><td>L2</td><td>动态批 + 队列</td><td>吞吐不足</td><td>批处理、优先级</td></tr>
+      <tr><td>L3</td><td>Continuous Batching + PagedAttention</td><td>并发上升</td><td>KV 管理</td></tr>
+      <tr><td>L4</td><td>PD 分离 + 量化</td><td>大规模</td><td>阶段拆分、FP8</td></tr>
+      <tr><td>L5</td><td>多租户 + 自动扩缩容 + 投机采样</td><td>平台化</td><td>公平调度、预热池</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-6-2-指标体系">23.6.2 指标体系</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">指标</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>TTFT、TPOT、端到端</td><td>判断体验</td></tr>
+      <tr><td>吞吐</td><td>tokens/s、批大小</td><td>判断容量</td></tr>
+      <tr><td>资源</td><td>GPU 利用率、显存</td><td>判断瓶颈</td></tr>
+      <tr><td>缓存</td><td>命中率、穿透</td><td>判断成本</td></tr>
+      <tr><td>质量</td><td>错误率、接受率</td><td>判断降级</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-6-3-评测与演练">23.6.3 评测与演练</h3>
+
+<p>评测集验证量化、蒸馏、投机采样的质量损失。长短混合压测观察 P99 与批内长度差。演练显存打满与 OOM 恢复、冷启动扩容、多租户公平性与饥饿。</p>
+
+<h3 id="sdp-23-6-4-成本优化">23.6.4 成本优化</h3>
+
+<p>提高批处理与缓存命中率是降本主路径。量化与蒸馏降低单 token 成本，投机采样降低 Decode 延迟与单位成本。闲置副本缩容、夜间批任务填谷。按 token 计费与配额，避免无效调用。</p>
+
+<h3 id="sdp-23-6-5-方案对比">23.6.5 方案对比</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>自建 vLLM/SGLang</td><td>PagedAttention + continuous batching</td><td>可控成本、私有化</td></tr>
+      <tr><td>托管 API</td><td>免运维、按量计费</td><td>快速上线、波动流量</td></tr>
+      <tr><td>Triton/TF Serving</td><td>通用模型服务</td><td>传统 CV/NLP 模型</td></tr>
+      <tr><td>蒸馏小模型</td><td>专用任务降本</td><td>任务收敛、质量可接受</td></tr>
+      <tr><td>混合路由</td><td>简单请求小模型、复杂请求大模型</td><td>成本与质量平衡</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-6-6-常见误区">23.6.6 常见误区</h3>
+
+<p><strong>三类风险，三种不同的地方兜</strong>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">风险类型</th><th scope="col">典型例子</th><th scope="col">兜在哪</th><th scope="col">发现机制</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会出事故的风险（GPU 集群雪崩：一块卡挂掉带倒一串）</td><td>显存水位打满 → OOM → Worker 崩溃 → 副本雪崩；冷启动未预热导致扩容无效</td><td>§23.4.4 GPU/显存护栏 + §23.4.7 降级与熔断</td><td>事前拦截（改代码 + 开关）</td></tr>
+      <tr><td>会算错钱的风险（GPU 账算错：每千 token 成本、该买几张卡、该收多少钱）</td><td>计量不幂等导致重试重复计费；按吞吐估的 88 卡与显存线要的 162 卡之间那批差额没人认领</td><td>§23.4.2 网关护栏（幂等 <code>request_id</code>）+ §23.6.2 指标体系</td><td>事后发现（对一次账就查）</td></tr>
+      <tr><td>会答错题的风险（把服务跑起来了当成容量算对了）</td><td>只按吞吐算卡、批越大越好、忽略 KV Cache、缓存不带版本、量化不做评测</td><td>下面这张误区表</td><td>认知纠偏</td></tr>
+  </tbody>
+</table>
+<p>三类风险的发现机制不同，混用会出事：只做对账不做护栏，每个月都在为 OOM 后的降级质量付账；只做护栏不做对账，每千 token 成本永远差一截；只做误区表不做前两者，认知提高，显存照样打满。</p>
+<table>
+  <thead>
+    <tr><th scope="col">误区</th><th scope="col">问题</th><th scope="col">正确做法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>只按吞吐算卡</td><td>显存先爆</td><td>吞吐与显存双线估算</td></tr>
+      <tr><td>批越大越好</td><td>P99 失控</td><td>按 SLO 设上限</td></tr>
+      <tr><td>忽略 KV Cache</td><td>并发估算错误</td><td>把 KV 计入显存</td></tr>
+      <tr><td>长短请求混部</td><td>尾延迟高</td><td>分桶与隔离</td></tr>
+      <tr><td>缓存不带版本</td><td>输出漂移</td><td>key 含版本与租户</td></tr>
+      <tr><td>量化不做评测</td><td>质量下降</td><td>评测集把关</td></tr>
+      <tr><td>冷启动不预热</td><td>扩容无效</td><td>预热池</td></tr>
+      <tr><td>只监控 GPU 利用率</td><td>显存爆了才知</td><td>加显存水位与队列</td></tr>
+      <tr><td>降级不演练</td><td>故障时失效</td><td>定期演练</td></tr>
+      <tr><td>计量不幂等</td><td>重复计费</td><td>request_id 幂等</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-23-6-7-高频追问">23.6.7 高频追问</h3>
+
+<ul>
+<li><strong>TTFT 和 TPOT 分别由什么决定？</strong> TTFT 由 Prefill 计算与排队决定；TPOT 由 Decode 的显存带宽与批大小决定。</li>
+<li><strong>continuous batching 与静态批差在哪？</strong> 以 iteration 为单位动态进出，不等整批结束。</li>
+<li><strong>KV Cache 怎么估算？</strong> <code>2 × layers × kv_heads × head_dim × 2 bytes</code> 每 token；32 层 32 头 128 维约 0.5MB/token。</li>
+<li><strong>PagedAttention 解决什么？</strong> 分页管理 KV，减少碎片并支持前缀共享。</li>
+<li><strong>PD 分离为什么能同时优化 TTFT 和吞吐？</strong> Prefill 与 Decode 资源特征不同，分开扩容互不干扰。</li>
+<li><strong>量化会掉点吗？</strong> 可能，需评测；FP8 通常损失较小，INT4 需谨慎。</li>
+<li><strong>投机采样为什么无损？</strong> 主模型校验并重采样，输出分布保持一致。</li>
+<li><strong>如何降低 P99 延迟？</strong> 限制最大批与排队时间、优先级队列、长短隔离、超时降级小模型。</li>
+<li><strong>如何同时优化 TTFT 和 TPS？</strong> PD 分离 + Continuous Batching + Prefix Caching + PagedAttention。</li>
+<li><strong>扩容为什么没效果？</strong> 冷启动未预热，权重加载与编译占用时间。</li>
+<li><strong>多租户怎么防抢占？</strong> 配额 + 加权公平队列 + 隔离副本。</li>
+<li><strong>成本怎么算？</strong> 每千 token ≈ GPU 每小时价格 ÷ 每小时产出 token 数。</li>
+</ul>
+
+<h3 id="sdp-23-6-8-一页纸速记">23.6.8 一页纸速记</h3>
+
+<p><strong>链路与约束</strong></p>
+<p>两个延迟指标：TTFT 决定感觉快不快，TPOT 决定读得顺不顺；对话优先 TTFT，批处理看吞吐。</p>
+<ul>
+<li>链路：网关 → 调度器 → 推理集群 → 模型仓库/权重缓存。</li>
+<li>显存是核心约束；KV Cache 是并发上限的决定因素。</li>
+</ul>
+<p><strong>吞吐优化</strong></p>
+<ul>
+<li>批处理：静态批 → 动态批 → continuous batching。</li>
+<li>PagedAttention：分页 KV、减碎片、可共享前缀。</li>
+<li>量化：FP8/INT8/INT4，降显存与带宽，需评测。</li>
+<li>投机采样：草稿模型提议、主模型校验，无损加速。</li>
+</ul>
+<p><strong>扩容与成本</strong></p>
+<ul>
+<li>PD 分离：Prefill 算力密集、Decode 带宽密集，分开扩容。</li>
+<li>扩容按队列长度/利用率/TTFT SLO；冷启动要预热。</li>
+<li>成本 ≈ GPU 每小时价格 ÷ 每小时产出 token 数。</li>
+</ul>
+<p><strong>关键数字</strong>：Little's Law 并发 ≈ 到达率 × 延迟；KV Cache 每 token 约 0.5MB（32 层 32 头 128 维 FP16），4k 上下文约 2GB；continuous batching 以 iteration 为单位动态进出；提高批处理与缓存命中率是降本主路径。</p>
+<p><strong>常见扣分点</strong>：只按吞吐算卡、批越大越好、忽略 KV Cache、长短混部、缓存不带版本、量化不评测、冷启动不预热、只盯 GPU 利用率。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-23-1-核心定义与业务定位">23.1 核心定义与业务定位</a><a class="reading-toc-link level-2" href="#sdp-23-2-核心解读与关键矛盾">23.2 核心解读与关键矛盾</a><a class="reading-toc-link level-2" href="#sdp-23-3-总体架构与方法论">23.3 总体架构与方法论</a><a class="reading-toc-link level-2" href="#sdp-23-4-工程落地与规则护栏">23.4 工程落地与规则护栏</a><a class="reading-toc-link level-2" href="#sdp-23-5-典型案例与端到端验证">23.5 典型案例与端到端验证</a><a class="reading-toc-link level-2" href="#sdp-23-6-闭环演进与风险治理">23.6 闭环演进与风险治理</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-practice-22-lbs/"><small>← 上一篇</small><span>基于地理位置的信息系统（LBS）</span></a></div><div><a href="/2026/12/31/system-design-practice-24-ai-gateway/"><small>下一篇 →</small><span>AI 网关系统设计</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

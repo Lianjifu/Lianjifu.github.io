@@ -20,7 +20,7 @@
 
 ## 博客面板文案
 
-全站每一页右上角的「博客」折叠面板里，十个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 271 个文件里（258 篇文章 + 归档、首页、关于、10 个专题页）。改文案要全量替换，不要只改专题页：
+全站每一页右上角的「博客」折叠面板里，十个专题的名称与副标题是一份固定文案，同一份 HTML 出现在 273 个文件里（260 篇文章 + 归档、首页、关于、10 个专题页）。改文案要全量替换，不要只改专题页：
 
 ```bash
 grep -rl "旧文案" --include="*.html" . | xargs sed -i '' 's/旧文案/新文案/g'
@@ -34,7 +34,7 @@ node scripts/agent-platform/integrate.cjs
 node scripts/system-design-practice/integrate.cjs
 ```
 
-即可把全站 271 个页面的面板、首页专题卡、归档目录与专题页「探索其他专题」一起对齐。
+即可把全站 273 个页面的面板、首页专题卡、归档目录与专题页「探索其他专题」一起对齐。
 
 当前十个专题（顺序即展示顺序）：
 
@@ -64,7 +64,7 @@ node scripts/system-design-practice/integrate.cjs
 - 「企智搭 · 数字伙伴产品设计手记」三十五篇：在 `css/partner-series.css` 里定义；专题入口页另用 `css/partner-index.css`。
 - 「企智搭 · 智能中台产品设计手记」四十一篇：在 `css/agent-platform-series.css` 里定义；专题入口页另用 `css/agent-platform-index.css`。
 - 「软件系统设计笔记」四十篇：在 `css/system-design-series.css` 里定义；专题入口页另用 `css/system-design-index.css`。
-- 「系统设计实战手记」二十三篇：在 `css/system-design-practice-series.css` 里定义；专题入口页另用 `css/system-design-practice-index.css`。目录只列六个大段（`data-toc-mode="h2"`），子小节带编号、正文里能扫到。
+- 「系统设计实战手记」二十五篇：在 `css/system-design-practice-series.css` 里定义；专题入口页另用 `css/system-design-practice-index.css`。目录只列六个大段（`data-toc-mode="h2"`），子小节带编号、正文里能扫到。
 
 展示性段落用类名排除，不参与缩进：文末的修订说明统一标记为 `note-meta`，AI 编程工程实践手记的分节摘要为 `section-summary`，OpenClaw 与 AI 智能体系统设计手记的导语、指标行、提示面板首行分别是 `oc-lead`、`oc-metric`、`oc-callout-lead`。
 

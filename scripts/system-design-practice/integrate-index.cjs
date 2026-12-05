@@ -33,6 +33,30 @@ function descOf(c) {
   return d ? d.slice(5).trim() : '';
 }
 
+/* 专题改编号后，旧地址的条目要清掉，否则索引里会留下打不开的链接 */
+function dropStale(text, isAtom) {
+  const urls = new Set(series.CHAPTERS.map((c) => series.urlOf(c.no)));
+  if (isAtom) {
+    return text
+      .split('\n')
+      .filter((line) => {
+        const m = line.match(/<url>([^<]+)<\/url>|<link href="([^"]+)"/);
+        if (!m) return true;
+        const u = (m[1] || m[2] || '').replace('http://lianjifu.cn', '');
+        if (u.indexOf('/system-design-practice-') < 0) return true;
+        return urls.has(u);
+      })
+      .join('\n');
+  }
+  return text.replace(/  <entry>\n[\s\S]*?  <\/entry>\n/g, (block) => {
+    const m = block.match(/<url>([^<]+)<\/url>/);
+    if (!m) return block;
+    const u = m[1];
+    if (u.indexOf('/system-design-practice-') < 0) return block;
+    return urls.has(u) ? block : '';
+  });
+}
+
 function run(ctx) {
   const built =
     ctx && ctx.built
@@ -68,7 +92,7 @@ function run(ctx) {
 
   /* ---------- 1. 搜索索引 ---------- */
   {
-    let s = read('search.xml');
+    let s = dropStale(read('search.xml'), false);
     const anchor = '  <entry>\n    ' + TITLE + 'OpenClaw 是什么——概览与心智模型' + TITLE_END;
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('search.xml 找不到锚点');
@@ -112,7 +136,7 @@ function run(ctx) {
 
   /* ---------- 2. 订阅文件 ---------- */
   {
-    let s = read('atom.xml');
+    let s = dropStale(read('atom.xml'), true);
     const anchor = '<entry>' + TITLE + 'OpenClaw 是什么——概览与心智模型' + TITLE_END;
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('atom.xml 找不到锚点');
@@ -157,7 +181,15 @@ function run(ctx) {
   /* ---------- 3. 正文基准 ---------- */
   {
     const manifestPath = path.join(ROOT, 'docs/article-manifest.json');
-    const rows = JSON.parse(read('docs/article-manifest.json'));
+    let rows = JSON.parse(read('docs/article-manifest.json'));
+    const keep = rows.filter((r) => {
+      if (r.series !== series.CAT) return true;
+      return series.CHAPTERS.some((c) => series.urlOf(c.no) === r.url);
+    });
+    if (keep.length !== rows.length) {
+      console.log('  正文基准清掉本专题旧行 ' + (rows.length - keep.length) + ' 条');
+      rows = keep;
+    }
     const wired = new Set(
       rows.filter((r) => r.series === series.CAT).map((r) => String(r.order).padStart(2, '0'))
     );
