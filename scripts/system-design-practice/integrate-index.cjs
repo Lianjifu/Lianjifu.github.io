@@ -218,8 +218,11 @@ function run(ctx) {
         headings: 0,
       }));
       rows.push(...newRows);
-      fs.writeFileSync(manifestPath, JSON.stringify(rows, null, 2) + '\n');
       console.log('  正文基准插入 ' + todo.length + ' 条（哈希待重算）');
+    }
+    /* 标题改了或补了新条目，都要把清单写回去 */
+    if (todo.length || renamed) {
+      fs.writeFileSync(manifestPath, JSON.stringify(rows, null, 2) + '\n');
     }
   }
 
