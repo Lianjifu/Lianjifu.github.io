@@ -11,6 +11,9 @@ async (page) => {
   const catalog = await (await page.request.get(base + '/scripts/series-catalog.cjs')).text();
   const EXPECT = [...catalog.matchAll(/name: '([^']+)'/g)].map((m) => m[1]);
   if (EXPECT.length !== 10) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，不是 10 条');
+  /* 专题的一句话：清单里的 short 是唯一事实源，首页卡片与博客面板都要用它 */
+  const SHORT = [...catalog.matchAll(/name: '([^']+)'[^\n]*short: '([^']+)'/g)].map((m) => m[2]);
+  if (SHORT.length !== 10) throw new Error('专题清单的 short 读出来是 ' + SHORT.length + ' 条，不是 10 条');
 
   const out = [];
   const check = (condition, message) => {
@@ -23,11 +26,16 @@ async (page) => {
   await page.goto(base + '/', { waitUntil: 'load' });
   const cards = await page.locator('.series-grid .series-card h4').allTextContents();
   check(same(cards, EXPECT), '首页专题卡顺序：' + cards.join(' / '));
+  /* 首页专题卡的副标题：与清单里的 short 逐条一致 */
+  const cardSubs = await page.locator('.series-grid .series-card p').allTextContents();
+  check(same(cardSubs, SHORT), '首页专题卡副标题与清单一致');
 
   /* 2. 每页右上角的博客面板 */
   await page.locator('.blog-disclosure summary').click();
   const panel = await page.locator('.blog-panel-grid strong').allTextContents();
   check(same(panel, EXPECT), '博客面板顺序：' + panel.join(' / '));
+  const panelSubs = await page.locator('.blog-panel-grid small').allTextContents();
+  check(same(panelSubs, SHORT), '博客面板副标题与清单一致');
   await page.keyboard.press('Escape');
 
   /* 3. 归档页品类链接与 4. 归档页阅读路径小节 */

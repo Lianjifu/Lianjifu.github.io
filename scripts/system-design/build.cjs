@@ -196,7 +196,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="/css/2026.css?v=2">
-  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/system-design-series.css?v=1">
   <script src="/js/portal.js?v=7" defer></script>

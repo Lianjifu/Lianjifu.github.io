@@ -257,7 +257,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
             ><span class="series-symbol indigo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="4.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="10.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="16.2" width="16.8" height="3.6" rx="1.2"/></svg></span>
             <div class="series-body">
               <h4>${series.SERIES}</h4>
-              <p>架构设计基础、案例、分布式与微服务</p>
+              <p>${catalog.byCat[series.CAT].short}</p>
             </div>
             <span class="series-count"
               >${String(total).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span

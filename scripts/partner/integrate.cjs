@@ -258,7 +258,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
             ><span class="series-symbol clay" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4a3.4 3.4 0 0 1 3.4 3.4v.5a2.8 2.8 0 0 1 1.7 2.6v4.2a3.4 3.4 0 0 1-3.4 3.4h-1.4v2.1M12 3.4A3.4 3.4 0 0 0 8.6 6.8v.5a2.8 2.8 0 0 0-1.7 2.6v4.2a3.4 3.4 0 0 0 3.4 3.4h1.4v2.1M9.6 10.6h4.8M9.6 13.4h3"/></svg></span>
             <div class="series-body">
               <h4>企智搭 · 数字伙伴产品设计手记</h4>
-              <p>企业级数字员工平台的岗位化设计</p>
+              <p>${catalog.byCat[series.CAT].short}</p>
             </div>
             <span class="series-count"
               >${String(built.length).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span

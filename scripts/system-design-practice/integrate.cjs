@@ -268,7 +268,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     '            ><span class="series-symbol cyan" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="4.8" cy="12" r="2.2"/><circle cx="12" cy="6.2" r="2.2"/><circle cx="12" cy="17.8" r="2.2"/><circle cx="19.2" cy="12" r="2.2"/><path d="M7 12h2.8M14.2 12h2.8M12 8.4v7.2"/></svg></span>',
     '            <div class="series-body">',
     '              <h4>' + series.SERIES + '</h4>',
-    '              <p>方法论、业务题、底座、实时与 AI 平台</p>',
+    '              <p>' + catalog.byCat[series.CAT].short + '</p>',
     '            </div>',
     '            <span class="series-count"',
     '              >' + String(total).padStart(2, '0') + ' 篇 <span aria-hidden="true">↗</span></span',
