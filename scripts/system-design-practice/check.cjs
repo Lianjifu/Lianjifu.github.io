@@ -121,22 +121,26 @@ built.forEach((item) => {
 });
 notes.push('本专题交叉引用 ' + crossRefs + ' 处');
 
-/* ---------- 残留的章号引用 ---------- */
+/* ---------- 残留的章号与总纲引用 ---------- */
+/* 本专题是独立的博客文章，不依附任何外部总纲：正文里不该再出现「第 NN 章」，
+ * 也不该出现「原书」「系统设计知识点总纲」这类外部出处。 */
 
 let leftover = 0;
+let bookRefs = 0;
 built.forEach((item) => {
-  const text = item.body.replace(/<a [^>]*>[^<]*<\/a>/g, '');
-  const hits = [...text.matchAll(/(?<!原书)第\s*(\d{1,2})\s*章/g)].filter((m) => {
-    const n = Number(m[1]);
-    return n >= 1 && n <= series.CHAPTERS.length;
-  });
+  const hits = [...item.body.matchAll(/第\s*([0-9]{1,2})\s*章/g)];
   if (hits.length) {
     leftover += hits.length;
-    errors.push(item.chapter.no + ' 正文里还有没换算的章号引用：' + hits.map((h) => h[0]).join('、'));
+    errors.push(item.chapter.no + ' 正文里还有章号引用：' + hits.map((h) => h[0]).join('、'));
+  }
+  const book = [...item.html.matchAll(/原书|系统设计知识点总纲/g)];
+  if (book.length) {
+    bookRefs += book.length;
+    errors.push(item.chapter.no + ' 页面里还有指向外部总纲的说法：' + book.map((h) => h[0]).join('、'));
   }
 });
-notes.push('本辑内残留章号引用 ' + leftover + ' 处');
-notes.push('指向后续章节的引用标成「原书第 NN 章」');
+notes.push('正文里残留的章号引用 ' + leftover + ' 处');
+notes.push('指向外部总纲的残留 ' + bookRefs + ' 处');
 
 /* ---------- 结果 ---------- */
 

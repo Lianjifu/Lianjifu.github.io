@@ -27,7 +27,9 @@ for (const c of series.CHAPTERS) {
   if (cut < 0) throw new Error('找不到第一个「### 」: ' + file);
 
   const body = rest.slice(cut + 1);
-  const next = fm[0] + '\n' + LEAD[c.flat] + '\n\n' + body;
+  /* front matter 的 title 以 series.cjs 为准，改标题只改那张表 */
+  const nextFm = fm[0].replace(/^title:.*$/m, 'title: ' + c.title);
+  const next = nextFm + '\n' + LEAD[c.flat] + '\n\n' + body;
 
   if (next !== text) {
     fs.writeFileSync(file, next);
