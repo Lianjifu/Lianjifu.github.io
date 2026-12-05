@@ -453,30 +453,12 @@
 </aside>
 <p>最后是适用边界，这决定了这套设计在什么规模下才成立。<strong>单实例、小流量</strong>的系统不需要发号器，数据库自增列足够，为它搭一套号段或雪花是把运维复杂度放大到了收益的十几倍；<strong>日增量百万级以下</strong>的业务，号段模式的浪费与续命都容易满足，而<strong>峰值超过单节点 4096 ID/ms 的场景</strong>必须考虑位段重分配或拆多个发号器；<strong>节点数超过机器位上限</strong>时，雪花要么重新切位段、要么退回号段，没有第三条路；<strong>需要严格单调</strong>的场景（事务版本号、消息游标）不要用通用 ID 方案，那类需求要的是单点顺序源，不是高可用的发号器；<strong>ID 会出现在公网</strong>的系统，内外分离是上线前就该定下的边界，不是上线后再补的优化。</p>
 
-<h2 id="sd-23-10-自检清单">自检清单</h2>
-
-<p>对着你负责的系统逐条核对：</p>
-<ul>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> ID 的唯一性最终由数据库唯一索引兜底，还是完全信任发号器？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 主键是趋势递增的吗？如果用了 UUID，存的是 <code>BINARY(16)</code> 还是 36 字符的字符串？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 发号器挂掉时主链路能撑多久？这个时长是按 <code>S ≥ r × T</code> 算出来的，还是拍的？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 发号器实例数变化后，有没有复核过段大小和全局预留量？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 时钟偏差、回拨次数、最大回拨幅度这三个指标在监控面板上吗？告警阈值定的是多少？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 机器位（或 workerId）在跨机房范围内保证唯一吗？分配方式是人工配置的还是注册中心自动分配的？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> ID 是否对外暴露？暴露的话能不能被遍历、能不能反推出业务量？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有把业务含义编进 ID 位段？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 发号速率、号段剩余比例、取号段延迟这三个指标在监控面板上吗？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 位段划分是按「节点数 × 生命周期」反推的，还是直接用了 41/10/12 默认值？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 并发唯一性压测、时钟回拨演练、kill 发号器、跨机房查重，最近一次执行是什么时候？结论记录在哪份文档里？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 上面那四个实验里，跨机房查重是不是已经做成了周期任务？</li>
-</ul>
-
-<h2 id="sd-23-11-小结">小结</h2>
+<h2 id="sd-23-10-小结">小结</h2>
 
 <p>分布式 ID 的所有方案都在回答同一个问题：<strong>唯一性由谁来保证</strong>。交给中央存储，就得接受可用性与存储绑定；收进进程内的位运算，就得接受时钟成为一等公民的运维对象；交给随机性，就得接受长度和索引成本。这三条路各自换来了什么、付出了什么，在第七节那张表里逐格对过账。</p>
 <p>两条主线都能算清账。号段模式的段大小由续命时间反推——单实例预留量等于预留时间乘以该实例消耗速率，全局预留量等于峰值速率乘以目标续命时间，而 DB 的取号压力只取决于总速率与段长，与发号器开多少台无关。雪花模式的位段划分同样可算：41 位毫秒约 69.7 年、10 位约 1024 个节点、12 位约每节点每毫秒 4096 个，且节点数与单节点容量的乘积是不变量——重新切位段改变的是分布形状，不是总容量。</p>
 <p>最容易被跳过的是两条：时钟回拨的处置必须是「按幅度分级」，且拒绝发号永远优于发出重复 ID；ID 一旦露出系统就成了一条信息通道，内外分离不是锦上添花，而是上线前就该划下的边界。这两条都不接受设计文档作为证据——压一次千万级的并发、拨一次时钟、kill 一次发号器、跑一次跨机房查重，发号器的可用性是演练出来的属性。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-23-1-一-为什么-取一个数-在多节点下会变成难题">一、为什么「取一个数」在多节点下会变成难题</a><a class="reading-toc-link level-2" href="#sd-23-2-二-唯一性从哪里来-三条路线">二、唯一性从哪里来：三条路线</a><a class="reading-toc-link level-2" href="#sd-23-3-三-号段-把一次数据库自增摊成一段内存额度">三、号段：把一次数据库自增摊成一段内存额度</a><a class="reading-toc-link level-3" href="#sd-23-3-1-朴素版-不同起始值加固定步长">3.1 朴素版：不同起始值加固定步长</a><a class="reading-toc-link level-3" href="#sd-23-3-2-缓存号段-三层职责与唯一性的真正来源">3.2 缓存号段：三层职责与唯一性的真正来源</a><a class="reading-toc-link level-2" href="#sd-23-4-四-段大小是一个能算出来的数">四、段大小是一个能算出来的数</a><a class="reading-toc-link level-2" href="#sd-23-5-五-雪花-64-位怎么切-切出三个隐含约束">五、雪花：64 位怎么切，切出三个隐含约束</a><a class="reading-toc-link level-3" href="#sd-23-5-1-位段划分与三个隐含约束">5.1 位段划分与三个隐含约束</a><a class="reading-toc-link level-3" href="#sd-23-5-2-位段重分配-总容量是不变量">5.2 位段重分配：总容量是不变量</a><a class="reading-toc-link level-3" href="#sd-23-5-3-序列号与-buffer-把每次发号的固定开销摊薄">5.3 序列号与 buffer：把每次发号的固定开销摊薄</a><a class="reading-toc-link level-2" href="#sd-23-6-六-时钟回拨-雪花方案的头号故障">六、时钟回拨：雪花方案的头号故障</a><a class="reading-toc-link level-2" href="#sd-23-7-七-四类方案放在一张表上对账">七、四类方案放在一张表上对账</a><a class="reading-toc-link level-2" href="#sd-23-8-八-id-露出系统之后-可枚举性与对外边界">八、ID 露出系统之后：可枚举性与对外边界</a><a class="reading-toc-link level-2" href="#sd-23-9-九-怎么验证发号器真的成立">九、怎么验证发号器真的成立</a><a class="reading-toc-link level-2" href="#sd-23-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-23-11-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-23-1-一-为什么-取一个数-在多节点下会变成难题">一、为什么「取一个数」在多节点下会变成难题</a><a class="reading-toc-link level-2" href="#sd-23-2-二-唯一性从哪里来-三条路线">二、唯一性从哪里来：三条路线</a><a class="reading-toc-link level-2" href="#sd-23-3-三-号段-把一次数据库自增摊成一段内存额度">三、号段：把一次数据库自增摊成一段内存额度</a><a class="reading-toc-link level-3" href="#sd-23-3-1-朴素版-不同起始值加固定步长">3.1 朴素版：不同起始值加固定步长</a><a class="reading-toc-link level-3" href="#sd-23-3-2-缓存号段-三层职责与唯一性的真正来源">3.2 缓存号段：三层职责与唯一性的真正来源</a><a class="reading-toc-link level-2" href="#sd-23-4-四-段大小是一个能算出来的数">四、段大小是一个能算出来的数</a><a class="reading-toc-link level-2" href="#sd-23-5-五-雪花-64-位怎么切-切出三个隐含约束">五、雪花：64 位怎么切，切出三个隐含约束</a><a class="reading-toc-link level-3" href="#sd-23-5-1-位段划分与三个隐含约束">5.1 位段划分与三个隐含约束</a><a class="reading-toc-link level-3" href="#sd-23-5-2-位段重分配-总容量是不变量">5.2 位段重分配：总容量是不变量</a><a class="reading-toc-link level-3" href="#sd-23-5-3-序列号与-buffer-把每次发号的固定开销摊薄">5.3 序列号与 buffer：把每次发号的固定开销摊薄</a><a class="reading-toc-link level-2" href="#sd-23-6-六-时钟回拨-雪花方案的头号故障">六、时钟回拨：雪花方案的头号故障</a><a class="reading-toc-link level-2" href="#sd-23-7-七-四类方案放在一张表上对账">七、四类方案放在一张表上对账</a><a class="reading-toc-link level-2" href="#sd-23-8-八-id-露出系统之后-可枚举性与对外边界">八、ID 露出系统之后：可枚举性与对外边界</a><a class="reading-toc-link level-2" href="#sd-23-9-九-怎么验证发号器真的成立">九、怎么验证发号器真的成立</a><a class="reading-toc-link level-2" href="#sd-23-10-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-22-distributed-theory/"><small>← 上一篇</small><span>分布式理论基础</span></a></div><div><a href="/2026/12/25/system-design-24-distributed-store/"><small>下一篇 →</small><span>分布式存储系统</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>

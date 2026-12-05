@@ -435,30 +435,12 @@
 </aside>
 <p>边界同样要说清楚。任务数量在十几个以内、依赖关系是线性的时候，一套 <code>@Scheduled</code> 加 ShedLock 就够了，为它搭调度中心是把运维复杂度放大到收益的十几倍；反过来，一个任务要跨多个系统、带补偿语义、跑几十分钟还可能中途失败，那它已经不是「定时任务」而是「长流程」，该考虑的是工作流引擎而不是把 cron 表达式写得更复杂。</p>
 
-<h2 id="sd-30-10-自检清单">自检清单</h2>
-
-<p>对着你负责的任务系统逐条核对：</p>
-<ul>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 能不能用一句话说清：我的任务在 N 个实例上，是「只跑一次」还是「按分片各跑一次」？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 每个任务属于哪一类模型？漏掉一轮会不会被业务发现？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 触发权归谁？那个「谁」自己不可用时，任务的表现是什么？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 任务分片键与数据路由键是否同构？实例数变化时数据覆盖范围是否仍然完整？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有按数据维度核对过一轮的覆盖率？重复行和缺失行都是 0 吗？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 幂等键里有没有包含「哪一轮」（时间窗口或分片序号）？跨轮重跑时会不会被误判为已执行？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 重试和幂等是同时上线的吗？幂等记录的保留期覆盖了最长补跑窗口吗？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 重复执行率这个指标在执行记录表上统计了吗？当前值是不是 0？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 错过触发策略是补跑、跳过还是合并？补的是「那一段」还是 N 次？跳过时有没有留下 <code>SKIPPED</code> 记录？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 有没有延迟告警和积压告警，而不只是失败告警？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 手动重跑能不能指定业务键、分片和时间窗口？执行历史留存多久？</li>
-<li class="sd-check"><span class="sd-tick" aria-hidden="true">☐</span> 上面四组注入实验最近一次跑是什么时候？结论记录在哪份文档里？</li>
-</ul>
-
-<h2 id="sd-30-11-小结">小结</h2>
+<h2 id="sd-30-10-小结">小结</h2>
 
 <p>分布式任务要交付的不是「定时」这两个字，而是三个裁决：到点时谁宣布触发、这一轮谁执行、漏掉的轮次算不算数。单机上这三个裁决由同一个进程顺手做完，多副本之后必须拆开，并且各自选一个承担者——触发权可以交给调度中心、交给选出来的 Leader、交给平台控制面，执行权可以是广播、抢占或单点。拆开之后每一环都有独立的代价：中心化把可用性押在调度中心上，无中心把分片总数绑在了在线实例数上，平台方案换来的语义最薄。</p>
 <p>分片那一环的判据只有一条：任务分片键必须与数据路由键一致，且边界由稳定的数据键决定，不由实例数决定。按 <code>shardIndex</code> 取模的写法在副本数变化时会静默漏数据，而这类故障的回滚按钮是失效的——触发它的变量是副本数，不是代码。分片再准也挡不住重复执行，所以幂等是准入条件而不是优化项；调度侧自己要做的是把「哪一轮」写进幂等键、让重试与幂等同时上线、让去重记录活得比补跑窗口长。</p>
 <p>最后一层是运行期。任务系统的故障几乎都不报错：不跑了、跑晚了、跳过了、补跑补成了风暴。延迟与积压告警要排在失败告警前面，四个注入实验要常态化——重复执行的窗口在测试环境和低峰期窄到看不见，只有主动把它撑开，结论才是可信的。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-30-1-一-到点那一刻-没有仲裁者">一、到点那一刻，没有仲裁者</a><a class="reading-toc-link level-2" href="#sd-30-2-二-先给任务分类-模型不同-正确性口径不同">二、先给任务分类：模型不同，正确性口径不同</a><a class="reading-toc-link level-2" href="#sd-30-3-三-触发权归谁-中心-无中心-还是交给平台">三、触发权归谁：中心、无中心，还是交给平台</a><a class="reading-toc-link level-2" href="#sd-30-4-四-执行权归谁-广播-抢占-单点">四、执行权归谁：广播、抢占、单点</a><a class="reading-toc-link level-2" href="#sd-30-5-五-分片边界由数据键决定-不由实例数决定">五、分片边界由数据键决定，不由实例数决定</a><a class="reading-toc-link level-2" href="#sd-30-6-六-重复执行是常态-调度侧必须自己定的三件事">六、重复执行是常态：调度侧必须自己定的三件事</a><a class="reading-toc-link level-2" href="#sd-30-7-七-漏掉的触发点-补-跳-还是合并">七、漏掉的触发点：补、跳，还是合并</a><a class="reading-toc-link level-2" href="#sd-30-8-八-框架各自做掉了哪几环-编排能力什么时候才值得">八、框架各自做掉了哪几环，编排能力什么时候才值得</a><a class="reading-toc-link level-3" href="#sd-30-8-1-编排-先问依赖图有多复杂">8.1 编排：先问依赖图有多复杂</a><a class="reading-toc-link level-2" href="#sd-30-9-九-运行期-不跑了-跑晚了-都不会报错">九、运行期：不跑了、跑晚了，都不会报错</a><a class="reading-toc-link level-3" href="#sd-30-9-1-先有延迟告警-再有失败告警">9.1 先有延迟告警，再有失败告警</a><a class="reading-toc-link level-3" href="#sd-30-9-2-手动重跑与执行历史">9.2 手动重跑与执行历史</a><a class="reading-toc-link level-3" href="#sd-30-9-3-四组注入实验">9.3 四组注入实验</a><a class="reading-toc-link level-2" href="#sd-30-10-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#sd-30-11-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-30-1-一-到点那一刻-没有仲裁者">一、到点那一刻，没有仲裁者</a><a class="reading-toc-link level-2" href="#sd-30-2-二-先给任务分类-模型不同-正确性口径不同">二、先给任务分类：模型不同，正确性口径不同</a><a class="reading-toc-link level-2" href="#sd-30-3-三-触发权归谁-中心-无中心-还是交给平台">三、触发权归谁：中心、无中心，还是交给平台</a><a class="reading-toc-link level-2" href="#sd-30-4-四-执行权归谁-广播-抢占-单点">四、执行权归谁：广播、抢占、单点</a><a class="reading-toc-link level-2" href="#sd-30-5-五-分片边界由数据键决定-不由实例数决定">五、分片边界由数据键决定，不由实例数决定</a><a class="reading-toc-link level-2" href="#sd-30-6-六-重复执行是常态-调度侧必须自己定的三件事">六、重复执行是常态：调度侧必须自己定的三件事</a><a class="reading-toc-link level-2" href="#sd-30-7-七-漏掉的触发点-补-跳-还是合并">七、漏掉的触发点：补、跳，还是合并</a><a class="reading-toc-link level-2" href="#sd-30-8-八-框架各自做掉了哪几环-编排能力什么时候才值得">八、框架各自做掉了哪几环，编排能力什么时候才值得</a><a class="reading-toc-link level-3" href="#sd-30-8-1-编排-先问依赖图有多复杂">8.1 编排：先问依赖图有多复杂</a><a class="reading-toc-link level-2" href="#sd-30-9-九-运行期-不跑了-跑晚了-都不会报错">九、运行期：不跑了、跑晚了，都不会报错</a><a class="reading-toc-link level-3" href="#sd-30-9-1-先有延迟告警-再有失败告警">9.1 先有延迟告警，再有失败告警</a><a class="reading-toc-link level-3" href="#sd-30-9-2-手动重跑与执行历史">9.2 手动重跑与执行历史</a><a class="reading-toc-link level-3" href="#sd-30-9-3-四组注入实验">9.3 四组注入实验</a><a class="reading-toc-link level-2" href="#sd-30-10-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-29-distributed-session/"><small>← 上一篇</small><span>分布式会话</span></a></div><div><a href="/2026/12/25/system-design-31-distributed-compute/"><small>下一篇 →</small><span>分布式计算</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>

@@ -135,8 +135,6 @@ function isBlockStart(l) {
   );
 }
 
-const CHECKBOX = /^\[( |x|X)\]\s*/;
-
 function parseList(lines, i, ctx) {
   const ordered = /^\s*\d+\.\s+/.test(lines[i]);
   const re = ordered ? /^\s*(\d+)\.\s+(.*)$/ : /^\s*[-*]\s+(.*)$/;
@@ -150,17 +148,7 @@ function parseList(lines, i, ctx) {
       text += ' ' + lines[i].trim();
       i++;
     }
-    const box = text.match(CHECKBOX);
-    if (box) {
-      const mark = box[1] === ' ' ? '☐' : '☑';
-      items.push(
-        '<li class="sd-check"><span class="sd-tick" aria-hidden="true">' + mark + '</span> ' +
-          inline(text.replace(CHECKBOX, ''), ctx) +
-          '</li>'
-      );
-    } else {
-      items.push('<li>' + inline(text, ctx) + '</li>');
-    }
+    items.push('<li>' + inline(text, ctx) + '</li>');
   }
   const tag = ordered ? 'ol' : 'ul';
   return { html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>', next: i };
