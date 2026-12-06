@@ -47,9 +47,17 @@ const panelGrid = () =>
 /* 归档页与搜索索引里的专题顺序串 */
 const namesInOrder = () => SERIES.map((s) => s.name).join('、');
 
+/* 专题总数与中文写法：归档页的「十大专题」和「10 个专题」都从这里取，
+ * 避免各专题的 integrate 脚本各写死一个数字、谁最后跑谁说了算。 */
+const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const TOPIC_COUNT = SERIES.length;
+const TOPIC_COUNT_CN = TOPIC_COUNT <= 10 ? (TOPIC_COUNT === 10 ? '十' : CN_NUM[TOPIC_COUNT]) : String(TOPIC_COUNT);
+
 module.exports = {
   SERIES,
   byCat,
   panelGrid,
   namesInOrder,
+  TOPIC_COUNT,
+  TOPIC_COUNT_CN,
 };

@@ -9,6 +9,7 @@
 const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
+const catalog = require('../series-catalog.cjs');
 const { renameTerms } = require('./terms.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -245,10 +246,13 @@ ${items}
   s = s.slice(0, partStart) + cards + '\n' + s.slice(sectionEnd);
 
   const total = rows.length + todo.length;
-  s = s.replace(/content="六大专题、\d+ 篇文章：/, 'content="六大专题、' + total + ' 篇文章：');
   s = s.replace(
-    /<span>06 <small>个专题<\/small><\/span\n            ><i><\/i><span>\d+ <small>篇文章<\/small>/,
-    '<span>06 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
+    /content="[^"]*、\d+ 篇文章：[^"]*"/,
+    'content="' + catalog.TOPIC_COUNT_CN + '大专题、' + total + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
+  );
+  s = s.replace(
+    /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
+    '<span>' + String(catalog.TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
   );
   s = s.replace(
     /<span>AI Agent 系统设计<\/span><small>\d+<\/small>/g,

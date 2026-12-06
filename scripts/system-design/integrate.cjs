@@ -26,8 +26,10 @@ const HERO = {
   eyebrow: '软件系统设计笔记',
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
+  desc:
+    '六十四篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题。每篇写清方案的代价、适用边界与失效现象。',
   intro:
-    '六十四篇，从「架构是什么」一路写到「AI 时代的八谬误」。七组并列：架构设计基础把概念、度量、视角、分层与模式讲成可验收的口径；架构系统案例复盘八个真实系统的架构演进；分布式系统处理多节点之后凭空出现的那批问题；微服务系统讲拆完之后耦合怎么解、契约怎么定、南北向入口与异步出口怎么落；领域驱动设计补上拆之前的那一步——边界怎么划；最后两组把同一套框架搬到 AI 时代：架构设计，以及被推理与 Agent 改写过的分布式问题。每一篇都写清方案的代价、适用边界与失效现象。',
+    '六十四篇，从「架构是什么」一路写到「AI 时代的八谬误」。先打概念与度量的底子，再复盘真实系统的架构演进，最后把同一套框架搬到推理与 Agent 主导的 AI 时代。七组并列，篇篇写清方案的代价、适用边界与失效现象。',
   count: (n) => n,
 };
 
@@ -139,11 +141,11 @@ ${items}
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>${series.SERIES} | LianJiFu'blogs</title>
-  <meta name="description" content="${esc(HERO.intro)}">
+  <meta name="description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:type" content="website">
   <meta property="og:title" content="${series.SERIES}">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="${esc(HERO.intro)}">
+  <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/">
   <link rel="stylesheet" href="/css/portal.css?v=16">

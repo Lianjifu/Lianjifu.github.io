@@ -2,7 +2,7 @@
 /* 从冻结的源稿生成「软件系统设计笔记」专题的文章页。
  *
  * 用法：
- *   node scripts/system-design/build.cjs          全部 40 篇
+ *   node scripts/system-design/build.cjs          全部 64 篇
  *   node scripts/system-design/build.cjs 12       只生成第 12 篇
  *
  * 输入：

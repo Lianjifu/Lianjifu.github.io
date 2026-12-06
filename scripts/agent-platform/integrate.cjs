@@ -52,6 +52,8 @@ const HERO = {
   eyebrow: '企智搭 · 智能中台产品设计手记',
   title1: '十五个能力域，',
   title2: '一个部署产物。',
+  desc:
+    '以仓库当前代码为唯一事实源，拆一个企业级智能体平台怎么被造出来：模块边界为什么这样划，每段能力在代码里由哪些表、端点、类兑现，边界靠什么工具守住。',
   intro:
     '以仓库当前代码为唯一事实源，拆一个企业级智能体平台怎么被造出来：模块边界为什么这样划，每段能力在代码里由哪些表、端点、类兑现，边界靠什么工具守住。全系列三段：产品模块设计、功能具体实现、方法论与理论基础。',
   count: (n) => n,
@@ -143,14 +145,14 @@ ${items}
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>企智搭 · 智能中台产品设计手记 | LianJiFu'blogs</title>
-  <meta name="description" content="${esc(HERO.intro)}">
+  <meta name="description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:type" content="website">
   <meta property="og:title" content="企智搭 · 智能中台产品设计手记">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="${esc(HERO.intro)}">
+  <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" content="https://www.lianjifu.cn/categories/agent-platform/">
-  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-platform-index.css?v=1">
@@ -323,13 +325,13 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
       rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="八大专题、' +
+      'content="' + catalog.TOPIC_COUNT_CN + '大专题、' +
         total +
         ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
-      /<span>07 <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>08 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
+      /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
+      '<span>' + String(catalog.TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
     );
     s = s.replace(
       new RegExp('(<a href="#series-platform" class="topic-link"\\s*><span>企智搭 · 智能中台产品设计手记<\\/span><small>)\\d+(<\\/small>)', 'g'),
@@ -413,7 +415,7 @@ ${cards}
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=15');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=16');
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;

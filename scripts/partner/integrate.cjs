@@ -31,6 +31,8 @@ const HERO = {
   eyebrow: '企智搭 · 数字伙伴产品设计手记',
   title1: '从装好一个机器人，',
   title2: '到有一个岗位真的在值班。',
+  desc:
+    '面向企业级数字员工平台的岗位化设计：拆开「岗位数字伙伴」是什么，企业怎么建一个、怎么上岗、怎么被托付、怎么被度量，再逐模块讲清控制面与执行面怎么落地。',
   intro:
     '面向企业级数字员工平台的岗位化设计：拆开「岗位数字伙伴」是什么、企业怎么按具体业务场景自己建一个、怎么上岗、怎么被托付、怎么被度量，再逐模块讲清控制面与执行面怎么落地。全系列三段：业务流程、功能逻辑、参考资料。',
   count: (n) => n,
@@ -122,14 +124,14 @@ ${items}
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>企智搭 · 数字伙伴产品设计手记 | LianJiFu'blogs</title>
-  <meta name="description" content="${esc(HERO.intro)}">
+  <meta name="description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:type" content="website">
   <meta property="og:title" content="企智搭 · 数字伙伴产品设计手记">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="${esc(HERO.intro)}">
+  <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/digital-partner/">
-  <link rel="stylesheet" href="/css/portal.css?v=15">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/partner-index.css?v=1">
@@ -300,11 +302,11 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="八大专题、' + total + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
+      'content="' + catalog.TOPIC_COUNT_CN + '大专题、' + total + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
       /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>08 <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
+      '<span>' + String(catalog.TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total + ' <small>篇文章</small>'
     );
     /* 品类小节里的本专题篇数 */
     s = s.replace(
@@ -389,7 +391,7 @@ ${cards}
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=15');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=16');
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;

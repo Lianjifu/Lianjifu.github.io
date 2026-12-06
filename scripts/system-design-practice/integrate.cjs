@@ -17,8 +17,10 @@ const HERO = {
   eyebrow: '系统设计实战手记',
   title1: '一道系统设计题，',
   title2: '从需求走到兜底。',
+  desc:
+    '二十五篇，按同一套作战循环把系统设计走完一遍：方法论打底、业务系统题实战，再回头拆存储与计算底座，最后迁移到 AI 平台。每篇写清方案的代价、适用边界与失效现象。',
   intro:
-    '二十五篇，按同一套作战循环把系统设计走完一遍：S0 定题 → S1 建模 → S2 决策 → S3 论证 → S4 兜底 → S5 闭环。五层递进——三篇方法论打底（作战循环、工具箱、CAP 与 BASE），再打八道业务系统题，然后回头拆存储与计算底座，接着处理实时与多媒体的新约束，最后迁移到 AI 平台。每篇都写清方案的代价、适用边界与失效现象。',
+    '二十五篇，按同一套作战循环把系统设计走完一遍：S0 定题 → S1 建模 → S2 决策 → S3 论证 → S4 兜底 → S5 闭环。方法论打底，业务系统题实战，再回头拆存储与计算底座，最后迁移到 AI 平台。每篇都写清方案的代价、适用边界与失效现象。',
 };
 
 /* ---------- 工具 ---------- */
@@ -128,11 +130,11 @@ function buildCategoryPage() {
     '  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">',
     '  <meta name="theme-color" content="#0f172a">',
     '  <title>' + series.SERIES + " | LianJiFu'blogs</title>",
-    '  <meta name="description" content="' + esc(HERO.intro) + '">',
+    '  <meta name="description" content="' + esc(HERO.desc || HERO.intro) + '">',
     '  <meta property="og:type" content="website">',
     '  <meta property="og:title" content="' + series.SERIES + '">',
     "  <meta property=\"og:site_name\" content=\"LianJiFu'blogs\">",
-    '  <meta property="og:description" content="' + esc(HERO.intro) + '">',
+    '  <meta property="og:description" content="' + esc(HERO.desc || HERO.intro) + '">',
     '  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">',
     '  <link rel="canonical" href="https://www.lianjifu.cn/categories/' + series.CAT + '/">',
     '  <link rel="stylesheet" href="/css/portal.css?v=16">',
@@ -321,11 +323,11 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const total2 = rows.length - already + total;
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="十大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
+      'content="' + catalog.TOPIC_COUNT_CN + '大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
       /<span>0?\d <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>10 <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
+      '<span>' + String(catalog.TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
     );
     s = s.replace(
       new RegExp(
