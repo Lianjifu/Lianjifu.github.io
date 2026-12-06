@@ -64,7 +64,7 @@
 | 智能系统运维产品设计手记 | 27 | 拓扑感知、故障诊断、根因分析、决策、自动执行与 SRE Agent | [系统运维专题](https://lianjifu.cn/categories/observable-ops/) |
 | 企智搭 · 数字伙伴产品设计手记 | 35 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
-| 软件系统设计笔记 | 72 | 八组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代三组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
+| 软件系统设计笔记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
