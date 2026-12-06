@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的架构设计 48 · AI 时代的架构：变量变了 | 软件系统设计笔记</title>
+  <meta name="description" content="架构的定义没有变，变的是约束集合：输出不确定、成本按 token 计、延迟长尾且流式、上下文是有窗口的状态、知识与模型分开更新、评测进入研发流程；旧经验哪些还成立、哪些要重做。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的架构设计 48 · AI 时代的架构：变量变了">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-48-ai-arch-shift/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="架构的定义没有变，变的是约束集合：输出不确定、成本按 token 计、延迟长尾且流式、上下文是有窗口的状态、知识与模型分开更新、评测进入研发流程；旧经验哪些还成立、哪些要重做。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-28T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/28/system-design-48-ai-arch-shift/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的架构设计 48 ·</span>
+      <h1 class="post-title" itemprop="name headline">AI 时代的架构：变量变了</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>「AI 时代的架构」这句话容易让人以为架构的定义被改写了。没有。架构仍然是在约束下做取舍，仍然是把系统切成块、规定块之间怎么说话、并且为每条边界写下代价。</p>
+  <p>变的是约束集合：输出不确定、成本单位从「一次查询」变成「一次推理」、延迟从毫秒变成秒到分钟而且是流式的、上下文成了必须被管理的状态、知识更新与模型更新被拆成两条线、评测从上线后补变成研发流程的一部分。这一篇把这六个变量逐个拆开，并给出一张「旧经验哪些还成立、哪些要重做」的对照表。</p>
+  <p>这一组八篇与架构设计基础一一对照：这一篇对应「架构是什么」（架构设计基础第 01 篇），目标与度量对应第 02 篇，分层对应第 04 篇，后面四篇是 AI 系统特有的三层，最后两篇对应高可用与安全。</p>
+</blockquote>
+
+<h2 id="sd-48-1-一-架构的定义没变-变的是约束集合">一、架构的定义没变，变的是约束集合</h2>
+
+<p><strong>架构还是「在约束下做取舍」，换了的是约束：原来约束集合里没有「输出不确定」和「按 token 计费」这两条，现在它们排在最前面。</strong></p>
+<p>架构设计基础第 01 篇给过定义：架构是把系统切成块、规定块之间怎么说话、并为每条边界写下代价。三个动作一个都没变。变的是这三个动作面对的约束。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-shift-variables.svg" alt="六个变量：过去默认成立的假设，现在都不成立了" loading="lazy"><figcaption>六个变量：过去默认成立的假设，现在都不成立了</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">过去默认成立</th><th scope="col">现在变成</th><th scope="col">直接影响的设计</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>同样的输入得到同样的输出</td><td>同样的输入可能得到不同结果，且无法预先穷举</td><td>输出校验、兜底、审批</td></tr>
+      <tr><td>一次计算的成本可以忽略</td><td>一次调用比一次数据库查询贵几个数量级</td><td>容量估算、路由、缓存、预算</td></tr>
+      <tr><td>响应在毫秒到百毫秒</td><td>秒到分钟，长尾极重，而且是流式的</td><td>超时、排队、降级、连接管理</td></tr>
+      <tr><td>状态在数据库与会话里</td><td>状态在上下文窗口里，窗口有上限且按 token 计费</td><td>上下文管理、状态外置、记忆</td></tr>
+      <tr><td>知识随发布一起更新</td><td>知识更新与模型更新是两条独立的线</td><td>版本锁定、灰度、评测回归</td></tr>
+      <tr><td>上线后靠测试与监控保证质量</td><td>质量要靠评测集持续度量，并进发布门禁</td><td>评测流水线、线上信号</td></tr>
+  </tbody>
+</table>
+<p>一句话概括架构师的新职责：<strong>把不确定包进确定的外壳，把贵管起来。</strong> 前者靠 schema 校验、兜底与审批，后者靠路由、缓存与预算。</p>
+<p>这一篇不重复讲后面几篇的细节，只把六个变量各自「改变了哪一条约束、因此多出哪一类设计、代价是什么」讲清楚。</p>
+
+<h3 id="sd-48-1-1-三个动作在-ai-系统里怎么落">1.1 三个动作在 AI 系统里怎么落</h3>
+
+<p><strong>架构的三个动作没变，变的是每个动作多了两三项要考虑的东西。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">动作</th><th scope="col">过去</th><th scope="col">现在</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>切成块</td><td>按业务能力与数据归属</td><td>多出三块：模型层、上下文层、工具层；边界由「谁承担不确定」决定</td></tr>
+      <tr><td>块之间怎么说话</td><td>接口契约与事件</td><td>模型层与工具层的契约是给模型看的描述与参数 schema；上下文层与编排层之间是「装什么、装多少」的预算约定</td></tr>
+      <tr><td>每条边界的代价</td><td>延迟、可用性、一致性</td><td>多两项：token 成本与质量波动</td></tr>
+  </tbody>
+</table>
+<p>这张表是这一组的骨架。后面七篇各自展开其中一格：目标与度量、分层、模型层、上下文层、工具层、高可用与降级、安全。</p>
+
+<h2 id="sd-48-2-二-变量一-输出不确定">二、变量一：输出不确定</h2>
+
+<p><strong>不确定不是缺陷，是模型的性质；架构要做的是把它限制在明确的边界里，让边界之外的部分仍然确定。</strong></p>
+<p>现象有四种：同一输入两次输出不同；格式偶尔不合法；编造不存在的接口、字段或事实；在没有必要时拒答。</p>
+<p>最根本的变化是错误的形状变了。传统软件的结果是二元的——成功或失败，断言可以写死。模型的结果是一条连续谱：完全正确、大致正确但措辞不同、格式错、漏了关键点、编造、拒答。这条谱上只有两端能被二元测试覆盖。</p>
+<table>
+  <thead>
+    <tr><th scope="col">错误形态</th><th scope="col">现象</th><th scope="col">架构上的对策</th><th scope="col">对策的代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>格式不合法</td><td>JSON 解析失败、字段缺失</td><td>schema 校验；失败重试（有上限）；降级模板</td><td>多一次往返，增加延迟与 token</td></tr>
+      <tr><td>语义偏离</td><td>答案对但答非所问</td><td>检索证据约束、引用核对、评测集</td><td>检索质量成为新的依赖</td></tr>
+      <tr><td>编造</td><td>不存在的接口名、错误的事实</td><td>工具白名单、只允许引用检索到的证据、关键事实走确定性数据源</td><td>功能受限，回答更保守</td></tr>
+      <tr><td>拒答</td><td>明明能答却拒绝</td><td>提示词调整、拒答率纳入评测</td><td>调低拒答会抬高编造率</td></tr>
+  </tbody>
+</table>
+<p>三条能落地的做法：</p>
+<ul>
+<li><strong>强约束输出。</strong> 用 JSON Schema 或工具参数 schema 约束模型输出，下游只接受校验通过的结构。提示词不是契约，schema 才是。</li>
+<li><strong>把模型输出当不可信输入。</strong> 它会进入日志、数据库、工具参数、渲染层，所以要像对待外部输入一样校验、转义、限长。</li>
+<li><strong>给每个不确定环节一个确定的落点。</strong> 校验失败重试几次、之后降级到什么、哪些动作必须人工确认，要事先写好，而不是出事时临时决定。</li>
+</ul>
+<p>不能做的事：指望加一句「请严格输出 JSON」得到确定输出；把「模型一般不会这样」写进设计文档。</p>
+
+<h3 id="sd-48-2-1-一次输出要过几道校验">2.1 一次输出要过几道校验</h3>
+
+<p><strong>把「模型返回的结构」当作外部输入对待：校验、重试、降级，三步都要有上限。</strong></p>
+<pre><code class="language-json">{
+  "type": "object",
+  "required": ["answer", "citations"],
+  "properties": {
+    "answer": { "type": "string", "maxLength": 2000 },
+    "citations": { "type": "array", "items": { "type": "string" }, "maxItems": 5 }
+  }
+}</code></pre>
+<p>一次输出要过的关卡：</p>
+<table>
+  <thead>
+    <tr><th scope="col">关卡</th><th scope="col">做什么</th><th scope="col">失败之后</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>结构校验</td><td>JSON 能否解析、必填字段是否齐全、长度是否超限</td><td>带着错误信息重试一次，再失败就降级</td></tr>
+      <tr><td>语义校验</td><td>引用的文档 ID 是否真的在本次检索结果里</td><td>去掉无效引用；引用全无效则降级为「未找到依据」</td></tr>
+      <tr><td>安全审查</td><td>是否包含敏感内容、是否泄露了其它租户的信息</td><td>拦截并记录，转人工或模板回复</td></tr>
+      <tr><td>副作用校验</td><td>要执行的动作参数是否在允许范围内</td><td>拒绝执行，交给审批或规则</td></tr>
+  </tbody>
+</table>
+<p>关键在于每一步都有确定的落点，且重试次数有上限。没有上限的重试会把一次格式错误变成三次成本和两倍延迟，而成功率提升往往不到一成。</p>
+
+<h2 id="sd-48-3-三-变量二-成本单位变成-token">三、变量二：成本单位变成 token</h2>
+
+<p><strong>一次模型调用的成本比一次数据库查询高三到五个数量级，容量估算、限流、缓存的单位都要跟着换。</strong></p>
+<p>先说量级怎么算，避免把它当成精确报价。以公开报价里常见的一档为例：输入每千 token 约 0.003 美元、输出约 0.015 美元。一次 3k token 输入加 800 token 输出的调用，成本约 0.009 + 0.012 = 0.021 美元。一次数据库主键查询的成本，按一台数据库实例每月 300 美元、每秒承载一万次查询粗算，大约是 1e-5 美元量级。两者相差三个数量级；如果上下文到十万 token，或者换成更贵的模型，相差四个数量级。真实数字必须按自己选用的模型、折扣和实际 token 分布重算，算法是输入 token 乘输入单价加输出 token 乘输出单价。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-shift-cost.svg" alt="一次操作的成本量级（对数刻度）：缓存命中、数据库查询、小模型、大模型、长上下文" loading="lazy"><figcaption>一次操作的成本量级（对数刻度）：缓存命中、数据库查询、小模型、大模型、长上下文</figcaption></figure>
+<p>这条约束带来的设计变化：</p>
+<table>
+  <thead>
+    <tr><th scope="col">变化</th><th scope="col">具体做法</th><th scope="col">不做的后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量估算换单位</td><td>按 token 吞吐与显存估，而不是 QPS 与核数</td><td>推理资源买错：不是买少了打爆，就是买多了空转</td></tr>
+      <tr><td>上下文长度变成成本杠杆</td><td>少塞一千 token 就是省两成输入成本（对 5k 上下文的场景）</td><td>「把所有资料都塞进上下文」成为最贵的省事</td></tr>
+      <tr><td>路由</td><td>简单请求走小模型，复杂请求走大模型</td><td>一律用最强模型，成本随量线性上涨</td></tr>
+      <tr><td>缓存</td><td>前缀缓存、语义缓存、会话内 KV 缓存</td><td>重复问题重复付费</td></tr>
+      <tr><td>预算闸门</td><td>每个任务、每个租户、每天的 token 上限，超了降级或拒绝</td><td>一次循环调用烧掉一周预算</td></tr>
+  </tbody>
+</table>
+<p>失效形态有三种最常见：Agent 循环没有步数上限，一次任务跑上百步；校验失败重试三次，成本变成三倍而质量没提升；语义缓存阈值过松，把旧答案返回给了另一个用户。</p>
+
+<h3 id="sd-48-3-1-一次产品的成本怎么估">3.1 一次产品的成本怎么估</h3>
+
+<p><strong>估成本的顺序是：调用量 × 平均 token × 单价，然后看路由与缓存能省下多少。</strong></p>
+<p>假设一个日活 100 万的产品，人均每天 2 次调用，每次平均 5k 输入加 800 输出：</p>
+<ul>
+<li>每天 200 万次调用；</li>
+<li>单次成本按上面的档位约 0.027 美元；</li>
+<li>日成本约 5.4 万美元。</li>
+</ul>
+<p>如果其中八成是简单请求、可以路由到便宜一个数量级的小模型，这八成的成本降到约 0.43 万美元，加上剩下两成的 1.08 万美元，总成本约 1.5 万美元——只靠路由就省下七成。这两个数字是按假设口径算的，用来说明量级与杠杆的位置，不是任何产品的实际账单。</p>
+<p>从这两个数字能推出三条设计要求：路由判据必须便宜（判一次不能比省下的钱贵）；预算闸门要按租户与功能分别计数，否则没法归因；缓存命中率要进监控，因为它直接决定账单。</p>
+
+<h2 id="sd-48-4-四-变量三-延迟是长尾且流式">四、变量三：延迟是长尾且流式</h2>
+
+<p><strong>延迟从「一个数」变成「两个数加一条曲线」：首 token 时间决定用户是否离开，生成速度决定体验，总时长决定系统怎么设计。</strong></p>
+<p>三个指标要分开看：</p>
+<ul>
+<li><strong>TTFT（首 token 时间）</strong>：用户看到第一个字之前的时间，通常在几百毫秒到几秒之间，取决于排队与输入长度。</li>
+<li><strong>TPOT（每 token 时间）</strong>：生成速度，决定「读完要多久」。</li>
+<li><strong>端到端时长</strong>：一次任务从请求到完成的总时间，Agent 场景下可能到分钟。</li>
+</ul>
+<p>流式改变了三件事：</p>
+<ul>
+<li><strong>感知延迟与总耗时分开了。</strong> 用户能接受两秒看到第一个字，接受不了八秒白屏。所以先做流式，再谈总时长。</li>
+<li><strong>错误会在中间出现。</strong> 流到一半模型报错或超时，用户已经看到半截答案，所以需要「中断时怎么收尾」的设计。</li>
+<li><strong>超时不能按整体设。</strong> 首 token 超时与整体超时是两个阈值，网关与中间件要能处理流式响应。</li>
+</ul>
+<p>排队是延迟的主要来源之一：推理资源不能像 CPU 那样超卖，排队时间直接加到 TTFT 上。容量规划必须把排队算进去，而不是只看 GPU 利用率。</p>
+<p>Agent 任务把时间尺度拉长之后，另一批问题出现了：HTTP 超时、长连接、断线重连、任务中断后的恢复。这些属于分布式层面的问题，AI 时代的分布式系统第 60 篇会展开。</p>
+
+<h3 id="sd-48-4-1-延迟预算怎么分">4.1 延迟预算怎么分</h3>
+
+<p><strong>延迟预算要分到环节上，否则「P95 超过 8 秒」这句话无法定位是哪一段出的问题。</strong></p>
+<p>一次问答的预算示例（目标：首 token P95 1.5 秒，端到端 P95 8 秒）：</p>
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">预算</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>网关、鉴权与限流</td><td>50 毫秒</td><td>与传统链路相同</td></tr>
+      <tr><td>检索与上下文组装</td><td>300 毫秒</td><td>向量检索加重排</td></tr>
+      <tr><td>排队</td><td>500 毫秒</td><td>超出说明容量不足</td></tr>
+      <tr><td>首 token 计算</td><td>400 毫秒</td><td>与输入长度近似线性</td></tr>
+      <tr><td>生成</td><td>4 到 6 秒</td><td>与输出长度近似线性</td></tr>
+      <tr><td>校验与后处理</td><td>200 毫秒</td><td>结构校验与敏感内容审查</td></tr>
+  </tbody>
+</table>
+<p>超出预算时的处理顺序是固定的：先压缩上下文（少送 token），再切小模型，最后排队并明确告知用户。排队时间超过预算的一半就该扩容或限流，而不是继续等——排队不会让答案变好，只会让用户先离开。</p>
+
+<h2 id="sd-48-5-五-变量四-上下文是状态-有窗口上限">五、变量四：上下文是状态，有窗口上限</h2>
+
+<p><strong>上下文窗口是这一代系统里最稀缺的资源：它按 token 计费、容量有限、位置影响注意力，而且它承载的是业务状态。</strong></p>
+<p>上下文里装的是五类东西：系统指令、工具定义、检索到的证据、历史对话、当前输入。它们各自有稳定性差异——系统指令和工具定义稳定，证据每次不同，历史不断增长。稳定的放前面、变化的放后面，直接决定缓存能不能命中。</p>
+<p>因为它是状态，所以有三个设计后果：</p>
+<ul>
+<li><strong>状态要外置。</strong> 会话、任务进度、审批状态放外部存储，否则实例不可迁移、无法恢复。</li>
+<li><strong>窗口满了要取舍。</strong> 截断、摘要、检索式回忆，三种办法都有代价：截断丢上下文，摘要可能丢掉关键约束，检索可能召回错。</li>
+<li><strong>权限过滤必须在进入上下文之前。</strong> 模型一旦读到不该读的文档，任何输出审查都只是补救。</li>
+</ul>
+<p>失效形态：会话串号（状态放错位置）；摘要把「不要退款」这类约束丢掉；上一次任务的中间产物留在上下文里污染下一次；上下文里混入被污染的检索文档。</p>
+
+<h3 id="sd-48-5-1-上下文预算怎么分">5.1 上下文预算怎么分</h3>
+
+<p><strong>上下文和钱一样要分预算：每类内容占多少 token，谁超了谁让位。</strong></p>
+<p>一个 32k 窗口的预算示例：</p>
+<table>
+  <thead>
+    <tr><th scope="col">段</th><th scope="col">预算（token）</th><th scope="col">稳定性</th><th scope="col">超预算时怎么办</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>系统指令</td><td>1500</td><td>稳定</td><td>不动；它决定行为</td></tr>
+      <tr><td>工具定义</td><td>3000</td><td>稳定</td><td>按需加载，只挂当前任务用得到的</td></tr>
+      <tr><td>检索证据</td><td>12000</td><td>每次不同</td><td>重排后截断，保留来源标记</td></tr>
+      <tr><td>历史对话</td><td>8000</td><td>不断增长</td><td>摘要，或改成检索式回忆</td></tr>
+      <tr><td>当前输入</td><td>5000</td><td>每次不同</td><td>超长则拆分成多次处理</td></tr>
+      <tr><td>留给输出</td><td>2500</td><td>—</td><td>不够就要求模型分步输出</td></tr>
+  </tbody>
+</table>
+<p>三条容易忽略的规则：稳定段放最前面，前缀缓存才能命中；被截断的证据要保留来源标记，否则引用无法核对；被摘要掉的约束（金额上限、禁止操作）要单独存一份结构化状态，不能只留在对话历史里——摘要最容易丢的就是这类否定句。</p>
+
+<h2 id="sd-48-6-六-变量五-知识更新与模型更新分离">六、变量五：知识更新与模型更新分离</h2>
+
+<p><strong>过去「更新」只有一种：发布新代码。现在有两种：改模型版本会改变行为，改知识库只改变内容，两者的节奏、影响和回滚方式都不同。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">模型版本更新</th><th scope="col">知识更新</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>改什么</td><td>供应商的模型或自己的微调权重</td><td>文档、向量索引、工具返回的数据</td></tr>
+      <tr><td>影响</td><td>行为漂移：同一提示的输出变化，评测结果变化</td><td>答案内容变化，行为不变</td></tr>
+      <tr><td>频率</td><td>月级</td><td>分钟级</td></tr>
+      <tr><td>回滚</td><td>切回旧版本（供应商允许的话）</td><td>重建索引或回退索引版本</td></tr>
+      <tr><td>验证</td><td>重跑评测集并灰度</td><td>抽样核对与召回监控</td></tr>
+      <tr><td>风险</td><td>质量回归，格式漂移</td><td>过期知识、被污染的文档</td></tr>
+  </tbody>
+</table>
+<p>这条约束带来的设计：</p>
+<ul>
+<li><strong>模型版本要锁定并灰度。</strong> 不能让供应商的默认别名直接决定线上行为；版本要能回退。</li>
+<li><strong>知识要有版本与新鲜度。</strong> 文档更新了但索引没重建，等于没有更新；要有「索引落后多少」的监控。</li>
+<li><strong>两条线各自验收。</strong> 模型升级前后各跑一次评测集，差异超过阈值就拦下；知识更新走抽样核对。</li>
+</ul>
+<p>最容易被忽略的是：Prompt 改动和检索策略改动在效果上等同于模型升级——它们都会让评测结果漂移。所以发布门禁要覆盖这三样：模型版本、提示、检索策略。</p>
+
+<h2 id="sd-48-7-七-变量六-评测进入研发流程">七、变量六：评测进入研发流程</h2>
+
+<p><strong>模型系统没有「测试通过」这个一次性结论，只有「当前版本在这份评测集上的得分」，所以评测必须进 CI 与发布门禁。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">传统测试</th><th scope="col">评测</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>对象</td><td>确定的结果</td><td>分布（准确率、拒答率、格式正确率、编造率）</td></tr>
+      <tr><td>断言</td><td>相等</td><td>落在阈值内</td></tr>
+      <tr><td>通过之后</td><td>结论稳定，直到代码改</td><td>结论随模型、提示、检索变化而漂移</td></tr>
+      <tr><td>维护</td><td>跟着需求改</td><td>评测集要跟着线上分布改，否则会被刷高</td></tr>
+  </tbody>
+</table>
+<p>评测集通常分三层：</p>
+<ul>
+<li><strong>黄金集</strong>：几百条，覆盖核心场景，是发布门禁的基线；</li>
+<li><strong>难例集</strong>：边界情况、对抗样本、已知失败模式；</li>
+<li><strong>线上采样</strong>：真实分布的脱敏样本，用来发现评测集与线上的偏差。</li>
+</ul>
+<p>线上信号有四个最有用：采纳率、修改率、转人工率、点踩。它们比离线分数更接近真实体验，但噪声大、滞后，要和离线评测一起看。</p>
+<p>代价要说清楚：评测集建设与标注是长期投入；指标会被优化到失真（只刷黄金集）；评测分数与线上体验的相关性需要验证，不能默认成立。</p>
+
+<h3 id="sd-48-7-1-评测集怎么建-怎么防止被刷">7.1 评测集怎么建，怎么防止被刷</h3>
+
+<p><strong>建评测集是四个动作：定场景与指标、收集真实样本并脱敏、标注与交叉复核、版本化并定期补充难例。</strong></p>
+<p>三条防作弊的口径：</p>
+<ul>
+<li><strong>评测集与线上采样分开维护。</strong> 线上采样样本不低于评测集的两成，用来发现分布漂移；只用黄金集会让分数好看而体验没变。</li>
+<li><strong>黄金集不进入训练与提示调优流程。</strong> 一旦模型或提示词见过这些题，分数就不再代表泛化能力。</li>
+<li><strong>用多个指标而不是一个分数。</strong> 准确率、拒答率、格式正确率、编造率要一起看；单看准确率会得到一个「什么都敢答」的模型。</li>
+</ul>
+<p>失效形态：评测集三年没更新；只测黄金集不测难例；标注标准不一致，同一份样本两次标注结论不同，分数不可比。</p>
+
+<h2 id="sd-48-8-八-新职责-把不确定包进确定的外壳-把贵管起来">八、新职责：把不确定包进确定的外壳，把贵管起来</h2>
+
+<p><strong>四层壳把模型调用围在中间：输入壳、输出壳、动作壳、预算壳；壳之外的部分仍然由确定性代码保证。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-shift-shell.svg" alt="四层壳：输入、输出、动作、预算，壳之外的部分仍然确定" loading="lazy"><figcaption>四层壳：输入、输出、动作、预算，壳之外的部分仍然确定</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">壳</th><th scope="col">做什么</th><th scope="col">失效时的落点</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>输入壳</td><td>输入检测、长度与租户隔离</td><td>拒绝并说明原因</td><td>误杀正常请求</td></tr>
+      <tr><td>输出壳</td><td>schema 校验、引用核对、敏感内容审查</td><td>重试一次，再降级到模板</td><td>延迟与 token 增加</td></tr>
+      <tr><td>动作壳</td><td>工具授权、危险操作审批、幂等与回滚</td><td>拒绝执行或转人工</td><td>流程变长，体验变差</td></tr>
+      <tr><td>预算壳</td><td>token 预算、步数上限、并发与排队</td><td>降级到小模型或只读</td><td>功能受限</td></tr>
+  </tbody>
+</table>
+<p>三个反模式要写进设计评审的检查项：</p>
+<ul>
+<li><strong>把模型当可信执行者。</strong> 直接执行它输出的 SQL、命令或代码，等于把生产环境交给一个会犯错的组件。</li>
+<li><strong>把过滤当安全边界。</strong> 输入检测能降低注入成功率，不能消除它；边界要靠权限、审批与沙箱。</li>
+<li><strong>把提示词当契约。</strong> 「请只输出 JSON」是请求，schema 校验才是契约。</li>
+</ul>
+
+<h3 id="sd-48-8-1-动作壳的一个例子-退款">8.1 动作壳的一个例子：退款</h3>
+
+<p><strong>以客服 Agent 发起退款为例，动作壳要挡三道，任何一道不确定就停下转人工。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">关卡</th><th scope="col">检查什么</th><th scope="col">不通过时</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>权限</td><td>这个调用是否代表订单所属用户（身份透传，不是共用服务账号）</td><td>拒绝并记录</td></tr>
+      <tr><td>额度</td><td>金额是否超过自动退款阈值</td><td>转人工审批</td></tr>
+      <tr><td>幂等</td><td>同一笔退款是否已经执行过（用业务幂等键，不用模型生成的 ID）</td><td>返回上次结果</td></tr>
+  </tbody>
+</table>
+<p>这三道都不该由模型自己判断。模型可以建议「应该退款」，但「能不能退、该不该退、是否已经退过」必须由确定性代码回答。幂等与副作用的具体做法见 AI 时代的分布式系统第 61 篇。</p>
+
+<h2 id="sd-48-9-九-旧经验哪些还成立-哪些要重做">九、旧经验哪些还成立，哪些要重做</h2>
+
+<p><strong>大部分架构经验仍然成立，少数几条要换单位或换内容。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-shift-oldnew.svg" alt="旧经验对照：左栏原样成立，右栏要换单位或换内容" loading="lazy"><figcaption>旧经验对照：左栏原样成立，右栏要换单位或换内容</figcaption></figure>
+<p>仍然成立的七条，以及它们为什么成立：</p>
+<table>
+  <thead>
+    <tr><th scope="col">经验</th><th scope="col">为什么仍然成立</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分层与依赖方向</td><td>变化快的东西仍然要依赖变化慢的东西；模型层和工具层是最易变的</td></tr>
+      <tr><td>契约与版本演进</td><td>调用方仍然依赖接口；工具描述与参数 schema 同样要版本化</td></tr>
+      <tr><td>限流、熔断、舱壁</td><td>资源仍然有限，故障仍然会传播；只是单位从 QPS 变成 token 与并发</td></tr>
+      <tr><td>幂等与补偿</td><td>模型会重试、会换参数，重复请求不是异常</td></tr>
+      <tr><td>可观测：追踪、指标、日志</td><td>一次任务跨多次模型与工具调用，不追踪就无法归因</td></tr>
+      <tr><td>最小权限与审计</td><td>工具调用的权限边界与代码权限同源；审计要求更高</td></tr>
+      <tr><td>灰度与回滚</td><td>模型升级会漂移，所以更需要灰度与快速回滚</td></tr>
+  </tbody>
+</table>
+<p>要重做的七条，每条都写清「原来怎么做、现在要怎么做」：</p>
+<table>
+  <thead>
+    <tr><th scope="col">经验</th><th scope="col">原来</th><th scope="col">现在</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量估算</td><td>QPS 与核数</td><td>token 吞吐与显存，排队时间算进延迟</td></tr>
+      <tr><td>SLO</td><td>可用性与延迟</td><td>加上质量（评测得分）与成本（每次任务）</td></tr>
+      <tr><td>测试</td><td>断言</td><td>评测集加线上信号，进发布门禁</td></tr>
+      <tr><td>超时与重试</td><td>固定阈值，重试便宜</td><td>长尾与流式；重试要算 token 成本与预算</td></tr>
+      <tr><td>降级</td><td>返回缓存或默认值</td><td>切小模型、关工具、只读模式、模板回复</td></tr>
+      <tr><td>安全边界</td><td>输入校验与鉴权</td><td>指令与数据分区、工具授权、输出审查</td></tr>
+      <tr><td>缓存</td><td>键精确匹配</td><td>语义相似匹配，附带误命中与权限问题</td></tr>
+  </tbody>
+</table>
+<p>还有两条不是重做，而是被放大：故障隔离（一次 Agent 任务扇出几十次调用，任何一次抖动都会拖长任务）与成本归因（每个租户、每个功能的 token 消耗要能算清）。</p>
+
+<h2 id="sd-48-10-十-怎么验证与适用边界">十、怎么验证与适用边界</h2>
+
+<p><strong>验收口径要从「系统可用」扩展到「质量、延迟、成本、安全四元都有数」。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">不可验收的说法</th><th scope="col">可验收的口径示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>质量</td><td>回答质量好</td><td>黄金集准确率不低于 85%，拒答率不高于 5%，格式正确率不低于 99%</td></tr>
+      <tr><td>延迟</td><td>响应快</td><td>TTFT P95 低于 1.5 秒，端到端 P95 低于 20 秒</td></tr>
+      <tr><td>成本</td><td>成本可控</td><td>单次任务平均成本低于 0.05 美元，日预算封顶，超出自动降级</td></tr>
+      <tr><td>安全</td><td>有防护</td><td>红队用例集里的越权工具调用 0 次，注入成功率低于 1%</td></tr>
+  </tbody>
+</table>
+<p>这四个维度会互相冲突：提高质量往往要多用 token 与更长上下文；降低延迟要换小模型，质量下降；加强安全审查会增加延迟。所以每个系统都要事先排好优先级，并在 SLO 里写清楚「冲突时保哪个」。</p>
+<p>排序不是口号，要落成可执行的降级顺序。客服场景常见的排序是安全 &gt; 质量 &gt; 成本 &gt; 延迟，落成规则就是「安全审查不通过一律拦截，不因延迟跳过；质量低于基线时切回规则模板，即使这样体验更差」。实时推荐场景常见的排序是延迟 &gt; 成本 &gt; 质量，但内容审查仍然不能省。把这句话写进 SLO，评审时才有唯一答案。</p>
+<p>适用边界：一个只调用一次模型做摘要的小功能，不需要路由、缓存、评测流水线与预算闸门全套。先上外壳里的两项——输出 schema 校验和 token 预算上限，其余按规模加。判断标准与架构设计基础第 02 篇一致：每个机制的成本是否被它的收益盖过。</p>
+
+<h2 id="sd-48-11-小结">小结</h2>
+
+<p>架构的定义没有变：切块、规定块之间怎么说话、为每条边界写下代价。变的是约束集合里有六条新变量：输出不确定、成本按 token 计、延迟长尾且流式、上下文是有窗口上限的状态、知识更新与模型更新分离、评测进入研发流程。</p>
+<p>这六条变量各自带来一类新设计，也各自带来代价。输出不确定要靠 schema 校验、兜底与审批包住；成本要靠路由、缓存与预算管住；延迟要区分首 token、生成速度与端到端；上下文要外置并取舍；模型与知识两条更新线要分别验收；评测要进发布门禁。它们的共同点是：把「模型会出错、会变慢、会花钱」当作正常输入，而不是异常分支。</p>
+<p>旧经验里七条原样成立——分层、契约、限流、幂等、可观测、最小权限、灰度；七条要重做——容量估算、SLO、测试、超时重试、降级、安全边界、缓存；两条被放大——故障隔离与成本归因。</p>
+<p>验收口径从「系统可用」扩展到质量、延迟、成本、安全四元都有数，并且事先排好冲突时的优先级。下一篇把目标与度量展开：AI系统的目标与度量（AI 时代的架构设计第 49 篇）。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-48-1-一-架构的定义没变-变的是约束集合">一、架构的定义没变，变的是约束集合</a><a class="reading-toc-link level-3" href="#sd-48-1-1-三个动作在-ai-系统里怎么落">1.1 三个动作在 AI 系统里怎么落</a><a class="reading-toc-link level-2" href="#sd-48-2-二-变量一-输出不确定">二、变量一：输出不确定</a><a class="reading-toc-link level-3" href="#sd-48-2-1-一次输出要过几道校验">2.1 一次输出要过几道校验</a><a class="reading-toc-link level-2" href="#sd-48-3-三-变量二-成本单位变成-token">三、变量二：成本单位变成 token</a><a class="reading-toc-link level-3" href="#sd-48-3-1-一次产品的成本怎么估">3.1 一次产品的成本怎么估</a><a class="reading-toc-link level-2" href="#sd-48-4-四-变量三-延迟是长尾且流式">四、变量三：延迟是长尾且流式</a><a class="reading-toc-link level-3" href="#sd-48-4-1-延迟预算怎么分">4.1 延迟预算怎么分</a><a class="reading-toc-link level-2" href="#sd-48-5-五-变量四-上下文是状态-有窗口上限">五、变量四：上下文是状态，有窗口上限</a><a class="reading-toc-link level-3" href="#sd-48-5-1-上下文预算怎么分">5.1 上下文预算怎么分</a><a class="reading-toc-link level-2" href="#sd-48-6-六-变量五-知识更新与模型更新分离">六、变量五：知识更新与模型更新分离</a><a class="reading-toc-link level-2" href="#sd-48-7-七-变量六-评测进入研发流程">七、变量六：评测进入研发流程</a><a class="reading-toc-link level-3" href="#sd-48-7-1-评测集怎么建-怎么防止被刷">7.1 评测集怎么建，怎么防止被刷</a><a class="reading-toc-link level-2" href="#sd-48-8-八-新职责-把不确定包进确定的外壳-把贵管起来">八、新职责：把不确定包进确定的外壳，把贵管起来</a><a class="reading-toc-link level-3" href="#sd-48-8-1-动作壳的一个例子-退款">8.1 动作壳的一个例子：退款</a><a class="reading-toc-link level-2" href="#sd-48-9-九-旧经验哪些还成立-哪些要重做">九、旧经验哪些还成立，哪些要重做</a><a class="reading-toc-link level-2" href="#sd-48-10-十-怎么验证与适用边界">十、怎么验证与适用边界</a><a class="reading-toc-link level-2" href="#sd-48-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/27/system-design-47-ddd-context-map/"><small>← 上一篇</small><span>上下文映射与模型演进</span></a></div><div><a href="/2026/12/28/system-design-49-ai-arch-goals/"><small>下一篇 →</small><span>AI 系统的目标与度量</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

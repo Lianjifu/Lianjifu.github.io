@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 61 · 工具调用的幂等与副作用 | 软件系统设计笔记</title>
+  <meta name="description" content="模型会重试、会换参数、会并发发调用；工具侧靠幂等键、副作用分级、预占再确认和审计对账，把重复执行挡在业务外面。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 61 · 工具调用的幂等与副作用">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-61-ai-dist-tools/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="模型会重试、会换参数、会并发发调用；工具侧靠幂等键、副作用分级、预占再确认和审计对账，把重复执行挡在业务外面。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-61-ai-dist-tools/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 61 ·</span>
+      <h1 class="post-title" itemprop="name headline">工具调用的幂等与副作用</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>传统接口的幂等假设是「同一个客户端发同一个请求」，重试的是同一份字节。Agent 把这个前提拆掉了：调用方是概率性的，它会重试、会重述目标、会在一次回复里并行发几个调用，还会在任务恢复时从检查点重放。</p>
+  <p>这一篇讲工具侧该怎么假设：幂等键用什么生成、副作用怎么分级、不可逆的操作怎么用「先预占再确认」兜住、没有事务边界时 saga 与补偿怎么排，最后是审计与对账——每次副作用都要能追回「谁在什么时候因为哪段模型输出做的」。</p>
+  <p>工具的契约与权限边界见 AI 时代的架构设计第 53 篇；Agent 的状态怎么落盘与恢复见 AI 时代的分布式系统第 59 篇；长任务的重放、取消与补偿见 AI 时代的分布式系统第 60 篇。这一篇只管副作用这一段。</p>
+</blockquote>
+
+<h2 id="sd-61-1-一-模型不是可靠的调用方">一、模型不是可靠的调用方</h2>
+
+<p><strong>工具侧唯一能成立的前提是：同一件事可能被请求很多次，而且每次的参数可能不完全一样。</strong></p>
+<p>传统分布式系统里，幂等的前提是「客户端是确定的」。同一个调用方、超时重试、字节完全相同，所以服务端只要记住「这个请求 ID 我做过」就够了。Agent 场景里这个前提一个都不剩：决定调什么的是模型，决定参数的是模型，决定重试的既有编排层也有模型自己。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-tools-repeat-sources.svg" alt="同一件事被请求多次的四个来源：编排层重试、检查点重放、模型重复决策、用户重发，都汇到工具侧" loading="lazy"><figcaption>同一件事被请求多次的四个来源：编排层重试、检查点重放、模型重复决策、用户重发，都汇到工具侧</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">重复从哪来</th><th scope="col">触发条件</th><th scope="col">参数会不会变</th><th scope="col">幂等键能不能挡住</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>编排层重试</td><td>超时、限流、流式断连</td><td>不变</td><td>能</td></tr>
+      <tr><td>检查点重放</td><td>进程重启、任务恢复后从头再跑</td><td>不变</td><td>能</td></tr>
+      <tr><td>模型重复决策</td><td>目标在上下文里出现两次；一次回复里并行发多个调用</td><td>可能变</td><td>部分</td></tr>
+      <tr><td>用户重发</td><td>刷新页面、连点、点重试按钮</td><td>不变</td><td>能</td></tr>
+  </tbody>
+</table>
+<p>第三行是新的。前三行和第四行的语义是「同一次意图被投递了多次」，第三行是「模型把同一件事说了两遍」，这两遍的参数可能差一个空格、差一个字段名、甚至换一个等价的写法：</p>
+<pre><code>第一次：{"order_id": "A1234", "amount": 100}
+第二次：{"orderId": "A1234",  "amount": 100.0}</code></pre>
+<p>语义上是一件事，指纹上是两件事。直接对原始参数做哈希当幂等键，这一对就会被当成两次不同的请求，工具会老实执行两次。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>幂等键要绑定意图，不能绑定字节。</strong> 意图由工具名、租户、业务主键和规范化之后的关键参数决定；模型生成的调用 ID 不能当幂等键。</p>
+</aside>
+<p>模型一次回复里并行发几个调用这件事值得单独处理。并行调用本身是好事——把串行等待变成取最大值——但它让「同一意图被投递两次」的概率从偶发变成常态：模型看到上下文里有两条相似的历史记录，就可能对同一份资源发两次写调用。编排层对此能做的有两件事，一是把并行调用限制在只读工具上，写工具强制串行；二是在一个短窗口内（常见 1–5 秒）对「工具名 + 规范化参数」做一次去重，命中就直接复用上一次的结果，而不是把两个调用都发给下游。前者简单有效，后者要小心窗口长度——窗口太长会把用户真正的第二次操作吞掉。</p>
+<p>这一条还带来一个反直觉的结论：幂等不是工具侧的一个开关，而是契约的一部分。工具的契约里要写明「这个工具的幂等键由什么构成、存多久、冲突时怎么办」，因为编排层要据此决定重试策略，模型要据此知道「再调一次不会产生第二笔」。契约怎么写才既给程序员看又给模型看，见微服务系统第 35 篇。</p>
+
+<h2 id="sd-61-2-二-幂等键该用什么">二、幂等键该用什么</h2>
+
+<p><strong>三种来源各挡得住一部分：编排层的调用 ID 稳但不防重述，业务键防重述但不防并发，参数指纹必须先规范化才有用。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">来源</th><th scope="col">谁生成</th><th scope="col">挡得住什么</th><th scope="col">挡不住什么</th><th scope="col">适合</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调用 ID</td><td>编排层，在「决定调用」那一刻签发</td><td>重试、重放、断连后的补发</td><td>模型换个参数重述一遍</td><td>所有工具的基础层</td></tr>
+      <tr><td>业务键</td><td>工具侧从业务语义里取</td><td>重述、换写法、不同会话里的同一件事</td><td>同一业务键下参数变了</td><td>有明确业务主键的写操作</td></tr>
+      <tr><td>参数指纹</td><td>工具侧对规范化后的参数取哈希</td><td>同一业务键下参数是否漂移</td><td>规范化规则错一处就漏</td><td>作为前两者的校验</td></tr>
+  </tbody>
+</table>
+<p>推荐的组合是：幂等键 = 工具名 + 租户 + 业务键，参数指纹只做校验。参数指纹与首次执行时不一致，说明模型改了意图，这时应该拒绝并把「这个业务键已经用另一组参数执行过」回给模型，而不是复用旧结果，也不是默默执行第二次。</p>
+<p><strong>为什么不能用模型生成的 ID。</strong> 模型会编造（<code>call_1</code>、<code>call_2</code> 循环）、会在不同轮次复用同一个 ID、会在重述时生成新 ID。把它当幂等键，等于把去重的权力交给一个概率过程——它失效时不会报错，只会安静地多执行一次。</p>
+<p><strong>规范化要做的五件事</strong>，全部由工具侧执行，写在契约里，不要指望模型：</p>
+<ul>
+<li>字段按 schema 声明的顺序排列，不依赖 JSON 的键序；</li>
+<li>字符串去首尾空白，按字段声明统一大小写；</li>
+<li>数字去掉无意义的尾零，<code>100.0</code> 与 <code>100</code> 归一；</li>
+<li>时间统一换算到 UTC，并按字段声明的粒度取整（到分钟还是到天，差一个粒度就是两件事）；</li>
+<li>集合类参数排序，数组顺序不承载语义时一律排序。</li>
+</ul>
+<p><strong>作用域与保存期。</strong> 幂等键表按「租户 + 工具 + 键」建唯一索引；保存期至少覆盖「最长重试窗口 + 最长恢复窗口」，常见的取值是 24 小时，长任务按任务生命周期取。存的不只是「做过」，而是结果快照（含失败原因）：重试命中时直接回放上次的失败，模型才知道该换参数，而不是让工具再执行一次。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>幂等键挡不住不同意图之间的冲突。</strong> 两个不同的键同时改同一份资源，幂等键一个都不会响。冲突只能靠乐观锁、合并或串行化，见第六节。</p>
+</aside>
+<p>契约里把这件事写出来，大概是这样：</p>
+<pre><code class="language-json">{
+  "name": "create_order",
+  "side_effect": "irreversible",
+  "idempotency": {
+    "key": ["tenant_id", "user_id", "sku_id", "slot"],
+    "ttl_hours": 24,
+    "on_param_drift": "reject"
+  },
+  "confirm": { "mode": "human", "when": "amount &gt; 500" }
+}</code></pre>
+<p><code>on_param_drift</code> 这类字段是给编排层看的：模型改了参数时，是拒绝、还是当作新意图再走一遍确认。默认取拒绝，因为模型改参数绝大多数时候是幻觉，不是用户改了主意。</p>
+
+<h2 id="sd-61-3-三-副作用分级-契约里必须写明">三、副作用分级：契约里必须写明</h2>
+
+<p><strong>每个工具都要在契约里声明副作用级别；没声明的，一律按不可撤销处理。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-tools-side-effect-levels.svg" alt="副作用三级与各自的策略：只读、可撤销、不可撤销，以及没声明时默认按最严处理" loading="lazy"><figcaption>副作用三级与各自的策略：只读、可撤销、不可撤销，以及没声明时默认按最严处理</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">级别</th><th scope="col">典型工具</th><th scope="col">重试策略</th><th scope="col">额外机制</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>只读</td><td>查询、检索、计算、读文件</td><td>失败直接重试，可并发</td><td>可缓存，但要带权限与时效条件</td></tr>
+      <tr><td>可撤销</td><td>加购物车、预约、草稿、创建可取消的工单</td><td>幂等键 + 撤销接口</td><td>撤销动作本身也要幂等</td></tr>
+      <tr><td>不可撤销</td><td>付款、发邮件与短信、删除、对外发布</td><td>幂等键 + 确认 + 单次执行令牌</td><td>先预占，确认后再执行</td></tr>
+  </tbody>
+</table>
+<p>分级写在契约里而不是代码注释里，有三个原因：模型选工具时能看到，编排层能据此决定要不要审批和重试几次，审计能据此判断这次调用该不该留痕。写进注释里的分级只有作者知道。</p>
+<p><strong>单次执行令牌。</strong> 编排层在确认通过后签发一枚一次性令牌，工具侧凭令牌执行，令牌用掉即失效。这样即使模型在确认之后又发了一次同样的调用，没有令牌也执行不了。代价是令牌本身要防重放（唯一索引）、要能过期、要能审计是谁签发的。令牌把「确认」从一个布尔值变成了一个不可伪造的凭据，这是它比「确认标志位」值钱的地方。</p>
+<p><strong>怎么判断一个工具属于哪一级。</strong> 三个问题依次问：能不能撤销；撤销有没有成本（手续费、额度占用、对方已经处理）；撤销能不能保证成功。三个都答「能」是只读或可撤销，只要有一个答「不能」就是不可撤销。发消息类工具最容易被低估——技术上能撤回的邮件，实际上一旦送达就收不回来，所以按不可撤销处理。</p>
+<p><strong>默认最严的理由</strong>：把一个不可逆工具误标成只读，代价是一次重复扣款；把只读工具误标成不可逆，代价是一次多余的人工确认。前者不可回滚，后者只是慢。所以新增工具时，宁可先标严，验证过再放松。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>只读工具的缓存不是免费的：缓存命中绕过了权限与时效检查，缓存键必须带上租户、用户权限范围和数据版本。语义缓存与前缀缓存怎么用、代价在哪，见 AI 时代的分布式系统第 62 篇。</p>
+</aside>
+
+<h2 id="sd-61-4-四-参数是模型生成的-按不可信输入处理">四、参数是模型生成的，按不可信输入处理</h2>
+
+<p><strong>幂等只保证「不做两次」，不保证「做对了」。参数校验是另一件事，而且它的失效比重复执行更常见。</strong></p>
+<p>四层校验，每层失败的回法都不一样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层</th><th scope="col">查什么</th><th scope="col">失败怎么回给模型</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>schema</td><td>类型、必填、枚举、未知字段</td><td>指出哪个字段、期望什么类型</td></tr>
+      <tr><td>范围</td><td>金额上限、数量上限、日期区间</td><td>给出上限值，让模型自己改</td></tr>
+      <tr><td>业务</td><td>余额、库存、当前状态允不允许</td><td>说明业务原因，模型多半要换工具或求助</td></tr>
+      <tr><td>权限</td><td>这个用户能不能操作这个对象</td><td>不回细节，直接拒绝并转人工或换路径</td></tr>
+  </tbody>
+</table>
+<p>第四层最容易漏。参数是模型生成的，但权限判断必须由工具侧按「替谁执行」的真实身份做，不能按模型在参数里声称的身份做。身份透传与最小权限的边界见 AI 时代的架构设计第 53 篇。</p>
+<p><strong>错误语义要能被模型利用。</strong> 至少要分四类：可重试（超时、下游忙）、参数错（改了再来）、被拒绝（换工具或求助）、需要确认（等审批）。四类混成一个「调用失败」，模型会在同一个错误上循环——它不知道该重试、该改参数，还是该停下。循环调用怎么用闸门掐断，见第七节。</p>
+
+<h2 id="sd-61-5-五-不可逆操作-先预占-再确认">五、不可逆操作：先预占，再确认</h2>
+
+<p><strong>不可逆的操作不要一次做完。拆成 prepare（校验加预占）与 commit（确认执行）两段，中间放确认。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-tools-reserve-confirm.svg" alt="不可逆操作拆成预占与确认两段：prepare 校验并锁定资源，规则或人确认后凭单次令牌 commit" loading="lazy"><figcaption>不可逆操作拆成预占与确认两段：prepare 校验并锁定资源，规则或人确认后凭单次令牌 commit</figcaption></figure>
+<p>预占要带三样东西：预占号（唯一）、过期时间（超时自动释放）、预占内容（锁住了什么——库存、额度、时段）。没有过期时间的预占就是泄漏。</p>
+<p>确认有三种方式，强度和代价递增：</p>
+<table>
+  <thead>
+    <tr><th scope="col">确认方式</th><th scope="col">怎么判</th><th scope="col">适用</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>规则确认</td><td>金额阈值、次数上限、白名单、时段</td><td>低风险、可量化</td><td>规则要维护，阈值要定期复核</td></tr>
+      <tr><td>模型自确认</td><td>让模型复述一遍将要发生什么再继续</td><td>几乎没有独立价值</td><td>容易被提示注入说服</td></tr>
+      <tr><td>人在回路（HITL）</td><td>人看一遍参数与影响后点确认</td><td>高风险、不可逆、对外</td><td>等待期间占资源，审批人的上下文要重述</td></tr>
+  </tbody>
+</table>
+<p>模型自确认这一栏值得单独说一句：它经常被当成一层防线，实际上防不住任何东西。真正要防的是「模型被检索内容或工具返回里的指令带跑」，而模型自确认用的还是同一个模型、同一个上下文。它唯一的作用是让 trace 更可读，不能算作安全边界。人在回路的暂停、恢复与等待期间的资源占用，见 AI 时代的分布式系统第 60 篇。</p>
+<p><strong>预占泄漏要做成指标。</strong> 泄漏有三个来源：确认没来、进程在两段之间挂了、过期时间设得比实际等待短。泄漏率长期大于零，说明过期时间或恢复流程有问题；泄漏率突然升高，通常是下游变慢导致确认排队。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>预占不是事务。</strong> 它只把「部分完成」的窗口缩小，没有消除：预占成功、确认成功，但下游最终扣减失败，仍然要补偿。</p>
+</aside>
+
+<h2 id="sd-61-6-六-没有事务边界-saga-与补偿">六、没有事务边界：saga 与补偿</h2>
+
+<p><strong>一次 Agent 任务可能横跨五六个工具、三个服务，没有任何全局事务能包住它们。</strong></p>
+<p>saga 的三条规则在 Agent 场景里比在传统服务间调用里更硬：</p>
+<ul>
+<li><strong>顺序上把不可逆的放最后。</strong> 可补偿的步骤放前面，这样前面的失败不需要动不可逆的那一步。</li>
+<li><strong>每一步都要有补偿动作，补偿动作本身要幂等。</strong> 补偿重试不能变成二次退款，所以补偿要用独立的幂等键（业务键加 <code>compensate</code> 后缀），不要复用正向的键。</li>
+<li><strong>补偿不可逆的步骤不能当它没发生。</strong> 邮件已经发出去了，退款也退不回邮件。要么把它挪到流程最后，要么接受「通知先到、结果后到」，并在设计上让通知的内容不承诺结果。</li>
+</ul>
+<table>
+  <thead>
+    <tr><th scope="col">步骤</th><th scope="col">失败时怎么补偿</th><th scope="col">补偿可不可逆</th><th scope="col">补偿也失败怎么办</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>预占库存</td><td>释放预占</td><td>可逆</td><td>重试到释放，TTL 兜底</td></tr>
+      <tr><td>冻结额度</td><td>解冻</td><td>可逆</td><td>同上</td></tr>
+      <tr><td>发短信通知</td><td>发不出撤回</td><td>不可逆</td><td>只能记为「已知偏差」，进对账</td></tr>
+      <tr><td>外部支付</td><td>退款</td><td>可逆但有成本</td><td>重试 + 人工介入</td></tr>
+  </tbody>
+</table>
+<p>举一个具体流程：帮用户改签一张机票。步骤是查余票、锁座位、支付差价、出票、发短信。正确的顺序是查余票、锁座位、支付、出票，最后才发短信；如果把发短信放在出票之前，一旦出票失败，短信已经告诉用户改签成功，补偿只能再发一条更正通知，用户体验和信任都被消耗掉。锁座位是可逆的（释放预占），支付是可逆但有成本（退款有手续费且额度被占用），出票在多数航司是不可逆的——所以出票必须排在所有可逆步骤都成功之后。这个排序不是风格问题，它决定了失败时需要几个补偿动作，以及补偿失败时有多难看。</p>
+<p><strong>预占式 saga</strong> 是这套规则的一个强化版本：先把要用的资源全部预占（库存、额度、时段），全部成功再统一确认。好处是失败窗口里什么都没真正发生；代价是预占期间资源被锁住，热点资源上会互相饿死，过期时间调短了泄漏变多，调长了利用率下降。</p>
+<p><strong>最终防线是对账。</strong> saga 一定会有走不完的路径——进程在两步之间被杀、补偿本身超时、下游返回了成功但实际没落库。这些路径没有一条能被重试逻辑覆盖，只能靠定期对账发现。分布式事务的通用机制（TCC、本地消息表、事务消息）见分布式系统第 28 篇。</p>
+
+<h2 id="sd-61-7-七-并发冲突-两个-agent-改同一份资源">七、并发冲突：两个 Agent 改同一份资源</h2>
+
+<p><strong>幂等键管重复，不管冲突。同一份资源被两个 Agent 同时改，只有三种处理方式，选哪一种取决于冲突频率和能不能合并。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">怎么做</th><th scope="col">代价</th><th scope="col">失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>乐观锁</td><td>读时带版本号或 ETag，写时校验，冲突则重读并让模型重新决策</td><td>重决策会换参数，幂等键要跟着换</td><td>重试次数没有上限，两个 Agent 活锁</td></tr>
+      <tr><td>合并</td><td>结构化字段合并：集合取并、计数增量、状态按状态机推进</td><td>只有结构化数据能合并，规则要写清楚</td><td>合并规则与业务语义不符，两个 Agent 都把状态推到「已关闭」</td></tr>
+      <tr><td>串行化</td><td>按资源键分区排队，同一资源同一时刻只有一个执行者</td><td>尾延迟上升，热点资源排队</td><td>分区键选错（按用户而不是按资源），锁粒度太粗</td></tr>
+  </tbody>
+</table>
+<p>三种方式的选择有个简单的判据：冲突频率低用乐观锁，冲突频率高但合并规则清楚用合并，冲突高又不能合并用串行化。串行化用的锁与租约怎么设计、续期怎么做，见分布式系统第 27 篇。</p>
+<p>乐观锁这一行有个容易踩的细节：冲突后让模型重新决策，模型给出的参数通常会变，于是幂等键也变了。如果这时还沿用旧键，新意图会被当成旧意图吞掉；如果直接换新键，工具就会执行第二次。所以冲突重试的幂等键要按「业务键 + 尝试序号」生成，并在审计里标出这是冲突后的第几次尝试。</p>
+
+<h2 id="sd-61-8-八-预算闸门-别让重试变成烧钱">八、预算闸门：别让重试变成烧钱</h2>
+
+<p><strong>重试在 Agent 里不只放大延迟，还放大成本。闸门必须在编排层，不能靠模型自觉。</strong></p>
+<p>先算一笔账。假设一次任务 10 步，每步带 3 万 token 的上下文、输出 300 token；某一步因为下游超时重试了三次，这一步的成本就变成四倍。如果重试发生在上下文已经很长之后，四倍的是 3 万 token 的单价，不是几百 token 的单价。推理成本怎么按 token 估、上下文长度怎么线性放大成本，见 AI 时代的架构设计第 49 篇。</p>
+<p>五个闸门，建议全部落进编排层：</p>
+<table>
+  <thead>
+    <tr><th scope="col">闸门</th><th scope="col">阈值怎么定</th><th scope="col">超限之后</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>步数上限</td><td>按任务类型取，常见 10–30 步</td><td>终止并说明已完成到哪一步</td></tr>
+      <tr><td>token 预算</td><td>按任务类型与租户预算</td><td>降级到小模型或缩小范围</td></tr>
+      <tr><td>墙钟上限</td><td>按用户能容忍的等待时间</td><td>终止并给出可续做的入口</td></tr>
+      <tr><td>单个工具调用次数</td><td>按工具副作用级别，不可逆的取 1–2 次</td><td>拒绝并告知模型已经调过几次</td></tr>
+      <tr><td>同一工具同一参数的连续调用</td><td>2–3 次</td><td>拒绝并把「已重复 N 次」回给模型</td></tr>
+  </tbody>
+</table>
+<p>最后一个最实用。模型在同一个错误上循环时，最有效的干预不是换一个更聪明的提示，而是直接告诉它「这个调用你已经试过三次了，都因为同一个原因失败」。这个闸门同时是成本闸门和循环检测器。</p>
+<p>超限之后不要静默截断。返回明确的原因和已完成的部分，让上层决定降级、续做还是转人工。静默截断会让用户看到一个没有结尾的回答，也会让 trace 里的失败看起来像模型自己停的。</p>
+
+<h2 id="sd-61-9-九-审计与对账">九、审计与对账</h2>
+
+<p><strong>每次副作用都要能回答四个问题：谁、什么时候、因为什么、调了什么。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">内容</th><th scope="col">备注</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>追踪标识</td><td>trace id、span id</td><td>与链路追踪对齐，见 AI 时代的分布式系统第 63 篇</td></tr>
+      <tr><td>主体</td><td>租户、用户、会话、任务 ID</td><td>「替谁执行」必须是真实身份，不是模型声称的</td></tr>
+      <tr><td>模型</td><td>模型名与版本、提示模板版本</td><td>模型升级后行为会漂移，回查时要知道当时是哪个版本</td></tr>
+      <tr><td>触发</td><td>触发这次调用的模型输出片段</td><td>脱敏后保存，这是「因为什么」的唯一证据</td></tr>
+      <tr><td>调用</td><td>工具名、参数（脱敏）、幂等键</td><td>参数里的卡号、身份证、密钥一律脱敏</td></tr>
+      <tr><td>结果</td><td>成功、错误码、错误信息、下游返回摘要</td><td>失败原因要能直接读</td></tr>
+      <tr><td>确认</td><td>确认方式、确认人、确认时间</td><td>人在回路时必填</td></tr>
+      <tr><td>时间</td><td>开始时间、结束时间</td><td>用于对账时划窗口</td></tr>
+  </tbody>
+</table>
+<p>四条要求：只追加，不改不删；与业务库分开存，业务库可以改可以删，审计不行；保留期按合规定，常见是 90 天到一年；敏感字段在写入前脱敏，而不是查询时遮蔽。</p>
+<p><strong>对账是唯一能发现「系统以为做了一次、实际做了两次」的机制。</strong> 定期把「工具声称的成功」与「业务系统的实际状态」按业务键逐条比对，差异分三类：</p>
+<ul>
+<li>工具记成功、业务里没有：幻象，多半是下游超时后仍然返回了成功；</li>
+<li>业务里有、工具记失败：漏记，幂等键表写失败或事务回滚了；</li>
+<li>业务里有两条：重复执行，幂等键失效或被绕过。</li>
+</ul>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-tools-audit-loop.svg" alt="审计与对账的闭环：工具调用、审计记录、业务状态、定期对账，有差异时按 trace 回查" loading="lazy"><figcaption>审计与对账的闭环：工具调用、审计记录、业务状态、定期对账，有差异时按 trace 回查</figcaption></figure>
+<p>差异不为零就告警。差异数长期稳定在一个小非零值，通常是已知的超时场景；差异数突然上升，多半是某次发布改坏了幂等或确认逻辑。幂等键表与业务表按业务键 join，是这个对账最省事的实现方式。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>没有对账的幂等是自我安慰。</strong> 幂等键表本身也会丢、也会写错、也会被绕过。对账是把「我们做了幂等」这句话变成可验证事实的唯一办法。</p>
+</aside>
+
+<h2 id="sd-61-10-十-失效形态与怎么验证">十、失效形态与怎么验证</h2>
+
+<p><strong>这一篇的每一条机制都要配一个主动制造失败的动作，否则它只是一段写了就没人再看的代码。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>重复下单</td><td>同一意图执行两次，业务里两条记录</td><td>业务键幂等 + 唯一索引 + 对账</td></tr>
+      <tr><td>参数改写后幂等键失效</td><td>重述换写法，第二次被当成新请求</td><td>规范化 + 参数指纹校验</td></tr>
+      <tr><td>模型伪造幂等键</td><td>去重完全失效</td><td>幂等键由编排层或工具侧生成</td></tr>
+      <tr><td>补偿不可逆</td><td>邮件已发出，退款也退不回</td><td>不可逆步骤放最后，通知不承诺结果</td></tr>
+      <tr><td>预占泄漏</td><td>资源被锁死，库存看起来充足但下不了单</td><td>过期时间 + 泄漏率指标</td></tr>
+      <tr><td>并发覆盖</td><td>后写的把先写的改没了</td><td>乐观锁或合并</td></tr>
+      <tr><td>审批被绕过</td><td>模型自己确认后执行了不可逆操作</td><td>单次执行令牌 + 令牌签发审计</td></tr>
+      <tr><td>审计缺失</td><td>出事之后查不回去是谁调的</td><td>只追加审计 + 与 trace 关联</td></tr>
+  </tbody>
+</table>
+<p>四个验证动作，都是主动制造失败：</p>
+<ul>
+<li><strong>并发重放</strong>：同一个幂等键并发发 20 次，断言业务记录只有一条、返回结果一致；</li>
+<li><strong>trace 回放</strong>：把线上 trace 里的工具调用离线重放一遍，比对结果与当时是否一致；</li>
+<li><strong>中途杀进程</strong>：在 prepare 之后、commit 之前杀进程，确认预占被过期时间释放；</li>
+<li><strong>注入下游失败</strong>：让下游在补偿阶段失败，确认补偿重试不产生二次退款。</li>
+</ul>
+<p>可以写进监控的口径：</p>
+<table>
+  <thead>
+    <tr><th scope="col">口径</th><th scope="col">目标值</th><th scope="col">怎么取</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>对账差异数</td><td>0，或稳定在已知的极小值</td><td>幂等键表与业务表按业务键 join</td></tr>
+      <tr><td>幂等命中率</td><td>随重试策略变化，观察趋势</td><td>幂等键表命中数 / 工具调用总数</td></tr>
+      <tr><td>预占泄漏率</td><td>低于 0.1%</td><td>过期释放数 / 预占总数</td></tr>
+      <tr><td>越权调用数</td><td>0</td><td>权限校验拒绝数 + 审计抽查</td></tr>
+      <tr><td>审计完整率</td><td>100%</td><td>有审计记录的副作用数 / 副作用总数</td></tr>
+  </tbody>
+</table>
+<p><strong>适用边界。</strong> 工具全是只读的知识问答不需要这一篇的绝大部分内容；一旦有工具会写外部状态，幂等键、副作用分级、审计三样是最低配置，缺一样都会在第一次故障里付账。工具数量少、只有一个 Agent、并发低的时候，乐观锁和串行化可以先不做，但幂等键和审计不能省——它们防的是「出事之后查不回去」，这跟规模无关。</p>
+
+<h2 id="sd-61-11-小结">小结</h2>
+
+<p>Agent 时代的工具调用要按「调用方不可靠」来设计。重复请求有四个来源，其中三个幂等键挡得住，第四个（模型重述导致参数漂移）挡不住，所以幂等键必须绑定意图而不是绑定字节，并且要配合参数规范化与参数指纹校验。</p>
+<p>副作用要分级写进契约：只读可以重试和缓存，可撤销要配撤销接口，不可撤销要配确认、预占与单次执行令牌。不可逆操作拆成预占与确认两段能把部分完成的窗口缩小，但它不是事务；跨多个工具的长流程只能靠 saga 与补偿，而补偿本身也会失败，所以对账是最后一道防线。</p>
+<p>并发冲突是另一类问题，幂等键管不了它。乐观锁、合并、串行化按冲突频率和可合并性选，冲突重试时幂等键要按尝试序号重新生成。预算闸门要落在编排层，尤其是「同一工具同一参数连续调用」的次数上限，它同时掐住成本和死循环。</p>
+<p>审计要能回答谁、什么时候、因为什么、调了什么，并且只追加、分库存、脱敏。这一篇讲的是副作用怎么不重复、不越权、不查不回去；紧接着的一篇讲另一类省钱手段——语义缓存、前缀缓存与 KV 缓存，以及它们各自的一致性代价，见 AI 时代的分布式系统第 62 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-61-1-一-模型不是可靠的调用方">一、模型不是可靠的调用方</a><a class="reading-toc-link level-2" href="#sd-61-2-二-幂等键该用什么">二、幂等键该用什么</a><a class="reading-toc-link level-2" href="#sd-61-3-三-副作用分级-契约里必须写明">三、副作用分级：契约里必须写明</a><a class="reading-toc-link level-2" href="#sd-61-4-四-参数是模型生成的-按不可信输入处理">四、参数是模型生成的，按不可信输入处理</a><a class="reading-toc-link level-2" href="#sd-61-5-五-不可逆操作-先预占-再确认">五、不可逆操作：先预占，再确认</a><a class="reading-toc-link level-2" href="#sd-61-6-六-没有事务边界-saga-与补偿">六、没有事务边界：saga 与补偿</a><a class="reading-toc-link level-2" href="#sd-61-7-七-并发冲突-两个-agent-改同一份资源">七、并发冲突：两个 Agent 改同一份资源</a><a class="reading-toc-link level-2" href="#sd-61-8-八-预算闸门-别让重试变成烧钱">八、预算闸门：别让重试变成烧钱</a><a class="reading-toc-link level-2" href="#sd-61-9-九-审计与对账">九、审计与对账</a><a class="reading-toc-link level-2" href="#sd-61-10-十-失效形态与怎么验证">十、失效形态与怎么验证</a><a class="reading-toc-link level-2" href="#sd-61-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-60-ai-dist-workflow/"><small>← 上一篇</small><span>长任务与可恢复的工作流</span></a></div><div><a href="/2026/12/29/system-design-62-ai-dist-cache/"><small>下一篇 →</small><span>语义缓存、Prompt 缓存与 KV 缓存</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

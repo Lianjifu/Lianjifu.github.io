@@ -149,7 +149,7 @@
                   ><span class="series-dot indigo"></span
                   ><span
                     ><strong>软件系统设计笔记</strong
-                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
                   ></a
                 >
                 <a href="/categories/system-design-practice/"
@@ -318,7 +318,7 @@
       <tr><td>典型适用场景</td><td>低并发、强一致要求、能接受锁与事务同生死</td><td>秒杀、库存扣减、缓存重建等高并发短临界区</td><td>协调正确性优先、临界区长、需要排队公平性</td><td>Go 体系、需要强一致与租约语义</td></tr>
   </tbody>
 </table>
-<p>这张表最重要的信息不在任何一列，而在行与行的落差。「防死锁」一行：数据库靠事务回滚，秒级以内，取决于客户端何时发现连接断开；Redis 靠 TTL，是你写死的秒数；ZooKeeper 靠会话超时，分钟量级。同一个故障，三个系统恢复的时间差出三个数量级——所以「选哪种锁」本质上是在选故障恢复时间。「可重入」一行里 ZooKeeper 和 etcd 都打了「需自建」：这两者的语义天然是一次抢号对应一次会话，重入意味着同一个客户端要在同一个资源上重复登记。</p>
+<p>这张表最重要的信息不在任何一列，而在行与行的落差。「防死锁」一行：数据库靠事务回滚，取决于客户端何时发现连接断开；Redis 靠 TTL，是你写死的秒数；ZooKeeper 靠会话超时，默认 30 秒量级。三者的恢复时间都在秒级，差别不在长短，而在<strong>上限由谁定、能不能改</strong>：数据库的上限是事务时长，Redis 的上限是你写的那个秒数，ZooKeeper 的会话超时受服务端 <code>tickTime</code> 约束——默认配置下协商区间只有 4～40 秒，<strong>临界区比这个上限长时，ZooKeeper 这条路在设计上就不成立</strong>，而 Redis 的 TTL 你想写多久写多久。所以「选哪种锁」本质上是在选故障恢复时间与它的可调范围。「可重入」一行里 ZooKeeper 和 etcd 都打了「需自建」：这两者的语义天然是一次抢号对应一次会话，重入意味着同一个客户端要在同一个资源上重复登记。</p>
 <aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
 <p>数据库方案仍然有它对的地方：低并发、临界区本来就包在事务里时，把互斥交给唯一索引比引入一套锁服务更划算。它的失效模式也最容易接受——锁和事务同生死，业务库挂了锁跟着挂，不会出现「锁还在但业务库没了」这种更难判断的状态。</p>
 </aside>
@@ -442,7 +442,7 @@ end</code></pre>
 <h2 id="sd-27-8-八-锁挡不住的那一半-重复执行">八、锁挡不住的那一半：重复执行</h2>
 
 <p>分布式锁只能防并发进入，防不了重复执行。这两件事经常被混为一谈，但来源完全不同。并发是两个请求几乎同时到达，需要互斥，锁能解决。重复是同一个请求被送达两次——用户手抖点了两下、上游重试、网络抖动导致客户端超时重发、MQ 至少一次投递——两次执行在时间上可能相隔很远，甚至前一次已经完成。锁挡不住：第二次到达时锁是空闲的，它会正常拿到锁，然后重复扣一次。</p>
-<p>重复执行是分布式环境的常态：超时重试、MQ 的至少一次语义、补偿任务、人工重跑，任何一个都会制造重复。所以只要系统的任何一个入口可能重放，幂等就是必须项，而不是优化项。唯一业务键加唯一索引、状态机、去重表这三层兜底各自怎么落地，见分布式系统第 28 篇；跨节点原子性的两条路线也在那一篇。</p>
+<p>重复执行是分布式环境的常态：超时重试、MQ 的至少一次语义、补偿任务、人工重跑，任何一个都会制造重复。所以只要系统的任何一个入口可能重放，幂等就是必须项，而不是优化项。唯一键去重表、状态机、天然幂等的写法这三种真做法各自怎么落地，见分布式系统第 28 篇；跨节点原子性的两条路线也在那一篇。</p>
 <p>哪些场景可以只靠条件更新、不加锁？如果这个操作本身就是一次条件更新，锁就没有存在的必要。</p>
 <pre><code class="language-sql">UPDATE t_stock SET available = available - 1
 WHERE sku_id = ? AND available &gt;= 1</code></pre>
@@ -459,7 +459,7 @@ WHERE sku_id = ? AND available &gt;= 1</code></pre>
   </thead>
   <tbody>
       <tr><td>互斥验证</td><td>互斥</td><td>N 个并发线程在锁内给共享计数器加 1，带随机延时</td><td>断言 <code>counter == N * M</code> 精确相等；偏小即说明有请求同时进入了临界区</td></tr>
-      <tr><td>崩溃释放验证</td><td>防死锁、故障自动释放</td><td>客户端持锁 sleep，<code>kill -9</code> 后测别人拿到锁的间隔</td><td>Redis 约等于租约时间，ZooKeeper 约等于会话超时（分钟量级）；明显偏长说明客户端做了额外清理</td></tr>
+      <tr><td>崩溃释放验证</td><td>防死锁、故障自动释放</td><td>客户端持锁 sleep，<code>kill -9</code> 后测别人拿到锁的间隔</td><td>Redis 约等于租约时间，ZooKeeper 约等于会话超时（默认 30 秒量级）；明显偏长说明客户端做了额外清理</td></tr>
       <tr><td>主从切换验证</td><td>互斥（主从窗口）</td><td>A 持锁期间触发 Redis 主从切换，再让 B 抢同一把锁</td><td>安全：B 抢不到；危险：B 抢到，A、B 的持有区间重叠</td></tr>
       <tr><td>解锁不误删验证</td><td>解锁同源性</td><td>A 拿锁后让 TTL 过期，B 拿锁，再让 A 走解锁脚本</td><td>断言 <code>GET lock</code> 仍等于 B 的标识，C 抢锁失败；直删 <code>DEL</code> 的实现会在这一步暴露</td></tr>
   </tbody>
@@ -471,7 +471,7 @@ WHERE sku_id = ? AND available &gt;= 1</code></pre>
 
 <h3 id="sd-27-9-2-崩溃释放验证-kill-9-之后多久能重新拿到锁">9.2 崩溃释放验证：kill -9 之后多久能重新拿到锁</h3>
 
-<p>客户端持锁不放（业务里 sleep 住），确认锁已存在，然后 <code>kill -9</code> 掉它。Redis 方案下，从 kill 到别人能拿到锁的间隔应约等于租约时间（30 秒租约对应约 30 秒），且不显著长于它；间隔明显偏长，说明客户端在崩溃前还做了额外清理，或续期线程没有随进程退出。ZooKeeper 方案下，间隔等于会话超时，通常是分钟量级，比 Redis 慢得多。这个实验的价值在于把「恢复时间」变成一个可以写进容量文档的数字。</p>
+<p>客户端持锁不放（业务里 sleep 住），确认锁已存在，然后 <code>kill -9</code> 掉它。Redis 方案下，从 kill 到别人能拿到锁的间隔应约等于租约时间（30 秒租约对应约 30 秒），且不显著长于它；间隔明显偏长，说明客户端在崩溃前还做了额外清理，或续期线程没有随进程退出。ZooKeeper 方案下，间隔等于会话超时，默认 30 秒量级，与一个写得保守的 Redis TTL 接近；真正的差别在可调范围——ZooKeeper 的会话超时被服务端的 <code>tickTime</code> 卡在协商区间内，Redis 的 TTL 没有这个上限。这个实验的价值在于把「恢复时间」变成一个可以写进容量文档的数字。</p>
 
 <h3 id="sd-27-9-3-主从切换验证-锁会不会丢">9.3 主从切换验证：锁会不会丢</h3>
 
@@ -490,7 +490,7 @@ WHERE sku_id = ? AND available &gt;= 1</code></pre>
 
 <p>分布式锁的核心是把互斥判定从进程内存搬到共享存储上。这一步决定了它必须额外承担防死锁、解锁同源性、超时判定和容错四项责任，也决定了它多出来的那四种失效形态——锁永存、静默丢锁、误删他人的锁、占坑不放。静默丢锁和误删他人的锁都不会报错，只会让数据偶尔不对，所以它们只能靠刻意的时序注入发现，不能靠「压测没出问题」来排除。</p>
 <p>三条路线本质上是在「恢复速度、性能、基础设施成本」之间做取舍，没有普适最优解：数据库方案零新增组件但锁与事务同生死；Redis 最轻、单命令同机房 P99 在 1ms 量级，但把正确性压到了租约、唯一标识与脚本这三件事上；ZooKeeper 与 etcd 把锁的生命周期交给服务端裁决，语义最干净，代价是多一套要自己保障的集群。选型的实质是选故障恢复时间——同一个持有者崩溃，三条路线的恢复时间能差出三个数量级。</p>
-<p>锁的粒度决定吞吐上限，锁的对象应当等于需要互斥的那份数据；粒度太粗是吞吐问题，粒度太细是正确性问题，两者不能靠「换更快的锁服务」解决。还有一条边界要记牢：锁只能挡住并发进入，挡不住重复执行，幂等才是正确性的底线，那三层兜底见分布式系统第 28 篇。把互斥、崩溃释放、主从切换不丢锁、不误删他人锁这四组实验做成常驻测试，是分布式锁唯一可靠的验收方式。</p>
+<p>锁的粒度决定吞吐上限，锁的对象应当等于需要互斥的那份数据；粒度太粗是吞吐问题，粒度太细是正确性问题，两者不能靠「换更快的锁服务」解决。还有一条边界要记牢：锁只能挡住并发进入，挡不住重复执行，幂等才是正确性的底线，那三种做法见分布式系统第 28 篇。把互斥、崩溃释放、主从切换不丢锁、不误删他人锁这四组实验做成常驻测试，是分布式锁唯一可靠的验收方式。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-27-1-一-互斥的判定权必须搬到进程外">一、互斥的判定权必须搬到进程外</a><a class="reading-toc-link level-2" href="#sd-27-2-二-先看锁怎么坏-四种失效形态与五条硬要求">二、先看锁怎么坏：四种失效形态与五条硬要求</a><a class="reading-toc-link level-3" href="#sd-27-2-1-四种失效形态">2.1 四种失效形态</a><a class="reading-toc-link level-3" href="#sd-27-2-2-五条硬要求-外加一条对调用方的要求">2.2 五条硬要求，外加一条对调用方的要求</a><a class="reading-toc-link level-2" href="#sd-27-3-三-三条路线-每一代补上上一代欠的那一条">三、三条路线：每一代补上上一代欠的那一条</a><a class="reading-toc-link level-3" href="#sd-27-3-1-能力对照">3.1 能力对照</a><a class="reading-toc-link level-2" href="#sd-27-4-四-redis-路线-一条命令-一段脚本-一个租约">四、Redis 路线：一条命令、一段脚本、一个租约</a><a class="reading-toc-link level-3" href="#sd-27-4-1-占位与设租约必须是一条命令">4.1 占位与设租约必须是一条命令</a><a class="reading-toc-link level-3" href="#sd-27-4-2-解锁必须比对持有者-而且必须原子">4.2 解锁必须比对持有者，而且必须原子</a><a class="reading-toc-link level-3" href="#sd-27-4-3-租约长短两个方向都是错的">4.3 租约长短两个方向都是错的</a><a class="reading-toc-link level-2" href="#sd-27-5-五-锁在超时之后会怎样">五、锁在超时之后会怎样</a><a class="reading-toc-link level-3" href="#sd-27-5-1-看门狗续期-解决超时-也引入新的失效面">5.1 看门狗续期：解决超时，也引入新的失效面</a><a class="reading-toc-link level-3" href="#sd-27-5-2-主从切换会丢锁">5.2 主从切换会丢锁</a><a class="reading-toc-link level-3" href="#sd-27-5-3-fencing-token-把-谁更晚-写进存储">5.3 fencing token：把「谁更晚」写进存储</a><a class="reading-toc-link level-2" href="#sd-27-6-六-zookeeper-与-etcd-把释放权交给服务端">六、ZooKeeper 与 etcd：把释放权交给服务端</a><a class="reading-toc-link level-3" href="#sd-27-6-1-临时节点-顺序节点与只-watch-前驱">6.1 临时节点、顺序节点与只 watch 前驱</a><a class="reading-toc-link level-3" href="#sd-27-6-2-可重入怎么做-以及-etcd-的差别">6.2 可重入怎么做，以及 etcd 的差别</a><a class="reading-toc-link level-2" href="#sd-27-7-七-锁的粒度-互斥范围就是吞吐上限">七、锁的粒度：互斥范围就是吞吐上限</a><a class="reading-toc-link level-2" href="#sd-27-8-八-锁挡不住的那一半-重复执行">八、锁挡不住的那一半：重复执行</a><a class="reading-toc-link level-2" href="#sd-27-9-九-怎么验证-四组必须常驻的实验">九、怎么验证：四组必须常驻的实验</a><a class="reading-toc-link level-3" href="#sd-27-9-1-互斥验证-计数器的最终值必须精确相等">9.1 互斥验证：计数器的最终值必须精确相等</a><a class="reading-toc-link level-3" href="#sd-27-9-2-崩溃释放验证-kill-9-之后多久能重新拿到锁">9.2 崩溃释放验证：kill -9 之后多久能重新拿到锁</a><a class="reading-toc-link level-3" href="#sd-27-9-3-主从切换验证-锁会不会丢">9.3 主从切换验证：锁会不会丢</a><a class="reading-toc-link level-3" href="#sd-27-9-4-解锁不误删验证与容量">9.4 解锁不误删验证与容量</a><a class="reading-toc-link level-2" href="#sd-27-10-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/system-design-26-distributed-cache/"><small>← 上一篇</small><span>分布式缓存</span></a></div><div><a href="/2026/12/25/system-design-28-distributed-transaction/"><small>下一篇 →</small><span>分布式事务</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>

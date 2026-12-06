@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的架构设计 51 · 模型层：推理服务怎么放 | 软件系统设计笔记</title>
+  <meta name="description" content="自建、托管 API 与混合三条路的判据，推理服务的三种形态，容量为什么按 token 吞吐估，路由与降级链怎么排，模型版本怎么锁。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的架构设计 51 · 模型层：推理服务怎么放">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-51-ai-arch-model/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="自建、托管 API 与混合三条路的判据，推理服务的三种形态，容量为什么按 token 吞吐估，路由与降级链怎么排，模型版本怎么锁。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-28T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/28/system-design-51-ai-arch-model/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的架构设计 51 ·</span>
+      <h1 class="post-title" itemprop="name headline">模型层：推理服务怎么放</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>「用哪个模型」是 AI 系统里最容易被当成架构决策的问题，其实它是模型层内部的一个配置项。真正要决策的是：推理服务放在哪、容量按什么估、模型不可用时怎么办、模型升级时怎么不炸。</p>
+  <p>这一篇讲模型层的四件事：三条部署路线的判据、推理服务的三种形态与容量估法、路由与降级链、版本锁定与成本限流。它是 AI 时代的架构设计第 50 篇五层里的第四层；这一层的变化速率以月计，所以它的设计重点不是灵活，而是<strong>把供应商与硬件的差异遮在接口后面</strong>。</p>
+  <p>接入层（网关）的职责边界见 AI 时代的架构设计第 50 篇；推理服务的分布式调度、批处理与显存管理见 AI 时代的分布式系统第 57 篇。</p>
+</blockquote>
+
+<h2 id="sd-51-1-一-模型层管什么-不管什么">一、模型层管什么，不管什么</h2>
+
+<p><strong>模型层的职责是让上层不必知道背后是自建 GPU 还是托管 API，也不必知道此刻用的是哪个模型版本。</strong></p>
+<p>它要遮住的变化有五类：</p>
+<table>
+  <thead>
+    <tr><th scope="col">上层不该看到的变化</th><th scope="col">模型层要提供什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>供应商的请求格式与字段名</td><td>统一的请求结构与流式协议</td></tr>
+      <tr><td>模型版本与别名的差异</td><td>显式版本锁定 + 灰度切换</td></tr>
+      <tr><td>容量不足</td><td>排队、限流、降级，而不是随机失败</td></tr>
+      <tr><td>价格与计费口径</td><td>统一的 token 计量与归因</td></tr>
+      <tr><td>供应商的限流与故障</td><td>降级链与跨供应商切换</td></tr>
+  </tbody>
+</table>
+<p><strong>它不管的事</strong>同样重要：不理解业务语义，不自己拼上下文，不替上层决定要不要调工具。模型层的输出是原始 token 流与 usage 统计；「这段输出是订单号还是备注」是编排层的事。</p>
+<p>一条判据能检验模型层够不够厚：<strong>换一家模型供应商，需要改几处代码？</strong> 如果是十处以上，说明模型层的封装漏了；如果是零到两处（改配置与路由表），说明封装到位。注意这个判据反过来也成立——不要为了「将来可能换供应商」把模型层做得过厚，一个统一接口加超时、重试、计量、降级四件事，就能解决八成问题。</p>
+<p>代价是这一层成了运维最重的一层：自建要管 GPU、显存、权重分发，托管要管配额、限流、账单口径。两条路的失效形态完全不同，所以它们值得分开讨论。</p>
+
+<h3 id="sd-51-1-1-统一接口要遮住什么">1.1 统一接口要遮住什么</h3>
+
+<p>模型层对外暴露的接口应该只包含上层真正需要的东西，供应商特有的字段一律不进契约：</p>
+<pre><code class="language-json">{
+  "model": "main-v2",
+  "messages": [{ "role": "user", "content": "..." }],
+  "tools": [{ "name": "query_order", "schema": { } }],
+  "budget": { "max_output_tokens": 800, "max_cost": 0.05 },
+  "stream": true
+}</code></pre>
+<p>四个字段各遮住一类变化：<code>model</code> 是逻辑名，映射到具体供应商与版本；<code>tools</code> 由模型层统一成各家都能接受的 schema 写法；<code>budget</code> 让模型层能自己决定要不要降级，而不必等编排层来查；<code>stream</code> 统一成一种流式协议。返回值里固定给出 <code>usage</code>（输入输出 token、缓存命中）与 <code>degraded</code>（降级到哪一级），这两组字段是成本归因与降级占比统计的来源。</p>
+<p>反过来，供应商返回的 <code>finish_reason</code> 有几种取值、错误码怎么分类，都要在模型层翻译成统一语义。「可重试」与「不可重试」这一条尤其重要：编排层据此决定重试还是走补偿，判错了就是把一次预算超限重试成三次。</p>
+
+<h2 id="sd-51-2-二-三条路-自建-托管-api-混合">二、三条路：自建、托管 API、混合</h2>
+
+<p><strong>选哪条路不由「哪个模型强」决定，由数据、延迟、成本、可控性、运维能力五项一起决定。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-model-routes.svg" alt="三条部署路线的五项判据对比，以及各自适合的场景" loading="lazy"><figcaption>三条部署路线的五项判据对比，以及各自适合的场景</figcaption></figure>
+<p>五项判据里，最容易被算错的是成本。自建的成本不是「卡价」，是<strong>卡价除以利用率</strong>：</p>
+<pre><code>自建每百万 token 成本 ≈ 每卡每小时成本 ÷ 每卡每小时有效 token 吞吐</code></pre>
+<p>拿量级算一遍（以下都是量级估计，实际以当期价目与实测吞吐为准）：假设一张卡每小时 2 美元量级，满载时每小时产出 100 万 token，那么每百万 token 约 2 美元；如果实际利用率只有 20%，每百万 token 就变成 10 美元——比多数托管 API 的单价还贵。<strong>利用率是自建成本的第一变量</strong>，而利用率取决于流量是否平稳：白天峰值、夜里空转的系统，自建的平均利用率很难上去。</p>
+<table>
+  <thead>
+    <tr><th scope="col">判据</th><th scope="col">自建</th><th scope="col">托管 API</th><th scope="col">混合</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据出境</td><td>不出境，完全可控</td><td>出境，要过合规评估</td><td>按敏感度分流</td></tr>
+      <tr><td>延迟</td><td>无公网往返，尾延迟可控</td><td>有公网往返与供应商排队</td><td>敏感链路走自建</td></tr>
+      <tr><td>成本</td><td>取决于利用率</td><td>按量付费，量小时更省</td><td>两套成本都要算</td></tr>
+      <tr><td>可控性</td><td>版本、参数、限流全可控</td><td>版本与限流受制于供应商</td><td>部分可控</td></tr>
+      <tr><td>运维人力</td><td>要 GPU 运维能力</td><td>几乎为零</td><td>两套都要</td></tr>
+      <tr><td>模型能力上限</td><td>受限于能拿到的权重</td><td>通常能用到当期最强模型</td><td>两头都能沾</td></tr>
+  </tbody>
+</table>
+<p>什么时候该自建：<strong>数据不能出境；调用量大且平稳，利用率能稳定在五成以上；需要特定权重或微调；要控制尾延迟。</strong> 四条里至少占两条才值得。</p>
+<p>什么时候不该自建：调用量小或波动大、团队没有 GPU 运维人力、数据可以出境——这三条同时成立时，托管 API 几乎总是更划算，而且省下的精力可以投在上下文层和评测上，那两处的收益更直接。</p>
+<p>混合路线适合两种场景：过渡期（先托管验证产品，量起来后再把高频或敏感部分迁回自建），以及分层（通用任务走托管、敏感任务走自建）。它的代价是<strong>两套 Prompt、两套评测集、两套监控</strong>，这个成本常被低估。</p>
+
+<h3 id="sd-51-2-1-自建的隐性成本">2.1 自建的隐性成本</h3>
+
+<p>「卡价除以利用率」只算了直接成本。自建还有一批不进账单的支出，评估时必须列进去：</p>
+<table>
+  <thead>
+    <tr><th scope="col">隐性成本</th><th scope="col">量级</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>权重分发与版本管理</td><td>每次换版本要拉几十 GB 到几十张卡</td><td>分发不成功就是部分实例起不来</td></tr>
+      <tr><td>显存碎片与多模型共存</td><td>取决于同机跑几个模型</td><td>多模型共卡时利用率与稳定性一起掉</td></tr>
+      <tr><td>扩缩容滞后</td><td>分钟级</td><td>意味着要按峰值预留，不能靠弹性省成本</td></tr>
+      <tr><td>推理引擎与驱动版本</td><td>每次升级都要重测吞吐</td><td>升级可能让吞吐变一倍，也可能引入新的崩溃</td></tr>
+      <tr><td>故障处理人力</td><td>持续</td><td>显存溢出、卡掉线、队列卡死都要有人值班</td></tr>
+  </tbody>
+</table>
+<p>这些支出的共同点是<strong>它们不随调用量下降</strong>。调用量减半，卡还是要那么多，人还是要那么多。所以自建的决策应该在「流量会不会长期稳定在一个高位」上做，而不是在「现在每月账单多少」上做。</p>
+
+<h2 id="sd-51-3-三-推理服务的三种形态">三、推理服务的三种形态</h2>
+
+<p><strong>同一家供应商或同一批卡上，可以同时跑三种形态的推理服务，它们的容量账要分开算。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">怎么工作</th><th scope="col">适合</th><th scope="col">代价</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>无状态 API</td><td>请求进来、算完、返回</td><td>实时交互</td><td>容量按峰值预留</td><td>峰值排队，空闲浪费</td></tr>
+      <tr><td>批处理</td><td>异步提交、排队、批量执行</td><td>离线摘要、标注、清洗</td><td>延迟不可控</td><td>批任务挤占实时容量</td></tr>
+      <tr><td>专用实例</td><td>某租户或某链路独占容量</td><td>延迟敏感、合规隔离</td><td>空闲即浪费</td><td>规格定高了长期闲置</td></tr>
+  </tbody>
+</table>
+<p>GPU 和 CPU 的四个差别决定了容量怎么估：</p>
+<ul>
+<li><strong>不能超卖</strong>。显存就是容量：模型权重加载进去就占掉一块，剩下的是给并发请求的 KV 缓存。CPU 可以靠超卖提高利用率，GPU 超卖的结果是显存溢出直接报错。</li>
+<li><strong>启动慢</strong>。从拉权重到加载进显存到预热，量级在几十秒到几分钟。CPU 实例秒级就绪，GPU 实例不行。</li>
+<li><strong>利用率靠批处理</strong>。单条请求单条序列的算力利用率很低，把多条请求拼成一个批一起算，吞吐能翻几倍——但批越大，单条请求的等待越长。</li>
+<li><strong>扩缩容滞后</strong>。分钟级的扩容意味着「流量来了再扩」不可行，容量必须按峰值预留，剩下的靠排队和降级吸收。</li>
+</ul>
+<p>这四条合起来给出一个结论：<strong>GPU 集群的伸缩性远不如 CPU 集群，所以模型层的容量设计要偏保守</strong>。传统那套「水位到 60% 自动扩容」在 GPU 上会失效。</p>
+
+<h2 id="sd-51-4-四-容量按-token-吞吐估-不按-qps">四、容量按 token 吞吐估，不按 QPS</h2>
+
+<p><strong>两个 QPS 相同的系统，容量需求可以差几十倍；因为一次请求的耗时从 0.5 秒到 30 秒不等。</strong></p>
+<p>估法分四步：</p>
+<ol>
+<li><strong>算并发占位</strong>：单请求占位时间 ≈ prefill 时间 + 输出 token 数 × TPOT。</li>
+<li><strong>算 token 吞吐需求</strong>：每秒输入 token（prefill 侧）与每秒输出 token（decode 侧）。</li>
+<li><strong>除以单卡吞吐</strong>：prefill 与 decode 的单卡吞吐差着一个量级，必须分开算。</li>
+<li><strong>除以目标利用率</strong>：GPU 不能超卖，目标利用率一般在七成左右。</li>
+</ol>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-model-capacity.svg" alt="容量估算链：从峰值并发到 token 吞吐需求，再到单卡吞吐与卡数，最后落到哪个约束先到顶" loading="lazy"><figcaption>容量估算链：从峰值并发到 token 吞吐需求，再到单卡吞吐与卡数，最后落到哪个约束先到顶</figcaption></figure>
+<p>拿一组量级数字走一遍（数字是量级估计，用来说明算法，不是某款硬件的实测值）：峰值并发 200，单请求输入 3000 token、输出 500 token，TTFT 目标 0.8 秒、TPOT 目标 20 毫秒。</p>
+<ul>
+<li>单请求占位 ≈ 0.8 + 500 × 0.02 = 10.8 秒；每秒完成 200 ÷ 10.8 ≈ 18.5 个请求。</li>
+<li>prefill 需求 = 18.5 × 3000 ≈ 55,600 token/s；decode 需求 = 18.5 × 500 ≈ 9,260 token/s。</li>
+<li>假设单卡 prefill 吞吐 10,000 token/s、decode 吞吐 2,000 token/s：prefill 需 5.6 张，decode 需 4.6 张。</li>
+<li>除以 0.7 的目标利用率：prefill 8 张，decode 7 张。</li>
+</ul>
+<p>结论是 <strong>prefill 先到顶</strong>。这个结论比「要几张卡」有用得多：它说明扩容顺序与采购规格由输入侧决定，而输入侧主要由上下文层控制——上下文每多塞 1000 token，prefill 需求就涨三分之一。这也解释了为什么要把 prefill 与 decode 拆到不同资源上（AI 时代的分布式系统第 57 篇）。</p>
+<p>还有一道显存核对不能省：</p>
+<pre><code>可用显存 = 卡显存 − 权重 − 运行时开销
+并发上限 = 可用显存 ÷ 单请求 KV 缓存大小</code></pre>
+<p>单请求 KV 缓存与上下文长度、批大小相关，所以上下文长度上限实际上是被显存反向约束的。KV 缓存与显存的关系见 AI 时代的分布式系统第 62 篇。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>容量估算的过期速度比 CPU 场景快得多。</strong> 上下文长度翻倍、批大小策略调整、换一版推理引擎，单卡吞吐都可能变一倍。所以容量口径必须标注测量日期、输入输出长度分布与引擎版本，否则半年后没人知道这个数字是怎么来的。</p>
+</aside>
+
+<h2 id="sd-51-5-五-模型路由-按难度-预算-延迟选">五、模型路由：按难度、预算、延迟选</h2>
+
+<p><strong>路由是把「用哪个模型」从配置项变成策略；它同时是成本控制的主要杠杆和最容易出错的地方。</strong></p>
+<p>三种路由方式：</p>
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">怎么判</th><th scope="col">优点</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>按任务类型静态路由</td><td>接入时带任务类型标签</td><td>零额外开销，可解释</td><td>粒度粗，同类任务里难度差异大</td></tr>
+      <tr><td>按难度动态路由</td><td>用分类器或小模型判一次难度</td><td>省钱最明显</td><td>判断本身有成本，判错就答错</td></tr>
+      <tr><td>按预算与延迟路由</td><td>看剩余预算、排队长度、SLO</td><td>能守住成本与延迟</td><td>会在预算紧张时把质量换掉</td></tr>
+  </tbody>
+</table>
+<p>动态路由的判据只有一条：<strong>判断成本必须小于路由省下的钱</strong>。如果判断本身要一次小模型调用，那么被路由到小模型的请求比例要足够高、单次节省要足够大，否则就是白花一次调用。经验上的起点是：简单任务占七成以上、且大小模型单价差一个数量级时，动态路由才明显划算。</p>
+<p>三条落地纪律：</p>
+<ul>
+<li><strong>路由决策必须落日志</strong>。记录被判定的难度、最终选的模型、原因。没有这些字段，质量下降时无法归因是路由判错了还是模型本身不行。</li>
+<li><strong>小模型要有自己的评测子集</strong>。同一段 Prompt 在大模型上工作正常，在小模型上可能完全不遵循格式。所以路由到小模型的那部分流量，要单独评测。</li>
+<li><strong>路由要能一键关掉</strong>。路由判错时，最快的止损是全量切回主模型，而不是调阈值。</li>
+</ul>
+<p>失效形态：难度判断被对抗输入骗过（一段长文本被误判成简单任务）、路由服务成为单点（判不了就全失败）、小模型答错但用户以为是大模型答的（归因混乱）。</p>
+<p>一个能直接落地的路由表长这样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">任务类型</th><th scope="col">默认模型</th><th scope="col">什么时候升级到主模型</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>意图分类、标签抽取</td><td>小模型</td><td>输入超过长度阈值，或分类置信度低于阈值</td></tr>
+      <tr><td>改写、润色、翻译</td><td>小模型</td><td>涉及专业术语表或需要保留格式</td></tr>
+      <tr><td>检索后的问答</td><td>主模型</td><td>常态；证据不足时改走规则兜底</td></tr>
+      <tr><td>多步规划、代码生成</td><td>主模型</td><td>常态，不降级</td></tr>
+      <tr><td>摘要与压缩</td><td>小模型</td><td>长度超过阈值或需要跨段落推理</td></tr>
+  </tbody>
+</table>
+<p>这张表的价值不在具体配置，而在于<strong>每一行都写了「什么时候升级」</strong>。只写默认模型的路由表，会在小模型答错时没有任何补救路径。</p>
+
+<h2 id="sd-51-6-六-降级链-尽头必须是规则兜底">六、降级链：尽头必须是规则兜底</h2>
+
+<p><strong>降级链有四级：主模型 → 备模型 → 小模型 → 规则兜底；没有第四级，链的尽头就是 500。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-model-fallback.svg" alt="四级降级链与每一级的触发条件，以及降级响应的软失败口径" loading="lazy"><figcaption>四级降级链与每一级的触发条件，以及降级响应的软失败口径</figcaption></figure>
+<p>每一级的定位不一样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">级别</th><th scope="col">定位</th><th scope="col">触发条件</th><th scope="col">用户看到什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>主模型</td><td>能力最强，常态流量</td><td>——</td><td>正常回答</td></tr>
+      <tr><td>备模型</td><td>同能力级，换供应商或换区域</td><td>主模型错误率或延迟超标</td><td>质量基本不变，慢一点</td></tr>
+      <tr><td>小模型</td><td>能力降一档</td><td>预算超限，或任务本身简单</td><td>回答变短、变保守</td></tr>
+      <tr><td>规则兜底</td><td>模板回复、检索结果直出、明确告知不可用</td><td>上面全不可用</td><td>一个诚实的「现在答不了」</td></tr>
+  </tbody>
+</table>
+<p>三条容易被忽略的纪律：</p>
+<ul>
+<li><strong>降级不是免费的</strong>。每一级都要有自己的 Prompt 适配与评测子集，否则「降级链可用」只是文档上的一句话。备模型如果是另一家供应商，Prompt 里的格式要求、工具定义写法可能都要调。</li>
+<li><strong>回切条件要写死</strong>。主模型恢复后连续成功多少次、持续多久才切回，不写就会在阈值附近来回抖动，用户看到回答忽好忽坏。</li>
+<li><strong>降级是软失败，要留标记</strong>。降级响应的占比要单独进 SLO（示例：不超过 3%）。如果只看接口成功率，降级期间指标全绿，而用户拿到的是一串模板——质量下降被可用性指标掩盖了。</li>
+</ul>
+<p>模型层之外的降级（检索降级、功能降级、关掉 Agent 只留问答）见 AI 时代的架构设计第 54 篇。</p>
+
+<h3 id="sd-51-6-1-一条降级链的具体配置">6.1 一条降级链的具体配置</h3>
+
+<p>降级链要写成配置而不是代码，因为阈值一定会调：</p>
+<pre><code class="language-yaml">fallback:
+  - level: primary
+    model: main-v2
+    trip: { error_rate: 0.02, ttft_p95_ms: 3000, window: 60s }
+    recover: { success_streak: 50, hold: 300s }
+  - level: secondary
+    model: backup-v2
+    trip: { error_rate: 0.05, budget_left: 0.1 }
+  - level: small
+    model: small-v1
+    only_for: [classify, rewrite, summarize]
+  - level: rules
+    reply: "检索到的资料如下……"   # 或"暂时无法回答，请稍后再试"</code></pre>
+<p>配置里三处最容易漏：<code>trip</code> 的统计窗口（没有窗口就是瞬时抖动触发）、<code>recover</code> 的回切条件（没有就会来回抖动）、<code>only_for</code> 的任务白名单（小模型不该去答多步规划）。规则兜底那一级的 <code>reply</code> 必须真的有人写，否则链的尽头还是空。</p>
+
+<h2 id="sd-51-7-七-模型版本-升级会让评测结果漂移">七、模型版本：升级会让评测结果漂移</h2>
+
+<p><strong>同一个 Prompt、同一批样本，模型升级后分数可能掉 5–15 个点（量级估计）；这是模型层最隐蔽的失效来源。</strong></p>
+<p>四条做法：</p>
+<ol>
+<li><strong>请求里带显式版本号</strong>，不用「最新」这类别名。有的供应商会在不通知的情况下更新别名下的模型，用别名等于把发布节奏交给别人。</li>
+<li><strong>升级走评测门禁 + 灰度</strong>。先跑黄金集与回归集，再按 1% → 10% → 50% 灰度，每档看在线信号与成本。</li>
+<li><strong>回归集是漂移的主要发现手段</strong>。它由线上真实失败样本构成，比黄金集更容易暴露行为变化。</li>
+<li><strong>微调模型单独一条线</strong>。微调改变了行为，评测集要重跑；微调模型与基础模型的路由要分开，否则归因会混。</li>
+</ol>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-model-version.svg" alt="模型版本的发布链：版本锁定、评测门禁、灰度、在线信号、全量或回滚" loading="lazy"><figcaption>模型版本的发布链：版本锁定、评测门禁、灰度、在线信号、全量或回滚</figcaption></figure>
+<p>版本漂移和「模型退化」不是一回事：前者是换版本带来的变化，可以在灰度里发现；后者是同一个版本上行为慢慢变化（比如供应商侧静默更新、或自建环境的推理引擎升级），只能在定期回归与人工抽检里发现。两种都要有手段。</p>
+
+<h2 id="sd-51-8-八-成本与限流-按-token-不按-qps">八、成本与限流：按 token，不按 QPS</h2>
+
+<p><strong>模型层是 token 计量与限流的执行点；上下文层决定花多少，模型层决定花在哪。</strong></p>
+<p>三件事：</p>
+<ul>
+<li><strong>按 token 限流</strong>。单租户每分钟 token 上限、单用户每日 token 上限。按 QPS 限流在这里无效：一次长请求和一次短请求占的容量差几十倍。</li>
+<li><strong>超出容量时排队，不是失败</strong>。队列要有优先级（实时优先于批处理）、要有超时（排队超过阈值就快速失败并降级）、批处理与实时必须分队列。</li>
+<li><strong>预算超了先降级再拒绝</strong>。单任务预算耗尽时切小模型继续，小模型也不够才拒绝；一上来就断，用户体验和成本两头都不讨好。</li>
+</ul>
+<p>计量归因要记全这些字段：模型版本、输入 token、输出 token、缓存命中情况、耗时、租户、任务 ID、是否降级。缺任何一个，成本就对不上账。<strong>对账口径</strong>是每月把内部计量与供应商账单比一次，差异超过 5% 就要查——常见原因是失败重试、缓存计费口径、供应商侧的计量延迟。</p>
+<p>前缀缓存在模型层执行，但命中率由上下文层的 Prompt 结构决定：稳定内容放前面、变动内容放后面。这是两层的协作点，见 AI 时代的架构设计第 52 篇与 AI 时代的分布式系统第 62 篇。</p>
+
+<h3 id="sd-51-8-1-排队与优先级怎么排">8.1 排队与优先级怎么排</h3>
+
+<p>队列设计有三条硬要求：</p>
+<ul>
+<li><strong>实时与批处理分队列</strong>。批处理单价低，但它的请求又长又重，混在实时队列里会把 TTFT 顶爆。分队列之后给批队列设一个配额上限，超了就在批队列内部排队。</li>
+<li><strong>队列要有超时</strong>。排队超过阈值（常见量级 5–10 秒）就快速失败并触发降级，而不是一直等。没有超时的队列会在容量不足时把连接耗尽，表现为「请求全挂着」这种最难查的故障。</li>
+<li><strong>优先级要按业务价值分，不按先来后到</strong>。付费用户、正在被人等着的交互请求排在前面；后台批量任务排在后面。先来后到在容量不足时会让最重要的请求和最不重要的请求一起超时。</li>
+</ul>
+<p>排队的代价是它把「失败」变成了「慢」，而慢在 AI 系统里是有代价的——用户会关页面。所以排队时长要进 SLO，排队 P99 超标和错误率超标一样要告警。</p>
+
+<h2 id="sd-51-9-九-失效形态">九、失效形态</h2>
+
+<p><strong>模型层的失效很少以「服务挂掉」的形式出现，更多是「变慢、变贵、变差」。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效形态</th><th scope="col">现象</th><th scope="col">怎么发现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>供应商限流或宕机</td><td>429 / 5xx 突增，用户看到错误页</td><td>错误率与降级占比告警</td><td>降级链 + 跨供应商备模型</td></tr>
+      <tr><td>行为漂移</td><td>格式错、拒答增多、分数掉</td><td>回归集 + 线上抽检</td><td>版本锁定 + 灰度门禁</td></tr>
+      <tr><td>GPU 利用率低</td><td>成本高但吞吐上不去</td><td>单卡吞吐与批大小指标</td><td>调批大小、合并请求、prefill/decode 分离</td></tr>
+      <tr><td>批处理饿死实时</td><td>实时请求 P95 突然恶化</td><td>分队列的排队时长</td><td>分队列 + 优先级 + 批任务配额</td></tr>
+      <tr><td>显存溢出</td><td>高并发时随机 500</td><td>显存水位与 OOM 计数</td><td>并发上限 + KV 预算 + 拒绝而不是崩</td></tr>
+      <tr><td>路由判错</td><td>简单问题被小模型答错</td><td>路由决策日志抽检</td><td>路由阈值调整 + 一键关路由</td></tr>
+      <tr><td>排队无超时</td><td>请求挂死，连接耗尽</td><td>排队时长 P99</td><td>队列超时 + 快速失败</td></tr>
+      <tr><td>计量缺失</td><td>账单对不上，成本无法归因</td><td>月度对账差异</td><td>补齐计量字段</td></tr>
+  </tbody>
+</table>
+<p>这张表里最贵的是「行为漂移」和「GPU 利用率低」：前者把质量悄悄换掉，后者把钱悄悄烧掉，两者都不会触发任何传统告警。</p>
+
+<h2 id="sd-51-10-十-怎么验证与适用边界">十、怎么验证与适用边界</h2>
+
+<p><strong>模型层的验证要靠演练和压测，不能靠读架构图。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">验证什么</th><th scope="col">怎么验</th><th scope="col">合格的口径</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量</td><td>按目标并发与 token 长度分布压测，量 TTFT / TPOT / 排队，而不是压 QPS</td><td>目标并发下 TTFT 与 TPOT 达标，排队 P99 在阈值内</td></tr>
+      <tr><td>降级链</td><td>人为把主模型置为失败，逐级验证接管</td><td>每一级都能接管，切换耗时有记录，规则兜底能出内容而不是 500</td></tr>
+      <tr><td>版本灰度</td><td>评测集 + 在线信号双门禁</td><td>回归集不下降超过阈值，灰度期采纳率与成本无异常</td></tr>
+      <tr><td>成本归因</td><td>内部计量与账单对账</td><td>差异 ≤ 5%</td></tr>
+      <tr><td>路由</td><td>每周抽 100 条看路由决策</td><td>判错率可接受，且有趋势记录</td></tr>
+  </tbody>
+</table>
+<p>适用边界：</p>
+<ul>
+<li><strong>每天几万次调用、数据可出境、没有 GPU 运维人力</strong>：直接托管 API，模型层只做薄封装（统一接口、超时、重试、计量、降级），不要自建。这个量级下自建省不到钱，还会把人拖进显存和驱动的坑里。</li>
+<li><strong>数据不能出境，或调用量大且平稳</strong>：自建或混合，此时利用率是决策变量，先把流量削平（批处理、缓存、路由）再谈自建。</li>
+<li><strong>不要为了「可控性」自建</strong>。可控性换不来成本，除非利用率能上去；可控性的真实收益是数据不出境与尾延迟，这两项要单独论证。</li>
+<li><strong>降级链不必一上来就四级</strong>。只有主模型加规则兜底两级也能上线，前提是规则兜底真的写了内容。备模型与小模型这两级是等业务对质量与成本提出要求之后再补的。</li>
+</ul>
+<p>压测这一项要特别说一句：<strong>AI 服务的压测必须按 token 长度分布压</strong>。用固定长度的合成请求压出来的吞吐，在真实分布下会明显偏低——真实流量里少数长上下文请求会占掉大部分 prefill 容量。压测方案里要写清输入输出长度分布，结论才可复现。</p>
+
+<h2 id="sd-51-11-小结">小结</h2>
+
+<p>模型层的职责是把推理资源变成一个可调用的接口：统一格式、锁版本、排队限流、计量归因、按链降级。检验标准是换一家供应商要改几处代码——超过两处就说明封装漏了。</p>
+<p>三条部署路线由数据、延迟、成本、可控性、运维能力五项一起决定。自建的成本是卡价除以利用率，利用率上不去时自建比托管贵。</p>
+<p>容量按 token 吞吐估，不按 QPS：算并发占位、算 prefill 与 decode 两侧吞吐、除以单卡吞吐、除以目标利用率，再核一次显存。算完要知道哪个约束先到顶——通常答案是 prefill，而它由上下文长度决定。</p>
+<p>路由是成本杠杆也是出错点：判断成本要小于节省，路由决策要落日志，小模型要有自己的评测子集。降级链必须以规则兜底收尾，每一级都要有自己的 Prompt 适配与评测，回切条件要写死，降级占比要进 SLO。</p>
+<p>模型版本要显式锁定，升级走评测门禁加灰度；限流按 token，排队分队列，计量字段要能对得上账单。</p>
+<p>模型层决定花在哪，上下文层决定花多少。AI 时代的架构设计第 52 篇讲上下文层：窗口是预算，Prompt 怎么排，记忆怎么写，证据怎么检索。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-51-1-一-模型层管什么-不管什么">一、模型层管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-51-1-1-统一接口要遮住什么">1.1 统一接口要遮住什么</a><a class="reading-toc-link level-2" href="#sd-51-2-二-三条路-自建-托管-api-混合">二、三条路：自建、托管 API、混合</a><a class="reading-toc-link level-3" href="#sd-51-2-1-自建的隐性成本">2.1 自建的隐性成本</a><a class="reading-toc-link level-2" href="#sd-51-3-三-推理服务的三种形态">三、推理服务的三种形态</a><a class="reading-toc-link level-2" href="#sd-51-4-四-容量按-token-吞吐估-不按-qps">四、容量按 token 吞吐估，不按 QPS</a><a class="reading-toc-link level-2" href="#sd-51-5-五-模型路由-按难度-预算-延迟选">五、模型路由：按难度、预算、延迟选</a><a class="reading-toc-link level-2" href="#sd-51-6-六-降级链-尽头必须是规则兜底">六、降级链：尽头必须是规则兜底</a><a class="reading-toc-link level-3" href="#sd-51-6-1-一条降级链的具体配置">6.1 一条降级链的具体配置</a><a class="reading-toc-link level-2" href="#sd-51-7-七-模型版本-升级会让评测结果漂移">七、模型版本：升级会让评测结果漂移</a><a class="reading-toc-link level-2" href="#sd-51-8-八-成本与限流-按-token-不按-qps">八、成本与限流：按 token，不按 QPS</a><a class="reading-toc-link level-3" href="#sd-51-8-1-排队与优先级怎么排">8.1 排队与优先级怎么排</a><a class="reading-toc-link level-2" href="#sd-51-9-九-失效形态">九、失效形态</a><a class="reading-toc-link level-2" href="#sd-51-10-十-怎么验证与适用边界">十、怎么验证与适用边界</a><a class="reading-toc-link level-2" href="#sd-51-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-50-ai-arch-layers/"><small>← 上一篇</small><span>AI 系统的分层</span></a></div><div><a href="/2026/12/28/system-design-52-ai-arch-context/"><small>下一篇 →</small><span>上下文层：Prompt、记忆与知识</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

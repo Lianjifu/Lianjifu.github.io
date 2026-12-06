@@ -2,8 +2,7 @@
 title: 美团即时物流架构演进
 desc: 从单 IDC 到多中心再到单元化，美团即时物流三次把路由与部署粒度往下压的取舍过程，每一代的适用边界与失效现象。
 date: 2026-12-04
-section: 架构设计基础
-sub: 架构系统案例
+section: 架构系统案例
 no: 05
 slug: case-mt-logistics
 ---

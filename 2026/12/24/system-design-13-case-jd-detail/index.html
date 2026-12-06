@@ -149,7 +149,7 @@
                   ><span class="series-dot indigo"></span
                   ><span
                     ><strong>软件系统设计笔记</strong
-                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
                   ></a
                 >
                 <a href="/categories/system-design-practice/"
@@ -306,9 +306,9 @@
 <aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
 <p>队列该怎么排？先排「等待 → 排重 → 优先级分流 → 本地执行 → 失败」这条主干，再按回放需要加副本队列。副本队列从第一天就要留，否则线上出问题时你会发现没有可以重放的原始事件——这是唯一无法事后补上的东西。</p>
 </aside>
-<p>Worker 负责把数据搬到位，但详情页一个请求要同时读多个维度、调用多次依赖——串行还是并发，决定了 60ms 还是 25ms。</p>
+<p>Worker 负责把数据搬到位，但详情页一个请求要同时读多个维度、调用多次依赖——串行还是并发，决定了 65ms 还是 45ms。</p>
 
-<h2 id="sd-13-6-六-异步化与并发化-把-60ms-压到-25ms">六、异步化与并发化：把 60ms 压到 25ms</h2>
+<h2 id="sd-13-6-六-异步化与并发化-把-65ms-压到-45ms">六、异步化与并发化：把 65ms 压到 45ms</h2>
 
 <p><strong>详情页读服务的延迟，大部分不在自己身上，而在依赖的串行等待上。</strong></p>
 <p>详情页系统大量使用异步化来提升并发能力，具体分成四类：</p>
@@ -318,12 +318,12 @@
 <li><strong>可并行任务并发化</strong>，商品数据来源有多处，可以并发调用聚合，串行需要 1s 的场景提升到 300ms 之内；</li>
 <li><strong>前端服务异步化与聚合</strong>，实时价格、实时库存异步化，用线程或协程机制聚合多个可并发的服务。</li>
 </ul>
-<p>配送至读服务是这套思路最完整的样本，它每天有数十亿调用量，响应时间偏慢。假设一个读服务需要这些数据：A 10ms、B 15ms、C 20ms、D 5ms、E 10ms，串行获取需要 60ms。而如果数据 C 依赖 A 和 B、数据 D 谁也不依赖、数据 E 依赖数据 C，并发获取只要 30ms，性能提升一倍。如果数据 E 还依赖数据 F（5ms），而 F 是在 E 的服务里获取的，那么可以在当前服务取 A/B/D 时<strong>预取</strong>数据 F，整体变成 25ms——这轮优化又提升了差不多 10ms。</p>
-<figure class="sd-figure"><img src="/images/system-design/case-jd-concurrent-fetch.svg" alt="从串行 60ms 到并发 30ms 再到预取 25ms：关键是把没有依赖关系的 A、B、D 并发发起，并在当前服务预取下游内部的依赖 F" loading="lazy"><figcaption>从串行 60ms 到并发 30ms 再到预取 25ms：关键是把没有依赖关系的 A、B、D 并发发起，并在当前服务预取下游内部的依赖 F</figcaption></figure>
+<p>配送至读服务是这套思路最完整的样本，它每天有数十亿调用量，响应时间偏慢。假设一个读服务需要这些数据：A 10ms、B 15ms、C 20ms、D 5ms、E 10ms、F 5ms，其中 C 依赖 A 和 B、E 依赖 C、F 是在 E 的服务里取的。串行取下来要 65ms。只做并发：读服务先同时发起 A、B、D，15ms 就绪；A、B 就绪后再发起 C，35ms 就绪；再发起 E，但 E 的服务内部还要自己取 F，这一步是 15ms，整体 50ms，比串行省掉 15ms。如果在当前服务取 A/B/D 的那一批里<strong>预取</strong>数据 F（5ms，与它们同批完成），E 的服务就不用自己取 F，这一步只剩 10ms，整体 45ms——再省 5ms。</p>
+<figure class="sd-figure"><img src="/images/system-design/case-jd-concurrent-fetch.svg" alt="从串行 65ms 到只做并发 50ms 再到预取 F 后 45ms：关键是把没有依赖关系的 A、B、D 并发发起，并在当前服务预取下游内部的依赖 F" loading="lazy"><figcaption>从串行 65ms 到只做并发 50ms 再到预取 F 后 45ms：关键是把没有依赖关系的 A、B、D 并发发起，并在当前服务预取下游内部的依赖 F</figcaption></figure>
 <p>看图时要区分两种优化：<strong>并发</strong>是把互不依赖的调用同时发起，只压缩等待时间，不改变依赖结构；<strong>预取</strong>则是把下游服务内部的依赖提到当前服务来取，它压缩的是依赖链的长度，代价是当前服务知道了下游的内部结构——下游一重构，这里就得跟着改。</p>
 <p>抖动时的对比更能说明问题：老服务 TP99 是 211ms，新服务 118ms，靠的就是并发调用加上超时时间限制，超时直接降级。降级怎么分级见架构设计基础第 08 篇。</p>
 <p>并发化的代价是扇出：并发把对下游的压力放大了 N 倍，下游要按扇出数扩容，连接池和线程池都按最坏情况配。边界是依赖关系必须显式——只有无依赖的调用才能并发，依赖图要人工梳理并写进代码，读错一行就退化成串行甚至死锁。失效表现是：下游容量不足时并发化不会让超时变少，而是让超时率上升、连接池打满，表现为「TP99 从 211ms 降到 118ms，但错误率上去了」；没有超时兜底时，超时直接变成 502。</p>
-<p>并发把单次请求的依赖等待压到 25ms，但每次请求还是要取数据——真正把压力挡在服务之外的，是缓存层。</p>
+<p>并发把单次请求的依赖等待压到 45ms，但每次请求还是要取数据——真正把压力挡在服务之外的，是缓存层。</p>
 
 <h2 id="sd-13-7-七-多级缓存-把请求量与数据源压力解耦">七、多级缓存：把请求量与数据源压力解耦</h2>
 
@@ -438,7 +438,7 @@
 <p>京东详情页的三代架构，是「把计算前移」这条路上的两次失败和一次成功。前两次失败的原因相同：离线产物被做成了成品页面，于是模板一变就要重刷数亿商品，2.2 把重刷粒度做细了，却没让重刷变得不再必要。第三次换了产物的形态——离线只存原料，页面在运行时用 Nginx + Lua 拼装，改版才终于便宜到可以随时做，TP99 也从 53ms 落到 32ms。</p>
 <p>支撑它的四个关键选择是数据闭环、维度化拆分、Worker 无状态化与任务化、以及多级缓存与降级开关，共享同一个前提：运行时链路上能删掉的依赖，就不要留在运行时。</p>
 <p>值得带走的不是「用 JIMDB」「用 Nginx + Lua」这些结论，而是判断方式——任何一个声称「扛得住」的设计，都要能回答三个问题：失效表现是什么，用什么指标能提前看到，演练过没有；以及一个更前面的问题：它成立的那几个前提，换一个业务还剩下几个。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-13-1-一-负载画像-一个页面为什么难做">一、负载画像：一个页面为什么难做</a><a class="reading-toc-link level-2" href="#sd-13-2-二-三代架构-三次把渲染前移的尝试">二、三代架构：三次把渲染前移的尝试</a><a class="reading-toc-link level-3" href="#sd-13-2-1-架构-1-0-运行时算一切">2.1 架构 1.0：运行时算一切</a><a class="reading-toc-link level-3" href="#sd-13-2-2-架构-2-1-整页静态化-把渲染整体搬出运行时">2.2 架构 2.1：整页静态化——把渲染整体搬出运行时</a><a class="reading-toc-link level-3" href="#sd-13-2-3-架构-2-2-片段化与-ssi-把刷新粒度切细">2.3 架构 2.2：片段化与 SSI——把刷新粒度切细</a><a class="reading-toc-link level-3" href="#sd-13-2-4-架构-3-0-离线存原料-运行时做拼装">2.4 架构 3.0：离线存原料，运行时做拼装</a><a class="reading-toc-link level-2" href="#sd-13-3-三-数据闭环-把依赖从运行时链路里摘出去">三、数据闭环：把依赖从运行时链路里摘出去</a><a class="reading-toc-link level-2" href="#sd-13-4-四-数据维度化-把一份大-json-拆成按用途切的四类">四、数据维度化：把一份大 JSON 拆成按用途切的四类</a><a class="reading-toc-link level-2" href="#sd-13-5-五-worker-无状态化与任务化-队列体系与副本队列">五、Worker 无状态化与任务化：队列体系与副本队列</a><a class="reading-toc-link level-2" href="#sd-13-6-六-异步化与并发化-把-60ms-压到-25ms">六、异步化与并发化：把 60ms 压到 25ms</a><a class="reading-toc-link level-2" href="#sd-13-7-七-多级缓存-把请求量与数据源压力解耦">七、多级缓存：把请求量与数据源压力解耦</a><a class="reading-toc-link level-2" href="#sd-13-8-八-存储与渲染-jimdb-与-lua-渲染">八、存储与渲染：JIMDB 与 Lua 渲染</a><a class="reading-toc-link level-3" href="#sd-13-8-1-存储引擎选型">8.1 存储引擎选型</a><a class="reading-toc-link level-3" href="#sd-13-8-2-渲染逻辑放运行时">8.2 渲染逻辑放运行时</a><a class="reading-toc-link level-3" href="#sd-13-8-3-超时不是越大越安全">8.3 超时不是越大越安全</a><a class="reading-toc-link level-2" href="#sd-13-9-九-运行期视角-压测-监控-降级与容量">九、运行期视角：压测、监控、降级与容量</a><a class="reading-toc-link level-3" href="#sd-13-9-1-多种压测方案">9.1 多种压测方案</a><a class="reading-toc-link level-3" href="#sd-13-9-2-监控口径">9.2 监控口径</a><a class="reading-toc-link level-3" href="#sd-13-9-3-降级开关与线程池隔离">9.3 降级开关与线程池隔离</a><a class="reading-toc-link level-3" href="#sd-13-9-4-入口层-连接数与限流">9.4 入口层、连接数与限流</a><a class="reading-toc-link level-3" href="#sd-13-9-5-怎么验证设计真的成立">9.5 怎么验证设计真的成立</a><a class="reading-toc-link level-3" href="#sd-13-9-6-这套方案在什么条件下成立">9.6 这套方案在什么条件下成立</a><a class="reading-toc-link level-2" href="#sd-13-10-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-13-1-一-负载画像-一个页面为什么难做">一、负载画像：一个页面为什么难做</a><a class="reading-toc-link level-2" href="#sd-13-2-二-三代架构-三次把渲染前移的尝试">二、三代架构：三次把渲染前移的尝试</a><a class="reading-toc-link level-3" href="#sd-13-2-1-架构-1-0-运行时算一切">2.1 架构 1.0：运行时算一切</a><a class="reading-toc-link level-3" href="#sd-13-2-2-架构-2-1-整页静态化-把渲染整体搬出运行时">2.2 架构 2.1：整页静态化——把渲染整体搬出运行时</a><a class="reading-toc-link level-3" href="#sd-13-2-3-架构-2-2-片段化与-ssi-把刷新粒度切细">2.3 架构 2.2：片段化与 SSI——把刷新粒度切细</a><a class="reading-toc-link level-3" href="#sd-13-2-4-架构-3-0-离线存原料-运行时做拼装">2.4 架构 3.0：离线存原料，运行时做拼装</a><a class="reading-toc-link level-2" href="#sd-13-3-三-数据闭环-把依赖从运行时链路里摘出去">三、数据闭环：把依赖从运行时链路里摘出去</a><a class="reading-toc-link level-2" href="#sd-13-4-四-数据维度化-把一份大-json-拆成按用途切的四类">四、数据维度化：把一份大 JSON 拆成按用途切的四类</a><a class="reading-toc-link level-2" href="#sd-13-5-五-worker-无状态化与任务化-队列体系与副本队列">五、Worker 无状态化与任务化：队列体系与副本队列</a><a class="reading-toc-link level-2" href="#sd-13-6-六-异步化与并发化-把-65ms-压到-45ms">六、异步化与并发化：把 65ms 压到 45ms</a><a class="reading-toc-link level-2" href="#sd-13-7-七-多级缓存-把请求量与数据源压力解耦">七、多级缓存：把请求量与数据源压力解耦</a><a class="reading-toc-link level-2" href="#sd-13-8-八-存储与渲染-jimdb-与-lua-渲染">八、存储与渲染：JIMDB 与 Lua 渲染</a><a class="reading-toc-link level-3" href="#sd-13-8-1-存储引擎选型">8.1 存储引擎选型</a><a class="reading-toc-link level-3" href="#sd-13-8-2-渲染逻辑放运行时">8.2 渲染逻辑放运行时</a><a class="reading-toc-link level-3" href="#sd-13-8-3-超时不是越大越安全">8.3 超时不是越大越安全</a><a class="reading-toc-link level-2" href="#sd-13-9-九-运行期视角-压测-监控-降级与容量">九、运行期视角：压测、监控、降级与容量</a><a class="reading-toc-link level-3" href="#sd-13-9-1-多种压测方案">9.1 多种压测方案</a><a class="reading-toc-link level-3" href="#sd-13-9-2-监控口径">9.2 监控口径</a><a class="reading-toc-link level-3" href="#sd-13-9-3-降级开关与线程池隔离">9.3 降级开关与线程池隔离</a><a class="reading-toc-link level-3" href="#sd-13-9-4-入口层-连接数与限流">9.4 入口层、连接数与限流</a><a class="reading-toc-link level-3" href="#sd-13-9-5-怎么验证设计真的成立">9.5 怎么验证设计真的成立</a><a class="reading-toc-link level-3" href="#sd-13-9-6-这套方案在什么条件下成立">9.6 这套方案在什么条件下成立</a><a class="reading-toc-link level-2" href="#sd-13-10-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/24/system-design-12-case-overview/"><small>← 上一篇</small><span>案例导读</span></a></div><div><a href="/2026/12/24/system-design-14-case-xy-search/"><small>下一篇 →</small><span>闲鱼搜索的可靠性优化</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>

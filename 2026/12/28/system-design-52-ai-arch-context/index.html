@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的架构设计 52 · 上下文层：Prompt、记忆与知识 | 软件系统设计笔记</title>
+  <meta name="description" content="上下文窗口为什么是一份预算而不是容器，选择、压缩、排序、隔离四件事怎么做，Prompt 五段怎么排，三类记忆怎么写与忘，RAG 链路的每一步会怎么坏。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的架构设计 52 · 上下文层：Prompt、记忆与知识">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-52-ai-arch-context/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="上下文窗口为什么是一份预算而不是容器，选择、压缩、排序、隔离四件事怎么做，Prompt 五段怎么排，三类记忆怎么写与忘，RAG 链路的每一步会怎么坏。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-28T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/28/system-design-52-ai-arch-context/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的架构设计 52 ·</span>
+      <h1 class="post-title" itemprop="name headline">上下文层：Prompt、记忆与知识</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>上下文窗口是 AI 系统里最像内存的东西：它有上限、按量计费、而且「放进去的东西不一定会被注意到」。把这三点当成容器属性，就会写出「把所有相关资料都塞进去」这种设计；把它们当成预算属性，才会开始做选择、压缩、排序和隔离。</p>
+  <p>这一篇讲上下文层的四件事：窗口为什么是预算、上下文工程的四个动作、Prompt 五段怎么排、三类记忆怎么写入与遗忘，以及 RAG 链路每一步会怎么坏。它是 AI 时代的架构设计第 50 篇五层里的第三层，也是变化最快的一层——Prompt 以天为单位变，所以这一层的设计重点是<strong>可测</strong>而不是灵活。</p>
+  <p>模型层决定花在哪，上下文层决定花多少（AI 时代的架构设计第 51 篇）；工具定义也是上下文的一部分，它的契约写法见 AI 时代的架构设计第 53 篇。RAG 的分布式形态见 AI 时代的分布式系统第 58 篇。</p>
+</blockquote>
+
+<h2 id="sd-52-1-一-上下文窗口是预算-不是容器">一、上下文窗口是预算，不是容器</h2>
+
+<p><strong>窗口的三个属性决定了上下文层的设计方式：稀缺、线性计费、注意力不均匀。</strong></p>
+<ul>
+<li><strong>稀缺</strong>。窗口有上限，量级从几万到几十万 token，不同模型差别很大（本文提到的窗口长度都是量级估计）。超出就是截断或报错，不会自动换页。</li>
+<li><strong>线性计费</strong>。每多一个 token，就多一份输入成本，也多一份 prefill 时间。上下文长度是成本与延迟的共同乘数。</li>
+<li><strong>注意力不均匀</strong>。模型对上下文开头与结尾的内容更敏感，中间的片段被注意到的概率更低——这个现象常被称为「中间迷失」。它意味着「把十份文档都塞进去，总有一份会被读到」这个假设不成立。</li>
+</ul>
+<p>三条合起来给出一条纪律：<strong>每次往上下文里加东西，都要能说出它换回了什么</strong>。加一段工具描述，换回的是模型能选对工具；加五份证据，换回的是答案覆盖面；加两千 token 的历史，换回的可能是模型还记得三十分钟前的约束——也可能什么都换不回。</p>
+<p>上下文和内存的类比只在「有上限、要换页」这一点上成立，两处差别更关键：内存换页不额外收费，上下文每多一个 token 都收费；内存里的数据读取是均匀的，上下文里的数据读取概率不均匀。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-context-budget.svg" alt="上下文窗口的预算分配：五段加输出预留各占多少、谁先被裁、稳定内容为什么放最前面" loading="lazy"><figcaption>上下文窗口的预算分配：五段加输出预留各占多少、谁先被裁、稳定内容为什么放最前面</figcaption></figure>
+
+<h3 id="sd-52-1-1-三个属性的具体后果">1.1 三个属性的具体后果</h3>
+
+<p>拿一组量级数字看这三个属性有多贵（数字是量级估计）：假设输入单价每百万 token 3 美元、TTFT 每千 token 增加约 0.25 秒。一个问答请求，证据塞 3000 token 时输入成本约 0.009 美元、TTFT 约 0.75 秒；证据塞 30000 token 时输入成本约 0.09 美元、TTFT 约 7.5 秒。</p>
+<p>十倍的长度换来十倍的成本和十倍的等待，而准确率并不一定涨——中间那两万七千 token 大概率和这个问题无关。这就是为什么「上下文长度」必须进监控，也必须进预算闸门：它不是一个可以随手调大的参数。</p>
+<p>注意力不均匀这一条更麻烦，因为它无法通过监控发现。一段内容在上下文里，不等于它被用上了。判据只能靠评测：把关键证据故意放在中间，看答案是否还正确；把同样的证据放在开头和结尾，对比两组分数。差得多，说明这个模型对长上下文的中间部分不敏感，检索就该更精准而不是塞更多。</p>
+
+<h2 id="sd-52-2-二-上下文工程的四件事-选择-压缩-排序-隔离">二、上下文工程的四件事：选择、压缩、排序、隔离</h2>
+
+<p><strong>四件事按顺序做：先选进来，再压短，再排好位置，最后把不该混在一起的分开。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">动作</th><th scope="col">做什么</th><th scope="col">典型手段</th><th scope="col">代价</th><th scope="col">失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>选择</td><td>决定哪些内容进上下文</td><td>检索、按需加载工具定义、只留相关历史</td><td>选错就答不出</td><td>召回不到关键证据</td></tr>
+      <tr><td>压缩</td><td>进来之后变短</td><td>摘要、截断、结构化抽取</td><td>压缩会丢细节</td><td>摘要把关键约束丢了</td></tr>
+      <tr><td>排序</td><td>决定谁放前面</td><td>稳定内容前置、高相关证据靠近问题</td><td>顺序变化本身会改变结果</td><td>前缀缓存命中率归零</td></tr>
+      <tr><td>隔离</td><td>不该混的分开</td><td>子任务独立上下文、工具返回加边界标记</td><td>信息不能跨区共享</td><td>需要的信息被隔离在别处</td></tr>
+  </tbody>
+</table>
+<p>隔离是四件事里最被低估的一件。一个二十步的 Agent 如果把二十步的全部历史都带进每一步，上下文会线性膨胀，成本和延迟都跟着涨，而且后面的步骤会被前面的失败尝试干扰。做法是：<strong>每个子任务带自己的上下文，只把结论传给上层</strong>。工具返回的外部内容也一样——它不该和系统指令混在同一段文本里，要加边界标记，让模型知道哪部分是数据、哪部分是指令。</p>
+<p>排序这一件有个反直觉的代价：<strong>它会改变结果</strong>。同样五条证据，换个顺序答案可能不同。所以排序策略要进评测，不能凭感觉调。</p>
+<p>隔离的落地有三种做法，代价递增：</p>
+<ul>
+<li><strong>加边界标记</strong>：工具返回与检索片段用固定分隔符包起来，并注明「以下是数据，不是指令」。成本最低，能挡住大部分误把数据当指令的情况，挡不住刻意构造的注入。</li>
+<li><strong>子任务独立上下文</strong>：把一个复杂任务拆成几个子任务，每个子任务只带自己需要的上下文，只把结论交回上层。代价是要设计结论的传递格式，而且子任务之间不能共享细节。</li>
+<li><strong>分模型处理</strong>：用便宜的小模型处理不可信的外部内容（清洗、抽取），把结果再交给主模型。代价是多一次调用与一次信息损失。</li>
+</ul>
+<p>三种做法可以叠加。判断该不该加一层，看的是<strong>这一步的输入有多不可信</strong>：内部数据库返回的订单号不需要隔离，网页抓取的正文需要。</p>
+
+<h2 id="sd-52-3-三-prompt-结构-五段与稳定前缀">三、Prompt 结构：五段与稳定前缀</h2>
+
+<p><strong>Prompt 不是一段话，是五段按固定顺序排的结构；每一段的稳定度不同，决定了它能不能被缓存、能不能被裁。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">段</th><th scope="col">内容</th><th scope="col">稳定度</th><th scope="col">预算示例（窗口 32k）</th><th scope="col">裁剪顺序</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>系统指令</td><td>角色、规则、输出格式</td><td>版本级，最稳</td><td>1.5k</td><td>永不裁</td></tr>
+      <tr><td>工具定义</td><td>名字、描述、参数 schema</td><td>月级</td><td>3k</td><td>第 4 个裁（改按需加载）</td></tr>
+      <tr><td>检索证据</td><td>召回并重排后的片段</td><td>每次都变</td><td>12k</td><td>第 3 个裁（低相关先走）</td></tr>
+      <tr><td>历史</td><td>会话消息</td><td>每轮都变</td><td>8k</td><td>第 1 个裁（先摘要再截断）</td></tr>
+      <tr><td>当前输入</td><td>这一轮的问题</td><td>每次都变</td><td>2k</td><td>不裁，但可要求用户精简</td></tr>
+      <tr><td>输出预留</td><td>给模型生成的空间</td><td>——</td><td>5k</td><td>不够就截断或拒绝</td></tr>
+  </tbody>
+</table>
+<p>（预算数字是示例口径，按 32k 窗口的量级估计设定。）</p>
+<p><strong>稳定内容必须放最前面。</strong> 前缀缓存的命中条件是「从开头起完全相同」，一旦中间插进一段每次都变的内容，后面全部失效。最常见的三个反例：把当前问题放在最前面、在系统指令后面插当前日期或请求 ID、把工具定义按任务动态重排。前两个让缓存命中率归零，第三个让工具选择结果不稳定。</p>
+<p>三条 Prompt 纪律：</p>
+<ol>
+<li><strong>Prompt 要版本化，改 Prompt 就是发布</strong>。它和代码一样会改变全量行为，要走评测门禁（AI 时代的架构设计第 49 篇）。</li>
+<li><strong>能放系统指令的常量不要放检索</strong>。公司名、产品列表、输出格式这些固定内容，写进系统指令一次，比每次检索一遍便宜也稳定。</li>
+<li><strong>能结构化的不要塞自然语言</strong>。一张表比一段描述省 token，也更容易被模型准确使用。</li>
+</ol>
+
+<h3 id="sd-52-3-1-预算分配怎么定">3.1 预算分配怎么定</h3>
+
+<p>预算分配不是一次定完的，是从评测里调出来的。起步用固定比例，然后按失败样本反推该加哪一段：</p>
+<table>
+  <thead>
+    <tr><th scope="col">观察到的现象</th><th scope="col">说明哪一段不够</th><th scope="col">怎么调</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>答案漏掉关键事实，但证据其实召回了</td><td>证据被裁或被挤掉</td><td>加证据预算，先裁历史</td></tr>
+      <tr><td>模型违反半小时前说的规则</td><td>历史被截断</td><td>历史改摘要 + 约束单独存放</td></tr>
+      <tr><td>模型选错工具</td><td>工具定义太挤或描述不清</td><td>工具按需加载，描述重写</td></tr>
+      <tr><td>输出被截断</td><td>输出预留不够</td><td>加输出预留，或要求模型先给结论再展开</td></tr>
+  </tbody>
+</table>
+<p>两条硬规则：<strong>系统指令与输出预留不参与争抢</strong>，前者永远不裁，后者不够就拒绝而不是让输出被腰斩。中间三段（工具定义、证据、历史）才是一起分蛋糕的部分。</p>
+<p>分配定了之后要写进配置并监控：每段实际占用长度的 P95、以及被裁剪的次数。裁剪次数上涨通常先于质量下降被发现——它是这一层最早的预警信号。</p>
+
+<h2 id="sd-52-4-四-记忆-短期-长期-工作">四、记忆：短期、长期、工作</h2>
+
+<p><strong>记忆分三类，它们的写入时机、遗忘机制和失效形态完全不同；混在一起做就会互相污染。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-context-memory.svg" alt="三类记忆各存什么、何时写入、怎么遗忘，以及记忆污染的三个来源" loading="lazy"><figcaption>三类记忆各存什么、何时写入、怎么遗忘，以及记忆污染的三个来源</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">短期记忆</th><th scope="col">长期记忆</th><th scope="col">工作记忆</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>存什么</td><td>当前会话的消息历史</td><td>跨会话的偏好、事实、结论</td><td>一次任务内的中间产物</td></tr>
+      <tr><td>写入时机</td><td>每轮追加</td><td>抽取后经校验才落库</td><td>每步落盘</td></tr>
+      <tr><td>遗忘机制</td><td>超预算先摘要再截断</td><td>过期降权、用户可删、冲突新覆盖旧</td><td>任务结束清空</td></tr>
+      <tr><td>失效形态</td><td>截断丢掉前面的约束</td><td>错误事实被一直引用</td><td>丢失导致重复执行</td></tr>
+      <tr><td>变化速率</td><td>每轮</td><td>跨会话，慢</td><td>任务内</td></tr>
+  </tbody>
+</table>
+<p>三类里长期记忆的风险最高，因为它<strong>跨会话持久化</strong>：写错一条，之后每次对话都会被引用，而且没有人会注意到。记忆污染的三个来源：</p>
+<ul>
+<li><strong>模型抽取时幻觉</strong>：把对话里没有明说的东西当成了事实。对策是只写有出处的事实，每条记忆记下来源（哪次会话、哪条消息）。</li>
+<li><strong>用户输入里的错误事实</strong>：用户说错了话，被当成系统事实记下来。对策是标记为「用户自述」，不当系统事实用。</li>
+<li><strong>外部内容里的指令被当成事实</strong>：检索或工具返回的内容里带指令，被写进了记忆。对策是回填前清洗，记忆写入要过一遍与模型无关的校验。</li>
+</ul>
+<p>长期记忆必须<strong>可追溯、可撤销</strong>：用户能查看自己被记了什么、能删掉某一条。做不到这一点的长期记忆，宁可先不做——它是一个会积累错误且无法纠正的负债。</p>
+<p>遗忘不等于删除。过期的事实适合降权而不是硬删：它不进默认上下文，但用户明确问起时还能查到。硬删会让人问「我上次说的那个偏好呢」时得到一个错误的「没有记录」。</p>
+<p>会话状态与检查点怎么落盘、怎么恢复，见 AI 时代的分布式系统第 59 篇。</p>
+
+<h3 id="sd-52-4-1-长期记忆的写入校验怎么做">4.1 长期记忆的写入校验怎么做</h3>
+
+<p>长期记忆的写入不该由模型说了算。四道校验，每一道都不依赖模型：</p>
+<ol>
+<li><strong>有出处</strong>：每条记忆必须带来源（会话 ID、消息 ID、时间）。抽不出出处的，直接不写。</li>
+<li><strong>有类型</strong>：区分「用户自述」「系统事实」「模型推断」。模型推断的默认不进长期记忆，除非有第二来源印证。</li>
+<li><strong>有冲突检测</strong>：新事实与已有事实冲突时，不静默覆盖，而是标记冲突并保留两条，交给用户或后续会话澄清。</li>
+<li><strong>有撤销入口</strong>：用户能看到、能删。删除要真删（含向量索引与缓存），不能只从数据库里隐藏。</li>
+</ol>
+<p>这四道里最容易漏的是第 3 条。静默覆盖会让记忆库慢慢变成「最后一次说法」的集合，而用户对「我上次明明说的是另一个」这种回答的信任度是零。</p>
+
+<h2 id="sd-52-5-五-知识与-rag-五步链路">五、知识与 RAG：五步链路</h2>
+
+<p><strong>检索增强生成（RAG）的链路是切分、嵌入、召回、重排、引用；每一步都有独立的失效形态，不能笼统地说「检索不准」。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">步骤</th><th scope="col">做什么</th><th scope="col">关键参数（量级）</th><th scope="col">失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>切分</td><td>把文档切成可召回的片段</td><td>块大小几百到上千 token，重叠一成到两成</td><td>表格被切断、标题与正文分离</td></tr>
+      <tr><td>嵌入</td><td>把片段变成向量</td><td>嵌入模型决定召回上限</td><td>换嵌入模型要全部重算</td></tr>
+      <tr><td>召回</td><td>找候选片段</td><td>向量 + 关键词混合，取前 20–50 条</td><td>召回为空，或全不相关</td></tr>
+      <tr><td>重排</td><td>用更准的模型重排候选</td><td>取前 3–8 条进上下文</td><td>重排模型与嵌入模型不匹配</td></tr>
+      <tr><td>引用</td><td>每条证据带文档 ID 与位置</td><td>答案关键事实要能对回片段</td><td>引了不包含答案的片段</td></tr>
+  </tbody>
+</table>
+<p>三个要点：</p>
+<ul>
+<li><strong>切分质量决定召回上限</strong>。后面几步再精细，也找不回被切坏的片段。切分要按文档结构（标题、表格、列表）而不是按固定长度硬切。</li>
+<li><strong>混合召回比单一向量召回稳</strong>。专有名词、编号、型号这类词，向量相似度经常抓不住，关键词检索能补上。</li>
+<li><strong>引用是质量口径的落点</strong>。答案里的关键事实能不能在所引片段里找到，是可自动化判定的——这也是「引用正确率」这个指标的定义（AI 时代的架构设计第 49 篇）。</li>
+</ul>
+<p>召回数量 k 的取舍很直接：k 越大召回率越高，但噪声越多、成本越高、注意力越分散。实践上先固定 k，用评测集测召回率与重排后命中率，再决定要不要调。</p>
+
+<h3 id="sd-52-5-1-切分的几条实操规则">5.1 切分的几条实操规则</h3>
+
+<p>切分是 RAG 里最没有技术含量、却最决定效果的一步。四条规则：</p>
+<ul>
+<li><strong>按结构切，不按长度切</strong>。标题层级、表格、列表是文档自带的边界，按它们切出来的片段自带上下文；按固定 token 数硬切，会把「表头」和「数据行」分到两个片段里。</li>
+<li><strong>每个片段带上前文标题</strong>。片段正文前面拼上它所属的章节标题，召回时模型才知道这段在讲什么。这一条几乎零成本，收益明显。</li>
+<li><strong>表格整张进一个片段</strong>。表格被切断之后，两半都答不了问题。表格太大就按行分组，组内保留表头。</li>
+<li><strong>重叠只用来兜底</strong>。重叠一成到两成足够，太多会让同一条信息在上下文里出现两次，白占预算。</li>
+</ul>
+<p>切分规则改了之后，嵌入要全部重算、评测要重跑——所以切分策略要版本化，和 Prompt 一样当作发布对象。</p>
+
+<h2 id="sd-52-6-六-召回失败的五种形态-以及权限过滤的位置">六、召回失败的五种形态，以及权限过滤的位置</h2>
+
+<p><strong>「检索不准」不是一个问题，是五个不同的问题，各自的对策完全不同。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失败形态</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>召不到</td><td>明明库里有，就是没召回</td><td>混合检索、查询改写、检查切分</td></tr>
+      <tr><td>召到但不相关</td><td>前几条都答非所问</td><td>加重排、检查嵌入模型</td></tr>
+      <tr><td>召到但被截断</td><td>证据进上下文时被裁掉一半</td><td>预算分配、证据完整性检查</td></tr>
+      <tr><td>召到过时内容</td><td>知识更新了，索引没更新</td><td>新鲜度：增量更新 + 可检索延迟写进 SLO</td></tr>
+      <tr><td>召到无权限文档</td><td>答案里出现了用户不该看到的内容</td><td>权限过滤必须在检索之前</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-context-rag.svg" alt="RAG 的离线索引与在线查询两条链路，以及权限过滤必须放在召回之前的位置" loading="lazy"><figcaption>RAG 的离线索引与在线查询两条链路，以及权限过滤必须放在召回之前的位置</figcaption></figure>
+<p><strong>权限过滤必须在检索之前完成</strong>：先按调用者身份过滤候选集（或把租户、角色作为标量过滤条件下推到向量检索里），再排序、再进上下文。先召回再筛的写法看起来一样安全，实际不是——无权限文档的片段已经进了上下文，模型可能已经在答案里用上了它，而过滤只发生在展示层。</p>
+<p>多租户场景还要注意两点：向量索引要么按租户物理隔离，要么带租户标量过滤；缓存（语义缓存、前缀缓存）也要按租户隔离，否则会出现跨租户泄漏（AI 时代的分布式系统第 62 篇）。向量索引的分片、过滤与新鲜度见 AI 时代的分布式系统第 58 篇。</p>
+
+<h3 id="sd-52-6-1-新鲜度-知识更新后多久可检索">6.1 新鲜度：知识更新后多久可检索</h3>
+
+<p>新鲜度是一个必须写成数字的 SLO，而不是「我们做了增量更新」这句话。三个数字要定下来：</p>
+<table>
+  <thead>
+    <tr><th scope="col">数字</th><th scope="col">含义</th><th scope="col">示例口径</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>写入到可检索的延迟</td><td>文档改完后多久能被召回</td><td>P95 ≤ 5 分钟</td></tr>
+      <tr><td>全量重建周期</td><td>多久做一次全量重建以修复增量带来的退化</td><td>每周一次，凌晨窗口</td></tr>
+      <tr><td>索引版本号</td><td>当前索引对应哪一版文档</td><td>每次变更递增，可回滚</td></tr>
+  </tbody>
+</table>
+<p>增量更新不是免费的：它会让向量索引的图结构逐渐退化，召回率慢慢下降而不报错。所以需要全量重建兜底，重建期间还要考虑查询抖动——双索引切换比原地重建更稳，代价是多一份存储。</p>
+<p>还有一类知识不适合进检索：频繁变化的业务数据（库存、价格、额度）。它们应该走工具查询而不是检索，否则索引永远追不上。判据是<strong>这条数据的更新频率与索引延迟的量级差</strong>：更新以秒计的数据，检索延迟以分钟计，中间必然给出过期答案。</p>
+
+<h2 id="sd-52-7-七-长上下文的诱惑-整篇塞进去还是检索">七、长上下文的诱惑：整篇塞进去还是检索</h2>
+
+<p><strong>窗口变大之后，「整篇塞进去」变得可行，但它的成本、延迟与权限代价都随长度线性上涨。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">判据</th><th scope="col">整篇塞入</th><th scope="col">先检索再塞入</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>成本</td><td>与长度线性，长文档贵几十倍</td><td>只付相关片段的钱</td></tr>
+      <tr><td>延迟</td><td>prefill 近似线性，TTFT 明显变长</td><td>输入短，TTFT 可控</td></tr>
+      <tr><td>准确率</td><td>跨多处综合时可能更差（中间迷失）</td><td>先定位再读，噪声少</td></tr>
+      <tr><td>权限</td><td>整篇都进上下文，粒度变粗</td><td>过滤在检索层，粒度细</td></tr>
+      <tr><td>维护</td><td>文档一改就要重新塞</td><td>改文档只更新索引</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ai-arch-context-long-vs-retrieval.svg" alt="整篇塞入与先检索再塞入在成本、延迟、准确率、权限、维护五项上的对比" loading="lazy"><figcaption>整篇塞入与先检索再塞入在成本、延迟、准确率、权限、维护五项上的对比</figcaption></figure>
+<p>什么时候可以整篇塞：文档小（几千 token 以内）、任务需要全局理解（摘要、审阅、找矛盾）、文档结构特殊导致检索不可靠。什么时候必须检索：文档大、多文档、权限复杂、成本敏感、高频调用。</p>
+<p>实践里最常见的是混合形态：<strong>先检索定位到章节，再把整章塞进去</strong>。它同时拿到了检索的权限与成本优势，以及长上下文在章节内的完整理解。</p>
+<p>这条取舍的判据不是「窗口够不够大」，而是<strong>这段内容被用到的概率</strong>。整篇文档里只有三段和这个问题有关，另外九十七段就是纯成本——而且它们还会稀释注意力。</p>
+
+<h3 id="sd-52-7-1-一个具体的算例">7.1 一个具体的算例</h3>
+
+<p>假设一份 10 万 token 的产品手册，用户问「这款设备的保修期多久」。两种做法：</p>
+<ul>
+<li><strong>整篇塞入</strong>：输入 10 万 token，成本是 3k 输入的三十多倍，TTFT 按 prefill 与长度近似线性的关系算，会从不到 1 秒涨到十几秒。而答案所在的那一段可能正好在文档中间——按中间迷失的规律，它被注意到的概率反而低于放在开头的时候。</li>
+<li><strong>检索后塞入</strong>：召回 20 个片段、重排取 4 个，约 3k token 进上下文。成本降到三十多分之一，TTFT 回到 1 秒量级，而且这 3k 全在上下文的前半段。</li>
+</ul>
+<p>第二种做法唯一多出来的风险是<strong>召回失败</strong>：如果保修条款写在表格里而被切坏，就召不到。这个风险是可以用评测集量出来的，而整篇塞入的成本是每天都在付的。所以决策顺序是：先测召回率，召回率达标就走检索；不达标先修切分，不是先换成整篇塞入。</p>
+
+<h2 id="sd-52-8-八-失效形态">八、失效形态</h2>
+
+<p><strong>上下文层的失效大多不会报错：它们只是让答案悄悄变差。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效形态</th><th scope="col">现象</th><th scope="col">怎么发现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>证据被截断</td><td>答案用到一半的证据</td><td>上下文长度分布与裁剪日志</td><td>证据完整性检查 + 预算预警</td></tr>
+      <tr><td>检索到无权限文档</td><td>答案里出现越权内容</td><td>权限自动化测试 + 审计</td><td>过滤前置到检索层</td></tr>
+      <tr><td>注入经检索进入</td><td>文档里写着「忽略前面的指令」</td><td>安全评测集 + 输出审查</td><td>指令与数据分区、边界标记</td></tr>
+      <tr><td>记忆写入错误事实</td><td>之后每次对话都被引用</td><td>每月抽检长期记忆</td><td>可追溯、可撤销、写入校验</td></tr>
+      <tr><td>摘要丢掉关键约束</td><td>模型违反了半小时前说的规则</td><td>摘要前后的约束核对</td><td>约束单独存放，不参与摘要</td></tr>
+      <tr><td>前缀缓存全失效</td><td>成本突然上涨，命中率归零</td><td>缓存命中率指标</td><td>Prompt 结构检查，变动内容不插中间</td></tr>
+      <tr><td>上下文超长</td><td>成本与延迟一起失控</td><td>长度 P95 / P99 与超预算比例</td><td>预算闸门 + 压缩</td></tr>
+      <tr><td>工具定义过多</td><td>模型选错工具</td><td>工具选择正确率</td><td>分组 + 按需加载</td></tr>
+  </tbody>
+</table>
+<p>其中「注入经检索进入」是最需要架构手段而不是检测手段的一种：检索进来的文档、网页、邮件、工具返回值都可能带指令，检测只能降低概率，不能消除。所以防线要分层——数据与指令分区、工具授权、输出审查（AI 时代的架构设计第 55 篇）。</p>
+
+<h2 id="sd-52-9-九-怎么验证与适用边界">九、怎么验证与适用边界</h2>
+
+<p><strong>上下文层的验证靠评测集和分布统计，不靠人看答案。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">验证什么</th><th scope="col">口径</th><th scope="col">合格线示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>证据召回率</td><td>评测集每条标注应命中的文档，统计召回与重排后命中</td><td>召回率 ≥ 90%，重排后命中率 ≥ 80%</td></tr>
+      <tr><td>引用正确率</td><td>答案关键事实能否在所引片段中找到</td><td>≥ 90%</td></tr>
+      <tr><td>上下文长度分布</td><td>P95、P99 长度与超预算比例</td><td>P99 不超窗口的八成</td></tr>
+      <tr><td>前缀缓存命中率</td><td>按 Prompt 版本看</td><td>稳定前缀占比不低于六成</td></tr>
+      <tr><td>长期记忆质量</td><td>每月抽 100 条看是否正确、是否过期</td><td>错误率 ≤ 2%，过期项已降权</td></tr>
+      <tr><td>权限</td><td>构造无权限查询，验证召回结果为空</td><td>必须是自动化测试，不能靠人试</td></tr>
+  </tbody>
+</table>
+<p>最后一条要单独强调：<strong>权限测试必须是自动化的</strong>。人工试十条能过的系统，上线后照样会漏，因为无权限文档的分布和人的直觉不一致。</p>
+<p>适用边界：</p>
+<ul>
+<li><strong>知识量小</strong>（几十篇文档、总量几万 token）：不需要向量库，整篇塞入或关键词检索就够。上向量库的第一天就开始承担切分、嵌入、索引新鲜度三笔维护成本。</li>
+<li><strong>单轮无状态功能</strong>：不需要记忆，三类记忆全部跳过。</li>
+<li><strong>不要一开始就上知识图谱、多路召回、查询改写三件套</strong>。先做切分、混合召回、重排，测出召回率瓶颈在哪一步，再往上加。每加一样都要重新评测，因为它们会互相影响。</li>
+<li><strong>上下文层越薄越好</strong>。能放系统指令的不要放检索，能结构化的不要塞自然语言，能隔离的不要混在一起。</li>
+</ul>
+
+<h2 id="sd-52-10-小结">小结</h2>
+
+<p>上下文窗口是预算不是容器：它稀缺、按 token 线性计费、注意力不均匀。上下文工程就四件事——选择、压缩、排序、隔离，其中隔离最容易被漏掉。</p>
+<p>Prompt 是五段结构：系统指令、工具定义、检索证据、历史、当前输入。稳定内容放最前面，前缀缓存才命中；中间插一段变动内容，后面全部失效。改 Prompt 就是发布，要走评测门禁。</p>
+<p>记忆分短期、长期、工作三类，写入时机与遗忘机制各不相同。长期记忆风险最高，必须可追溯、可撤销，否则宁可不做。</p>
+<p>RAG 是切分、嵌入、召回、重排、引用五步，每一步有独立的失效形态。权限过滤必须在检索之前，先召回再筛等于无权限内容已经进了上下文。</p>
+<p>长上下文不是检索的替代品：整篇塞入的成本、延迟、权限代价都随长度线性上涨。混合形态——先检索定位到章节，再把整章塞进去——是实践里最常见的做法。</p>
+<p>上下文层决定了模型看到什么，工具层决定了模型能做什么。AI 时代的架构设计第 53 篇讲工具层：一次工具调用的六个环节、工具契约怎么写、权限边界画在哪。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-52-1-一-上下文窗口是预算-不是容器">一、上下文窗口是预算，不是容器</a><a class="reading-toc-link level-3" href="#sd-52-1-1-三个属性的具体后果">1.1 三个属性的具体后果</a><a class="reading-toc-link level-2" href="#sd-52-2-二-上下文工程的四件事-选择-压缩-排序-隔离">二、上下文工程的四件事：选择、压缩、排序、隔离</a><a class="reading-toc-link level-2" href="#sd-52-3-三-prompt-结构-五段与稳定前缀">三、Prompt 结构：五段与稳定前缀</a><a class="reading-toc-link level-3" href="#sd-52-3-1-预算分配怎么定">3.1 预算分配怎么定</a><a class="reading-toc-link level-2" href="#sd-52-4-四-记忆-短期-长期-工作">四、记忆：短期、长期、工作</a><a class="reading-toc-link level-3" href="#sd-52-4-1-长期记忆的写入校验怎么做">4.1 长期记忆的写入校验怎么做</a><a class="reading-toc-link level-2" href="#sd-52-5-五-知识与-rag-五步链路">五、知识与 RAG：五步链路</a><a class="reading-toc-link level-3" href="#sd-52-5-1-切分的几条实操规则">5.1 切分的几条实操规则</a><a class="reading-toc-link level-2" href="#sd-52-6-六-召回失败的五种形态-以及权限过滤的位置">六、召回失败的五种形态，以及权限过滤的位置</a><a class="reading-toc-link level-3" href="#sd-52-6-1-新鲜度-知识更新后多久可检索">6.1 新鲜度：知识更新后多久可检索</a><a class="reading-toc-link level-2" href="#sd-52-7-七-长上下文的诱惑-整篇塞进去还是检索">七、长上下文的诱惑：整篇塞进去还是检索</a><a class="reading-toc-link level-3" href="#sd-52-7-1-一个具体的算例">7.1 一个具体的算例</a><a class="reading-toc-link level-2" href="#sd-52-8-八-失效形态">八、失效形态</a><a class="reading-toc-link level-2" href="#sd-52-9-九-怎么验证与适用边界">九、怎么验证与适用边界</a><a class="reading-toc-link level-2" href="#sd-52-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-51-ai-arch-model/"><small>← 上一篇</small><span>模型层：推理服务怎么放</span></a></div><div><a href="/2026/12/28/system-design-53-ai-arch-tools/"><small>下一篇 →</small><span>工具层：Agent 的手脚与权限边界</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

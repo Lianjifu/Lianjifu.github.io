@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 57 · 推理服务的分布式 | 软件系统设计笔记</title>
+  <meta name="description" content="GPU 不能超卖、启动慢、显存即容量：调度单位为什么变成显存乘时间，批处理用多少延迟换利用率，prefill 与 decode 分离解决什么，以及扩缩容为什么总慢半拍。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 57 · 推理服务的分布式">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-57-ai-dist-inference/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="GPU 不能超卖、启动慢、显存即容量：调度单位为什么变成显存乘时间，批处理用多少延迟换利用率，prefill 与 decode 分离解决什么，以及扩缩容为什么总慢半拍。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-57-ai-dist-inference/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 57 ·</span>
+      <h1 class="post-title" itemprop="name headline">推理服务的分布式</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>分布式系统第 30 篇讲的是「到点了谁执行」：任务是一段 CPU 时间，副本可以随便加，加完再分片。推理服务把这个前提换掉了——它要调度的不是核，是显存。一份模型权重加载进去就占掉几十 GB，显存不够就什么都跑不了，而扩容要等几分钟。</p>
+  <p>这一篇讲四件事：GPU 的三条硬约束怎么把调度单位改成「显存 × 时间」；批处理、连续批处理与 prefill/decode 分离各自用多少延迟换多少利用率；弹性为什么按 token 吞吐而不是 QPS 估，冷启动的时间花在哪；多模型多租户与跨区域部署时，显存碎片、权重共享、数据驻留各自怎么落到设计上。每一条都写清代价和失效形态。</p>
+  <p>模型该自建、托管还是混合，路由与降级链怎么排，属于模型层的选型，见 AI 时代的架构设计第 51 篇。这一篇只讲「这些服务被放到多台机器上之后，分布式的那些问题变成了什么样」。</p>
+</blockquote>
+
+<h2 id="sd-57-1-一-gpu-不是核-三条硬约束同时成立">一、GPU 不是核：三条硬约束同时成立</h2>
+
+<p><strong>推理服务的容量规划之所以和普通服务不一样，是因为 GPU 上有三条约束同时成立，而这三条在 CPU 上都不成立。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">约束</th><th scope="col">CPU 服务上是什么样</th><th scope="col">GPU 推理服务上是什么样</th><th scope="col">直接后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>不能超卖</td><td>可以超卖两三倍，峰值靠抢占和降级吸收</td><td>显存是独占的物理资源，权重加载进去之后别人就用不了</td><td>容量按最坏情况买，省不下钱</td></tr>
+      <tr><td>启动慢</td><td>进程起来就绪，秒级</td><td>拉权重、加载进显存、预热，几十秒到几分钟</td><td>扩容来不及，缩容要挑时机</td></tr>
+      <tr><td>显存即容量</td><td>内存不够时进程整体不可用，影响所有功能</td><td>某个模型的显存不够，只是这个模型放不下</td><td>单个模型的规模上限在选型阶段就被卡死</td></tr>
+      <tr><td>利用率靠批处理</td><td>单个请求就能吃满一个核</td><td>单个请求只占算力的一小块</td><td>不批处理，GPU 大部分时间在等</td></tr>
+  </tbody>
+</table>
+<p>第三条约束可以用一个公开的算式算出来：模型权重的体积约等于参数量乘位宽。一份 70B（700 亿参数）的模型按半精度（每个参数 16 位）存放，权重约 140 GB；量化到 8 位约 70 GB，4 位约 35 GB。这个数是算出来的，不是谁家披露的，但它在选型阶段就能回答「放不放得下」——放不下就得切成多卡，或者降精度，代价立刻体现在延迟和成本上。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>显存是推理服务的硬边界。</strong> CPU 服务的容量问题通常是「平均负载对峰值」的统计问题，可以靠超卖和排队平滑；GPU 服务的容量问题先是「装不装得下」的算术问题，装得下之后才是排队问题。</p>
+</aside>
+<p>最后一行约束解释了这一组里后面三章要处理的现象：一个请求在解码阶段每次只算一个 token，单看这一步，GPU 的算力利用率很低；只有把多个请求凑成一批一起算，算力才用得起来。于是延迟和吞吐成了同一个旋钮的两端——批凑得越大，吞吐越高，单个请求等得越久。</p>
+
+<h2 id="sd-57-2-二-调度单位是显存乘时间">二、调度单位是显存乘时间</h2>
+
+<p><strong>CPU 集群的调度单位是「核 × 时间」，推理集群的调度单位是「显存 × 时间」；差的不是一个单位，是一整套估算方法。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-infer-gpu-unit.svg" alt="调度单位从「核 × 时间」变成「显存 × 时间」" loading="lazy"><figcaption>调度单位从「核 × 时间」变成「显存 × 时间」</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">CPU 服务</th><th scope="col">推理服务</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容量口径</td><td>QPS × 平均 CPU 时间 = 核数</td><td>每秒输出 token 数 × 并发序列数 = 显存</td></tr>
+      <tr><td>扩缩容信号</td><td>CPU 使用率</td><td>排队长度、显存水位、TTFT（首 token 时间）</td></tr>
+      <tr><td>单请求占用的资源</td><td>几毫秒的核时间，用完就还</td><td>几秒到几十秒的独占显存，从生成开始占到结束</td></tr>
+      <tr><td>资源碎片</td><td>内存按页分配，碎片影响小</td><td>权重整块占，多模型混部时碎片会吃掉显存</td></tr>
+  </tbody>
+</table>
+<p>显存这一侧要算三块：权重、KV 缓存（Key-Value Cache，把已算过的注意力中间结果存下来，解码时不必重算）、激活与运行时开销。KV 缓存的大小有公开的算式：每条序列每个 token 约占 2 × 层数 × KV 头数 × 头维度 × 字节数。按一个 32 层、32 个头、头维度 128 的模型、半精度算，一条序列每个 token 约 512 KB；64 条并发、每条 4096 token，KV 缓存就是 128 GB。同一个模型如果按 7B 参数算，权重只有 14 GB。</p>
+<p>也就是说，<strong>显存的大头往往不是权重，是并发数乘上下文长度</strong>。采用分组查询注意力（GQA，Grouped-Query Attention，多个查询头共用一组 KV 头）的模型，KV 头数少于查询头数，上面这个数按比例缩小，但量级关系不变：并发翻倍、上下文翻倍，KV 缓存翻四倍。</p>
+<p>这直接推出两条和 CPU 集群完全不同的结论：</p>
+<ul>
+<li><strong>一条序列一旦开始生成，就占住一块显存直到结束。</strong> 调度器不能像对 CPU 请求那样「估个平均值就行」，它得按最坏情况（请求声明的最大输出长度）预留，或者在生成过程中动态判断要不要提前中止。</li>
+<li><strong>调度的最小时间粒度是请求的生命周期，不是请求本身。</strong> CPU 请求是「处理几毫秒就还」，推理请求是「占用几十秒」，两者对抢占、迁移、超时的定义全都不同。</li>
+</ul>
+<p>和分布式系统第 30 篇对照：那里的判据是「任务分片键必须与数据路由键一致」，分错了表现为一部分数据被处理两遍、另一部分没人处理；这里的路由键是模型版本加显存余量，分错了的表现是显存溢出，整张卡上的请求一起失败。相似之处在于两者都要求「先固定一个不随部署形态变化的键，再让实例去领」，区别在于这里多了一个物理上搬不动的资源。</p>
+
+<h2 id="sd-57-3-三-批处理-利用率与延迟是同一个旋钮">三、批处理：利用率与延迟是同一个旋钮</h2>
+
+<p><strong>批处理是推理服务唯一能把利用率拉起来的手段，代价全部落在延迟上；连续批处理把「等一批凑齐」这件事去掉了，换来的是更复杂的显存管理和更不稳的尾延迟。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-infer-batching.svg" alt="三种批处理：等一批、到点发车、每步重组" loading="lazy"><figcaption>三种批处理：等一批、到点发车、每步重组</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">怎么做</th><th scope="col">利用率</th><th scope="col">延迟代价</th><th scope="col">典型失效</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>静态批</td><td>凑够 N 个请求一起算，凑不满就一直等</td><td>低</td><td>等待时间，加上批内最慢的决定整批</td><td>小流量时请求白等，短请求被长请求拖死</td></tr>
+      <tr><td>动态批</td><td>到达即发车，或者到超时窗口就发车</td><td>中</td><td>超时窗口带来的固定延迟</td><td>窗口配大了延迟高，配小了利用率低</td></tr>
+      <tr><td>连续批（迭代级）</td><td>每个解码步都重新组批：完成的序列立刻退出，新到的请求下一步就加入</td><td>高</td><td>几乎没有等待时间</td><td>批大小剧烈波动，显存估算难，长序列仍会拖住同批</td></tr>
+  </tbody>
+</table>
+<p>连续批处理解决的是静态批里最刺眼的一个问题：一条序列生成结束后，它占的位置要等整批结束才释放，于是短请求被同批的长请求拖着。连续批处理在每一步迭代之后都重新组批，完成的序列立刻让出显存，新请求在下一步就能补位。</p>
+<p>代价有两处。一是<strong>批大小每一步都在变</strong>，KV 缓存的显存必须能动态分配和回收；常见做法是把 KV 缓存切成固定大小的块按需分配（分页式显存管理），块太小管理开销大，块太大又回到碎片问题。二是<strong>批内的请求并不等价</strong>：prompt 长度差十倍的两个请求放在同一批里，prefill 阶段的计算量差十倍，互相干扰——这就是下一章要处理的事。</p>
+<p>批处理的收益和代价要用两组指标分别看，混在一起看就什么都看不出来：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">口径</th><th scope="col">看什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>吞吐</td><td>每张卡每秒输出的 token 数</td><td>批处理换来了多少利用率</td></tr>
+      <tr><td>TTFT</td><td>请求到达到第一个 token 返回的时间</td><td>排队与 prefill 阶段的延迟</td></tr>
+      <tr><td>TPOT</td><td>相邻两个输出 token 的间隔（Time Per Output Token）</td><td>解码阶段顺不顺，有没有卡顿</td></tr>
+  </tbody>
+</table>
+<p>批处理的几个旋钮要一起调，单调一个必然顾此失彼：</p>
+<pre><code class="language-yaml">  # 一组互相牵制的旋钮：任何一个调大，都会推高另外两个里的某一个
+max_batch_size: 64          # 批内最多多少条序列
+max_batch_tokens: 16384     # 批内 token 上限（决定显存占用）
+batch_timeout_ms: 20        # 等凑批的最长时间，直接加在 TTFT 上
+max_queued_requests: 200    # 排队上限，超出就拒绝</code></pre>
+<p><code>batch_timeout_ms</code> 加上调度与组批的开销，就是低负载时每个请求白付的延迟：它配成 20 毫秒，TTFT 的下限就是 20 毫秒加上 prefill 的时间。所以交互式场景通常把它压到几毫秒，批量场景才放到几百毫秒；<code>max_batch_tokens</code> 则是显存预算的另一种写法，它和并发数、上下文长度一起决定这张卡会不会溢出。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>只看平均延迟会完全看不出批处理的伤害。</strong> 批处理把延迟的代价集中在尾部：平均延迟可能只涨了 20%，P99 涨了十倍，而用户投诉的正是那 1%。TTFT 和 TPOT 的 P95、P99 要单独进监控。</p>
+</aside>
+
+<h2 id="sd-57-4-四-prefill-与-decode-分离-两个阶段不该共用一个旋钮">四、prefill 与 decode 分离：两个阶段不该共用一个旋钮</h2>
+
+<p><strong>一次请求的两个阶段资源画像完全不同：prefill 是算力密集的，decode 是显存带宽密集的。把它们放在同一批里，等于让两种互相干扰的负载共用一个旋钮。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">prefill（预填充）</th><th scope="col">decode（解码）</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>做什么</td><td>把整个 prompt 一次算完，产出第一个 token 和 KV 缓存</td><td>每次算一个 token，追加到序列末尾</td></tr>
+      <tr><td>计算特征</td><td>一次处理上千个 token，矩阵运算大，算力吃满</td><td>每步只算一个 token，瓶颈在显存带宽而不是算力</td></tr>
+      <tr><td>并行性</td><td>请求内的 token 可以并行算</td><td>同一条序列内严格串行，只能靠批内多条序列并行</td></tr>
+      <tr><td>延迟指标</td><td>TTFT</td><td>TPOT</td></tr>
+      <tr><td>耗时量级</td><td>随 prompt 长度近似线性，几百毫秒到几秒</td><td>每个 token 几十毫秒，随模型与硬件变化</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-infer-prefill-decode.svg" alt="prefill 与 decode：混在一批里互相干扰，分开之后各管各的" loading="lazy"><figcaption>prefill 与 decode：混在一批里互相干扰，分开之后各管各的</figcaption></figure>
+<p>混在一个实例里，具体会出三件事：</p>
+<ol>
+<li><strong>队头阻塞。</strong> 一个长 prompt 的 prefill 插进 decode 批，这一批里所有正在输出的请求都要等它算完。用户看到的不是报错，是「生成到一半卡住了」——这是推理服务里最常见的卡顿投诉来源。</li>
+<li><strong>两个 SLO 没法分开定。</strong> 交互式对话对 TTFT 敏感，长文生成对 TPOT 敏感，两类流量抢同一份资源时，谁被牺牲只能靠运气。</li>
+<li><strong>扩缩容的信号被混淆。</strong> 排队的是 prefill 还是 decode，决定了该加算力还是加显存带宽；混在一起就只能整体加卡。</li>
+</ol>
+<p>分离的做法是拆成两个池：prefill 池算完之后，把 KV 缓存传给 decode 池的实例继续生成。三条代价必须一起算进去：</p>
+<ul>
+<li><strong>KV 缓存的跨机传输本身有成本。</strong> 几十 GB 级别的 KV 缓存走网络，量级在几十毫秒到几百毫秒，还会吃掉带宽；它直接把分离省下来的时间吃掉一部分。</li>
+<li><strong>两侧的容量要分别配。</strong> 配比取决于 prompt 长度与输出长度的比例，而这个比例随业务变化——检索增强问答的 prompt 长输出短，写作和推理链的 prompt 短输出长。配比不跟着调，就变成一边闲一边排队。</li>
+<li><strong>链路变长，失败点变多。</strong> 传输中断要能重传或者回退到混合部署，否则一次网络抖动会让整批请求失败。</li>
+</ul>
+<p>判据也简单：<strong>输出短、prompt 长的场景分离收益小，输出长、prompt 短的场景分离收益大。</strong> 混合部署不是落后的做法，它是小规模、低成本场景下的合理选择——分离多出来的那套调度和传输，只有在两类负载确实互相干扰时才值得。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>KV 缓存跨请求复用（相同前缀不必重算）会大幅降低 prefill 的成本，它属于 AI 时代的分布式系统第 62 篇。这里只说它对调度的影响：缓存命中率一变，prefill 池的容量估算就变，所以命中率必须进容量模型，不能只当成本优化看。</p>
+</aside>
+
+<h2 id="sd-57-5-五-弹性-按-token-吞吐估容量-冷启动决定扩缩容的形状">五、弹性：按 token 吞吐估容量，冷启动决定扩缩容的形状</h2>
+
+<p><strong>推理服务的扩缩容信号不是 CPU 使用率，而是 token 吞吐与排队长度；它的扩容速度被三段冷启动钉死在分钟级，「流量涨了自动扩容」在这个场景里基本不成立。</strong></p>
+<p>容量估算的口径要先换过来。假设一个日活 100 万的问答应用，高峰同时在线 1 万个会话，每个会话每 20 秒发一次请求、平均输出 300 token，那么高峰是每秒 500 个请求、每秒 15 万个输出 token。如果单卡在连续批处理下实测能提供每秒 2000 个输出 token（这个数随模型、精度、硬件差别很大，必须用自家实测值），就需要约 75 张卡；再算上 prefill 的成本和 30% 的冗余，是 100 张左右。<strong>500 QPS 看起来是个小数字，换算过来却是上百张卡。</strong></p>
+<p>冷启动的三段时间是：</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">做什么</th><th scope="col">量级</th><th scope="col">能不能压缩</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调度与起容器</td><td>分配 GPU、拉起容器与进程</td><td>几十秒</td><td>预留实例池：先起好再接流量</td></tr>
+      <tr><td>权重分发</td><td>从对象存储拉几十 GB 的权重</td><td>几十秒到几分钟，取决于带宽</td><td>权重预分发到节点本地盘；节点间对等分发</td></tr>
+      <tr><td>加载与预热</td><td>拷进显存、编译算子、跑几条请求</td><td>几十秒到几分钟</td><td>按「模型 + 硬件版本」缓存算子编译结果</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-infer-cold-start.svg" alt="冷启动的三段：扩容信号到可接流量之间是分钟级" loading="lazy"><figcaption>冷启动的三段：扩容信号到可接流量之间是分钟级</figcaption></figure>
+<p>三段加起来是一到五分钟，而流量尖峰通常只有几十秒。应对只有三条路，各有各的账单：</p>
+<table>
+  <thead>
+    <tr><th scope="col">应对</th><th scope="col">做法</th><th scope="col">代价</th><th scope="col">适合什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>预留实例</td><td>常驻一批已加载好权重的卡</td><td>这些卡长期空转，成本最直接</td><td>流量有稳定基线，尖峰幅度有限</td></tr>
+      <tr><td>预测式扩容</td><td>按历史曲线提前拉起</td><td>对突发无效；预测错了是纯浪费</td><td>早高峰、整点活动这类可预测的峰</td></tr>
+      <tr><td>排队与降级</td><td>超出容量的请求排队、降级到小模型或直接拒绝</td><td>用户感知延迟或质量下降</td><td>尖峰短、可接受降级</td></tr>
+  </tbody>
+</table>
+<p>缩容比扩容更保守。一张卡上可能有几十条正在生成的序列，缩掉这张卡要么等它们全部结束（可能几十秒），要么把它们迁移走（KV 缓存迁移很贵），要么中断让客户端重试。所以缩容的判据不是「显存空了多少」，而是「这块卡上还有没有在生成的序列」。</p>
+<p>和分布式系统第 30 篇再对照一次：那里的任务可以随时被杀、换一台重跑，代价只是重复执行；这里的请求被杀意味着用户已经看到的输出要重来，代价是体验。所以那边「重试 + 幂等」是默认配置，这边「先做完再缩」是默认配置。</p>
+
+<h2 id="sd-57-6-六-多模型多租户-碎片-权重共享与抢占规则">六、多模型多租户：碎片、权重共享与抢占规则</h2>
+
+<p><strong>一张卡只放一个模型最省心，但它把利用率和成本都钉死了；多模型混部能省显存，代价是显存碎片、互相干扰，和一套必须显式定义的抢占规则。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">怎么做</th><th scope="col">收益</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一卡一模型</td><td>每张卡只服务一个模型</td><td>简单，无干扰，容量好估</td><td>小模型的卡利用率低；卡数随模型数线性增长</td></tr>
+      <tr><td>一卡多模型</td><td>多个模型的权重常驻显存，按请求切换</td><td>模型多的场景能省卡</td><td>切换有开销；一个模型被打满会挤掉别人</td></tr>
+      <tr><td>权重共享</td><td>同一底座只存一份权重，多个适配器（LoRA）共用</td><td>显存显著下降</td><td>要求同底座；适配器的版本管理变复杂</td></tr>
+      <tr><td>模型并行</td><td>把一个模型切到多张卡上（张量并行或流水线并行）</td><td>大模型跑得起来</td><td>跨卡通信成为瓶颈，延迟上升；故障域变大</td></tr>
+  </tbody>
+</table>
+<p>显存碎片是这个场景特有的。权重是一整块（十几到几十 GB），KV 缓存是按块动态分配的；两者在同一张卡上时，KV 缓存的块一旦分配得零散，剩下的显存明明总量够，却分不出连续的大块。做法是把显存分区：权重区固定，KV 区按块管理，再留 5%–10% 的余量。余量留多少没有公式，只能靠压测——把并发调到预估上限的 1.3 倍，看显存水位曲线的形状。</p>
+<p>多租户混部必须配抢占规则，否则一个租户的批量任务能把所有交互式请求拖死。规则要写清三件事：</p>
+<ol>
+<li><strong>优先级怎么定。</strong> 交互式高于批量，付费等级高于免费，有 SLA 承诺的高于没有的。这一条要写进调度器的配置，而不是靠约定。</li>
+<li><strong>被抢占的是什么。</strong> 整个请求从头重算最简单；把 KV 缓存换出到主机内存再恢复，用户体验好但成本高得多；两条路都要能承受「恢复失败」的结果。</li>
+<li><strong>抢占之后谁来重跑。</strong> 服务端内部重排还是让客户端重试。重跑意味着同一次请求可能被算两遍，输出与计费的幂等怎么保证，见 AI 时代的分布式系统第 61 篇。</li>
+</ol>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>多租户混部最常见的失效不是报错，是互相拖慢。</strong> 一个租户的批量任务把 KV 缓存吃满，交互式请求的 TTFT 从 1 秒涨到 8 秒，错误率一点没变。只看错误率和平均延迟的监控完全发现不了它；必须按租户、按优先级分开看 TTFT 与 TPOT 的分位数。</p>
+</aside>
+
+<h2 id="sd-57-7-七-跨区域-就近推理与数据驻留是两本账">七、跨区域：就近推理与数据驻留是两本账</h2>
+
+<p><strong>推理服务跨区域的理由和普通服务不一样：普通服务跨区域是为了容灾和就近，推理服务还要加上数据驻留和显存成本两本账。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">诉求</th><th scope="col">做法</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>在用户附近部署推理节点，请求落到最近的区域</td><td>权重要在每个区域存一份；跨区流量与一致性</td></tr>
+      <tr><td>数据驻留</td><td>推理节点必须落在数据所在的区域</td><td>模型不能跨区调用，容量不能全局池化；该区域故障时无处可去</td></tr>
+      <tr><td>容灾</td><td>多区域互备</td><td>备用区域也要有 GPU 容量，而 GPU 是最贵的资源——冷备几乎不现实，热备成本翻倍</td></tr>
+      <tr><td>成本</td><td>批量任务放到便宜的区域或时段</td><td>排队时间变长；输入数据要跨区传</td></tr>
+  </tbody>
+</table>
+<p>一条判据：<strong>数据驻留是硬约束，优先于成本和容灾。</strong> 一旦某个区域有数据驻留要求，这个区域的推理容量就必须独立可用，不能指望「别的区域帮它扛」。这和「全局一张 GPU 池」的设想直接冲突，也是很多推理平台第一个被砍掉的设计。</p>
+<p>跨区域容灾对长会话的代价特别高。会话切到另一个区域，KV 缓存就没了，等于整段上下文重新 prefill 一遍；一次几秒钟的切换可能换来几十秒的恢复时间。所以跨区域方案要么放弃长会话的连续性（切过去就重新开始），要么接受这个恢复成本。</p>
+<p>还有一个容易被漏掉的一致性问题：<strong>多区域部署时，模型版本必须同步。</strong> 两个区域跑同一个模型的两个版本，同一个请求在故障切换前后会得到风格和长度都不同的输出——而用户看到的只是「它今天怎么变笨了」。模型升级会让评测结果漂移，版本锁定与灰度怎么做，见 AI 时代的架构设计第 51 篇；这里要补的是：灰度按区域切是最省事的方式，但它天然把「区域」和「版本」绑在了一起，容灾切换时要先确认对端区域的版本，否则切过去的同时也切了版本。</p>
+
+<h2 id="sd-57-8-八-四种失效形态-三种都不报错">八、四种失效形态：三种都不报错</h2>
+
+<p><strong>推理服务最常见的四种故障，前三种在监控上表现为「延迟变高」而不是「错误变多」，按错误率建的告警基本无效。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">根因</th><th scope="col">怎么发现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>显存溢出</td><td>整张卡上的请求一起失败</td><td>并发或上下文长度超预算；碎片</td><td>溢出计数、显存水位</td><td>请求准入按显存预算；留余量；长请求单独队列</td></tr>
+      <tr><td>队头阻塞</td><td>生成到一半卡住几百毫秒到几秒</td><td>长 prefill 插进 decode 批</td><td>TPOT 的 P99 尖刺</td><td>prefill 与 decode 分离；长短请求分队列</td></tr>
+      <tr><td>批处理放大尾延迟</td><td>平均延迟正常，P99 差十倍</td><td>批大小随流量波动</td><td>TTFT、TPOT 的分位数</td><td>按延迟目标动态调批上限；小请求走独立通道</td></tr>
+      <tr><td>扩缩容滞后</td><td>高峰时排队几秒，扩容起来高峰已过</td><td>冷启动是分钟级</td><td>排队长度、扩容耗时</td><td>预留实例 + 预测式扩容 + 排队降级</td></tr>
+      <tr><td>区域间版本不一致</td><td>故障切换前后输出风格、长度都变了</td><td>两个区域的模型版本不同步</td><td>按区域记录模型版本；切换前校验</td><td>切换前校验版本；版本不同就只切非生成类流量</td></tr>
+  </tbody>
+</table>
+<p>第五行是跨区域部署特有的，前四行在任何多机推理服务上都会出现。</p>
+
+<h2 id="sd-57-9-九-怎么验证-口径与四组注入实验">九、怎么验证：口径与四组注入实验</h2>
+
+<p><strong>推理服务的容量和调度结论没法靠评审确认，只能靠压测和注入实验；而且要先把指标口径定死，否则两组人跑出来的数对不上。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">量什么</th><th scope="col">口径示例</th><th scope="col">说明什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>TTFT</td><td>首 token 时间 P95 低于 1.5 秒（交互式场景）</td><td>排队与 prefill 阶段是否健康</td></tr>
+      <tr><td>TPOT</td><td>每个输出 token 的间隔 P95 低于 80 毫秒</td><td>解码阶段顺不顺</td></tr>
+      <tr><td>吞吐</td><td>每张卡每秒输出的 token 数；批大小分布</td><td>批处理换来了多少利用率</td></tr>
+      <tr><td>显存</td><td>峰值水位低于 90%；KV 缓存与并发、上下文长度的关系曲线</td><td>余量够不够，容量模型准不准</td></tr>
+      <tr><td>排队</td><td>排队长度、排队时长 P99</td><td>容量是否已经打满</td></tr>
+      <tr><td>冷启动</td><td>从触发扩容到能接流量的耗时，按三段拆开</td><td>扩容滞后有多长，哪一段最值得优化</td></tr>
+      <tr><td>抢占</td><td>被抢占的请求数、抢占后的恢复成功率</td><td>多租户规则是否真的生效</td></tr>
+  </tbody>
+</table>
+<p>四组注入实验：</p>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">怎么注入</th><th scope="col">验收口径</th><th scope="col">没通过的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>显存打满</td><td>把并发调到预估上限的 1.3 倍</td><td>不溢出；超出的请求被排队或拒绝</td><td>整张卡一起失败，或者所有请求一起变慢</td></tr>
+      <tr><td>长短混流</td><td>同时发 4K prompt 的请求和 100 token 的请求</td><td>短请求的 TPOT P99 不被长请求拉高超过既定阈值</td><td>短请求的尾延迟跟着长请求一起涨</td></tr>
+      <tr><td>强制下线</td><td>下线一张有 50 条在生成序列的卡</td><td>请求要么明确失败可重试，要么被迁移，不留半截状态</td><td>客户端收到一段输出之后被静默截断</td></tr>
+      <tr><td>流量翻倍</td><td>5 分钟内把流量拉到 3 倍</td><td>排队时长不超过阈值；扩容耗时可测；不重复生成、不重复计费</td><td>排队几分钟，扩容完成后高峰已过</td></tr>
+  </tbody>
+</table>
+<p>适用边界也要说清楚。模型只有一个、流量稳定、团队没有专职的平台人力时，一卡一模型加一个固定大小的池子就够了，为它搭调度器、抢占和跨区域容灾是把运维复杂度放大到收益的十几倍。真正需要这套东西的信号有三个：模型数量超过三个、流量有明显尖峰、多租户之间有明确的服务等级差异。</p>
+
+<h2 id="sd-57-10-小结">小结</h2>
+
+<p>推理服务放在多台机器上之后，分布式系统第 30 篇里那些结论的形状没变，内容全换了。调度的对象从「核 × 时间」变成「显存 × 时间」，容量先是「装不装得下」的算术问题，然后才是排队问题；而显存的大头往往不是权重，是并发数乘上下文长度。</p>
+<p>利用率只能靠批处理换，延迟的代价全部落在尾部：静态批等凑批，动态批等窗口，连续批处理在每一步重组批、把等待时间压到接近零，代价是显存必须按块动态管理。prefill 与 decode 的资源画像相反，混在一批里最典型的表现是队头阻塞——用户看到的是生成到一半卡住，而不是报错。</p>
+<p>弹性这一环最容易被低估。容量按 token 吞吐估，不按 QPS；冷启动的三段加起来是一到五分钟，所以尖峰只能靠预留实例、预测式扩容和排队降级来应对，缩容还要比扩容更保守。多租户混部省显存，但必须配抢占规则，否则一个批量任务能把所有交互式请求拖慢，而错误率一点不动。</p>
+<p>这一组接下来往存储这一侧走：检索要用的向量索引，同样要分片、要复制、要重建，只是它的「数据」是一张图，而不是一批行——见 AI 时代的分布式系统第 58 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-57-1-一-gpu-不是核-三条硬约束同时成立">一、GPU 不是核：三条硬约束同时成立</a><a class="reading-toc-link level-2" href="#sd-57-2-二-调度单位是显存乘时间">二、调度单位是显存乘时间</a><a class="reading-toc-link level-2" href="#sd-57-3-三-批处理-利用率与延迟是同一个旋钮">三、批处理：利用率与延迟是同一个旋钮</a><a class="reading-toc-link level-2" href="#sd-57-4-四-prefill-与-decode-分离-两个阶段不该共用一个旋钮">四、prefill 与 decode 分离：两个阶段不该共用一个旋钮</a><a class="reading-toc-link level-2" href="#sd-57-5-五-弹性-按-token-吞吐估容量-冷启动决定扩缩容的形状">五、弹性：按 token 吞吐估容量，冷启动决定扩缩容的形状</a><a class="reading-toc-link level-2" href="#sd-57-6-六-多模型多租户-碎片-权重共享与抢占规则">六、多模型多租户：碎片、权重共享与抢占规则</a><a class="reading-toc-link level-2" href="#sd-57-7-七-跨区域-就近推理与数据驻留是两本账">七、跨区域：就近推理与数据驻留是两本账</a><a class="reading-toc-link level-2" href="#sd-57-8-八-四种失效形态-三种都不报错">八、四种失效形态：三种都不报错</a><a class="reading-toc-link level-2" href="#sd-57-9-九-怎么验证-口径与四组注入实验">九、怎么验证：口径与四组注入实验</a><a class="reading-toc-link level-2" href="#sd-57-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-56-ai-dist-overview/"><small>← 上一篇</small><span>AI 时代的分布式系统概览</span></a></div><div><a href="/2026/12/29/system-design-58-ai-dist-vector/"><small>下一篇 →</small><span>向量索引的分布式</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

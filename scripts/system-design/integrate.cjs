@@ -27,12 +27,29 @@ const HERO = {
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
   intro:
-    '四十篇，从「架构是什么」一路写到「消息网关怎么设计」。四组并列：架构设计基础把概念、度量、视角、分层与模式讲成可验收的口径；架构系统案例复盘八个真实系统的架构演进；分布式系统处理多节点之后凭空出现的那批问题；微服务系统讲拆完之后耦合怎么解、契约怎么定、南北向入口与异步出口怎么落。每一篇都写清方案的代价、适用边界与失效现象。',
+    '六十四篇，从「架构是什么」一路写到「AI 时代的八谬误」。七组并列：架构设计基础把概念、度量、视角、分层与模式讲成可验收的口径；架构系统案例复盘八个真实系统的架构演进；分布式系统处理多节点之后凭空出现的那批问题；微服务系统讲拆完之后耦合怎么解、契约怎么定、南北向入口与异步出口怎么落；领域驱动设计补上拆之前的那一步——边界怎么划；最后两组把同一套框架搬到 AI 时代：架构设计，以及被推理与 Agent 改写过的分布式问题。每一篇都写清方案的代价、适用边界与失效现象。',
   count: (n) => n,
+};
+
+/* 归档页分组卡上的英文副标题，按组 key 取 */
+const GROUP_EN = {
+  arch: 'Architecture Basics',
+  case: 'System Cases',
+  dist: 'Distributed Systems',
+  ms: 'Microservices',
+  ddd: 'Domain-Driven Design',
+  'ai-arch': 'Architecture for AI',
+  'ai-dist': 'Distributed AI Systems',
 };
 
 /* ---------- 工具 ---------- */
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+
+/* 阿拉伯数字转中文数字，只用到「十」，够覆盖十来个专题 */
+const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const cnNum = (n) => (n <= 10 ? (n === 10 ? '十' : CN_NUM[n]) : String(n));
+const TOPIC_COUNT = catalog.SERIES.length;
+const TOPIC_COUNT_CN = cnNum(TOPIC_COUNT);
 const write = (rel, s) => {
   fs.mkdirSync(path.dirname(path.join(ROOT, rel)), { recursive: true });
   fs.writeFileSync(path.join(ROOT, rel), s);
@@ -160,7 +177,7 @@ ${header}
             >
           </div>
           <p class="agent-count">
-            ${total} <span>篇文章</span><b>·</b>04 <span>大分组</span>
+            ${total} <span>篇文章</span><b>·</b>${String(series.GROUPS.length).padStart(2, '0')} <span>大分组</span>
           </p>
         </div>
       </section>
@@ -280,7 +297,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const already = rows.filter((r) => r.series === series.CAT).length;
     const total2 = rows.length - already + total;
     s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total2 + ' 篇文章');
-    s = s.replace(/[五六七八]条路径，持续探索。/, '九条路径，持续探索。');
+    s = s.replace(/[一二三四五六七八九十]+条路径，持续探索。/, TOPIC_COUNT_CN + '条路径，持续探索。');
   }
   write('index.html', s);
 }
@@ -303,11 +320,11 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const total2 = rows.length - already + total;
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="九大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
+      'content="' + TOPIC_COUNT_CN + '大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
       /<span>0?\d <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>09 <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
+      '<span>' + String(TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
     );
     s = s.replace(
       new RegExp('(<a href="#series-' + series.CAT + '" class="topic-link"\\s*><span>' + series.SERIES + '<\\/span><small>)\\d+(<\\/small>)', 'g'),
@@ -337,7 +354,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
               <div class="archive-card-info">
                 <div class="archive-card-title">
                   <span>Group ${gi + 1} · ${g.name}</span>
-                  <span class="archive-card-sub">${['Architecture Basics', 'System Cases', 'Distributed Systems', 'Microservices'][gi]}</span>
+                  <span class="archive-card-sub">${GROUP_EN[g.key] || ''}</span>
                 </div>
                 <div class="archive-card-desc">${g.desc}</div>
               </div>
@@ -438,6 +455,15 @@ ${cards}
   let s = read('search.xml');
   const anchor = '  <entry>\n    <title>OpenClaw 是什么——概览与心智模型</title>';
   let added = 0;
+  /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则索引里留着死链 */
+  const liveUrls = new Set(built.map((c) => series.urlOf(c.no)));
+  /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
+  const entryBlock = /  <entry>\n(?:(?!  <\/entry>)[\s\S])*?  <\/entry>\n/g;
+  s = s.replace(entryBlock, (block) => {
+    if (!block.includes('<category>软件系统设计笔记</category>')) return block;
+    const m = block.match(/<url>([^<]*)<\/url>/);
+    return m && !liveUrls.has(m[1]) ? '' : block;
+  });
   built.forEach((c) => {
     const desc = descOf(c);
     const title = c.title;
@@ -470,6 +496,15 @@ ${cards}
   let s = read('atom.xml');
   const anchor = '<entry><title>OpenClaw 是什么——概览与心智模型</title>';
   let added = 0;
+  /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则订阅里留着死链 */
+  const liveUrls = new Set(built.map((c) => series.urlOf(c.no)));
+  /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
+  const entryBlock = /<entry>(?:(?!<\/entry>)[\s\S])*?<\/entry>\n/g;
+  s = s.replace(entryBlock, (block) => {
+    if (!block.includes('<category term="软件系统设计笔记"/>')) return block;
+    const m = block.match(/<link href="http:\/\/lianjifu\.cn([^"]*)"/);
+    return m && !liveUrls.has(m[1]) ? '' : block;
+  });
   built.forEach((c) => {
     const desc = descOf(c);
     const title = c.title;
@@ -498,7 +533,35 @@ ${cards}
 {
   const manifestPath = path.join(ROOT, 'docs/article-manifest.json');
   const rows = JSON.parse(read('docs/article-manifest.json'));
-  const wired = new Set(rows.filter((r) => r.series === series.CAT).map((r) => String(r.order).padStart(2, '0')));
+  const live = new Map(built.map((c) => [c.no, c]));
+  /* 本专题已不存在的篇目从基准里删掉，编号变了的按新 url/file/order 改写 */
+  const kept = [];
+  let dropped = 0;
+  let rewritten = 0;
+  rows.forEach((r) => {
+    if (r.series !== series.CAT) {
+      kept.push(r);
+      return;
+    }
+    const c = live.get(String(r.order).padStart(2, '0'));
+    if (!c) {
+      dropped += 1;
+      return;
+    }
+    const url = series.urlOf(c.no);
+    const file = series.fileOf(c.no);
+    if (r.url !== url || r.file !== file || r.title !== c.title) {
+      rewritten += 1;
+      kept.push({ ...r, url, file, title: c.title });
+      return;
+    }
+    kept.push(r);
+  });
+  if (dropped || rewritten) {
+    fs.writeFileSync(manifestPath, JSON.stringify(kept, null, 2) + '\n');
+    console.log('  正文基准：删除 ' + dropped + ' 条，改写 ' + rewritten + ' 条');
+  }
+  const wired = new Set(kept.filter((r) => r.series === series.CAT).map((r) => String(r.order).padStart(2, '0')));
   const todo = built.filter((c) => !wired.has(c.no)).map((c) => c.no);
   if (todo.length) {
     const newRows = todo.map((no) => ({
@@ -511,8 +574,8 @@ ${cards}
       bodyLength: 0,
       headings: 0,
     }));
-    rows.push(...newRows);
-    fs.writeFileSync(manifestPath, JSON.stringify(rows, null, 2) + '\n');
+    kept.push(...newRows);
+    fs.writeFileSync(manifestPath, JSON.stringify(kept, null, 2) + '\n');
     console.log('  正文基准插入 ' + todo.length + ' 条（哈希待重算）');
   }
 }

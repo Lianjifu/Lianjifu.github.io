@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 63 · 链路追踪与评测信号 | 软件系统设计笔记</title>
+  <meta name="description" content="Agent 请求的调用链又宽又分叉，trace 要带哪些字段才不会事后答不上来，以及怎么把线上反馈接回同一条链。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 63 · 链路追踪与评测信号">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-63-ai-dist-trace/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="Agent 请求的调用链又宽又分叉，trace 要带哪些字段才不会事后答不上来，以及怎么把线上反馈接回同一条链。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-63-ai-dist-trace/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 63 ·</span>
+      <h1 class="post-title" itemprop="name headline">链路追踪与评测信号</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>传统链路追踪解决的是「一次请求经过了哪些服务、每一跳花了多久」。Agent 请求的链路不是一条线，而是一棵宽而分叉的树：步数多、单步耗时差两个数量级、失败形态是「慢」和「差」而不是「挂」。</p>
+  <p>这一篇讲三件事：这类链路要追踪什么字段才事后答得上问题，怎么让流式、异步、重试、缓存命中这些环节不断链，以及怎么把线上的采纳、修改、点踩和离线评测接回同一个 ID，让「慢在哪、贵在哪、错在哪」能直接指向下一步动作。</p>
+  <p>span、上下文传播、采样与存储这些通用机制见分布式系统第 32 篇；质量怎么量、指标怎么定口径见 AI 时代的架构设计第 49 篇；缓存命中怎么打点见 AI 时代的分布式系统第 62 篇；长任务里 trace 怎么跨队列见 AI 时代的分布式系统第 60 篇。</p>
+</blockquote>
+
+<h2 id="sd-63-1-一-这条链和传统链路不是一回事">一、这条链和传统链路不是一回事</h2>
+
+<p><strong>一次 Agent 请求的调用链不是一棵深的树，而是一棵宽而分叉的树：深度浅、步数多、单步耗时差两个数量级。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-trace-call-tree.svg" alt="一次 Agent 请求的调用树：网关、编排循环、两次模型调用、两次工具调用、一次检索与一次缓存查询" loading="lazy"><figcaption>一次 Agent 请求的调用树：网关、编排循环、两次模型调用、两次工具调用、一次检索与一次缓存查询</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">传统服务链路</th><th scope="col">Agent 链路</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>形状</td><td>一棵窄而深的树，深度 3–5 跳</td><td>一棵宽而浅的树，步数 5–30，顺序由模型决定</td></tr>
+      <tr><td>单步耗时</td><td>集中在毫秒到几百毫秒</td><td>从 12 毫秒的缓存查询到十几秒的长生成</td></tr>
+      <tr><td>失败形态</td><td>报错、超时、5xx</td><td>慢、答得差、拒答、工具循环</td></tr>
+      <tr><td>关键路径</td><td>固定，可预先画出来</td><td>不固定，取决于模型这一步选了什么</td></tr>
+  </tbody>
+</table>
+<p>三个差别各自带来一个后果。<strong>形状变了</strong>，所以「按服务聚合」不够用——同一个模型调用 span 在不同请求里扮演的角色不同（这一步是决定调哪个工具，还是生成最终答案），要按「决策步」维度看。<strong>耗时分布变了</strong>，所以均值没有意义，要看每一步的分位分布，尤其是生成阶段的长尾。<strong>失败形态变了</strong>，所以只监控错误率会漏掉大部分问题：一个 200 响应里装着一个答错的答案，任何技术指标都不会变红。</p>
+<p>传统链路追踪的通用机制（span 的父子关系、上下文传播、采样、存储与查询）在这里全部成立，不重复。这一篇只补 AI 特有的部分：字段、断链的新来源、以及评测信号怎么接进来。</p>
+<p>为什么「深度浅」反而更难查？传统链路的深度是设计出来的，一条请求走哪几个服务在代码里写死，所以拓扑图能预先画出来，告警能按服务配。Agent 链路的步数是模型现场决定的：同一个入口问题，这次可能两步结束（缓存命中加一次生成），下次可能走八步（两次检索、三次工具调用）。所以「按服务聚合」得到的图永远对不上实际的执行路径，只能按「这一步在做什么」来分类——是决定工具、生成答案、还是等工具返回。这就是把步数、决策步类型、父 span 这三个字段放进 span 的理由。</p>
+
+<h2 id="sd-63-2-二-追踪什么-字段决定了你事后能回答什么">二、追踪什么：字段决定了你事后能回答什么</h2>
+
+<p><strong>span 的字段设计决定了事后能回答什么问题。少一个字段，就少一类能回答的问题。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-trace-span-fields.svg" alt="一个模型调用 span 要带的四组字段：身份与版本、成本与用量、质量与结果、耗时与拓扑" loading="lazy"><figcaption>一个模型调用 span 要带的四组字段：身份与版本、成本与用量、质量与结果、耗时与拓扑</figcaption></figure>
+<p>四组字段各自回答一类问题：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段组</th><th scope="col">关键字段</th><th scope="col">回答什么问题</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>身份与版本</td><td>trace id、模型名与版本、提示模板版本、租户与用户、会话与任务 ID</td><td>这次是哪一版模型、哪一版提示给谁跑的</td></tr>
+      <tr><td>成本与用量</td><td>输入与输出 token、缓存命中 token、单价、本次费用、步数</td><td>这次花了多少钱，钱花在哪一步</td></tr>
+      <tr><td>质量与结果</td><td>结束原因、是否命中缓存与相似度、评测分、用户反馈、是否被采纳</td><td>这次答得怎么样，用户认不认</td></tr>
+      <tr><td>耗时与拓扑</td><td>开始与结束、首 token 时间、每 token 时间、排队时间、重试次数、实例与区域、是否降级</td><td>时间花在哪，是排队慢还是生成慢</td></tr>
+  </tbody>
+</table>
+<p>字段设计的检验方法很简单：把字段逐个拿掉，看少了它之后哪一类问题就答不上来。</p>
+<table>
+  <thead>
+    <tr><th scope="col">缺的字段</th><th scope="col">答不上来的问题</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>模型版本</td><td>这次是升级前还是升级后出的问题</td></tr>
+      <tr><td>提示模板版本</td><td>改提示之后效果变好还是变差</td></tr>
+      <tr><td>输入与输出 token</td><td>这次花了多少钱，成本花在哪一步</td></tr>
+      <tr><td>步数与父 span</td><td>模型为什么走到这一步、为什么停在这一步</td></tr>
+      <tr><td>缓存命中与相似度</td><td>这次答案是模型算的还是缓存给的</td></tr>
+      <tr><td>结束原因</td><td>是生成完了、被截断了、还是拒答了</td></tr>
+      <tr><td>首 token 时间</td><td>用户等了多久才开始看到字</td></tr>
+      <tr><td>检索命中的文档 ID</td><td>召回为什么差、为什么答错</td></tr>
+      <tr><td>工具幂等键</td><td>这次调用是不是重复的</td></tr>
+      <tr><td>用户与会话 ID</td><td>反馈是谁给的、属于哪一次对话</td></tr>
+  </tbody>
+</table>
+<p>这张表也是字段完整率指标的检查清单：关键字段缺失率一旦上升，说明有新的代码路径绕过了埋点，这本身就是一条告警。</p>
+<p>四条最容易漏的字段：</p>
+<ul>
+<li><strong>决策步的标识。</strong> 记录这是第几步、它的父 span 是哪一次模型调用、模型给出的工具选择理由（脱敏后的片段）。没有这三样，事后只能看到「调了工具」，看不到「为什么调」。</li>
+<li><strong>检索 span 要带命中的文档 ID 与分数。</strong> 召回出问题时，回查的第一件事就是「当时召回了什么」。召回与过滤的机制见 AI 时代的分布式系统第 58 篇。</li>
+<li><strong>工具 span 要带幂等键与副作用级别。</strong> 重复执行与越权调用只有在这里能对齐（见 AI 时代的分布式系统第 61 篇）。</li>
+<li><strong>缓存命中要有 span 或事件。</strong> 命中时没有模型 span，如果 trace 里什么都不留，「这次为什么这么快又这么便宜」就永远查不出来。</li>
+</ul>
+<p><strong>输入输出要不要存。</strong> 默认不存全文，存长度、哈希和前若干字符的摘要；全文按采样和权限开关存。理由有两个：体积（一次任务带几万 token 的上下文，全量存不现实）和敏感数据（提示里可能有身份证号、订单明细、密钥）。摘要加哈希足够回答「这次用的是哪份上下文」，全文留给被采样的少数请求。</p>
+<p><strong>脱敏要在写入前做。</strong> 身份证、卡号、手机号、令牌、密钥在进入追踪系统之前就要替换，不能存下来再在查询层遮蔽——存下来的那一刻就已经是合规风险。工具返回内容和检索文档片段按敏感级别决定是存摘要、存哈希还是存全文。</p>
+
+<h2 id="sd-63-3-三-语义约定-让-span-能跨系统对齐">三、语义约定：让 span 能跨系统对齐</h2>
+
+<p><strong>如果每个团队自己起属性名，跨服务、跨供应商的 trace 就只能靠人读。语义约定解决的是「同一个东西在所有系统里叫同一个名字」。</strong></p>
+<p>OpenTelemetry 的 GenAI 语义约定（公开规范）已经给模型调用定义了一组通用属性：系统或供应商标识、请求的模型与实际响应的模型、操作类型、输入与输出 token 用量，以及把提示与补全内容作为可选事件记录——是否记录由配置决定，因为它们可能含敏感数据。这套约定还在演进，属性名与稳定程度以公开文档为准，落地时不要照抄别处的字段表。</p>
+<p>用它的三个理由：</p>
+<ul>
+<li><strong>多供应商与多框架混用。</strong> 自研编排、第三方 Agent 框架、几家模型供应商同时在跑时，仪表盘和告警只需要写一套查询。</li>
+<li><strong>换供应商不用改查询。</strong> 降级链切换模型时，属性名不变，报表照旧。</li>
+<li><strong>跨团队对齐。</strong> 平台团队和业务团队看同一份数据，不会因为一个叫 <code>tokens_in</code>、另一个叫 <code>input_token_count</code> 而对不上。</li>
+</ul>
+<p>三条落地建议：</p>
+<ul>
+<li><strong>span 名字用可聚合的格式</strong>，比如「操作 + 模型」，不要把请求 ID、会话 ID 放进名字里，否则按名字聚合的图表直接失效。</li>
+<li><strong>token 用量单独成属性</strong>，不要拼进 span 名或日志消息里，聚合时只能靠猜。</li>
+<li><strong>提示与补全内容默认关闭</strong>，按需开启并走脱敏；自定义的业务字段放进自己的命名空间，不要改约定里的名字。</li>
+</ul>
+<p>代价也要说清楚：约定会随版本演进，升级时查询和告警要回归；约定的粒度比业务需要粗，业务字段（步数、幂等键、工具副作用级别）仍然要自己加。所以做法是「约定字段打底，业务字段扩展」，而不是「全部自己定义」。</p>
+<p>分工大致是这样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">谁来定</th><th scope="col">例子</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>通用模型调用属性</td><td>语义约定</td><td>系统与供应商、请求模型与实际模型、操作类型、输入与输出 token</td></tr>
+      <tr><td>提示与补全内容</td><td>语义约定定义形式，是否记录由你决定</td><td>作为事件挂载，默认关闭</td></tr>
+      <tr><td>编排与业务属性</td><td>自己定义，放进自己的命名空间</td><td>步数、决策步类型、任务 ID、租户、预算剩余</td></tr>
+      <tr><td>工具与检索属性</td><td>自己定义</td><td>工具名、幂等键、副作用级别、命中的文档 ID 与分数</td></tr>
+      <tr><td>质量属性</td><td>自己定义</td><td>评测分、反馈类型、是否被采纳、缓存命中与相似度</td></tr>
+  </tbody>
+</table>
+<p>一条实践建议：把约定字段和业务字段的映射写在一处（一个常量表或一份 schema），不要散落在各个埋点调用里。散落的代价在第一次换供应商或第一次升级约定版本时集中爆发——你要在几十处埋点里逐个确认哪个字段该改。</p>
+
+<h2 id="sd-63-4-四-断链-流式-异步-重试-缓存">四、断链：流式、异步、重试、缓存</h2>
+
+<p><strong>AI 链路的断链有四个新来源，每一个都能让「这条 trace 到底花了多少钱」变成问号。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">断链来源</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>流式响应</td><td>客户端中途断开，span 没结束或提前结束，成本被低估</td><td>span 在流结束时才关闭；断开时标记为截断并记录已生成的 token</td></tr>
+      <tr><td>异步与队列</td><td>任务进队列后 context 丢失，trace 到网关就断了</td><td>上下文随消息体传递；长等待用 span 关联而不是拉长 span</td></tr>
+      <tr><td>重试</td><td>只留最后一次尝试，前几次的 token 与耗时凭空消失</td><td>每次尝试一个子 span 或事件，父 span 记录重试次数</td></tr>
+      <tr><td>缓存命中</td><td>没有模型 span，成本与耗时看起来是零</td><td>命中写一个缓存 span 或事件，带相似度与条目年龄</td></tr>
+      <tr><td>模型降级</td><td>实际跑的模型与请求的模型不同，账单对不上</td><td>记录请求模型与实际模型两个字段，加降级原因</td></tr>
+      <tr><td>人在回路等待</td><td>审批期间 trace 一直不结束，或者等待被算进耗时</td><td>等待做成独立 span，耗时不计入处理耗时</td></tr>
+  </tbody>
+</table>
+<p>流式这一条最容易被低估。首 token 时间（TTFT）和每 token 时间（TPOT）只有在这个 span 上才能算出来；如果 span 在第一个 token 发出时就关闭，生成阶段的耗时全部丢失，而生成阶段往往是长尾的来源。</p>
+<p>重试这一条直接关系到成本口径。一次任务里某一步重试三次，如果只留最后一次，trace 上的 token 数就是真实花费的四分之一。成本告警和容量估算都建在这个数上，错了就会一直低估。预算闸门与步数上限见 AI 时代的分布式系统第 60 篇。</p>
+<p>上下文传播在 Agent 链路里有三个具体做法。一是把追踪上下文放进消息头而不是消息体，队列与工作流引擎原样透传，接收方据此创建子 span。二是长等待（人在回路审批、定时任务）不要用一个一直开着的 span，而是让等待方创建一个新 span，用关联（link）指回原 trace，这样等待时长不会污染处理耗时，trace 也不会因为长时间不结束而被存储系统回收。三是并行分支各自创建 span，汇合处的父 span 记录分支数量，否则「为什么并行之后还这么慢」只能靠猜。</p>
+
+<h2 id="sd-63-5-五-采样-全量太贵-但指标必须全量">五、采样：全量太贵，但指标必须全量</h2>
+
+<p><strong>AI 的 trace 比传统 trace 贵一个量级，因为每条都带 token 用量和大段文本。采样策略要按「事后会不会回查」来定。</strong></p>
+<p>先算一笔账。假设一次任务 10 步、每步带 3 万 token 的上下文，一天 10 万次任务；就算只存输入的摘要和 token 计数，结构化 trace 也要按 GB 计，如果再存全文，就是几十 GB 一天。这个量级下全量存全文不可行。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-trace-sampling.svg" alt="采样分三层：指标全量，结构化 trace 按比例，全文按尾部条件" loading="lazy"><figcaption>采样分三层：指标全量，结构化 trace 按比例，全文按尾部条件</figcaption></figure>
+<p>三层的分工：</p>
+<ul>
+<li><strong>指标全量。</strong> 耗时分布、token 用量、错误率、成本、缓存命中率这些聚合数必须来自全量请求，不能来自采样。采样的作用是回查，不是统计。</li>
+<li><strong>结构化 trace 按比例。</strong> 1%–5% 的随机采样，字段全但不含全文。用来回答「这类请求一般长什么样」。</li>
+<li><strong>全文按尾部条件。</strong> 等一条 trace 结束后再决定留不留：出错的、成本超过阈值的、评测低分的、被用户点踩的、命中评测集的，全部保留全文。</li>
+</ul>
+<p>尾部采样的价值在于它能按结果决定，而头部采样不能——请求刚进来时，没人知道它会不会失败。代价是尾部采样要缓存整条 trace 直到结束，对存储和内存有额外要求，链路很长时要设上限。</p>
+<p><strong>采样率怎么定。</strong> 从「每天能存多少」倒推。假设一条结构化 trace 的平均体积是 40 KB（10 个 span，每个带几十个属性和一段摘要），一天 10 万次请求，1% 采样就是 40 MB 一天，5% 是 200 MB 一天，都很轻松；存全文就不一样了，一条带 3 万 token 上下文的 trace 按 100 KB 算，尾部采样如果命中 2%，一天 2000 条就是 200 MB。所以结构化采样率可以放宽，全文采样率要收紧，并且给全文设一个月的保留期而不是长期保留。真正的约束往往不是磁盘，而是查询速度与脱敏审核的人力。</p>
+<p><strong>采样要留元数据。</strong> 每条 trace 记录采样率与采样原因，这样统计时才能反推全量；被丢弃的请求也要在指标里留下「被丢弃计数」，否则你会以为错误率变低了。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>采样会让长尾问题消失。</strong> 一个出现率 0.1% 的失败模式，在 1% 采样下要跑一千条才可能碰到一次。所以失败率必须用全量指标计数，采样只用于事后回查；反过来，只看采样数据做统计，会得到一个过于乐观的系统画像。</p>
+</aside>
+
+<h2 id="sd-63-6-六-评测信号接回同一条链">六、评测信号接回同一条链</h2>
+
+<p><strong>trace 回答「发生了什么」，评测回答「好不好」。两者用同一个 ID 关联，才能从「慢」追到「差」。</strong></p>
+<p>在线信号有五类，每一类都要先定义口径：</p>
+<table>
+  <thead>
+    <tr><th scope="col">信号</th><th scope="col">口径怎么定</th><th scope="col">陷阱</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>采纳</td><td>用户是否复制、点击、继续追问同一话题</td><td>机器人与刷量；默认展示造成的假采纳</td></tr>
+      <tr><td>修改</td><td>用户改了多少字才用</td><td>长文本天然改得多</td></tr>
+      <tr><td>点踩与投诉</td><td>显式负反馈</td><td>只有极少数用户会点，样本严重有偏</td></tr>
+      <tr><td>转人工</td><td>会话被转给人工处理</td><td>可能是流程设计问题而不是模型问题</td></tr>
+      <tr><td>重述</td><td>用户换一种说法再问一遍</td><td>可能是模型答得不清楚，也可能是用户自己没看清</td></tr>
+  </tbody>
+</table>
+<p>关联方式很直接：反馈事件带 trace ID 或会话 ID，trace 里也存会话 ID。难点在两个地方。一是<strong>反馈有延迟</strong>：采纳是即时信号，转人工和投诉是滞后几小时甚至几天的信号，SLO 要分开写，不能混成一个「满意度」。二是<strong>缓存</strong>：命中缓存的请求没有模型 span，但反馈照样会来，trace 里必须能看出这条反馈对应的答案来自缓存而不是模型（见 AI 时代的分布式系统第 62 篇），否则会把缓存答案的质量算到模型头上。</p>
+<p><strong>离线回放把线上变成评测集。</strong> 被采样的 trace 天然是一批真实用例：输入、当时的输出、用户反馈。做法是按失败模式抽样，人工或用模型打分，把得分低的那些固化进评测集。评测集怎么建、黄金集与难例集怎么配、指标怎么防作弊，见 AI 时代的架构设计第 49 篇。</p>
+<p><strong>用模型当裁判（LLM-as-judge）</strong> 是回放打分最省钱的办法，但它有两个已知偏差：偏好更长的答案，偏好与自己同源的模型。对策是固定裁判模型的版本、给出明确的评分维度与示例、并定期用人工标注校准裁判的分数。裁判分只用来排序和聚类，不用来当发布门禁的唯一依据。</p>
+<p><strong>反馈信号被污染的三个来源。</strong> 一是默认展示造成的假采纳——答案直接显示在界面上，用户不点任何东西也算采纳，这种信号只能当上限看。二是刷量与机器人，尤其是内部试点期为了指标好看的人工操作；对策是给反馈加异常检测（同 IP 段、同会话短时间大量反馈）。三是口径漂移——产品改了一次界面，采纳按钮换了位置，历史数据与新数据就不可比；对策是口径变更时打标记，报表按标记分段。这三条都不影响 trace 的技术正确性，但会让「模型是不是变好了」这个问题永远得不到可信答案。</p>
+
+<h2 id="sd-63-7-七-从-trace-到改进-慢在哪-贵在哪-错在哪">七、从 trace 到改进：慢在哪、贵在哪、错在哪</h2>
+
+<p><strong>trace 的价值不在「能看」，在「能定位到下一步动作」。三类问题对应三类动作。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-trace-feedback-loop.svg" alt="从 trace 到改进的闭环：线上 trace 分成慢、贵、错三类，聚类后定位到具体步骤，改完进评测集与发布门禁" loading="lazy"><figcaption>从 trace 到改进的闭环：线上 trace 分成慢、贵、错三类，聚类后定位到具体步骤，改完进评测集与发布门禁</figcaption></figure>
+<p><strong>慢在哪。</strong> 把一次任务的耗时拆成排队、prefill、生成、工具等待、检索五段，看每一段的占比与长尾。常见的三种形态：某一步串行等待可以并行（模型一次回复里并行发几个工具调用）；单个工具的尾延迟拖住整条链（工具侧的超时与降级）；生成阶段过长（输出太长或模型太大）。动作分别是并行化、给工具设超时与缓存、压缩输出或路由到小模型。</p>
+<p><strong>贵在哪。</strong> 看 token 的分布而不是总量：哪一步上下文最长、步数分布有没有长尾、缓存命中率多少、有没有重复的工具调用。动作分别是上下文压缩（摘要历史、裁剪证据）、大小模型路由、提示结构重排以提高前缀命中、给重复调用加闸门。单价怎么定、一段上下文怎么线性放大账单，AI 时代的架构设计第 49 篇给过口径。</p>
+<p><strong>错在哪。</strong> 失败模式聚类：按错误码、工具名、拒答原因、低分片段聚类，取出现次数最多的几类。每类必须给出三件套——出现次数、影响的用户数、代表 trace ID。只有 trace ID 的聚类没法推动修复，因为没有人会去翻一千条 trace。</p>
+<p>走一遍完整排查，体会一下这三类问题怎么落地。用户投诉「回答变慢了」，从 trace 看：这次任务 11 步，端到端 24 秒；拆开五段耗时，生成阶段占 15 秒，其中第 7 步一次生成 9 秒——因为这一步的输出是一整段表格，模型要吐 3000 个 token。贵的问题同时暴露：第 7 步的输入里带着前 6 步的全部工具返回，共 4 万 token。错的问题在另一条 trace 上：同一个问题另一用户得到的答案缺了一列，原因是第 3 步检索只召回了两篇文档，其中一篇不含那一列。三个问题指向三个动作：把表格生成拆成「先给结构、再填内容」的两步，把工具返回在回填前裁剪成结构化摘要，把「召回不足」这种情况写进提示，让模型明确说明依据不足而不是硬编。三个动作都能在评测集里找到对应的用例，改完能验证。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>技术指标全绿不等于系统好用。</strong> 可用性 99.9%、P95 延迟 2 秒、成本在预算内，这三个数同时成立时，答案可能已经错了两个月。质量信号必须和技术指标进同一张看板，否则它永远排在后面。AI 系统的失效往往是「变差」而不是「挂」，怎么发现这四类变差，见 AI 时代的架构设计第 54 篇。</p>
+</aside>
+
+<h2 id="sd-63-8-八-失效形态">八、失效形态</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>trace 断链</td><td>成本、耗时与账单对不上，队列后面的步骤查不到</td><td>上下文随消息传递；重试与缓存各留 span</td></tr>
+      <tr><td>流式 span 提前结束</td><td>首 token 时间与每 token 时间算不出来</td><td>span 在流结束时关闭；断开标截断</td></tr>
+      <tr><td>日志含敏感信息</td><td>提示或工具返回里的身份证、密钥进了追踪系统</td><td>写入前脱敏；全文默认关闭</td></tr>
+      <tr><td>只看技术指标</td><td>指标全绿，用户在投诉</td><td>质量信号进同一看板；低分 trace 强制采样</td></tr>
+      <tr><td>采样掩盖长尾</td><td>低频失败看不见，统计过于乐观</td><td>失败率用全量指标；采样率与原因入元数据</td></tr>
+      <tr><td>评测与线上脱节</td><td>评测集分数高，线上反馈差</td><td>线上采样回灌评测集；缓存答案单独标记</td></tr>
+      <tr><td>裁判模型偏差</td><td>分数偏好长答案或自家模型</td><td>固定裁判版本、人工校准、不当唯一门禁</td></tr>
+      <tr><td>字段缺失</td><td>事后答不出「哪一版模型、哪一版提示」</td><td>关键字段完整率做成指标</td></tr>
+      <tr><td>span 名带请求 ID</td><td>按名字聚合的图表全部失效</td><td>span 名只放可聚合的维度</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sd-63-9-九-怎么验证与可验收口径">九、怎么验证与可验收口径</h2>
+
+<p><strong>trace 的验证方式不是「看一眼图」，而是随机抽一百条，逐条回答四个问题。</strong></p>
+<p>四个验证动作：</p>
+<ul>
+<li><strong>抽样问答</strong>：随机抽 100 条 trace，逐条回答：这次花了多少 token、调了哪些工具、命中缓存没有、用户有没有反馈。答不上来的那一条，就是字段或断链的缺口。</li>
+<li><strong>断链演练</strong>：在流式、队列、重试三个位置分别制造中断，确认 span 数量、token 用量与实际花费一致。</li>
+<li><strong>采样反推</strong>：用采样数据估算的成本与全量指标对比，误差应在 5% 以内；差得多说明采样有偏。</li>
+<li><strong>回放一致</strong>：把采样的 trace 离线回放，输出与线上一致的比例要稳定；不一致通常意味着提示模板或模型版本没有被记录下来。</li>
+</ul>
+<p>可以写进监控的口径：</p>
+<table>
+  <thead>
+    <tr><th scope="col">口径</th><th scope="col">目标值</th><th scope="col">怎么取</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>关键字段完整率</td><td>高于 99%</td><td>模型版本、模板版本、token 用量、步数非空的 trace 占比</td></tr>
+      <tr><td>断链率</td><td>低于 1%</td><td>没有编排 span 或没有结束标记的 trace 占比</td></tr>
+      <tr><td>采样估算误差</td><td>5% 以内</td><td>采样估算成本与全量指标之差</td></tr>
+      <tr><td>反馈关联率</td><td>高于 80%</td><td>能对应到 trace 的反馈事件占比</td></tr>
+      <tr><td>低分 trace 保留率</td><td>100%</td><td>尾部采样命中数 / 低分请求数</td></tr>
+      <tr><td>脱敏覆盖率</td><td>100%</td><td>定期扫描采样全文中的敏感模式</td></tr>
+  </tbody>
+</table>
+<p><strong>适用边界。</strong> 每天几千次请求的规模可以全量存全文，先把字段补齐比做采样重要；一旦上量，先做指标全量加结构化采样，全文只在尾部条件下留。语义约定在多供应商或多框架并存时才值得投入，单一供应商单一框架的小系统直接用自己的字段更省事——但字段名一旦定下来就别改，改名的代价是所有查询和告警一起重写。</p>
+
+<h2 id="sd-63-10-小结">小结</h2>
+
+<p>Agent 请求的链路是宽而分叉的：步数多、单步耗时差两个数量级、失败形态是慢和差而不是挂。所以追踪要按「决策步」组织，字段要覆盖身份与版本、成本与用量、质量与结果、耗时与拓扑四组；输入输出默认只存摘要与哈希，全文按采样和权限开关存，脱敏必须在写入前做。</p>
+<p>断链有四个新来源：流式、异步与队列、重试、缓存命中。流式影响首 token 与每 token 时间的计算，重试影响成本口径，缓存命中让「为什么这么快」查不出来——每一个都要留 span 或事件。采样分三层：指标全量、结构化按比例、全文按尾部条件，并记住采样会让长尾问题消失，失败率必须用全量指标。</p>
+<p>评测信号要用同一个 ID 接回 trace：采纳、修改、点踩、转人工、重述各有口径和陷阱，反馈有延迟，缓存答案要单独标记。离线回放把线上采样变成评测集，模型当裁判省钱但有偏差，只用来排序和聚类。</p>
+<p>最后一句判据：trace 的价值在于能指向下一步动作。慢对应并行化与超时，贵对应上下文压缩与路由，错对应改提示、修工具、扩评测集；每类失败聚类都要给出次数、影响用户数和代表 trace ID。</p>
+<p>这一组的最后一篇把前面八篇里踩过的坑收成一份清单：AI 时代的八条谬误，见 AI 时代的分布式系统第 64 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-63-1-一-这条链和传统链路不是一回事">一、这条链和传统链路不是一回事</a><a class="reading-toc-link level-2" href="#sd-63-2-二-追踪什么-字段决定了你事后能回答什么">二、追踪什么：字段决定了你事后能回答什么</a><a class="reading-toc-link level-2" href="#sd-63-3-三-语义约定-让-span-能跨系统对齐">三、语义约定：让 span 能跨系统对齐</a><a class="reading-toc-link level-2" href="#sd-63-4-四-断链-流式-异步-重试-缓存">四、断链：流式、异步、重试、缓存</a><a class="reading-toc-link level-2" href="#sd-63-5-五-采样-全量太贵-但指标必须全量">五、采样：全量太贵，但指标必须全量</a><a class="reading-toc-link level-2" href="#sd-63-6-六-评测信号接回同一条链">六、评测信号接回同一条链</a><a class="reading-toc-link level-2" href="#sd-63-7-七-从-trace-到改进-慢在哪-贵在哪-错在哪">七、从 trace 到改进：慢在哪、贵在哪、错在哪</a><a class="reading-toc-link level-2" href="#sd-63-8-八-失效形态">八、失效形态</a><a class="reading-toc-link level-2" href="#sd-63-9-九-怎么验证与可验收口径">九、怎么验证与可验收口径</a><a class="reading-toc-link level-2" href="#sd-63-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-62-ai-dist-cache/"><small>← 上一篇</small><span>语义缓存、Prompt 缓存与 KV 缓存</span></a></div><div><a href="/2026/12/29/system-design-64-ai-dist-fallacies/"><small>下一篇 →</small><span>AI 时代的八谬误</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

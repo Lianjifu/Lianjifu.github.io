@@ -149,7 +149,7 @@
                   ><span class="series-dot indigo"></span
                   ><span
                     ><strong>软件系统设计笔记</strong
-                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
                   ></a
                 >
                 <a href="/categories/system-design-practice/"
@@ -196,6 +196,7 @@
   <p>给 4 亿注册会员发消息的网关，最先被撑爆的不是吞吐量，而是它和营销系统共用的那支团队。</p>
   <p>唯品会重构这套系统时，第一步不是换技术栈，是把「谁该管什么」重划一遍：逻辑网关只管业务语义，物理渠道只管投递动作。后面的设计——三类消息分通道、频次与订阅卡在受理、重试分两档、反馈异步对账——都是这条边界线的推论。</p>
   <p>消息网关这套能力的通用形态——承诺语义、职责边界、通道与削峰、频次与订阅的归属、重试分档、反馈与对账——见微服务系统第 39 篇；这一篇只讲唯品会怎么把它做成两层。</p>
+  <p>第十一节把两层拆分、三类通道、频次与订阅、异步反馈逐项放到 Agent 消息与任务回执里回看：两层拆分原样成立，通道与反馈要重划，降级预案的默认方向要翻转。</p>
 </blockquote>
 
 <h2 id="sd-40-1-一-4-亿会员与一个被营销系统绑住的网关">一、4 亿会员与一个被营销系统绑住的网关</h2>
@@ -460,15 +461,41 @@ net.ipv4.tcp_fin_timeout = 15</code></pre>
 <p>什么规模才值得单独拆出逻辑网关，判据的三条见微服务系统第 39 篇。唯品会当时三条都成立：接入方是交易、物流、金融、营销四类业务加 4 亿会员，渠道有短信、推送等多条线，而费用分摊要求跨来源的统一口径。反过来，如果接入方就那么两三个、渠道只有一条、也没有跨来源的频次要求，一套带模板的发送服务封装就够用了。</p>
 <p>还有一笔账要算在组织上。这套重构真正的成本是把营销系统和网关共用的那支团队分开：一边失去了一部分定制能力，一边多了一批要对外承诺的接口。边界清楚之后，两个团队的排期才第一次互不阻塞。</p>
 
-<h2 id="sd-40-11-小结">小结</h2>
+<h2 id="sd-40-11-十一-ai-时代的回看-两层拆分还成立-通道与反馈要重划">十一、AI 时代的回看：两层拆分还成立，通道与反馈要重划</h2>
+
+<p><strong>这套网关里最经得起 AI 时代检验的是两层拆分：分界线画在「是否业务相关」上。Agent 消息里这条判据同样成立，只是线两侧的东西换了——编排层管任务意图，执行层管模型与工具动作。</strong></p>
+<p>第二节说这条分界线决定变更频率、发布节奏和值班归属。放到 Agent 场景，三条收益都更明显：模型与工具的协议变化比运营商协议变化快得多，混在一层时一次工具契约变更要回归全部任务逻辑。</p>
+<table>
+  <thead>
+    <tr><th scope="col">这套网关里的做法</th><th scope="col">放到 Agent 消息与任务回执</th><th scope="col">结论</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>逻辑网关管语义，物理渠道管投递</td><td>编排层管步骤、预算与审批，执行层管模型调用与工具执行</td><td>原样成立</td></tr>
+      <tr><td>三类消息按「时延与吞吐」分通道</td><td>按「丢了能不能补」分：进度与流式片段可丢，完成与失败回执不可丢</td><td>要重划；独占信道那一档对应的是回执</td></tr>
+      <tr><td>频次卡在受理，超限直接拒绝</td><td>换成预算与步数闸门：单任务步数、token 预算、并发任务数</td><td>判据成立，对象换了</td></tr>
+      <tr><td>订阅关系在会员系统，网关只读加缓存</td><td>「谁有权接收这个任务的结果」归权限体系</td><td>原样成立；缓存窗口要收紧，越权结果不可撤回</td></tr>
+      <tr><td>反馈走异步队列，分钟级统计</td><td>统计继续异步，驱动状态机的那部分要可靠投递</td><td>要拆开，见微服务系统第 39 篇</td></tr>
+      <tr><td>五类降级预案：先保发送，再保统计</td><td>先保状态与预算，再保输出</td><td>取向要改</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ms-ai-vip-degrade.svg" alt="降级取向的翻转：订阅取不到时默认订阅、先保发送；预算或权限取不到时默认拒绝、先保状态" loading="lazy"><figcaption>降级取向的翻转：订阅取不到时默认订阅、先保发送；预算或权限取不到时默认拒绝、先保状态</figcaption></figure>
+<p>第三行值得展开一句。关键性消息独占信道的逻辑是可预期：公共通道上混着大量营销消息时，运营商侧的拥塞不区分消息类型。Agent 消息里同一件事更严重——进度事件量大且可丢，一旦和回执共用一条通道，一次任务风暴就会把回执挤在后面，而编排层等的正是回执。代价照旧：回执通道的容量按峰值配，平时闲置。</p>
+<p>第七节那个异步乱序在 Agent 场景被放大。分发早于落盘、状态更新查不到记录，靠延时队列重试就能解决；Agent 的「状态」是任务进度和已经执行过的副作用，查不到就重试可能意味着重复调用工具。「查不到记录」和「记录确实不存在」必须区分开、重试次数与滞留上限必须设，这两条原样成立，只是后果从统计失准变成重复扣费或重复下单，见 AI 时代的分布式系统第 61 篇。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>降级预案的默认方向要翻转。</strong> 订阅关系取不到时默认全部订阅，牺牲的是用户意愿，损失可回查；预算或权限取不到时默认拒绝，牺牲的是任务可用性，换来的是不发生越权调用。原因是副作用不可撤回：多发一条短信可以事后回查，多执行一次不可逆的工具调用不能。第九节七条边界里「网关不判断请求真伪」那一条同样要保留并上移——执行层不判断意图，授权在网关之外，见 AI 时代的架构设计第 53 篇。</p>
+</aside>
+<p>验收靠演练，三项：让一个任务进入循环，看预算闸门在第几步拦住、其它任务是否受影响；拔掉回执通道，看编排层是卡住还是重复发起；制造一次落盘延迟，看有没有重复的工具调用。适用边界与微服务系统第 39 篇一致：接入方异构、存在跨来源的全局约束、通道多样，三条同时成立才值得拆出单独的一层；单轮问答的 Agent 不需要。</p>
+
+<h2 id="sd-40-12-小结">小结</h2>
 
 <p>这次重构的价值不在技术选型。Venus、Kafka、MySQL、Mina 都是成熟部件，换成别的也能跑。真正起作用的是把「谁管什么」重新划了一遍：逻辑网关管业务语义，物理渠道管投递动作，分界线是是否业务相关。</p>
 <p>这条线一旦画下，后面的设计都是它的推论。三类消息从受理就分开，因为共用入口时低时延与高吞吐不可兼得；频次控制落在网关，因为网关是唯一看到所有来源的地方；订阅关系留在会员系统，因为那是会员的事实；重试分两档，因为时效决定重试值不值；反馈统计接受分钟级延时，因为分摊不需要实时。</p>
 <p>代价也很具体。关键性消息要付专线的钱，营销走例外要付兜底校验的钱，异步化要付延时队列的钱，边界划清楚要付跨团队协调的钱。「尽力发送」的语义必须写进对上游的承诺里，业务方才会有自己的兜底。</p>
 <p>值得带走的是两条判据。一条是职责归属：事实归数据产生方，策略归必经点。另一条是规模：接入方异构、存在跨来源的全局约束、渠道多样，三条同时成立，才值得拆出单独的逻辑网关。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-40-1-一-4-亿会员与一个被营销系统绑住的网关">一、4 亿会员与一个被营销系统绑住的网关</a><a class="reading-toc-link level-2" href="#sd-40-2-二-拆成两层-逻辑网关与物理发送渠道">二、拆成两层：逻辑网关与物理发送渠道</a><a class="reading-toc-link level-2" href="#sd-40-3-三-三类消息-三套受理与分发通道">三、三类消息，三套受理与分发通道</a><a class="reading-toc-link level-2" href="#sd-40-4-四-业务方只看到一个模板接口">四、业务方只看到一个模板接口</a><a class="reading-toc-link level-2" href="#sd-40-5-五-频次控制与订阅关系-网关只管闸门-不拥有数据">五、频次控制与订阅关系：网关只管闸门，不拥有数据</a><a class="reading-toc-link level-3" href="#sd-40-5-1-频次控制为什么必须在网关">5.1 频次控制为什么必须在网关</a><a class="reading-toc-link level-3" href="#sd-40-5-2-订阅关系为什么在会员系统">5.2 订阅关系为什么在会员系统</a><a class="reading-toc-link level-2" href="#sd-40-6-六-失败之后-重试分两档-反馈走异步">六、失败之后：重试分两档，反馈走异步</a><a class="reading-toc-link level-2" href="#sd-40-7-七-技术选型与异步化带来的乱序">七、技术选型与异步化带来的乱序</a><a class="reading-toc-link level-3" href="#sd-40-7-1-选型-成熟的部件-难点不在这里">7.1 选型：成熟的部件，难点不在这里</a><a class="reading-toc-link level-3" href="#sd-40-7-2-分发早于落盘-异步化的第一个坑">7.2 分发早于落盘：异步化的第一个坑</a><a class="reading-toc-link level-2" href="#sd-40-8-八-监控口径与五类降级预案">八、监控口径与五类降级预案</a><a class="reading-toc-link level-2" href="#sd-40-9-九-七条业务边界">九、七条业务边界</a><a class="reading-toc-link level-2" href="#sd-40-10-十-踩过的坑-代价与适用边界">十、踩过的坑、代价与适用边界</a><a class="reading-toc-link level-2" href="#sd-40-11-小结">小结</a></nav></details></aside>
+<p>回看到 AI 时代，两条判据都还在用，线两侧的东西换了：两层拆分对应编排层与执行层，频次闸门对应预算与步数，订阅关系对应「谁有权接收这个任务的结果」。要重做的是三处——通道按「丢了能不能补」重新分档，反馈里驱动状态机的那部分必须可靠投递，降级预案的默认方向从「默认放行」翻成「默认拒绝」，因为工具调用的副作用不可撤回。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-40-1-一-4-亿会员与一个被营销系统绑住的网关">一、4 亿会员与一个被营销系统绑住的网关</a><a class="reading-toc-link level-2" href="#sd-40-2-二-拆成两层-逻辑网关与物理发送渠道">二、拆成两层：逻辑网关与物理发送渠道</a><a class="reading-toc-link level-2" href="#sd-40-3-三-三类消息-三套受理与分发通道">三、三类消息，三套受理与分发通道</a><a class="reading-toc-link level-2" href="#sd-40-4-四-业务方只看到一个模板接口">四、业务方只看到一个模板接口</a><a class="reading-toc-link level-2" href="#sd-40-5-五-频次控制与订阅关系-网关只管闸门-不拥有数据">五、频次控制与订阅关系：网关只管闸门，不拥有数据</a><a class="reading-toc-link level-3" href="#sd-40-5-1-频次控制为什么必须在网关">5.1 频次控制为什么必须在网关</a><a class="reading-toc-link level-3" href="#sd-40-5-2-订阅关系为什么在会员系统">5.2 订阅关系为什么在会员系统</a><a class="reading-toc-link level-2" href="#sd-40-6-六-失败之后-重试分两档-反馈走异步">六、失败之后：重试分两档，反馈走异步</a><a class="reading-toc-link level-2" href="#sd-40-7-七-技术选型与异步化带来的乱序">七、技术选型与异步化带来的乱序</a><a class="reading-toc-link level-3" href="#sd-40-7-1-选型-成熟的部件-难点不在这里">7.1 选型：成熟的部件，难点不在这里</a><a class="reading-toc-link level-3" href="#sd-40-7-2-分发早于落盘-异步化的第一个坑">7.2 分发早于落盘：异步化的第一个坑</a><a class="reading-toc-link level-2" href="#sd-40-8-八-监控口径与五类降级预案">八、监控口径与五类降级预案</a><a class="reading-toc-link level-2" href="#sd-40-9-九-七条业务边界">九、七条业务边界</a><a class="reading-toc-link level-2" href="#sd-40-10-十-踩过的坑-代价与适用边界">十、踩过的坑、代价与适用边界</a><a class="reading-toc-link level-2" href="#sd-40-11-十一-ai-时代的回看-两层拆分还成立-通道与反馈要重划">十一、AI 时代的回看：两层拆分还成立，通道与反馈要重划</a><a class="reading-toc-link level-2" href="#sd-40-12-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-39-ms-message-gateway/"><small>← 上一篇</small><span>消息网关设计原理</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-39-ms-message-gateway/"><small>← 上一篇</small><span>消息网关设计原理</span></a></div><div><a href="/2026/12/27/system-design-41-ddd-why/"><small>下一篇 →</small><span>领域驱动设计要解决什么</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

@@ -118,12 +118,15 @@ function buildBody(src, flatNo) {
   const toc = [];
 
   src.chapters.forEach((ch, ci) => {
+    /* 标题里的「组名第 NN 篇」同样要换成全站编号 */
+    ch.title = ctx.rewriteRefs(ch.title);
     ch.id = 'sd-' + flatNo + '-' + (ci + 1) + '-' + slugify(ch.title);
     out.push('<h2 id="' + ch.id + '">' + ch.title + '</h2>');
     toc.push({ level: 2, id: ch.id, text: ch.title });
     const pre = mdToHtml(ch.pre, ctx);
     if (pre.trim()) out.push(pre);
     ch.sections.forEach((sec, si) => {
+      sec.title = ctx.rewriteRefs(sec.title);
       sec.id = 'sd-' + flatNo + '-' + (ci + 1) + '-' + (si + 1) + '-' + slugify(sec.title);
       out.push('<h3 id="' + sec.id + '">' + sec.title + '</h3>');
       toc.push({ level: 3, id: sec.id, text: sec.title });

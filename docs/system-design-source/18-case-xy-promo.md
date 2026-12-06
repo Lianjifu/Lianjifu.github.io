@@ -2,8 +2,7 @@
 title: 闲鱼拉新投放系统设计
 desc: 资源位、投放物料、投放单元、投放计划四层抽象各自解决什么问题，以及用 schema 对齐异构两端的取舍与代价。
 date: 2026-12-04
-section: 架构设计基础
-sub: 架构系统案例
+section: 架构系统案例
 no: 07
 slug: case-xy-promo
 ---

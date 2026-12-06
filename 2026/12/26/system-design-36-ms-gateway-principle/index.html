@@ -149,7 +149,7 @@
                   ><span class="series-dot indigo"></span
                   ><span
                     ><strong>软件系统设计笔记</strong
-                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
                   ></a
                 >
                 <a href="/categories/system-design-practice/"
@@ -194,7 +194,7 @@
       <div class="post-body" itemprop="articleBody">
 <blockquote>
   <p>一个组织在没有统一网关的时候，「对外开放一个接口」这件事的成本不在业务逻辑上，而在网关该做的那几件事上：鉴权、限流、监控日志、参数校验、协议转换，每个对外接口都要重付一遍。</p>
-  <p>网关把这五件事收成一份。收益来自「一份」，代价也来自「一处」——重复和风险是一起被收拢的。这一篇讲这份能力该怎么划界、怎么落到路由和协议上、失效时系统会表现出什么现象。真实网关的两种实现，分别见微服务系统第 37 篇和微服务系统第 38 篇。</p>
+  <p>网关把这五件事收成一份。收益来自「一份」，代价也来自「一处」——重复和风险是一起被收拢的。这一篇讲这份能力该怎么划界、怎么落到路由和协议上、失效时系统会表现出什么现象。真实网关的两种实现，分别见微服务系统第 37 篇和微服务系统第 38 篇。换成 AI 网关之后，哪些职责原样成立、哪些单位要换，见第十一节。</p>
 </blockquote>
 
 <h2 id="sd-36-1-一-网关是什么-把重复的横切能力收在一处">一、网关是什么：把重复的横切能力收在一处</h2>
@@ -421,13 +421,45 @@
 <p>这三种不是三选一：南北向用网关、东西向用 Sidecar 是常见组合，Service Mesh 把东西向这一半标准化，见架构设计基础第 05 篇；委托与抽象各自的代价见微服务系统第 34 篇。</p>
 <p>规模判据有四条：API 的数量、接入方的数量与异构程度、调用量、是否存在跨来源的全局约束（配额、费用分摊、频次）。只有一两个接入方、几十个 API 时，自建一个 Web 应用把五件事各写一遍更省事，还少一个全站依赖。</p>
 
-<h2 id="sd-36-11-小结">小结</h2>
+<h2 id="sd-36-11-十一-ai-网关-网关从流量治理变成模型治理">十一、AI 网关：网关从流量治理变成模型治理</h2>
+
+<p><strong>AI 网关的职责没变——把每个入口都要重做一遍的横切能力收成一份——变的是横切能力本身：限流的单位从 QPS 变成 token 与并发，响应是流式的，失败是软失败。</strong></p>
+<p>第二节那条边界依然成立：与业务无关、且所有模型调用都要做一遍的能力才进网关。模型路由、限流配额、成本归因、内容安全、审计日志满足这两条；Prompt、工具编排、检索排序是业务语义，留在编排层。鉴权、参数校验、协议转换、灰度回滚、控制面与数据面的分界原样保留。</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">原来的网关</th><th scope="col">AI 网关</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>限流单位</td><td>QPS，按调用方、用户、IP</td><td>并发数、token 速率、租户预算</td></tr>
+      <tr><td>响应</td><td>一次请求一个响应体</td><td>流式，首 token 时间与整体时长分开量</td></tr>
+      <tr><td>失败形态</td><td>4xx / 5xx、超时</td><td>还有答得差、答得慢、答得贵，状态码都是 200</td></tr>
+      <tr><td>路由</td><td>路径到后端服务</td><td>模型、能力、区域、预算档到推理后端</td></tr>
+      <tr><td>缓存</td><td>按 URL 与身份缓存响应体</td><td>语义缓存与 Prompt 前缀缓存，键里要有身份</td></tr>
+      <tr><td>灰度</td><td>比例与标签，验收看错误率</td><td>同样的手段，验收换成评测得分与成本</td></tr>
+      <tr><td>监控</td><td>QPS、错误率、P99</td><td>再加 token 用量、拒答率、降级比例、成本归因</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/ms-ai-gateway-units.svg" alt="AI 网关的三处变化：限流单位、降级链、软失败" loading="lazy"><figcaption>AI 网关的三处变化：限流单位、降级链、软失败</figcaption></figure>
+<p><strong>限流的单位。</strong> QPS 在这里保护不了任何人：一次请求可能是一百个 token，也可能是一百万个，后端容量按 token 吞吐算。至少要三道闸——并发数（保护推理实例的显存与批处理队列）、token 速率（输入加输出，按分钟窗口）、租户预算（按天或按月的花费上限）。三者的关系和第五节一样不能搞反：入口阈值必须大于后端阈值，否则入口先拒，后端的熔断永远没机会触发。拒绝仍要返回明确的「被限流」语义和退避提示，预算耗尽和并发打满要分开。</p>
+<p><strong>路由与降级链。</strong> 路由表从「路径 → 服务」变成「模型 + 用途 + 预算档 → 推理后端」，查找仍然每请求一次、结果必须确定，第四节的结论原样成立。新增的是降级链：主模型 → 备模型 → 小模型 → 模板回复。切换条件不能只看错误率，还要看延迟、预算和任务难度；换模型的代价是 Prompt 要适配、评测要重跑，所以每一级都要提前跑过评测。</p>
+<p><strong>缓存。</strong> 语义缓存按相似度命中，键里必须带身份与权限范围——和第七节完全一样，算错一次就是跨用户串数据，而这里串出去的是答案文本。Prompt 前缀缓存要求稳定内容放前面；两类缓存的失效、租户隔离与「命中就不评测」的问题，见 AI 时代的分布式系统第 62 篇。</p>
+<p><strong>软失败。</strong> 这是最需要新增的观测口径：请求返回 200，内容却不能用，而它不体现为错误率。网关侧的兜底有限——输出格式校验、敏感内容拦截、超时与预算闸门；质量本身靠评测与反馈闭环，见 AI 时代的架构设计第 49 篇。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>AI 网关最容易出的事故不是 500，是「一切正常地变差」。</strong> 供应商限流，网关自动降级到小模型，错误率没涨，成本降了，用户拿到的是明显变差的答案，没有任何人被叫醒。降级必须留痕并告警：降级次数、降级期间的评测得分、被降级请求的比例。</p>
+</aside>
+<p>AI 网关在 AI 系统分层里的位置，见 AI 时代的架构设计第 50 篇。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>可验收口径</strong>：每个租户有并发、token 速率与预算三道闸，且入口阈值大于后端阈值；降级链每一级都跑过评测并留痕；语义缓存的键包含身份与权限范围，跨租户命中数为 0；软失败三类指标进日常面板。</p>
+</aside>
+
+<h2 id="sd-36-12-小结">小结</h2>
 
 <p>网关的价值来自收拢重复，代价来自收拢风险。五件事各有一份实现时一个漏洞要修几十遍，一份实现时一个漏洞扩散到全站，这两件事是一起发生的，不能只要前者。</p>
 <p>这一栏里唯一能长期成立的边界，是「与业务无关、且所有对外接口都要做一遍」。守住它，网关就是一层横切能力；守不住，它会变成业务系统的集合，此后每一次发版都要回归全部业务逻辑。</p>
 <p>实现层面有三条贯穿全篇的判据。在不在请求路径上，决定了控制面能不能慢、配置能不能延迟；键里有没有身份，决定了缓存和限流是保护系统还是伤害用户；能不能独立回滚，决定了配置错误是秒级还是分钟级的事故。</p>
 <p>规模决定要不要有网关。四条判据里只有一两条成立时，自建一个 Web 应用把五件事写一遍更省事。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-36-1-一-网关是什么-把重复的横切能力收在一处">一、网关是什么：把重复的横切能力收在一处</a><a class="reading-toc-link level-2" href="#sd-36-2-二-职责边界-五件事该管-三件事不该管">二、职责边界：五件事该管，三件事不该管</a><a class="reading-toc-link level-2" href="#sd-36-3-三-控制面与数据面-判据是在不在请求路径上">三、控制面与数据面：判据是在不在请求路径上</a><a class="reading-toc-link level-2" href="#sd-36-4-四-路由模型-把路径变成一次确定的查找">四、路由模型：把路径变成一次确定的查找</a><a class="reading-toc-link level-2" href="#sd-36-5-五-鉴权与限流-入口处的两道闸">五、鉴权与限流：入口处的两道闸</a><a class="reading-toc-link level-3" href="#sd-36-5-1-鉴权-入口处一次做完">5.1 鉴权：入口处一次做完</a><a class="reading-toc-link level-3" href="#sd-36-5-2-限流-先决定限谁">5.2 限流：先决定限谁</a><a class="reading-toc-link level-2" href="#sd-36-6-六-协议转换-网关不引接口包">六、协议转换：网关不引接口包</a><a class="reading-toc-link level-2" href="#sd-36-7-七-请求缓存-键里必须有身份">七、请求缓存：键里必须有身份</a><a class="reading-toc-link level-2" href="#sd-36-8-八-灰度与回滚-配置也要能灰度">八、灰度与回滚：配置也要能灰度</a><a class="reading-toc-link level-2" href="#sd-36-9-九-容量与压测-网关的账要单独算">九、容量与压测：网关的账要单独算</a><a class="reading-toc-link level-2" href="#sd-36-10-十-失效形态与适用边界">十、失效形态与适用边界</a><a class="reading-toc-link level-3" href="#sd-36-10-1-网关自身的五种失效形态">10.1 网关自身的五种失效形态</a><a class="reading-toc-link level-3" href="#sd-36-10-2-三种形态与规模判据">10.2 三种形态与规模判据</a><a class="reading-toc-link level-2" href="#sd-36-11-小结">小结</a></nav></details></aside>
+<p>换成 AI 网关，职责边界、请求路径这条判据、键里要有身份、配置能独立回滚，这四条一条都没变；变的是单位与验收信号——限流从 QPS 换成并发、token 速率与预算，路由从路径换成模型与预算档，失败从 5xx 换成「返回 200 但内容不能用」。能力可以照搬，判据必须重写，否则网关会一切正常地变差，而没有任何指标会红。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-36-1-一-网关是什么-把重复的横切能力收在一处">一、网关是什么：把重复的横切能力收在一处</a><a class="reading-toc-link level-2" href="#sd-36-2-二-职责边界-五件事该管-三件事不该管">二、职责边界：五件事该管，三件事不该管</a><a class="reading-toc-link level-2" href="#sd-36-3-三-控制面与数据面-判据是在不在请求路径上">三、控制面与数据面：判据是在不在请求路径上</a><a class="reading-toc-link level-2" href="#sd-36-4-四-路由模型-把路径变成一次确定的查找">四、路由模型：把路径变成一次确定的查找</a><a class="reading-toc-link level-2" href="#sd-36-5-五-鉴权与限流-入口处的两道闸">五、鉴权与限流：入口处的两道闸</a><a class="reading-toc-link level-3" href="#sd-36-5-1-鉴权-入口处一次做完">5.1 鉴权：入口处一次做完</a><a class="reading-toc-link level-3" href="#sd-36-5-2-限流-先决定限谁">5.2 限流：先决定限谁</a><a class="reading-toc-link level-2" href="#sd-36-6-六-协议转换-网关不引接口包">六、协议转换：网关不引接口包</a><a class="reading-toc-link level-2" href="#sd-36-7-七-请求缓存-键里必须有身份">七、请求缓存：键里必须有身份</a><a class="reading-toc-link level-2" href="#sd-36-8-八-灰度与回滚-配置也要能灰度">八、灰度与回滚：配置也要能灰度</a><a class="reading-toc-link level-2" href="#sd-36-9-九-容量与压测-网关的账要单独算">九、容量与压测：网关的账要单独算</a><a class="reading-toc-link level-2" href="#sd-36-10-十-失效形态与适用边界">十、失效形态与适用边界</a><a class="reading-toc-link level-3" href="#sd-36-10-1-网关自身的五种失效形态">10.1 网关自身的五种失效形态</a><a class="reading-toc-link level-3" href="#sd-36-10-2-三种形态与规模判据">10.2 三种形态与规模判据</a><a class="reading-toc-link level-2" href="#sd-36-11-十一-ai-网关-网关从流量治理变成模型治理">十一、AI 网关：网关从流量治理变成模型治理</a><a class="reading-toc-link level-2" href="#sd-36-12-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-35-ms-service-contract/"><small>← 上一篇</small><span>服务间通信与接口契约</span></a></div><div><a href="/2026/12/26/system-design-37-ms-meituan-gateway/"><small>下一篇 →</small><span>美团 API 网关设计</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>

@@ -22,10 +22,13 @@ const GROUP_ALIAS = {
   架构系统案例: 'case',
   分布式系统: 'dist',
   微服务系统: 'ms',
+  领域驱动设计: 'ddd',
+  'AI 时代的架构设计': 'ai-arch',
+  'AI 时代的分布式系统': 'ai-dist',
 };
 
 /* 一组编号：单个 NN、区间 NN–MM，或用、分隔的若干个 */
-const LIST_RE = /(架构设计基础|架构系统案例|分布式系统|微服务系统)(\s*第\s*)(\d{1,2}(?:\s*[、,，]\s*\d{1,2})*(?:\s*[–\-—]\s*\d{1,2})?)(\s*篇)?/g;
+const LIST_RE = /(AI 时代的架构设计|AI 时代的分布式系统|架构设计基础|架构系统案例|分布式系统|微服务系统|领域驱动设计)(\s*第\s*)(\d{1,2}(?:\s*[、,，]\s*\d{1,2})*(?:\s*[–\-—]\s*\d{1,2})?)(\s*篇)?/g;
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -285,9 +288,10 @@ function mdToHtml(lines, ctx) {
     const lone = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
     if (lone) {
       const href = ctx.imgHref ? ctx.imgHref(lone[2]) : lone[2];
+      const caption = ctx.rewriteRefs ? ctx.rewriteRefs(lone[1]) : lone[1];
       out.push(
-        '<figure class="sd-figure"><img src="' + href + '" alt="' + esc(lone[1]) + '" loading="lazy">' +
-          '<figcaption>' + esc(lone[1]) + '</figcaption></figure>'
+        '<figure class="sd-figure"><img src="' + href + '" alt="' + esc(caption) + '" loading="lazy">' +
+          '<figcaption>' + esc(caption) + '</figcaption></figure>'
       );
       i++;
       continue;

@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 58 · 向量索引的分布式 | 软件系统设计笔记</title>
+  <meta name="description" content="向量检索本身就是近似的，分片之后还要再近似一次：索引形态怎么取舍、分片键怎么选、扇出为什么让尾延迟变差、写入多久可检索、权限过滤为什么必须在检索层、换嵌入模型为什么等于全部重算。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 58 · 向量索引的分布式">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-58-ai-dist-vector/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="向量检索本身就是近似的，分片之后还要再近似一次：索引形态怎么取舍、分片键怎么选、扇出为什么让尾延迟变差、写入多久可检索、权限过滤为什么必须在检索层、换嵌入模型为什么等于全部重算。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-58-ai-dist-vector/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 58 ·</span>
+      <h1 class="post-title" itemprop="name headline">向量索引的分布式</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>分布式系统第 24 篇讲存储：分片、复制、一致性，所有机制都围绕「读一条就是读一条」这个前提。向量索引把这个前提换掉了——它存的不是一个确定的行，而是一张为了「找得到」而牺牲了「找得全」的图。</p>
+  <p>这一篇讲五件事：召回率、延迟、内存这三样东西怎么互相换；四种索引形态各占什么位置；分片键选 hash 还是选聚类，以及扇出为什么让尾延迟变差；一条写入要多久才能被检索到，重建期间怎么不抖；过滤条件放在检索之前还是之后，权限过滤为什么必须在检索层。最后是换嵌入模型等于全部重算这件事怎么落到版本管理上。</p>
+  <p>检索增强生成的切分、嵌入、召回、重排这一整条链，属于上下文层，见 AI 时代的架构设计第 52 篇。这一篇只讲「索引被放到多台机器上之后，那些分布式的问题变成了什么样」。</p>
+</blockquote>
+
+<h2 id="sd-58-1-一-向量检索卖的是三角-不是准确">一、向量检索卖的是三角，不是准确</h2>
+
+<p><strong>向量检索从设计上就是近似的：它用「召回率、延迟、内存」三者互相换，换不到第四样。</strong></p>
+<p>精确最近邻搜索要把查询向量和库里每一条都算一遍距离。1000 万条、768 维时，一次查询就是 1000 万次 768 维的距离计算，延迟在秒级；近似的做法是预先建好结构，只算其中一小部分。于是「找得全不全」就成了一个必须被度量的东西：召回率@k 指真实最近邻的 k 个里有多少个被返回了。top-10 召回率 0.95 的意思是，真实的前十名里平均有九个半被找回来。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-vector-triangle.svg" alt="召回率、延迟、内存的三角：四种索引各占一个位置" loading="lazy"><figcaption>召回率、延迟、内存的三角：四种索引各占一个位置</figcaption></figure>
+<p>三角的三个顶点各有一个旋钮：</p>
+<table>
+  <thead>
+    <tr><th scope="col">想要</th><th scope="col">调什么</th><th scope="col">代价落在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>更高的召回率</td><td>搜索时多走一些候选（图的 ef、聚类的 nprobe）</td><td>延迟线性上升</td></tr>
+      <tr><td>更低的延迟</td><td>少走候选、减少磁盘访问</td><td>召回率下降</td></tr>
+      <tr><td>更小的内存</td><td>量化、压缩、往磁盘上放</td><td>召回率下降或磁盘 IO 上升</td></tr>
+  </tbody>
+</table>
+<p>内存这一项要先算出来。原始向量的体积 = 条数 × 维度 × 4 字节（单精度）。1000 万条 768 维是 30.7 GB；1 亿条是 307 GB。索引结构本身还要再加：HNSW 的图每个点大约多出上百字节（按每点 32 条边、每条 4 字节算约 128 字节，1000 万点约 1.3 GB），PQ 之类的量化则会把原始向量换掉，体积能降到十分之一以下。<strong>30 GB 这个量级是单机可用的边界，300 GB 就必须分片或者上磁盘索引</strong>——这个判断在选型阶段就要做，不能等到上线。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>向量索引的规模上限由「原始体积」决定，不由「条数」决定。</strong> 同样 1000 万条，128 维是 5 GB，1536 维是 61 GB。先算体积，再谈分片。</p>
+</aside>
+
+<h2 id="sd-58-2-二-四种索引形态-hnsw-ivf-pq-diskann">二、四种索引形态：HNSW、IVF、PQ、DiskANN</h2>
+
+<p><strong>四种形态不是四个竞品，是四种「省在哪里」的答案；实际系统常常把它们组合起来用。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">索引</th><th scope="col">核心结构</th><th scope="col">内存</th><th scope="col">查询延迟</th><th scope="col">召回率</th><th scope="col">适合什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>HNSW（分层可导航小世界图）</td><td>多层近邻图，从上层稀疏图往下贪心走</td><td>高：图和原始向量都在内存</td><td>低</td><td>高</td><td>千万级以内、延迟敏感</td></tr>
+      <tr><td>IVF（倒排文件）</td><td>先聚类成若干个桶，只搜离查询最近的几个桶</td><td>中：存原始向量</td><td>中</td><td>随搜索桶数可调</td><td>大规模，能接受一点召回损失</td></tr>
+      <tr><td>PQ（乘积量化）</td><td>把向量切成若干子空间，各自量化成短码</td><td>低：只存码，不存原向量</td><td>低</td><td>明显下降</td><td>内存受限、召回要求不高</td></tr>
+      <tr><td>DiskANN</td><td>图放在磁盘上，内存里只放压缩后的导航点</td><td>低</td><td>中：要读盘</td><td>高</td><td>亿级、内存放不下</td></tr>
+  </tbody>
+</table>
+<p>组合起来才是常态：IVF+PQ 用聚类缩小范围、用量化省内存；HNSW+PQ 用图导航、用量化存向量。量化带来的召回损失有一个便宜的补救——<strong>重排</strong>：用量化码粗排出前几十个候选，再取它们的原始向量精确算一遍距离排序。多读几十条原始向量（每条几 KB）的代价远小于召回率的收益。</p>
+<p>三条选型判据：</p>
+<ul>
+<li><strong>原始体积在 30 GB 以内、QPS 不高</strong>：HNSW，参数最少，召回最高。</li>
+<li><strong>原始体积在 30–300 GB、QPS 高</strong>：IVF 加量化，靠调搜索桶数在召回和延迟之间取点。</li>
+<li><strong>原始体积超过单机内存</strong>：分片，或者 DiskANN。分片保留内存索引的性能，DiskANN 保留单机的简单性，两者的运维复杂度差不多，选哪个取决于团队更熟哪一套。</li>
+</ul>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>不要把「索引类型」和「向量数据库」混在一起谈。索引类型决定单次检索的召回与延迟；向量数据库决定分片、复制、过滤、持久化、备份这些分布式能力。这一篇讲的是后者，前者只作为背景。</p>
+</aside>
+
+<h3 id="sd-58-2-1-构建时间也是一个选型维度">2.1 构建时间也是一个选型维度</h3>
+
+<p>上面那张表少了一列：建索引要多久。它在两种场景下会变成决定性的因素——数据量大，以及重建频繁。</p>
+<table>
+  <thead>
+    <tr><th scope="col">索引</th><th scope="col">构建特征</th><th scope="col">重建一次（1000 万条、768 维）的量级</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>HNSW</td><td>逐点插入找邻居，计算量大，可以多线程</td><td>小时级</td></tr>
+      <tr><td>IVF</td><td>先聚类再分桶，聚类本身是迭代过程</td><td>十几分钟到小时级</td></tr>
+      <tr><td>IVF+PQ</td><td>聚类之后还要训练量化码本</td><td>小时级</td></tr>
+      <tr><td>DiskANN</td><td>要把图写进磁盘，IO 量大</td><td>小时级</td></tr>
+  </tbody>
+</table>
+<p>构建时间决定的是<strong>重建的频率</strong>。如果全量重建要十个小时，你不可能每天重建一次；而增量更新带来的图退化恰恰是按天累积的。这就是为什么「增量 + 定期重建」这套组合里，重建周期和构建时间是同一个决策的两面：构建越慢，越要靠好的增量策略减少重建次数。</p>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>先量一次构建耗时，再定重建周期。</strong> 做法是在生产数据量的一份快照上实测，记录耗时、峰值内存和磁盘 IO。构建时的内存峰值常常接近索引体积的两倍，这个数要写进容量模型，否则重建会触发线上实例的内存告警。</p>
+</aside>
+
+<h2 id="sd-58-3-三-分片-按-hash-还是按聚类">三、分片：按 hash 还是按聚类</h2>
+
+<p><strong>分片键有两种选法，选错不会报错，只会让召回率悄悄下降或者让某个分片成为热点。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">按 hash 分片（随机）</th><th scope="col">按聚类分片</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>怎么切</td><td>向量 ID 取模或一致性哈希</td><td>用聚类中心当分片键，相近的向量落在同一片</td></tr>
+      <tr><td>负载</td><td>均匀</td><td>不均匀，容易出热点分片</td></tr>
+      <tr><td>查询扇出</td><td>必须查所有分片</td><td>只查离查询最近的几个分片</td></tr>
+      <tr><td>召回率</td><td>取决于每片返回多少候选</td><td>取决于分片边界有没有把真正的近邻切开</td></tr>
+      <tr><td>节点变化</td><td>只影响映射，迁移量可控</td><td>聚类中心要重算，代价大</td></tr>
+      <tr><td>适合</td><td>中小规模、向量分布均匀</td><td>大规模、查询有明显局部性</td></tr>
+  </tbody>
+</table>
+<p>按 hash 分片最简单，也最稳：每个分片的数据量一样，扩容时迁移量可以算出来。它的代价是<strong>每次查询都要扇出到所有分片</strong>，分片数直接乘在尾延迟上。</p>
+<p>按聚类分片是「让相近的向量住在一起」，查询只打最近的几个分片，扇出少、吞吐高。两个陷阱：</p>
+<ul>
+<li><strong>边界切开了真正的近邻。</strong> 聚类边界附近的点，它的最近邻可能在相邻分片里。补救是多查几个相邻分片，于是「只查 2 个分片」变成「查 2 到 4 个」，收益被吃掉一部分。</li>
+<li><strong>数据分布会漂移。</strong> 新写入的数据越来越多地落在少数几个桶里，热点分片的延迟会拉高整体尾延迟。聚类中心要定期重算，而重算等于一次部分重建。</li>
+</ul>
+<p>和分布式系统第 24 篇对照：那边分片键选错的表现是数据倾斜和跨片事务；这边分片键选错的表现是召回率下降和热点，两者都不报错。相同之处是那条判据仍然成立——<strong>分片键要稳定、不随部署形态变化</strong>，按聚类分片时它稳定在「聚类中心」上，所以聚类中心必须版本化，而不是每次扩缩容重算一次。</p>
+
+<h2 id="sd-58-4-四-查询扇出与合并-分片数决定尾延迟">四、查询扇出与合并：分片数决定尾延迟</h2>
+
+<p><strong>扇出把吞吐分给了多台机器，也把尾延迟交给了最慢的那一台；合并这一步还是一次新的近似。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-vector-fanout.svg" alt="一次查询扇出到所有分片：合并后的延迟由最慢的那个分片决定" loading="lazy"><figcaption>一次查询扇出到所有分片：合并后的延迟由最慢的那个分片决定</figcaption></figure>
+<p>一次查询的完整路径是：协调节点把查询向量发给所有分片（hash 分片）或最近的若干分片（聚类分片），各分片返回自己的本地 top-k，协调节点合并成全局 top-k。这条路径上有三处代价。</p>
+<p><strong>第一处是尾延迟。</strong> 全量扇出时，整体延迟等于各分片延迟的最大值加上合并开销。分片数从 4 涨到 32，单个分片变慢的概率叠加上去，P99 会明显变差。补救是给每个分片配副本，扇出时同时打两个副本取先返回的（对冲请求），代价是查询量翻倍。</p>
+<p><strong>第二处是合并的近似性。</strong> 全局 top-k 的真实结果可能全部落在某一个分片里，而它只返回了自己的本地 top-k，于是合并出来的结果缺了。补救是让每个分片多返回一些候选（over-fetch），常见做法是返回 2 到 4 倍的 k。over-fetch 的倍数越高召回越好，网络和合并的开销越大，这个数要按召回率实测来定。</p>
+<p><strong>第三处是带宽。</strong> 每条 768 维的向量约 3 KB，一次查询回传 40 条就是 120 KB；1000 QPS 时是每秒 120 MB。常见的优化是分片内做完重排，只回传 ID、距离和少量标量字段，原始向量按需再取。</p>
+<p>还有一处容易忽略：<strong>各分片返回的分数必须可比。</strong> 合并是按分数排序的，如果不同分片的量化参数、距离度量或归一化方式不一样，同一个向量在两个分片里算出的距离不在同一把尺子上，合并出来的 top-k 就是错的。这类错误没有任何异常，只是「排序有点怪」。做法是把距离度量与量化参数写进索引的元数据，由协调节点校验，不一致就拒绝合并。</p>
+<p>一次带过滤、带版本、带 over-fetch 的查询长这样，四个字段缺一个就可能出上面某一类问题：</p>
+<pre><code class="language-json">{
+  "index": "kb-v3-embed-2026q4",
+  "vector": [0.021, -0.114, "... 768 维"],
+  "top_k": 10,
+  "shard_overfetch": 4,
+  "filter": { "tenant_id": "t-1024", "acl_groups": ["finance"], "updated_at": { "gte": "2026-01-01" } }
+}</code></pre>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>分片数不是越多越好。</strong> 分片数的上限由「单分片的数据量不要小到索引效率变差」和「扇出后的 P99 不超出预算」两条一起决定。按经验，单分片在一百万到一千万条之间比较合适；数据量没到这个量级就分片，得到的只是更差的尾延迟和更复杂的运维。</p>
+</aside>
+
+<h2 id="sd-58-5-五-写入-新鲜度与重建-可见性要写成数字">五、写入、新鲜度与重建：可见性要写成数字</h2>
+
+<p><strong>「写进去多久能被检索到」是向量索引最容易被含糊掉的口径；它由三条路决定，每条路都有一笔躲不掉的账。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-vector-freshness.svg" alt="一条写入到能被检索到：三条路的可见时间与代价" loading="lazy"><figcaption>一条写入到能被检索到：三条路的可见时间与代价</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">路径</th><th scope="col">做法</th><th scope="col">可见时间</th><th scope="col">代价</th><th scope="col">失效形态</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>双写</td><td>主库和索引一起写</td><td>立即</td><td>索引写失败会拖住主流程</td><td>要么主流程变慢，要么留下不一致</td></tr>
+      <tr><td>增量更新</td><td>主库写完发事件，索引侧攒批插入</td><td>秒到分钟</td><td>主流程不受影响</td><td>图随插入退化，删除留下墓碑</td></tr>
+      <tr><td>全量重建</td><td>定期用全量数据建新索引再切换</td><td>小时级</td><td>资源占用大</td><td>重建期间查询抖动</td></tr>
+  </tbody>
+</table>
+<p>增量更新让图退化这件事值得展开。HNSW 插入一个新点时，是按<strong>当时</strong>的数据分布挑邻居的；数据分布变了之后，老点的边不再指向现在最近的那些点，搜索要多走几跳才能到目标，召回率和延迟一起慢慢变差。删除更麻烦：把点从图里摘掉要重连它的邻居，工程上常常只打一个墓碑标记，查询时跳过——于是图里堆满了死点，查询会走到死路再折返。<strong>这两种退化都不会报错，只会表现为「检索质量好像变差了」，而排查方向往往指向模型或 prompt。</strong></p>
+<p>重建期间的抖动有三种处理方式：</p>
+<table>
+  <thead>
+    <tr><th scope="col">处理方式</th><th scope="col">做法</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分片滚动重建</td><td>一次只重建一个分片</td><td>总时长拉长；重建那个分片的延迟仍然变差</td></tr>
+      <tr><td>双索引切换</td><td>新索引建好再原子切换</td><td>内存要留两份，重建期间不能有新写入（或要追增量）</td></tr>
+      <tr><td>资源隔离</td><td>重建任务绑到单独的核与内存配额</td><td>重建变慢，但查询不受影响</td></tr>
+  </tbody>
+</table>
+<p>可见性口径必须写成一个数字。「写入后 5 秒内可检索」是承诺，「最终一致」不是。在检索增强生成的场景里，这个口径直接决定产品能做什么：用户刚上传的文档马上提问，如果答案里没有这份文档的内容，客服第一反应是模型不行。</p>
+
+<h3 id="sd-58-5-1-副本-容灾-对冲与复制延迟">5.1 副本：容灾、对冲与复制延迟</h3>
+
+<p>副本在这套系统里承担三件事，三件事对副本数的要求不一样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">副本用来做什么</th><th scope="col">需要几个副本</th><th scope="col">代价</th><th scope="col">不做会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>容灾</td><td>至少两个，且不在同一故障域</td><td>内存与机器成本翻倍</td><td>一个分片挂掉，hash 分片下所有查询失败</td></tr>
+      <tr><td>降低尾延迟</td><td>每个分片两个以上，扇出时取先返回的</td><td>查询量翻倍</td><td>P99 由最慢的分片决定，扩分片只会更糟</td></tr>
+      <tr><td>提高吞吐</td><td>按读流量加</td><td>成本线性增长</td><td>单分片的 QPS 上限成为瓶颈</td></tr>
+  </tbody>
+</table>
+<p>副本带来的新问题是复制延迟。写入落在主副本上，从副本要过一会儿才有这条向量；这段时间里打到从副本的查询看不到它。hash 分片下这只是一条记录不可见；聚类分片下更麻烦一点——新向量可能改变了「最近的分片」这个判断，查询打到别的分片上，连近似结果都拿不到。所以复制延迟要进新鲜度口径，而不是只量写入到主副本的时间。</p>
+<p>和分布式系统第 24 篇的复制对照：那边的「位点」是日志偏移，查询带上位点就能读到一致的数据；这边的位点是「索引构建到哪个版本」。查询请求要带上索引版本号，才能保证一次请求内读到的是同一个版本——否则协调节点合并时可能混进新旧两版的结果。</p>
+
+<h2 id="sd-58-6-六-过滤-先过滤还是后过滤-权限过滤必须在检索层">六、过滤：先过滤还是后过滤，权限过滤必须在检索层</h2>
+
+<p><strong>带标量条件的向量检索有两条路，稀疏条件下两条路的结果能差到「返回空」；而权限过滤放在哪一层，是安全问题不是性能问题。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-vector-filter.svg" alt="带过滤的检索：先过滤还是后过滤，召回率差别很大" loading="lazy"><figcaption>带过滤的检索：先过滤还是后过滤，召回率差别很大</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">路径</th><th scope="col">怎么做</th><th scope="col">召回</th><th scope="col">延迟</th><th scope="col">什么时候出问题</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>后过滤</td><td>先取 top-k，再按条件筛</td><td>条件稀疏时返回不足 k 甚至为空</td><td>稳定</td><td>过滤后命中比例低于 k/总数</td></tr>
+      <tr><td>先过滤</td><td>先按条件筛出候选集，再在候选集里做向量检索</td><td>高</td><td>不稳定</td><td>候选集太小时，图遍历大量空转</td></tr>
+  </tbody>
+</table>
+<p>先过滤的延迟不稳定，原因在图结构上：图索引靠「每一步都往更近的邻居走」导航，如果合格的点只剩千分之一，遍历几十跳也碰不到一个合格的点，只能不断回溯，延迟比不过滤时高好几倍。三条经验判据：</p>
+<table>
+  <thead>
+    <tr><th scope="col">候选集占比（合格点 / 全部点）</th><th scope="col">选什么</th><th scope="col">理由</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>高于 10%</td><td>后过滤加 over-fetch</td><td>过滤掉的少，over-fetch 就能兜住召回</td></tr>
+      <tr><td>1%–10%</td><td>先过滤，图遍历时跳过不合格的点</td><td>两边代价都还可控</td></tr>
+      <tr><td>低于 1%</td><td>先过滤后直接暴力算</td><td>候选集很小，精确算比走图更快也更准</td></tr>
+  </tbody>
+</table>
+<p><strong>权限过滤必须在检索层做。</strong> 权限是一个标量条件（租户、部门、文档 ACL），它必须作为检索的过滤条件参与进来，而不能作为后置步骤。三条理由：</p>
+<ul>
+<li><strong>先召回再过滤，等于把无权限的文档读出来过了一遍。</strong> 它们的 ID、分数、片段会进入日志、缓存、重排模型和 prompt 组装环节，任何一处泄漏都是数据事故。过滤要发生在向量被读出之前。</li>
+<li><strong>后过滤会让「有权限的结果不足 k」变成「返回空」。</strong> 用户搜不到明明存在的内容，表现为「知识库里没有」，实际是权限过滤把结果砍掉了。</li>
+<li><strong>多租户隔离必须是分片键或分区键的一部分。</strong> 只靠过滤条件，一个拼错的条件就是跨租户泄漏。租户 ID 进分片键还能顺带解决大租户的热点问题。</li>
+</ul>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>权限过滤最容易被放错的地方是缓存。</strong> 检索结果被缓存起来时，缓存键必须包含权限身份；否则 A 用户检索到的结果被 B 用户命中。缓存这一类问题见分布式系统第 26 篇；AI 系统里缓存、记忆、检索三处的多租户隔离，见 AI 时代的架构设计第 55 篇。</p>
+</aside>
+
+<h2 id="sd-58-7-七-嵌入漂移-换嵌入模型等于全部重算">七、嵌入漂移：换嵌入模型等于全部重算</h2>
+
+<p><strong>向量之间能不能比距离，取决于它们是不是同一个模型、同一版预处理产出的；这个前提一旦被破坏，只有全部重算一条路。</strong></p>
+<p>不同嵌入模型的向量空间完全不同：同一个语义在两个模型里的向量可能离得很远。所以换嵌入模型不是「换个配置」，而是<strong>旧索引整体作废</strong>。重建期间要么新旧索引并存（内存翻倍），要么接受一部分查询落到旧索引上（那部分查询的召回率直接崩）。三件事必须落到流程里：</p>
+<ol>
+<li><strong>索引名带嵌入版本。</strong> 例如 <code>kb-v3-embed-2026q4</code>。检索请求必须带版本，不带版本的请求直接拒绝，而不是猜一个默认。</li>
+<li><strong>查询向量和索引必须同版本。</strong> 这一点最常出错：网关用新模型把查询向量化，索引还是旧的，召回率会掉到接近随机，而且没有任何报错。查询侧的嵌入模型版本应该和索引版本绑在一起配置，改一个必须改另一个。</li>
+<li><strong>预处理也算版本的一部分。</strong> 分块长度、清洗规则、截断长度变了，同一段文本产出的向量就变了。所以「索引版本」要覆盖模型、分词与分块规则这一整组。</li>
+</ol>
+<p>漂移的另一个来源是数据本身：文档更新后重新分块，向量变了；如果新旧分块边界不同，同一段内容会以两种方式存在索引里，检索时可能召回重复片段。做法是按文档 ID 删掉旧向量再插新向量，而不是只插不管。</p>
+<p>重算的成本要提前算。1000 万条文本的嵌入，按公开常见的量级，嵌入服务的吞吐远低于推理服务（通常每秒几百到几千条），全量重算要几十小时。这件事必须分批、限速，并且和在线检索的资源隔离开——否则重建期间检索延迟会整体上升，而监控上看不出是谁干的。</p>
+
+<h2 id="sd-58-8-八-失效形态-六种都不报错">八、失效形态：六种都不报错</h2>
+
+<p><strong>向量索引的故障几乎都不以异常的形式出现，它们表现为「检索质量变差」，于是排查方向一次次指向模型和提示词。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">根因</th><th scope="col">怎么发现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>召回率悄悄下降</td><td>模型答错、漏掉明明存在的文档</td><td>增量更新让图退化；数据分布漂移</td><td>定期跑黄金查询集算召回率</td><td>定期全量重建；召回率进监控</td></tr>
+      <tr><td>过滤后召回为空</td><td>用户搜不到存在的内容</td><td>后过滤加稀疏条件</td><td>空结果率按过滤条件分组统计</td><td>按候选集占比切换过滤策略</td></tr>
+      <tr><td>重建期间查询抖动</td><td>重建时 P99 翻倍</td><td>重建抢占 CPU 与内存</td><td>重建任务与查询的延迟对照</td><td>分片滚动重建；双索引切换；资源隔离</td></tr>
+      <tr><td>查询用错嵌入版本</td><td>召回率突然掉到接近随机</td><td>网关与索引的模型版本不一致</td><td>请求与索引的版本一致性校验</td><td>索引名带版本；查询强制带版本</td></tr>
+      <tr><td>跨租户泄漏</td><td>看到了别人的文档</td><td>权限过滤放在后置环节或漏写</td><td>抽样审计：用 A 租户身份查 B 的文档 ID</td><td>权限进检索层过滤条件与分片键</td></tr>
+      <tr><td>慢分片拖垮整体</td><td>P99 是 P50 的十倍</td><td>全量扇出加分片不均</td><td>各分片延迟分位数</td><td>副本对冲；聚类分片处理热点</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sd-58-9-九-怎么验证-召回率是唯一诚实的指标">九、怎么验证：召回率是唯一诚实的指标</h2>
+
+<p><strong>向量索引的正确性不能靠代码评审确认，只能靠一个黄金查询集加暴力搜索的基准。</strong></p>
+<p>黄金查询集怎么来，决定了这个指标有没有意义。三个来源：线上真实查询的随机抽样（反映分布，但简单查询居多，召回率天然很高）、人工构造的难例（长尾说法、拼写变体、跨文档的综合问题）、业务上的关键查询（必须找得到的那几十条）。只跑第一类会得到一个很好看但没有区分度的数字；三类按比例混在一起，并且每季度更新一次，因为数据分布在变。</p>
+<p>基准这一侧也有口径：真值必须用<strong>精确</strong>搜索在<strong>同一份数据</strong>上算，数据版本变了真值就得重算；不要拿上一次的结果当基准，也不要拿另一个索引的结果当基准。</p>
+<table>
+  <thead>
+    <tr><th scope="col">量什么</th><th scope="col">口径示例</th><th scope="col">说明什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>召回率@k</td><td>随机抽 1000 条查询，暴力算 top-10 作真值，召回率不低于 0.95</td><td>索引有没有退化，参数有没有被改坏</td></tr>
+      <tr><td>查询延迟</td><td>P50 与 P99 分开看；按分片数、过滤条件分组</td><td>扇出与过滤策略的代价</td></tr>
+      <tr><td>空结果率</td><td>返回条数低于 k 的请求占比，按过滤条件分组</td><td>过滤策略是否选错</td></tr>
+      <tr><td>新鲜度</td><td>写入到可检索的延迟 P99</td><td>可见性承诺是否兑现</td></tr>
+      <tr><td>重建</td><td>重建耗时、重建期间查询延迟的变化</td><td>抖动有多大，资源隔离是否生效</td></tr>
+      <tr><td>分片均衡</td><td>各分片的数据量与延迟分位数</td><td>聚类分片有没有热点</td></tr>
+  </tbody>
+</table>
+<p>五组注入实验：</p>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">怎么注入</th><th scope="col">验收口径</th><th scope="col">没通过的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>召回基准</td><td>1000 条查询对照暴力搜索的真值</td><td>召回率不低于既定阈值，且随时间不下降</td><td>几周后召回率慢慢掉，没人发现</td></tr>
+      <tr><td>分片数变化</td><td>把分片从 4 扩到 16</td><td>记录召回率与 P99 的变化曲线，作为选分片数的依据</td><td>扩完之后 P99 翻倍，召回率也掉了</td></tr>
+      <tr><td>稀疏过滤</td><td>过滤条件只命中 0.1% 的点</td><td>返回条数接近 k，延迟在预算内</td><td>返回空，或者延迟涨十倍</td></tr>
+      <tr><td>重建期抖动</td><td>全量重建期间跑查询压测</td><td>查询 P99 涨幅不超过阈值</td><td>重建时线上告警一片</td></tr>
+      <tr><td>权限泄漏</td><td>用 A 租户身份查 B 租户已知文档 ID</td><td>命中数为 0</td><td>命中非零，事故</td></tr>
+  </tbody>
+</table>
+<p>适用边界：向量总量不到 100 万、QPS 不到 100 时，单机 HNSW 加暴力重排就够了，为它搭分片、复制、重建流水线和权限审计是把复杂度放大到收益的十几倍。真正需要分布式的信号有三个：原始体积超过单机内存、QPS 高到单机顶不住、多租户之间有明确的隔离要求。</p>
+
+<h2 id="sd-58-10-小结">小结</h2>
+
+<p>向量索引和分布式系统第 24 篇里的存储不是一种东西：它本身就是近似的，分片之后还要再近似一次（合并各分片的本地 top-k），所以「找得全不全」必须被度量，而不能靠感觉。召回率、延迟、内存是一个三角，四种索引形态只是四种「省在哪里」的答案，实际系统常常把它们组合起来，再用重排把量化丢掉的召回率补回来。</p>
+<p>分片键有两种选法：hash 分片均匀、简单，代价是每次查询扇出到所有分片，尾延迟由最慢的分片决定；聚类分片扇出少、吞吐高，代价是边界切开近邻、分布漂移出热点。分片数不是越多越好，单分片在一百万到一千万条之间比较合适。</p>
+<p>新鲜度要写成数字，因为「写入后多久能被检索到」直接决定产品能做什么。增量更新会让图退化、删除会留下墓碑，这两种退化都不报错，只表现为检索质量变差，所以必须有一个黄金查询集加暴力搜索的基准，定期跑。</p>
+<p>权限过滤必须在检索层做，这一点没有商量：先召回再过滤，等于把无权限的文档读出来过了一遍日志、缓存和重排模型。嵌入模型和预处理规则的版本必须和索引版本绑在一起，改一个必须改另一个，否则召回率会掉到接近随机，同样不报错。</p>
+<p>再往下一层是状态：检索结果、工具调用历史、任务进度都要存下来，而 Agent 的状态比一次检索更难管——它是在多台机器之间流动的，而且随时可能被压缩或截断。见 AI 时代的分布式系统第 59 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-58-1-一-向量检索卖的是三角-不是准确">一、向量检索卖的是三角，不是准确</a><a class="reading-toc-link level-2" href="#sd-58-2-二-四种索引形态-hnsw-ivf-pq-diskann">二、四种索引形态：HNSW、IVF、PQ、DiskANN</a><a class="reading-toc-link level-3" href="#sd-58-2-1-构建时间也是一个选型维度">2.1 构建时间也是一个选型维度</a><a class="reading-toc-link level-2" href="#sd-58-3-三-分片-按-hash-还是按聚类">三、分片：按 hash 还是按聚类</a><a class="reading-toc-link level-2" href="#sd-58-4-四-查询扇出与合并-分片数决定尾延迟">四、查询扇出与合并：分片数决定尾延迟</a><a class="reading-toc-link level-2" href="#sd-58-5-五-写入-新鲜度与重建-可见性要写成数字">五、写入、新鲜度与重建：可见性要写成数字</a><a class="reading-toc-link level-3" href="#sd-58-5-1-副本-容灾-对冲与复制延迟">5.1 副本：容灾、对冲与复制延迟</a><a class="reading-toc-link level-2" href="#sd-58-6-六-过滤-先过滤还是后过滤-权限过滤必须在检索层">六、过滤：先过滤还是后过滤，权限过滤必须在检索层</a><a class="reading-toc-link level-2" href="#sd-58-7-七-嵌入漂移-换嵌入模型等于全部重算">七、嵌入漂移：换嵌入模型等于全部重算</a><a class="reading-toc-link level-2" href="#sd-58-8-八-失效形态-六种都不报错">八、失效形态：六种都不报错</a><a class="reading-toc-link level-2" href="#sd-58-9-九-怎么验证-召回率是唯一诚实的指标">九、怎么验证：召回率是唯一诚实的指标</a><a class="reading-toc-link level-2" href="#sd-58-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-57-ai-dist-inference/"><small>← 上一篇</small><span>推理服务的分布式</span></a></div><div><a href="/2026/12/29/system-design-59-ai-dist-state/"><small>下一篇 →</small><span>Agent 的分布式状态</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

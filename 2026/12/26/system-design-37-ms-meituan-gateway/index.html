@@ -149,7 +149,7 @@
                   ><span class="series-dot indigo"></span
                   ><span
                     ><strong>软件系统设计笔记</strong
-                    ><small>架构设计基础、案例、分布式与微服务</small></span
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
                   ></a
                 >
                 <a href="/categories/system-design-practice/"
@@ -195,7 +195,7 @@
 <blockquote>
   <p>对外开放一个接口，先要搭一个 Web 应用：鉴权、限流、监控日志、参数校验、协议转换各写一遍，再自己养机器、配置和数据库。</p>
   <p>美团把这些能力收进统一网关 Shepherd，让业务研发只靠配置就能对外开放功能和数据；代价是所有对外流量都从这一个入口过。</p>
-  <p>网关这套能力的通用形态——职责边界、控制面与数据面、路由模型、鉴权限流、协议转换、灰度与回滚——见微服务系统第 36 篇；这一篇只讲 Shepherd 把它做成了什么样。</p>
+  <p>网关这套能力的通用形态——职责边界、控制面与数据面、路由模型、鉴权限流、协议转换、灰度与回滚——见微服务系统第 36 篇；这一篇只讲 Shepherd 把它做成了什么样。这套设计里的能力搬到 AI 网关里哪些能复用、哪些要重做，见第十一节。</p>
 </blockquote>
 
 <h2 id="sd-37-1-一-每个对外接口都要自建一个-web-应用">一、每个对外接口都要自建一个 Web 应用</h2>
@@ -436,13 +436,30 @@
 <p>还有一类东西不该照搬：网关是南北向入口的形态，服务之间的东西向调用绕网关只是多一跳网络。Sidecar 与 Service Mesh 的形态见架构设计基础第 05 篇；委托与抽象各自的代价见微服务系统第 34 篇。</p>
 <p>规划里的方向也值得记一笔：云原生架构演进要把网关迁到 Serverless 平台 Nest，并把核心功能抽成 SDK 集成到业务的网关集群里，以减小服务端的 War 包；此外还有静态网站托管和组件市场。把核心能力抽成 SDK 集成进业务自己的集群，方向上与「统一网关」相反：它把耦合从平台引回业务进程，代价是版本碎片化与升级被锁死，正是本组第一篇讲的第一种耦合。</p>
 
-<h2 id="sd-37-11-小结">小结</h2>
+<h2 id="sd-37-11-十一-放到-ai-时代-哪些能复用-哪些要重做">十一、放到 AI 时代：哪些能复用，哪些要重做</h2>
+
+<p><strong>这套网关里最值钱的不是任何一项功能，而是三条判据：在不在请求路径上、键里有没有身份、能不能独立回滚。三条在 AI 网关里原样成立；要重做的是每条判据下面的单位与验收信号。</strong> 下面逐项回看，只做设计推演，不涉及任何厂商 AI 网关的实现。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-ai-gateway-reuse.svg" alt="这套网关的能力搬到 AI 网关：照搬什么，重做什么" loading="lazy"><figcaption>这套网关的能力搬到 AI 网关：照搬什么，重做什么</figcaption></figure>
+<p><strong>路由。</strong> 直接映射 MAP 加前缀树的查找结构可以照搬：路由表从「域名 + 路径 → API 配置」变成「模型 + 用途 + 预算档 → 推理后端」，静态优先于变量的规则不变，整表重建加原子替换不变，路由错配仍然最难查——在 AI 网关里更难查，因为「打到了另一个模型」返回的也是 200 加一段通顺的话。要重做的是路由键：路径有层级，模型选择带约束（数据驻留、上下文长度、能力档位），路由表里要有这些维度的匹配规则，不能靠一条条特判。</p>
+<p><strong>限流。</strong> UUID、App、IP、集群四维限流的框架成立，429 带退避提示也成立；单位要重做。QPS 保护不了推理后端：一次请求可能是一百个 token，也可能是一百万个，容量要按并发与 token 吞吐算。至少加三道闸——并发数、token 速率、租户预算。7.2 的提醒照旧：维度不是越多越好，四维加三道闸同时启用时，排查要先确认命中的是哪一维。</p>
+<p><strong>隔离。</strong> 集群隔离按业务线切、快慢线程池按耗时切，这两层都还有用，但判据要换。AI 请求的耗时是长尾加流式，按固定阈值判「慢」会误伤：一次正常的长回答会被判进慢池。判据应该换成首 token 时间加流式时长，并给长任务单独的池子。代价照旧：慢池的排队长度与超时率必须单独告警，否则主池指标好看，问题全藏在慢池里。</p>
+<p><strong>灰度。</strong> 两条路的框架——灰度网关自身配置、灰度下游——原样成立，回滚三层也成立。要重做的是验收信号：AI 网关的灰度不能用错误率验收，新旧模型返回的都是 200，灰度期要比的是评测集得分、成本与人工反馈。把某个模型的流量比例调到 0 仍是秒级回滚，但回滚只解决可用性，不解决质量，质量回归靠评测门禁，见 AI 时代的架构设计第 49 篇。灰度 SDK 按请求切流的迁移办法也照搬，只是比对的内容从状态码与关键字段换成结构、长度与评测得分。</p>
+<p><strong>监控与自愈。</strong> 三维监控、问题组件摘除、演练直接可用；指标口径要重做。QPS、错误率、P99 之外必须加 token 用量、拒答率、降级比例与成本归因——这些都不体现为错误率，却是最先出问题的信号。问题组件摘除在这里更重要：AI 网关里的「组件」是内容安全过滤、语义缓存、路由策略，一个过滤组件出问题，摘掉它比回滚整个网关快得多。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>复用最容易出错的地方，是把「验收信号」一起复用过去。</strong> 路由、限流、隔离、灰度在 AI 网关里都能跑起来，跑起来之后如果还按错误率和 P99 验收，所有质量问题都不可见。能力可以照搬，判据必须重写。</p>
+</aside>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p><strong>可验收口径</strong>：AI 网关的每项能力都写清「照搬的是什么、重做的是什么」，并配一条能自动检查的断言——限流命中的是哪一维、路由命中的模型与预算档、灰度期的评测得分对比、软失败指标是否进面板。做不到自动检查的项靠演练：把主模型摘掉看降级是否留痕，把预算调低看是否按预期拒绝。</p>
+</aside>
+
+<h2 id="sd-37-12-小结">小结</h2>
 
 <p>统一网关解决的是重复：鉴权、限流、监控、参数校验、协议转换这五件事，在几十个自建 Web 应用里各有一份，收进一个平台就只剩一份。重复被收拢的同时，风险也被收拢了——所有对外流量经过同一个入口，一次错误配置的影响面是全站。</p>
 <p>Shepherd 的做法可以拆成三层看。架构上是控制面、配置中心、数据面三段分工，判据是在不在请求路径上。数据面上是两条具体的选择：路由不用正则，用直接映射 MAP 加含路径变量的前缀树；协议转换不引接口包，用 JsonPath 取参加泛化调用。演进上是三个性能台阶，长连接、预热与日志异步、Jetty 换 Netty，每一级解决一个不同的瓶颈。</p>
 <p>最值得带走的是第一次压测那个现象：服务端负载富余，端到端却已经超时。瓶颈不在自己的代码里，只压服务端永远发现不了它。</p>
 <p>适用边界要看规模。API 数少的时候自建更省；东西向调用不该绕网关；而把核心能力抽回 SDK 这类去中心化的规划，代价是版本碎片化，得先算清楚疼在哪。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-37-1-一-每个对外接口都要自建一个-web-应用">一、每个对外接口都要自建一个 Web 应用</a><a class="reading-toc-link level-2" href="#sd-37-2-二-三条路-自建-业务线自研-统一配置化">二、三条路：自建、业务线自研、统一配置化</a><a class="reading-toc-link level-2" href="#sd-37-3-三-控制面-配置中心-数据面">三、控制面、配置中心、数据面</a><a class="reading-toc-link level-3" href="#sd-37-3-1-控制面-管理平台与监控中心">3.1 控制面：管理平台与监控中心</a><a class="reading-toc-link level-3" href="#sd-37-3-2-配置中心-lion-与本地缓存">3.2 配置中心：Lion 与本地缓存</a><a class="reading-toc-link level-3" href="#sd-37-3-3-数据面-服务端">3.3 数据面：服务端</a><a class="reading-toc-link level-2" href="#sd-37-4-四-路由的两种数据结构">四、路由的两种数据结构</a><a class="reading-toc-link level-2" href="#sd-37-5-五-协议转换-jsonpath-取参与泛化调用">五、协议转换：JsonPath 取参与泛化调用</a><a class="reading-toc-link level-2" href="#sd-37-6-六-性能排查的三个台阶">六、性能排查的三个台阶</a><a class="reading-toc-link level-2" href="#sd-37-7-七-隔离与稳定性">七、隔离与稳定性</a><a class="reading-toc-link level-3" href="#sd-37-7-1-集群隔离与快慢线程池">7.1 集群隔离与快慢线程池</a><a class="reading-toc-link level-3" href="#sd-37-7-2-限流-缓存-超时-熔断与安全">7.2 限流、缓存、超时、熔断与安全</a><a class="reading-toc-link level-3" href="#sd-37-7-3-监控-告警与故障自愈">7.3 监控、告警与故障自愈</a><a class="reading-toc-link level-2" href="#sd-37-8-八-灰度与迁移">八、灰度与迁移</a><a class="reading-toc-link level-3" href="#sd-37-8-1-灰度-api-自身逻辑与灰度下游">8.1 灰度 API 自身逻辑与灰度下游</a><a class="reading-toc-link level-3" href="#sd-37-8-2-核心-api-怎么迁进来">8.2 核心 API 怎么迁进来</a><a class="reading-toc-link level-2" href="#sd-37-9-九-易用性与扩展性">九、易用性与扩展性</a><a class="reading-toc-link level-3" href="#sd-37-9-1-dsl-自动生成与操作提效">9.1 DSL 自动生成与操作提效</a><a class="reading-toc-link level-3" href="#sd-37-9-2-自定义组件与服务编排">9.2 自定义组件与服务编排</a><a class="reading-toc-link level-2" href="#sd-37-10-十-代价与适用边界">十、代价与适用边界</a><a class="reading-toc-link level-2" href="#sd-37-11-小结">小结</a></nav></details></aside>
+<p>把 Shepherd 的能力往 AI 网关搬，可复用的是结构与判据：路由的查找结构、限流的多维框架、集群与线程池两层隔离、灰度与回滚分层、三维监控加组件摘除。要重做的是单位与验收信号：路由键换成模型、用途与预算档，限流单位换成并发、token 速率与预算，慢的判据换成首 token 时间，灰度与监控的验收从错误率换成评测得分、token 用量与成本。最容易出的错是照搬能力却照搬验收信号——那样网关会一切正常地变差，而没有任何指标会红。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-37-1-一-每个对外接口都要自建一个-web-应用">一、每个对外接口都要自建一个 Web 应用</a><a class="reading-toc-link level-2" href="#sd-37-2-二-三条路-自建-业务线自研-统一配置化">二、三条路：自建、业务线自研、统一配置化</a><a class="reading-toc-link level-2" href="#sd-37-3-三-控制面-配置中心-数据面">三、控制面、配置中心、数据面</a><a class="reading-toc-link level-3" href="#sd-37-3-1-控制面-管理平台与监控中心">3.1 控制面：管理平台与监控中心</a><a class="reading-toc-link level-3" href="#sd-37-3-2-配置中心-lion-与本地缓存">3.2 配置中心：Lion 与本地缓存</a><a class="reading-toc-link level-3" href="#sd-37-3-3-数据面-服务端">3.3 数据面：服务端</a><a class="reading-toc-link level-2" href="#sd-37-4-四-路由的两种数据结构">四、路由的两种数据结构</a><a class="reading-toc-link level-2" href="#sd-37-5-五-协议转换-jsonpath-取参与泛化调用">五、协议转换：JsonPath 取参与泛化调用</a><a class="reading-toc-link level-2" href="#sd-37-6-六-性能排查的三个台阶">六、性能排查的三个台阶</a><a class="reading-toc-link level-2" href="#sd-37-7-七-隔离与稳定性">七、隔离与稳定性</a><a class="reading-toc-link level-3" href="#sd-37-7-1-集群隔离与快慢线程池">7.1 集群隔离与快慢线程池</a><a class="reading-toc-link level-3" href="#sd-37-7-2-限流-缓存-超时-熔断与安全">7.2 限流、缓存、超时、熔断与安全</a><a class="reading-toc-link level-3" href="#sd-37-7-3-监控-告警与故障自愈">7.3 监控、告警与故障自愈</a><a class="reading-toc-link level-2" href="#sd-37-8-八-灰度与迁移">八、灰度与迁移</a><a class="reading-toc-link level-3" href="#sd-37-8-1-灰度-api-自身逻辑与灰度下游">8.1 灰度 API 自身逻辑与灰度下游</a><a class="reading-toc-link level-3" href="#sd-37-8-2-核心-api-怎么迁进来">8.2 核心 API 怎么迁进来</a><a class="reading-toc-link level-2" href="#sd-37-9-九-易用性与扩展性">九、易用性与扩展性</a><a class="reading-toc-link level-3" href="#sd-37-9-1-dsl-自动生成与操作提效">9.1 DSL 自动生成与操作提效</a><a class="reading-toc-link level-3" href="#sd-37-9-2-自定义组件与服务编排">9.2 自定义组件与服务编排</a><a class="reading-toc-link level-2" href="#sd-37-10-十-代价与适用边界">十、代价与适用边界</a><a class="reading-toc-link level-2" href="#sd-37-11-十一-放到-ai-时代-哪些能复用-哪些要重做">十一、放到 AI 时代：哪些能复用，哪些要重做</a><a class="reading-toc-link level-2" href="#sd-37-12-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-36-ms-gateway-principle/"><small>← 上一篇</small><span>API 网关设计原理</span></a></div><div><a href="/2026/12/26/system-design-38-ms-vivo-gateway/"><small>下一篇 →</small><span>vivo API 网关实践</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
   </article>

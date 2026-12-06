@@ -4,7 +4,7 @@
  * 用法：node scripts/system-design/check.cjs
  *
  * 查六件事：
- *   1. 40 篇文章页都在，页面外壳是新版（目录、上下篇都在，没有旧启动脚本）
+ *   1. 每一篇文章页都在，页面外壳是新版（目录、上下篇都在，没有旧启动脚本）
  *   2. 目录里的每个锚点在正文里都有对应的 id
  *   3. 正文里的站内链接都指向存在的页面
  *   4. 正文里的图都存在，且没有残留的源稿相对路径
@@ -90,7 +90,11 @@ series.CHAPTERS.forEach((c) => {
   if (body.includes('src="figs/') || body.includes('href="figs/')) fail(c.no + ' 还留着源稿相对路径');
 
   /* 5. 交叉引用 */
-  [...body.matchAll(/(架构设计基础|架构系统案例|分布式系统|微服务系统)\s*第\s*([\d、,，\u2013\-—\s]+?)\s*篇/g)].forEach((m) => {
+  const refRe = new RegExp(
+    '(' + series.GROUPS.map((g) => g.name).join('|') + ')\\s*第\\s*([\\d、,，\\u2013\\-—\\s]+?)\\s*篇',
+    'g'
+  );
+  [...body.matchAll(refRe)].forEach((m) => {
     refCount++;
     const range = RANGE[m[1]];
     if (!range) return fail(c.no + ' 引用了不认识的组：' + m[1]);

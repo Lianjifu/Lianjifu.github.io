@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 62 · 语义缓存、Prompt 缓存与 KV 缓存 | 软件系统设计笔记</title>
+  <meta name="description" content="三类缓存各省什么、各自的一致性代价在哪，以及为什么缓存一开，线上质量信号和评测集就同时失真。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 62 · 语义缓存、Prompt 缓存与 KV 缓存">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-62-ai-dist-cache/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="三类缓存各省什么、各自的一致性代价在哪，以及为什么缓存一开，线上质量信号和评测集就同时失真。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-62-ai-dist-cache/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 62 ·</span>
+      <h1 class="post-title" itemprop="name headline">语义缓存、Prompt 缓存与 KV 缓存</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>「加个缓存」在 AI 系统里不是一件事，而是三件事：语义缓存省掉整次模型调用，前缀缓存省掉一段重复的输入计算，KV 缓存省掉一段显存与重算。三者的键、命中条件、失效方式和代价完全不同，混着谈就会得出「缓存能省钱」这种没法落地的结论。</p>
+  <p>这一篇按「键是什么 / 命中时省了什么 / 什么时候必须作废 / 失效时什么现象」四问逐个讲这三类缓存，最后收在两个容易被忽略的代价上：缓存的是答案，答案会过时；命中的请求不进模型，也就不进评测。</p>
+  <p>上下文怎么组织、哪段稳定哪段易变，见 AI 时代的架构设计第 52 篇；推理服务的显存与批处理见 AI 时代的分布式系统第 57 篇；缓存命中怎么进链路追踪见 AI 时代的分布式系统第 63 篇。</p>
+</blockquote>
+
+<h2 id="sd-62-1-一-三处缓存落在链路的哪一段">一、三处缓存落在链路的哪一段</h2>
+
+<p><strong>三类缓存省的东西不同：语义缓存省掉整次调用，前缀缓存省掉一段重复计算，KV 缓存省掉一段显存与重算，它们不能互相替代。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-cache-three-layers.svg" alt="一次请求链路上的三处缓存：语义缓存在网关与编排处，前缀缓存在上下文组装之后，KV 缓存在推理实例的显存里" loading="lazy"><figcaption>一次请求链路上的三处缓存：语义缓存在网关与编排处，前缀缓存在上下文组装之后，KV 缓存在推理实例的显存里</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">键是什么</th><th scope="col">命中时省了什么</th><th scope="col">一致性风险</th><th scope="col">谁负责作废</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>语义缓存</td><td>问题向量 + 阈值（外加租户、权限、知识版本）</td><td>整次模型调用与其延迟、成本</td><td>答案过时、跨用户泄漏</td><td>业务侧（知识、权限、时效）</td></tr>
+      <tr><td>前缀缓存</td><td>从第一个 token 起的连续相同前缀</td><td>输入中命中那一段的 prefill 计算</td><td>提示结构一变就整段失效</td><td>提示模板的作者</td></tr>
+      <tr><td>KV 缓存</td><td>会话 + 前缀树路径</td><td>会话内已算过的注意力键值</td><td>实例重启或扩缩容时全丢</td><td>推理实例的淘汰策略</td></tr>
+  </tbody>
+</table>
+<p>三者可以叠加，而且叠加顺序是固定的：语义缓存命中时请求根本到不了推理服务；前缀缓存命中时只算后缀；KV 缓存命中时连后缀里已经算过的部分也不用重算。所以谈「缓存命中率」时必须说清是哪一层的命中率——语义缓存 30% 的命中率和前缀缓存 30% 的命中率，省下的钱差着两个数量级。</p>
+<p>和传统分布式缓存（见分布式系统第 26 篇）的根本差别在键。传统缓存的键是精确的：URL、用户 ID、SQL 文本，相等才命中，所以「命中率」和「正确率」是两个独立的量。语义缓存的键落在连续空间里，靠阈值判定，于是命中率和正确率变成同一个旋钮的两端——这是后面所有代价的来源。</p>
+
+<h2 id="sd-62-2-二-语义缓存-命中从相等判断变成阈值判断">二、语义缓存：命中从相等判断变成阈值判断</h2>
+
+<p><strong>语义缓存把「命中」从相等判断变成阈值判断，命中率和正确率从此由同一个旋钮控制。</strong></p>
+<p>流程很短：把问题转成嵌入向量，在缓存里找最近邻，相似度不低于阈值就直接返回缓存的答案，否则走模型并把新答案写进缓存。难点全在阈值上。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-cache-semantic-threshold.svg" alt="相似度分布与阈值：左侧是不该命中的问题，右侧是同义问题，中间重叠区就是误命中的来源" loading="lazy"><figcaption>相似度分布与阈值：左侧是不该命中的问题，右侧是同义问题，中间重叠区就是误命中的来源</figcaption></figure>
+<p>阈值的常见起点在余弦相似度 0.9 以上，但这个数只能当起点，不能当结论——它取决于嵌入模型、问题分布和业务领域，必须用线上问题的抽样去校准。校准要同时看两个错误率：</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">阈值太高</th><th scope="col">阈值太低</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>命中率</td><td>低，缓存形同虚设</td><td>高，成本降得多</td></tr>
+      <tr><td>误命中</td><td>少</td><td>多，且每次都给出错误答案</td></tr>
+      <tr><td>用户看到的</td><td>回答慢但对</td><td>回答快但有时错</td></tr>
+  </tbody>
+</table>
+<p>误命中比未命中贵得多。未命中只多花一次推理，误命中给出一个看起来合理、语气确定、实际错误的答案，而且这个错误答案会被反复命中——它不进任何评测，也不产生告警，只有用户点踩或人工抽查才会发现。</p>
+<p><strong>阈值怎么校准。</strong> 三步，不要跳过第一步：抽 1 万条线上问题，人工或用模型标注「哪些问题彼此等价」（通常标 500 对就够）；用候选阈值跑一遍，算出误命中率与漏命中率；选误命中率接近零的那个阈值，再看漏命中率对应的命中收益值不值得。标注「等价」时最容易犯的错是只标字面相似——真正要标的是答案是否相同。</p>
+<p><strong>相似度不等于语义等价。</strong> 三个典型例子：嵌入模型对否定词不敏感（「能退款吗」与「不能退款吗」）；对数字和专有名词不敏感（「订单 A1234」与「订单 A1235」）；对限定条件不敏感（「苹果手机怎么退款」与「苹果怎么退款」）。这些相似度都可能很高，但答案完全不同。</p>
+<p>对应的四条对策：</p>
+<ul>
+<li><strong>阈值之外加结构化前置过滤</strong>：先按租户、意图分类、关键实体过滤，再比相似度。关键实体（订单号、金额、商品 ID）直接进键，不参与向量比较。</li>
+<li><strong>高风险问题不入缓存</strong>：涉及金额、账户状态、时效数据的问题，直接旁路。</li>
+<li><strong>答案带出处</strong>：缓存答案里存生成时间与知识库版本，展示时提示「基于某日的资料」。</li>
+<li><strong>写入前校验</strong>：结构校验、是否含拒答、是否引用了证据。校验不过的不进缓存，这是防缓存污染的第一道闸。</li>
+</ul>
+<p><strong>适合与不适合。</strong> 适合的是高频且答案稳定的问题：文档问答、FAQ、固定报表口径、客服话术。不适合的是时效性强（价格、库存、进度）、个性化强（账户、订单）、以及长尾分布的请求——长尾意味着命中率低，缓存的写入成本和误命中风险却一分不少。</p>
+
+<h2 id="sd-62-3-三-语义缓存的失效-知识-权限-时效-租户">三、语义缓存的失效：知识、权限、时效、租户</h2>
+
+<p><strong>语义缓存的键必须包含所有会改变答案的维度，漏掉一个就是一次跨用户泄漏。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-cache-invalidate.svg" alt="缓存条目什么时候必须作废：知识更新、权限变化、时效到期、模型升级，分别对应整批淘汰、按键删除、自然过期" loading="lazy"><figcaption>缓存条目什么时候必须作废：知识更新、权限变化、时效到期、模型升级，分别对应整批淘汰、按键删除、自然过期</figcaption></figure>
+<p>键的构成建议写成一行式子，检查时逐项对：</p>
+<pre><code>键 = 租户 + 权限组 + 知识库版本 + 提示模板版本 + 模型版本 + 问题向量</code></pre>
+<p>四个维度各有一个取舍：</p>
+<p><strong>知识更新。</strong> 更新后立刻作废，命中率会塌；延迟作废，答案会过时。折中是把知识库版本号放进键里：知识库换版后，新请求的键自然对不上旧条目，旧条目靠存活时间回收。代价是换版瞬间命中率归零，所以知识库频繁改版的场景不适合语义缓存——改用检索缓存（缓存检索结果而不是答案），它的失效更直接，安全性高得多。</p>
+<p><strong>权限。</strong> 按用户 ID 做键最安全但命中率最低；不带权限就是泄漏。折中是按「权限组 + 知识库版本」做键，权限组变化时整批淘汰。权限过滤必须在检索层和缓存层都做，不能指望模型或提示词挡住。检索层的权限过滤见 AI 时代的分布式系统第 58 篇。</p>
+<p><strong>时效。</strong> 价格、库存、进度这类数据要么不进缓存，要么把存活时间设得比业务能容忍的误差还短。设得比容忍误差长，缓存就成了一台「把错误答案批量分发」的机器。</p>
+<p><strong>租户隔离。</strong> 缓存是跨请求共享的，租户之间绝对不能共享条目——包括向量索引本身也要按租户隔离。一次跨租户命中在合规上是事故，不是缺陷。</p>
+<p><strong>权限组的键怎么维护。</strong> 权限组不能是「用户当前能看到的文档列表」——那个列表太长，而且每加一份文档就变，命中率会被打散。可维护的做法是给权限组一个版本号：权限组定义（角色与文档集合的对应关系）不变时版本号不变，定义变了就递增并整批淘汰旧版本。这样多数请求落在少数几个稳定的权限组版本上，命中率与隔离性同时保住。代价是权限变更到缓存生效之间有一个窗口，窗口长度等于「改权限组定义 → 发新版本 → 淘汰旧条目」这段流程的耗时，通常在分钟级；这个窗口必须写进权限变更的流程说明里，不能默认它不存在。</p>
+<p><strong>缓存污染</strong>是这一层特有的失效：模型答错一次，错误答案被写进缓存，然后被相似问题反复命中，错误被放大。写入前校验能挡掉一部分，剩下的靠两个手段：给条目设访问计数与存活时间，低频条目自然淘汰；抽样把命中请求旁路一份走真实推理做对照（见第七节）。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>不要用「相似度 0.95」当安全边界。</strong> 相似度是连续量，攻击者可以通过构造措辞让两个语义完全不同的请求落在同一个邻域里。跨租户与跨权限的隔离只能靠键里的硬字段，不能靠向量距离。</p>
+</aside>
+
+<h2 id="sd-62-4-四-前缀缓存-把稳定内容放前面">四、前缀缓存：把稳定内容放前面</h2>
+
+<p><strong>前缀缓存命中的是「从第一个 token 开始的连续相同前缀」，所以提示的结构顺序比内容更重要。</strong></p>
+<p>机制在公开资料里是清楚的：模型处理输入要先把每个 token 都算一遍（prefill 阶段），生成阶段再逐个吐 token。前缀相同的那一段，其内部表示可以复用，只算变化的那一段之后。工程上通常按前缀树组织缓存条目，命中的部分按折扣计价，条目有存活时间（常见是分钟级）。具体折扣、最短前缀长度和存活时间，各家供应商的公开文档不同，落地时以文档为准，不要照搬别处的数字。</p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-cache-prefix-layout.svg" alt="提示的结构顺序：系统指令与工具定义是稳定前缀，检索证据、历史与当前问题是易变后缀" loading="lazy"><figcaption>提示的结构顺序：系统指令与工具定义是稳定前缀，检索证据、历史与当前问题是易变后缀</figcaption></figure>
+<p>结构原则只有一句：<strong>稳定在前，易变在后。</strong> 推荐的顺序是系统指令、工具定义、检索证据、历史对话、当前问题。哪一段稳定、哪一段易变、怎么压缩，见 AI 时代的架构设计第 52 篇。</p>
+<p>三个最常见的错误，都让整段缓存失效：</p>
+<ul>
+<li><strong>把易变的小东西放进前缀</strong>：当前时间戳、请求 ID、随机种子、用户昵称。一个 token 的差异，后面全部重算。</li>
+<li><strong>把检索证据放在工具定义之前</strong>：检索结果每次都不同，前缀就断在中间，工具定义那一大段永远命中不了。</li>
+<li><strong>把历史对话整体放前面</strong>：多轮对话里历史每轮都变，前缀长度永远只有第一轮那么长。</li>
+</ul>
+<p><strong>命中率要按 token 算，不是按「命中与否」算。</strong> 有效指标是「命中前缀的 token 数 / 输入总 token 数」。把易变内容从前面挪到后面，直接提高这个比例；把一段稳定的长文档放在最前面，也能提高它。这也是为什么系统指令和工具定义值得写得像一份稳定的契约，而不是每次都拼一点动态内容进去。</p>
+<p>算一个例子。假设一次请求的输入是：系统指令 800 token、工具定义 1200 token、检索证据 2000 token、历史对话 1500 token、当前问题 100 token，合计 5600 token。按稳定在前的顺序排，前缀是系统指令加工具定义共 2000 token，命中比例是 36%。如果把一个带当前时间戳的动态片段（20 token）塞在系统指令开头，前缀就只剩那 20 token，命中比例掉到 0.4%——20 个 token 毁掉了 2000 个 token 的复用。反过来，把检索证据挪到工具定义之前，前缀剩 800 token，命中比例掉到 14%。这三个数字说明的是同一件事：前缀缓存的收益由提示的排列顺序决定，而不由提示的总长度决定。</p>
+<p><strong>供应商侧缓存与自建。</strong> 托管 API 一般都提供前缀缓存，代价是缓存只在同一供应商、同一模型版本、同一存活窗口内有效；自建推理服务则要自己管显存、淘汰与并发（见 AI 时代的分布式系统第 57 篇）。两种方式不能互通，所以多供应商路由或模型降级链会让前缀命中率明显下降——降级发生时缓存收益一起丢，这是降级链设计里容易漏掉的一项成本。</p>
+<p><strong>它省什么、不省什么。</strong> 前缀缓存省的是 prefill 的计算，反映在首 token 时间（TTFT）和输入 token 的费用上；它对生成阶段没有帮助，输出 token 的费用和逐 token 的生成速度一分不省。所以输出很长的任务靠前缀缓存省不了多少。</p>
+
+<h2 id="sd-62-5-五-kv-缓存-会话内的显存复用">五、KV 缓存：会话内的显存复用</h2>
+
+<p><strong>KV 缓存是推理实例显存里的东西，它天然带状态，所以它把推理服务从「无状态」拉回到「会话亲和」。</strong></p>
+<p>机制：模型每生成一个 token，都要在每一层注意力里用到之前所有 token 的键和值；把它们缓存下来，生成下一个 token 时就不用重算。代价是显存占用随序列长度线性增长，随模型层数与注意力头数增长——所以长上下文直接吃显存，而显存就是推理服务的容量（见 AI 时代的分布式系统第 57 篇）。</p>
+<p>复用的三个条件：同一个会话、同一段前缀、落在同一个实例上。第三个条件引出了会话亲和：路由层按会话 ID 做一致性哈希，把同一会话的后续请求送到同一实例。公开研究里的分页式显存管理和按前缀树共享缓存，都是在解决「显存怎么切、怎么跨请求复用」这两个问题。</p>
+<p>亲和的代价是具体的：</p>
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>实例重启或缩容</td><td>缓存全丢，那一瞬间的请求要完整重算</td><td>滚动发布时先摘流量再重启；预热请求</td></tr>
+      <tr><td>热点会话</td><td>某个大会话把一个实例的显存吃满</td><td>单会话上下文上限；显存水位高时拒绝新会话</td></tr>
+      <tr><td>负载不均</td><td>一致性哈希把重会话聚到同一实例</td><td>按显存占用而不是按请求数做负载均衡</td></tr>
+      <tr><td>扩缩容</td><td>新实例没有缓存，命中率随扩容掉下去</td><td>扩容后接受一段时间的命中率下降，或先预热</td></tr>
+  </tbody>
+</table>
+<p><strong>淘汰策略。</strong> 按最近最少使用淘汰最简单；更好的做法是按前缀树合并同类前缀，让不同会话共享相同系统指令的那一段。显存水位高时优先淘汰「不会再有后续请求」的会话——已经结束或长时间没有新请求的会话，而不是最近用过的。</p>
+<p><strong>什么时候不值得。</strong> 单轮问答（会话只有一个请求）、实例数远多于活跃会话数、扩缩容频繁，这三种情况下 KV 缓存的收益盖不过亲和带来的调度复杂度，直接做成无状态推理服务更省事。</p>
+<p><strong>和前缀缓存的关系</strong>：前缀缓存是 KV 缓存复用的一种组织方式（按前缀树跨请求共享），KV 缓存是底层的显存结构。供应商提供的前缀缓存，本质上也是把 KV 缓存按前缀对外提供服务。</p>
+
+<h2 id="sd-62-6-六-一致性-缓存的是答案-答案会过时">六、一致性：缓存的是答案，答案会过时</h2>
+
+<p><strong>缓存把「什么时候算的」变成了答案的一部分。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">缓存</th><th scope="col">一致性风险</th><th scope="col">用户看到什么</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>语义缓存</td><td>知识更新、权限变化、时效到期</td><td>自信地给出一个已经过时的答案</td><td>版本进键、权限硬隔离、答案带时间与版本</td></tr>
+      <tr><td>检索缓存</td><td>文档改版</td><td>引用了已被删除的文档</td><td>按文档版本整批淘汰</td></tr>
+      <tr><td>前缀缓存</td><td>提示模板或工具定义改版</td><td>一般无感（只是变慢变贵）</td><td>模板版本化，改版后接受命中率重置</td></tr>
+      <tr><td>KV 缓存</td><td>实例重启、上下文被截断</td><td>回答变慢，或上下文丢失</td><td>优雅重启、截断策略显式化</td></tr>
+  </tbody>
+</table>
+<p>传统缓存的一致性手段在这里只部分适用。版本号、双删、失效广播这些办法对精确键很有效，对向量空间里的键却无从下手——你没法「失效一个邻域」。所以语义缓存的一致性只能靠整批淘汰（换版本号）和时间过期两招，这也是它的根本局限。</p>
+<p>展示层的兜底值得做：答案里带生成时间与知识版本，超过阈值就在界面上标注。这一条不解决一致性问题，但把「系统给错了」变成「系统明确说了这是某天的资料」，后者的代价小得多。</p>
+<p><strong>检索缓存优先于答案缓存。</strong> 如果非要在语义缓存上做一件事，先缓存检索结果（哪些文档被召回）而不是最终答案：检索结果的失效条件明确（文档版本变了就作废），错误不会像答案那样被放大成自信的错话。</p>
+
+<h2 id="sd-62-7-七-评测与可观测被绕过">七、评测与可观测被绕过</h2>
+
+<p><strong>命中缓存的请求不进模型，也就不进评测集、不产生模型调用日志。命中率一高，线上质量信号就失真。</strong></p>
+<p>三个后果：</p>
+<ul>
+<li><strong>线上指标被缓存主导。</strong> 缓存里的答案通常是历史上被采纳过的，质量偏高。缓存命中率到五成之后，采纳率这类指标一半以上由缓存答案决定，模型本身的退化被掩盖。</li>
+<li><strong>评测集回放测不出当前水平。</strong> 离线评测如果走的是带缓存的同一套链路，命中的题目根本不调用模型，测出来的分数是「缓存 + 模型」的混合值，模型升级后也看不出变化。</li>
+<li><strong>成本与容量被低估。</strong> 缓存把平均成本拉低，掩盖了真实的 token 吞吐需求；一旦缓存失效或知识库换版，流量全部打到推理服务，容量缺口立刻暴露。</li>
+</ul>
+<p>四条对策：</p>
+<ul>
+<li><strong>命中也要打点</strong>：命中与否、相似度、键里的版本字段、命中的条目年龄，都要进链路追踪（见 AI 时代的分布式系统第 63 篇）。</li>
+<li><strong>评测强制旁路</strong>：评测链路带一个绕过缓存的开关，回放时全部走真实推理。</li>
+<li><strong>影子对照</strong>：按 1%–5% 的比例把命中请求旁路一份走真实推理，比较缓存答案与真实答案是否一致。不一致率就是线上真实的误命中率，这是唯一能直接测到它的办法。</li>
+<li><strong>监控缓存依赖度</strong>：命中率突降往往先于模型侧告警出现，它同时是知识库变更、路由变更和模型变更的早期信号。</li>
+</ul>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>缓存命中不等于服务成功。</strong> 它省了钱，但同时绕过了模型、绕过了评测、绕过了权限检查里那些依赖模型的判断。缓存的正确性只能靠旁路对照和定期作废来证明，不能靠「我们做了缓存」这句话。</p>
+</aside>
+
+<h2 id="sd-62-8-八-失效形态与阈值">八、失效形态与阈值</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>阈值过松</td><td>相似但不同的问题命中了错误答案，且反复命中</td><td>抽样校准两个错误率；高风险问题旁路</td></tr>
+      <tr><td>跨用户或跨租户泄漏</td><td>A 用户看到了 B 用户的答案</td><td>租户与权限组进键；向量索引按租户隔离</td></tr>
+      <tr><td>缓存污染</td><td>一次错误答案被长期复用</td><td>写入前校验；低频条目淘汰；影子对照</td></tr>
+      <tr><td>知识换版后命中旧答案</td><td>用户拿到已删除文档里的内容</td><td>知识库版本进键；检索缓存优先</td></tr>
+      <tr><td>前缀被易变内容打断</td><td>命中率长期接近零，账单却没降</td><td>提示结构重排；时间戳与请求 ID 后移</td></tr>
+      <tr><td>冷启动抖动</td><td>发布或扩容后首 token 时间尖峰</td><td>优雅重启、预热、接受一段命中率下降</td></tr>
+      <tr><td>评测失真</td><td>模型退化但线上指标不动</td><td>评测旁路缓存；影子对照</td></tr>
+      <tr><td>多供应商切换</td><td>切到备模型后前缀缓存全丢，成本与延迟同时上升</td><td>降级链里把缓存收益算进切换代价</td></tr>
+  </tbody>
+</table>
+<p>表格里的八条单独看都容易防，真正出事的是它们叠在一起。三个组合最常见：</p>
+<ul>
+<li><strong>缓存加降级链。</strong> 主模型不可用时切到备模型，前缀缓存全丢、KV 缓存在新实例上是空的，于是降级那一刻的请求比平时贵几倍、慢几倍，而这时往往正是流量高峰。对策是把缓存命中率纳入降级决策：切换前先估算切换后一分钟的成本与延迟，超预算就宁可排队等主模型，或者只把低风险请求切过去。</li>
+<li><strong>缓存加灰度。</strong> 新版本提示模板灰度 10% 流量，前缀缓存的键里如果带了模板版本，灰度期间命中率就是 90%，另外 10% 的请求每次都全量重算；如果不带版本，灰度期间两版提示会互相污染缓存。对策是模板版本进键，并接受灰度期命中率下降，灰度结束后再观察命中率是否回到基线。</li>
+<li><strong>缓存加多租户。</strong> 租户 A 的问题命中了租户 B 的答案，是合规事故而不是缺陷。除了键里的租户字段，向量索引也要按租户分片或分索引（见 AI 时代的分布式系统第 58 篇），并加一条跨租户命中的审计告警，命中数必须恒为零。</li>
+</ul>
+
+<h2 id="sd-62-9-九-怎么验证与可验收口径">九、怎么验证与可验收口径</h2>
+
+<p><strong>缓存的正确性只能靠主动制造错误来验证：故意把阈值调低、故意把知识改版、故意把缓存旁路掉。</strong></p>
+<p>四个验证动作：</p>
+<ul>
+<li><strong>离线校准</strong>：抽 1 万条线上问题跑一遍语义缓存，统计「该命中而未命中」与「不该命中却命中」两个错误率。后者必须接近零，前者决定缓存值不值得做。</li>
+<li><strong>注入错误阈值</strong>：把阈值临时调到 0.7，看错误答案比例上升多少，用来估计线上误命中的量级。</li>
+<li><strong>知识改版演练</strong>：改一版知识库，确认旧答案不再被命中；如果还在，说明键里少了版本字段。</li>
+<li><strong>影子对照</strong>：按比例旁路命中请求，比对缓存答案与真实答案的一致率。</li>
+</ul>
+<p>可以写进监控的口径：</p>
+<table>
+  <thead>
+    <tr><th scope="col">口径</th><th scope="col">目标值</th><th scope="col">怎么取</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>影子对照不一致率</td><td>接近 0，超过 1% 要复核阈值</td><td>旁路请求的答案比对</td></tr>
+      <tr><td>跨租户命中数</td><td>0</td><td>键里的租户字段审计</td></tr>
+      <tr><td>语义缓存命中率</td><td>按业务定，观察趋势而非绝对值</td><td>命中数 / 请求数</td></tr>
+      <tr><td>前缀 token 命中率</td><td>越高越好，改提示结构后要重测</td><td>命中前缀 token / 输入 token</td></tr>
+      <tr><td>缓存带来的成本下降</td><td>与影子对照的成本差</td><td>旁路组与命中组的单请求成本</td></tr>
+      <tr><td>命中请求的首 token 时间</td><td>与未命中分开统计</td><td>链路追踪按命中标记分组</td></tr>
+  </tbody>
+</table>
+<p><strong>适用边界。</strong> 低频高价值、问题分布长尾的请求不要上语义缓存——命中率低、误命中风险照旧；提示前缀短于供应商要求的最短长度时，前缀缓存没有收益；KV 缓存只在多轮长会话、实例数可控、扩缩容不频繁时值得。缓存是三个旋钮，不是一个开关：语义缓存治高频重复，前缀缓存治提示冗余，KV 缓存治长会话重算，先量清楚钱花在哪一段，再决定拧哪一个。</p>
+
+<h2 id="sd-62-10-小结">小结</h2>
+
+<p>三类缓存要分开谈。语义缓存在网关与编排层，靠向量相似度命中，省掉整次模型调用，代价是命中率与正确率绑在同一个阈值上，键里必须带齐租户、权限组、知识库版本、提示版本，否则就是跨用户泄漏。前缀缓存在提示结构里，命中的是从第一个 token 起的连续相同前缀，所以稳定内容必须放前面，易变的小东西（时间戳、请求 ID）放进去等于每次让整段失效。KV 缓存在推理实例的显存里，复用要求会话亲和，代价是重启、扩容与热点会话都会把收益打掉。</p>
+<p>一致性问题在语义缓存这一层最难：向量空间里的键没法精确失效，只能整批淘汰加时间过期；展示层带时间和版本、优先缓存检索结果而不是答案，是两个能把代价压小的做法。</p>
+<p>最容易被忽略的代价是评测失真。命中的请求不进模型，也就不进评测集、不产生模型调用日志，缓存命中率一高，线上质量信号就被缓存答案主导。所以命中必须打点、评测必须旁路、命中请求要按比例做影子对照——不一致率就是线上真实的误命中率。</p>
+<p>工具调用的幂等与副作用见 AI 时代的分布式系统第 61 篇；这一篇之后是链路追踪与评测信号，它要解决的问题正是「缓存、模型、工具三段混在一条链里时，怎么知道哪一段出了问题」，见 AI 时代的分布式系统第 63 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-62-1-一-三处缓存落在链路的哪一段">一、三处缓存落在链路的哪一段</a><a class="reading-toc-link level-2" href="#sd-62-2-二-语义缓存-命中从相等判断变成阈值判断">二、语义缓存：命中从相等判断变成阈值判断</a><a class="reading-toc-link level-2" href="#sd-62-3-三-语义缓存的失效-知识-权限-时效-租户">三、语义缓存的失效：知识、权限、时效、租户</a><a class="reading-toc-link level-2" href="#sd-62-4-四-前缀缓存-把稳定内容放前面">四、前缀缓存：把稳定内容放前面</a><a class="reading-toc-link level-2" href="#sd-62-5-五-kv-缓存-会话内的显存复用">五、KV 缓存：会话内的显存复用</a><a class="reading-toc-link level-2" href="#sd-62-6-六-一致性-缓存的是答案-答案会过时">六、一致性：缓存的是答案，答案会过时</a><a class="reading-toc-link level-2" href="#sd-62-7-七-评测与可观测被绕过">七、评测与可观测被绕过</a><a class="reading-toc-link level-2" href="#sd-62-8-八-失效形态与阈值">八、失效形态与阈值</a><a class="reading-toc-link level-2" href="#sd-62-9-九-怎么验证与可验收口径">九、怎么验证与可验收口径</a><a class="reading-toc-link level-2" href="#sd-62-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-61-ai-dist-tools/"><small>← 上一篇</small><span>工具调用的幂等与副作用</span></a></div><div><a href="/2026/12/29/system-design-63-ai-dist-trace/"><small>下一篇 →</small><span>链路追踪与评测信号</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

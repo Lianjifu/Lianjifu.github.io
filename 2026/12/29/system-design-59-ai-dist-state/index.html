@@ -1,0 +1,482 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的分布式系统 59 · Agent 的分布式状态 | 软件系统设计笔记</title>
+  <meta name="description" content="Agent 的状态有五类，各有各的一致性要求：会话要不要亲和路由、检查点落多细、恢复时从哪一步接着走、长期记忆怎么并发写，以及上下文窗口满了之后丢掉的到底是什么。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的分布式系统 59 · Agent 的分布式状态">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-59-ai-dist-state/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="Agent 的状态有五类，各有各的一致性要求：会话要不要亲和路由、检查点落多细、恢复时从哪一步接着走、长期记忆怎么并发写，以及上下文窗口满了之后丢掉的到底是什么。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-59-ai-dist-state/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计笔记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 59 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent 的分布式状态</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计笔记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>分布式系统第 29 篇讲会话状态：登录态和购物车，体积小、结构固定、有明确的过期时间，放进集中式存储或者粘性会话就完事。Agent 的状态不是这样——它体积大、形状不固定、没有天然过期时间，而且里面夹着副作用记录。</p>
+  <p>这一篇讲五件事：Agent 的五类状态各自该怎么存；同一个会话要不要落到同一个实例，以及无状态化的代价；检查点落多细、恢复时从哪一步接着走、重复执行的边界在哪里；长期记忆被并发写时怎么冲突、怎么过期；上下文窗口满了之后，截断、摘要、检索式回忆各自丢掉了什么。</p>
+  <p>记忆的读写策略与遗忘、上下文的组装顺序，属于上下文层，见 AI 时代的架构设计第 52 篇；工具被重复调用时怎么保证只生效一次，见 AI 时代的分布式系统第 61 篇；KV 缓存与会话亲和的关系，见 AI 时代的分布式系统第 62 篇。这一篇讲的是「这些状态在多台机器之间流动时，怎么不丢、不串、不重复」。</p>
+</blockquote>
+
+<h2 id="sd-59-1-一-五类状态-不能放进同一个桶里管">一、五类状态，不能放进同一个桶里管</h2>
+
+<p><strong>Agent 的状态有五类，读写特征和一致性要求差别很大；按类型一股脑塞进一个存储，是这类系统最早也最贵的一个错误。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-state-inventory.svg" alt="Agent 的五类状态：体积、读写频率与一致性要求各不相同" loading="lazy"><figcaption>Agent 的五类状态：体积、读写频率与一致性要求各不相同</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">状态</th><th scope="col">是什么</th><th scope="col">体积与读写特征</th><th scope="col">一致性要求</th><th scope="col">丢了会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会话消息</td><td>用户与模型、工具的对话轮次</td><td>随轮次线性增长，几十到上百 KB</td><td>同一会话内有序即可</td><td>上下文断了，任务要从头问</td></tr>
+      <tr><td>工具调用历史</td><td>每一步调了什么、参数是什么、返回了什么</td><td>每步一条，体积随工具返回波动</td><td>不可丢，要可审计</td><td>不知道做过什么，无法对账</td></tr>
+      <tr><td>工作记忆</td><td>模型自己产出的计划、待办、小结</td><td>体积不稳定，会被反复改写</td><td>同一任务内一致</td><td>要从上下文重建，代价高</td></tr>
+      <tr><td>任务进度</td><td>当前在第几步、状态机处于哪个状态</td><td>很小，写得频繁</td><td>强一致，必须带版本号</td><td>恢复时不知道从哪一步开始</td></tr>
+      <tr><td>审批状态</td><td>哪一步在等谁批准、批准了没有</td><td>很小</td><td>强一致，单点串行</td><td>可能绕过审批直接执行</td></tr>
+  </tbody>
+</table>
+<p>这张表的用途是推出存储的分层。任务进度和审批状态小、要求强一致，放进带版本号的状态存储；会话消息和工具历史体积大、只追加，放进按会话分区的文档或键值存储；工作记忆里的大块中间产物（一份检索结果、一段代码）放对象存储，状态里只留引用。</p>
+<p>一个 Agent 循环的每一步都是「读状态、调模型、调工具、写状态」，所以状态读写次数是步数的两倍以上。假设一个任务平均 12 步、每步 3 秒，状态读写 24 次；每次读写如果都是 100 KB 的全量状态，总量就是 2.4 MB。<strong>步数一多，状态读写就会变成每一步的固定开销</strong>——这就是第三节要处理的问题。</p>
+<p>和分布式系统第 29 篇对照：那里的判据是「会话状态要不要放集中式存储」，因为状态小到可以整体搬运；这里的状态大到必须分层，而且其中两类（工具历史、审批状态）丢了不是体验问题，是事故。</p>
+<aside class="sd-callout sd-callout--key"><p class="sd-callout-label">要点</p>
+<p><strong>状态要按「谁能写、读多频繁、丢了会怎样」分层，不是按类型分表。</strong> 五类状态里只有任务进度和审批状态值得用强一致存储；其余三类用最终一致的追加写就够了，给它们上强一致只是把延迟加在每一步上。</p>
+</aside>
+
+<h2 id="sd-59-2-二-会话亲和-同一会话要不要落到同一实例">二、会话亲和：同一会话要不要落到同一实例</h2>
+
+<p><strong>亲和不是信仰问题，它取决于两样东西能不能复用：实例内存里的热状态，以及推理侧的 KV 缓存。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-state-routing.svg" alt="会话亲和与无状态路由：状态放哪，决定了实例能不能随便换" loading="lazy"><figcaption>会话亲和与无状态路由：状态放哪，决定了实例能不能随便换</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">怎么做</th><th scope="col">好处</th><th scope="col">代价</th><th scope="col">适合</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>强亲和</td><td>按会话 ID 哈希到实例，状态在实例内存里</td><td>每步没有状态读写；KV 缓存能复用</td><td>实例挂掉会话就断；扩缩容要迁移</td><td>长会话、上下文重的对话</td></tr>
+      <tr><td>无状态</td><td>任何实例都能接，状态全在外部存储</td><td>扩缩容自由；故障恢复简单</td><td>每步两次网络往返；KV 缓存很难复用</td><td>短任务、步数少</td></tr>
+      <tr><td>软亲和</td><td>状态在外部存储，路由优先选上次的实例，不在就换</td><td>两头兼顾</td><td>路由逻辑复杂；必须处理「换了实例」这件事</td><td>大多数场景的默认选择</td></tr>
+  </tbody>
+</table>
+<p>三条判据：</p>
+<ul>
+<li><strong>状态大不大。</strong> 状态到几百 KB 时，每步两次全量读写会成为固定开销，亲和的收益就出来了。</li>
+<li><strong>步数多不多。</strong> 一步两步的任务，亲和省下的那点 IO 不值得为此绑住实例。</li>
+<li><strong>KV 缓存值不值。</strong> 长上下文的 prefill 很贵，同一会话回到同一实例能让前缀缓存命中（AI 时代的分布式系统第 62 篇）。上下文越长，亲和越值。</li>
+</ul>
+<p>强亲和的失效形态很具体：一个实例重启或被缩容，落在它上面的几十个会话同时失效，全部要重新 prefill，显存瞬间被打满，TTFT 从一秒涨到十秒。缓解办法有两条——迁移时分批做，并且限制同时重建上下文的会话数。软亲和同样会遇到这个问题，只是换实例的触发更分散。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>亲和路由最隐蔽的错误是路由键里漏了租户或用户。</strong> 只按会话 ID 哈希，两个不同租户的会话可能落到同一实例；如果状态又在实例内存里，串号的概率就不是零。状态键必须是「租户 + 用户 + 会话」三段，每次读都要校验归属，不能只靠路由保证。</p>
+</aside>
+
+<h2 id="sd-59-3-三-无状态化的代价-状态放外部存储之后">三、无状态化的代价：状态放外部存储之后</h2>
+
+<p><strong>无状态化买到了扩缩容自由，代价是每一步多两次网络往返、一个新的强依赖，以及状态格式的版本管理。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">具体是什么</th><th scope="col">怎么压</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>每步两次往返</td><td>读全量状态、写增量</td><td>冷热分层：当前步要用的热状态小而快，大块内容放对象存储只存引用</td></tr>
+      <tr><td>新依赖</td><td>状态存储挂掉，所有任务停摆</td><td>状态存储按会话分片；读写超时后明确失败而不是静默重试</td></tr>
+      <tr><td>序列化开销</td><td>内存对象要变成能存的结构</td><td>只存结构化字段，不存整段 prompt 拼接结果</td></tr>
+      <tr><td>格式演进</td><td>状态结构变了，老会话读不出来</td><td>状态带 schema 版本；读时迁移，不做破坏性变更</td></tr>
+      <tr><td>并发覆盖</td><td>两步同时写，后写的覆盖先写的</td><td>每条状态带单调递增的序列号，写时校验</td></tr>
+      <tr><td>大状态热点</td><td>一个超长会话把一个分区打满</td><td>按会话分区；超长会话拆成多段</td></tr>
+  </tbody>
+</table>
+<p>最后一行值得多说一句。冷热分层不是优化，是这类系统的必需项：会话消息和工具返回里的大块内容（一份完整的检索结果、一段代码）如果每次都跟着状态一起读写，体积会随步数线性涨。做法是写入时把超过阈值（比如 4 KB）的内容落到对象存储，状态里只留一个引用；读的时候按需取，而且只在需要它的那一步取。</p>
+<p>和分布式系统第 26 篇的缓存对照：缓存丢了能重建，状态丢了任务就没了。所以状态不能只放缓存，也不需要缓存那种淘汰策略——会话结束之后状态才过期，过期时间由业务定（几天到几个月），而缓存的淘汰是按内存压力随时发生的。把状态放进缓存里，是这类系统里一个常见的捷径，代价是第一次遇到缓存驱逐时没人知道丢了什么。</p>
+<p>状态存储选型有三条判据，按顺序问：</p>
+<table>
+  <thead>
+    <tr><th scope="col">先问什么</th><th scope="col">满足就选</th><th scope="col">不满足就换</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>要不要按字段查（按用户查所有会话、按工具查调用历史）</td><td>关系表或带索引的文档库</td><td>纯键值存储，只按会话键读写</td></tr>
+      <tr><td>状态体积稳不稳定</td><td>稳定在几 KB：键值存储足够</td><td>波动大：文档库加对象存储，大块内容只留引用</td></tr>
+      <tr><td>要不要事务（状态推进和事件追加必须一起成立）</td><td>关系表，或支持单文档事务的存储</td><td>事件先落库再推进，靠对账补</td></tr>
+  </tbody>
+</table>
+<p>第三条最容易忽略：状态推进和事件追加如果不在一个事务里，崩溃后会出现「事件记了、状态没动」或者反过来。前者靠重放能修，后者会导致恢复时重放一次已经生效的事件——于是重复执行。</p>
+
+<h2 id="sd-59-4-四-检查点-每步落盘-还是只在关键点落">四、检查点：每步落盘，还是只在关键点落</h2>
+
+<p><strong>检查点是「恢复时能接着走」的前提；它落多细，是一个用恢复代价换每步延迟的决策。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-state-checkpoint.svg" alt="每步之后落一个检查点：恢复时从最后一个完整的检查点接着走" loading="lazy"><figcaption>每步之后落一个检查点：恢复时从最后一个完整的检查点接着走</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">粒度</th><th scope="col">做法</th><th scope="col">每步代价</th><th scope="col">恢复代价</th><th scope="col">适合</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>每步落盘</td><td>每一步结束都写完整状态</td><td>每步多一次写，体积大</td><td>最小，直接从最后一步继续</td><td>步数少、每步都有副作用</td></tr>
+      <tr><td>每 N 步落盘</td><td>每隔几步写一次，中间记增量事件</td><td>写放大降到 1/N</td><td>要重放 N 步的事件</td><td>步数多、多数步骤是只读</td></tr>
+      <tr><td>只在关键点落</td><td>工具调用前、审批前、阶段结束时</td><td>最小</td><td>从最近的关键点重放</td><td>流程固定、阶段清晰</td></tr>
+      <tr><td>只存最终结果</td><td>跑完才落</td><td>零</td><td>失败全部重跑</td><td>可接受重跑的一次性任务</td></tr>
+  </tbody>
+</table>
+<p>两种存储形态可以组合：<strong>定期快照加增量事件日志</strong>。快照把重放时间压到常数，增量事件保证快照之间不丢东西。事件日志里存的是「这一步模型输出了什么、工具返回了什么」这类已经发生的事实，恢复时按顺序重放这些事实，而不是重新调一次模型——因为模型调用不可重放成同一个结果。</p>
+<p>这一点是检查点设计里最关键的一条：<strong>重放的是记录，不是调用。</strong> 每一歩的模型输出、工具参数、工具结果都必须先落成事件，再被用于推进状态；顺序反了（先用后记）就会在崩溃时丢掉那一步的结果。</p>
+<p>检查点该落在哪一步之后：</p>
+<ul>
+<li><strong>工具调用返回之后必须落。</strong> 工具调用有副作用，如果结果没落盘就崩溃，恢复时不知道它有没有执行过，只能重放——重复执行的风险从这里开始（AI 时代的分布式系统第 61 篇）。</li>
+<li><strong>进入审批等待之前必须落。</strong> 审批可能等几小时，等待期间实例可能早就被回收了；审批通过之后要能找到之前的完整上下文。</li>
+<li><strong>长耗时的只读步骤之后可以只记事件。</strong> 一次检索、一次网页抓取，重放一遍成本不高，就不必落完整快照。</li>
+</ul>
+<p>写放大的量级先算一下再决定：一个 12 步的任务、状态 100 KB，每步落全量，整个任务累计 1.2 MB；100 个并发任务每秒各推进一步，每步写 100 KB，就是每秒 10 MB 的写入量。这个量对对象存储或文档库都不大，<strong>所以「每步落盘」的瓶颈通常不是吞吐，是那一次写入的延迟有没有加在关键路径上</strong>。做法是把检查点写入做成异步（先写本地日志，再异步刷到远端），但要清楚这样换来的是「最近一两步可能丢」。</p>
+<p>一条状态记录里真正不能省的字段是这些：</p>
+<pre><code class="language-json">{
+  "key": "t-1024/u-77/s-9f3a",
+  "schema": 3,
+  "seq": 41,
+  "task": { "state": "WAITING_APPROVAL", "step": 6, "attempt": 2 },
+  "constraints": ["不要用表格", "预算 5000 以内"],
+  "summary": { "text": "……", "covers_until": 31, "version": 2 },
+  "pending_call": { "call_id": "c-88e1", "tool": "refund", "args_hash": "9c1f" }
+}</code></pre>
+<p><code>schema</code> 让老会话能被迁移，<code>seq</code> 挡住并发覆盖，<code>attempt</code> 标出这是第几次尝试，<code>constraints</code> 单独放所以不参与摘要，<code>summary</code> 记下它压到第几轮（恢复时才知道摘要覆盖了哪些历史），<code>pending_call</code> 记下已发出未确认的调用（恢复时用同一个 <code>call_id</code> 重发）。大块内容不在这里，只留对象存储的引用。</p>
+
+<h2 id="sd-59-5-五-恢复-从哪一步接着走-重复的边界在哪">五、恢复：从哪一步接着走，重复的边界在哪</h2>
+
+<p><strong>恢复只能做到「至少一次」；要「恰好一次」，得靠工具侧的幂等，状态侧无能为力。</strong></p>
+<p>崩溃可能发生在四个位置，四种后果完全不同：</p>
+<table>
+  <thead>
+    <tr><th scope="col">崩溃位置</th><th scope="col">状态里有什么</th><th scope="col">恢复后怎么做</th><th scope="col">风险</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一步落盘之后</td><td>完整状态</td><td>直接继续</td><td>无</td></tr>
+      <tr><td>模型调用中</td><td>这一步已发起，无结果</td><td>重新调模型</td><td>模型调用多一次（计费与延迟）</td></tr>
+      <tr><td>工具已发出、结果未落盘</td><td>不知道工具有没有执行</td><td>只能重发</td><td><strong>副作用可能执行两次</strong></td></tr>
+      <tr><td>工具结果已落盘、状态未推进</td><td>有结果，进度没更新</td><td>用已有结果推进</td><td>无</td></tr>
+  </tbody>
+</table>
+<p>第三行是状态侧无法解决的一类：崩溃窗口里「已发出未确认」的工具调用，只能靠工具侧用幂等键认出这是同一次请求。所以状态机的设计要配合工具侧——状态里要记下这一步的调用 ID 和参数指纹，恢复时用同一个 ID 重发，而不是让模型重新决定调什么、参数是什么。</p>
+<p>其它三条恢复规则：</p>
+<ul>
+<li><strong>恢复出来的执行要能被认出来。</strong> 执行记录里带一个「第几次尝试」，日志、追踪和用户界面都要能看到，否则排查时会把恢复当成一次新的执行。</li>
+<li><strong>恢复要限流。</strong> 一次机房抖动之后几千个任务同时恢复，模型调用量瞬间翻倍，推理集群会被打满，原本只是抖一下变成持续不可用。按任务优先级和提交时间排队恢复，同一时刻只放一定比例。</li>
+<li><strong>失联判定不等于死亡。</strong> 心跳超时可能只是长 GC 或网络分区。真正要防的是「旧实例以为自己是主、继续执行」这类脑裂，靠租约（fencing token）或者幂等记录来挡。心跳与租约怎么配，见分布式系统第 30 篇。</li>
+</ul>
+
+<h2 id="sd-59-6-六-长期记忆-并发写-冲突与过期">六、长期记忆：并发写、冲突与过期</h2>
+
+<p><strong>长期记忆是跨会话的事实库，它的难点不是存，而是「同一个事实被两个会话写成两个版本」时怎么办。</strong></p>
+<p>三类长期记忆，处理方式不一样：</p>
+<table>
+  <thead>
+    <tr><th scope="col">类型</th><th scope="col">例子</th><th scope="col">冲突长什么样</th><th scope="col">怎么处理</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事实</td><td>用户是财务部的、偏好用表格</td><td>两个会话写下互相矛盾的版本</td><td>按事实键加版本；矛盾时并存并标记，不静默覆盖</td></tr>
+      <tr><td>经历</td><td>上次任务因为权限不足失败</td><td>重复写入多条相似记录</td><td>写入前先按相似度查重，合并成一条</td></tr>
+      <tr><td>技能</td><td>一套报销流程的步骤</td><td>新旧流程并存</td><td>带生效时间与来源，按时间取最新</td></tr>
+  </tbody>
+</table>
+<p>四条设计规则：</p>
+<ol>
+<li><strong>写入前先读，用乐观锁。</strong> 记忆条目带版本号，写的时候校验；冲突就重读再判断，而不是后写覆盖先写。</li>
+<li><strong>矛盾要可见。</strong> 同一事实键下出现两个互斥的值时，把两条都留着并标记冲突，读取时按时间或置信度选一条，剩下的留给用户确认或定期清理。静默覆盖的问题在于没人知道覆盖发生过。</li>
+<li><strong>每条记忆带来源和时间。</strong> 来源是用户明确说的还是模型推断的，差别很大：前者可以信，后者要降权。没有来源的记忆三个月后没人知道该不该删。</li>
+<li><strong>事实会过期。</strong> 用户换部门了、预算变了，记忆里的旧值就是错的。按类型设有效期，读取时按时间衰减，冲突时新的覆盖旧的——这一条和第 2 条不矛盾：矛盾且新旧明确时覆盖，矛盾且无法判断时并存。</li>
+</ol>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p><strong>记忆污染是最难发现的失效。</strong> 模型把一个错误结论写进长期记忆（比如「用户喜欢简洁的回答」其实只是那一轮的要求），之后所有会话都带着它，越用越偏，而且没有任何报错。防线有三层：写入前做结构校验并要求带来源引用；把「用户明确说的」和「模型推断的」分开存、分开用；保留修改历史，能追溯一条记忆是哪次会话写的、能不能撤销。</p>
+</aside>
+<p>记忆的规模也要按用户分片，读取用检索而不是全量塞进上下文——全量塞进去既贵又挤占窗口，还会把过期事实一起带进去。检索本身的那套问题见 AI 时代的分布式系统第 58 篇；记忆该记什么、怎么遗忘，见 AI 时代的架构设计第 52 篇。</p>
+
+<h2 id="sd-59-7-七-上下文窗口满了-三种处理-三种失真">七、上下文窗口满了：三种处理，三种失真</h2>
+
+<p><strong>截断、摘要、检索式回忆都会丢信息，区别在于丢的是哪一部分；所以关键不是选哪一种，而是让「丢了什么」能被查出来。</strong></p>
+<figure class="sd-figure"><img src="/images/system-design/ai-dist-state-context-window.svg" alt="上下文窗口满了：截断、摘要、检索式回忆，三种各有失真" loading="lazy"><figcaption>上下文窗口满了：截断、摘要、检索式回忆，三种各有失真</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">做法</th><th scope="col">怎么做</th><th scope="col">丢什么</th><th scope="col">成本</th><th scope="col">适合</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>截断</td><td>保留系统指令和最近 N 轮，丢掉更早的</td><td>早期的约束和结论</td><td>最低</td><td>轮次短、约束少</td></tr>
+      <tr><td>摘要</td><td>把早期轮次压成一段文字</td><td>细节：金额、编号、否定条件</td><td>一次小模型调用</td><td>长会话、轮次多</td></tr>
+      <tr><td>检索式回忆</td><td>历史存起来，按当前问题检索相关片段</td><td>检索不到的部分</td><td>每次检索的成本</td><td>历史很长、问题局部</td></tr>
+  </tbody>
+</table>
+<p>三条落地规则：</p>
+<ul>
+<li><strong>关键约束不参与摘要。</strong> 用户说过的限制（不要用表格、预算五千以内、只读不改）单独存成一份约束清单，每轮都完整进上下文，不参与压缩。摘要最容易丢的就是否定条件，因为否定词在压缩时最不显眼。</li>
+<li><strong>摘要提前做，不在关键路径上。</strong> 上下文占用到窗口的 80% 时异步触发，用小模型，结果缓存并带版本。这样摘要的延迟不会出现在用户的等待时间里。</li>
+<li><strong>摘要结果本身是状态，要落检查点。</strong> 摘要丢了虽然能重算，但重算结果可能不一样（同一个历史压出两段不同的话），会话中途换了摘要等于中途换了上下文。</li>
+</ul>
+<p>摘要失真有一个可以量化的验收口径：<strong>约束保留率</strong>。构造一批带明确约束的测试会话（每段三到五条约束，如数字、否定、专有名词），跑摘要之后检查这些约束是否还在，保留率不低于 95% 才算合格。这个数字比「摘要质量不错」这种说法可靠得多，而且能挡住摘要模型升级带来的回归。</p>
+<p>还有一个和推理侧的联动：摘要改动了上下文前缀，会让前缀缓存失效（AI 时代的分布式系统第 62 篇）。所以摘要要放在窗口滑动的位置，稳定不变的部分尽量留在最前面，别让一次摘要把整个前缀缓存清掉。</p>
+<p>最后是排序问题。窗口里的内容不是「放进去就行」：模型对上下文中间位置的内容注意力最弱（中间迷失），所以摘要和检索回来的片段不要堆在中间，把最关键的约束和当前任务放在开头或结尾。这一点不属于状态管理，但它决定了「存下来的东西有没有被用上」——摘要做得再好，被放在中间压着，效果和没做差不多。</p>
+
+<h2 id="sd-59-8-八-七种失效形态">八、七种失效形态</h2>
+
+<p><strong>Agent 状态的故障大多不报错：它们表现为「模型好像忘了什么」「模型说了奇怪的话」「同一次操作发生了两次」。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">现象</th><th scope="col">根因</th><th scope="col">怎么发现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会话串号</td><td>A 用户看到 B 的上下文</td><td>状态键漏了租户或用户；路由键错</td><td>抽样审计：跨用户读状态必须失败</td><td>状态键三段式；每次读校验归属</td></tr>
+      <tr><td>恢复后重复执行</td><td>同一工具调用生效两次</td><td>崩溃点在工具已发出、结果未落盘之间</td><td>工具侧对账：同一调用 ID 的副作用次数</td><td>工具幂等键；状态里记调用 ID 与参数指纹</td></tr>
+      <tr><td>摘要丢掉关键约束</td><td>模型违反用户早期说过的限制</td><td>摘要只压不校验</td><td>约束保留率测试</td><td>约束清单单独固化；摘要后校验</td></tr>
+      <tr><td>状态存储成为瓶颈</td><td>步数一多，每步都变慢</td><td>每步读写全量状态</td><td>状态读写延迟与体积</td><td>冷热分层；增量写；大块内容放对象存储</td></tr>
+      <tr><td>亲和实例失效</td><td>一批会话同时重算，显存打满</td><td>缩容或重启</td><td>prefill 量与显存水位突增</td><td>分批迁移；限制并发重建数</td></tr>
+      <tr><td>恢复风暴</td><td>抖动后模型调用量翻倍</td><td>所有任务同时恢复</td><td>恢复速率与模型调用量</td><td>恢复限流与优先级</td></tr>
+      <tr><td>状态格式演进</td><td>老会话在新版本上读不出来</td><td>状态结构变更没带版本</td><td>反序列化失败计数</td><td>状态带 schema 版本；读时迁移</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sd-59-9-九-怎么验证-口径与五组注入实验">九、怎么验证：口径与五组注入实验</h2>
+
+<p><strong>Agent 状态的问题在测试环境几乎不出现，因为重复执行和串号的窗口都很窄；只有主动把窗口撑开，结论才可信。</strong></p>
+<table>
+  <thead>
+    <tr><th scope="col">量什么</th><th scope="col">口径示例</th><th scope="col">说明什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>状态读写</td><td>每步的读写次数与体积；读写延迟 P99</td><td>无状态化之后每步的固定开销</td></tr>
+      <tr><td>检查点完整性</td><td>随机抽检查点重放，能恢复到同一状态</td><td>检查点是不是真的完整</td></tr>
+      <tr><td>恢复耗时</td><td>从崩溃到继续执行的耗时，按步骤拆</td><td>恢复要多久，重放了多少步</td></tr>
+      <tr><td>重复执行率</td><td>同一工具调用 ID 的副作用生效次数减 1，必须为 0</td><td>恢复与重试有没有放大副作用</td></tr>
+      <tr><td>串号</td><td>抽样审计，跨用户读状态的命中数为 0</td><td>状态键与路由是否可靠</td></tr>
+      <tr><td>约束保留率</td><td>摘要前后不低于 95%</td><td>摘要有没有丢关键信息</td></tr>
+      <tr><td>记忆冲突率</td><td>同一事实键下出现矛盾版本的比例</td><td>长期记忆的并发写是否可控</td></tr>
+  </tbody>
+</table>
+<p>五组注入实验：</p>
+<table>
+  <thead>
+    <tr><th scope="col">实验</th><th scope="col">怎么注入</th><th scope="col">验收口径</th><th scope="col">没通过的现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>杀实例</td><td>随机杀掉持有活跃会话的实例</td><td>上下文完整恢复，副作用恰好一次</td><td>会话从头开始，或工具被调两次</td></tr>
+      <tr><td>崩溃在工具调用中</td><td>在工具已发出、结果未落盘时 kill</td><td>恢复后同一调用 ID 的副作用只有一次</td><td>重复扣款、重复发信</td></tr>
+      <tr><td>并发写记忆</td><td>两个会话同时写同一事实</td><td>不出现静默覆盖，冲突可查</td><td>后写的直接盖掉先写的</td></tr>
+      <tr><td>长会话压测</td><td>跑到一千轮</td><td>记录状态体积、摘要次数、每步延迟曲线</td><td>状态体积线性涨，延迟跟着涨</td></tr>
+      <tr><td>状态格式升级</td><td>把状态 schema 升一版后读老会话</td><td>全部可读，迁移有记录</td><td>老会话直接反序列化失败</td></tr>
+  </tbody>
+</table>
+<p>适用边界也要说清楚。单轮问答（没有工具、没有多步）不需要检查点和状态机，一条消息记录就够了；步数少于三步、任务不超过半分钟时，状态放内存加一次落库就够用，为它搭事件日志和恢复限流是把复杂度放大到收益的十几倍。真正需要这套东西的信号有三个：任务带副作用、步数超过五步、任务会跨分钟甚至跨小时。</p>
+
+<h2 id="sd-59-10-小结">小结</h2>
+
+<p>Agent 的状态不是分布式系统第 29 篇里那种可以整体搬运的小会话。它有五类，体积、读写频率和一致性要求各不相同：任务进度和审批状态要强一致带版本，会话消息和工具历史只要有序追加，工作记忆里的大块内容应该放对象存储只留引用。分层的依据是「谁能写、读多频繁、丢了会怎样」。</p>
+<p>会话要不要亲和，取决于状态大小、步数和 KV 缓存值不值三件事；软亲和是大多数场景的默认选择，但无论哪种亲和都要处理「实例没了」这件事，并且路由键里不能漏租户。无状态化的代价是每步两次往返、一个新依赖和状态格式的版本管理，其中冷热分层是必需项而不是优化项。</p>
+<p>检查点落多细，是用恢复代价换每步延迟的决策；真正要紧的是两条：重放的是记录不是调用，工具返回之后和进入审批之前必须落检查点。恢复只能给到「至少一次」，「已发出未确认」那一段窗口里的重复执行只能靠工具侧的幂等键挡住，所以状态里要记下调用 ID 和参数指纹，恢复时用同一个 ID 重发。</p>
+<p>长期记忆的难点在并发和过期：写入前先读并用乐观锁，矛盾要可见而不是静默覆盖，每条记忆带来源和时间。上下文窗口满了之后，截断、摘要、检索式回忆都会丢东西，所以关键约束要单独固化不参与压缩，摘要结果要落检查点，约束保留率要作为一个可量化的门禁。</p>
+<p>状态管住了，剩下的问题是时间：一个 Agent 任务可能跑几分钟、几小时，中间要等人工审批、要能被取消、要能被重试而不出事——这已经不是「存状态」能解决的，需要把整个任务做成一个可恢复的工作流。见 AI 时代的分布式系统第 60 篇。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-59-1-一-五类状态-不能放进同一个桶里管">一、五类状态，不能放进同一个桶里管</a><a class="reading-toc-link level-2" href="#sd-59-2-二-会话亲和-同一会话要不要落到同一实例">二、会话亲和：同一会话要不要落到同一实例</a><a class="reading-toc-link level-2" href="#sd-59-3-三-无状态化的代价-状态放外部存储之后">三、无状态化的代价：状态放外部存储之后</a><a class="reading-toc-link level-2" href="#sd-59-4-四-检查点-每步落盘-还是只在关键点落">四、检查点：每步落盘，还是只在关键点落</a><a class="reading-toc-link level-2" href="#sd-59-5-五-恢复-从哪一步接着走-重复的边界在哪">五、恢复：从哪一步接着走，重复的边界在哪</a><a class="reading-toc-link level-2" href="#sd-59-6-六-长期记忆-并发写-冲突与过期">六、长期记忆：并发写、冲突与过期</a><a class="reading-toc-link level-2" href="#sd-59-7-七-上下文窗口满了-三种处理-三种失真">七、上下文窗口满了：三种处理，三种失真</a><a class="reading-toc-link level-2" href="#sd-59-8-八-七种失效形态">八、七种失效形态</a><a class="reading-toc-link level-2" href="#sd-59-9-九-怎么验证-口径与五组注入实验">九、怎么验证：口径与五组注入实验</a><a class="reading-toc-link level-2" href="#sd-59-10-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-58-ai-dist-vector/"><small>← 上一篇</small><span>向量索引的分布式</span></a></div><div><a href="/2026/12/29/system-design-60-ai-dist-workflow/"><small>下一篇 →</small><span>长任务与可恢复的工作流</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计笔记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
