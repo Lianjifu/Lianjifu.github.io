@@ -61,10 +61,16 @@ docs/deepseek-harness-source/NN-<slug>.md   源稿（冻结）
 | `scripts/deepseek-harness/build.cjs` | 生成六篇文章页（锚点 `dsh-<篇>-<章>-<节>-<标题>`） |
 | `scripts/deepseek-harness/integrate.cjs` | 接进全站：专题页、博客面板、首页、归档、搜索索引、订阅、正文基准、静态资源版本号 |
 | `scripts/deepseek-harness/import-source.cjs` | 一次性把上游笔记站的六篇源稿冻结进 `docs/deepseek-harness-source/`；冻结后不再回读上游 |
+| `scripts/deepseek-harness/check.cjs` | 专题体检：目录锚点、站内链接、插图文件、交互台的代码面板与可点元素配对 |
+| `scripts/deepseek-harness/check-refs.cjs` | 上游引用体检：正文里 56 个上游文件的路径与行号逐个对上游 HEAD 核对；上游 commit 记在 `docs/deepseek-harness-upstream.txt` |
 
 改正文的流程：改 `docs/deepseek-harness-source/NN-<slug>.md` → 跑 `build.cjs` → 跑 `integrate.cjs` → 跑 `node scripts/update-manifest.cjs --write` → 跑 `node scripts/verify-articles.cjs` 与 `node scripts/verify-links.cjs`。
 
 `integrate.cjs` 会把 `css/portal.css` 的版本号升到 v=17、`js/article-reader.js` 升到 v=3 并全站替换。改动这两个文件后要重跑它，否则浏览器会继续用旧资源。
+
+## 还能写什么
+
+现有六篇覆盖的是骨架（内核 / 装配 / 状态 / 循环 / 工具 / 一次请求）。上游仓库还有 56 个 package 分组、73 篇中文子系统文档，其中约 66 个子系统还没写。可写的候选、依据与取舍见 [扩充地图](./deepseek-harness-expansion-map.md)。
 
 ## 写作约束
 

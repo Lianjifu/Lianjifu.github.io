@@ -59,6 +59,7 @@ node scripts/system-design/check.cjs       # 专题结构体检：锚点、链�
 node scripts/system-design/check-svg.cjs    # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/system-design-practice/check.cjs   # 「系统设计实战手记」结构体检：锚点、§引用与交叉引用
 node scripts/deepseek-harness/check.cjs     # 「DeepSeek Harness 源码剖析」体检：目录锚点、插图与交互台
+node scripts/deepseek-harness/check-refs.cjs # 上游源码引用体检：路径与行号是否还有效（需联网）
 
 # 语法
 node --check js/portal.js
@@ -97,6 +98,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
 | `system-design-practice/check.cjs` | 输出「25 篇，1201 个锚点，全部通过」：六段结构、§ 小节引用与「第 NN 篇」交叉引用全部有效 |
 | `deepseek-harness/check.cjs` | 输出「6 篇，101 个目录锚点，28 张插图，8 个交互台，全部通过」：目录锚点、站内链接、插图文件与交互台的代码面板 / 可点元素配对全部有效 |
+| `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 56 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |
 | `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十一个专题」 |
 | `verify-series-order.js` | `passed` 61 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short` |
