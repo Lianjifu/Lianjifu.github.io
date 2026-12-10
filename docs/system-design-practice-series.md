@@ -102,7 +102,7 @@ node scripts/update-manifest.cjs --write                # 改正文后重算基�
 
 `integrate.cjs` 是幂等的，重复跑不会重复插入。索引与订阅那几段在 `integrate-index.cjs` 里，条目沿用既有格式——拿站内已有的一条当模板按字段替换，插到锚点前；专题改编号后旧地址的条目会被清掉，不会留下打不开的链接。
 
-改专题名或顺序：`scripts/series-catalog.cjs` 是全站十个专题的唯一事实源，改完重跑 integrate 脚本，再用 `node scripts/verify-series-order.js` 核对首页专题卡、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处是否一致。
+改专题名或顺序：`scripts/series-catalog.cjs` 是全站十一个专题的唯一事实源，改完重跑 integrate 脚本，再用 `node scripts/verify-series-order.js` 核对首页专题卡、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处是否一致。
 
 ## 页面样式
 

@@ -1,8 +1,8 @@
 'use strict';
-/* 全站十个专题的名称、顺序与一句话简介：唯一事实源。
+/* 全站十一个专题的名称、顺序与一句话简介：唯一事实源。
  *
  * 这一份清单决定三处必须一致的界面：
- *   1. 首页「十条路径，持续探索」专题卡
+ *   1. 首页「十一条路径，持续探索」专题卡
  *   2. 每页右上角的博客面板
  *   3. 归档页的品类链接与「探索其他专题」
  *
@@ -24,6 +24,7 @@ const SERIES = [
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
   { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构基础、DDD、AI 时代与微服务', dot: 'indigo' },
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
+  { cat: 'deepseek-harness',    name: 'DeepSeek Harness 源码剖析',   short: '从插件内核到一次请求走完全程',  dot: 'rust' },
 ];
 
 const byCat = {};
@@ -31,7 +32,7 @@ SERIES.forEach((s) => {
   byCat[s.cat] = s;
 });
 
-/* 博客面板的十条入口，顺序与上面一致 */
+/* 博客面板的十一条入口，顺序与上面一致 */
 const panelGrid = () =>
   SERIES.map(
     (s) =>
@@ -50,8 +51,16 @@ const namesInOrder = () => SERIES.map((s) => s.name).join('、');
 /* 专题总数与中文写法：归档页的「十大专题」和「10 个专题」都从这里取，
  * 避免各专题的 integrate 脚本各写死一个数字、谁最后跑谁说了算。 */
 const CN_NUM = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+const CN_NUM_2 = ['十', '十一', '十二', '十三', '十四', '十五', '十六', '十七', '十八', '十九', '二十'];
 const TOPIC_COUNT = SERIES.length;
-const TOPIC_COUNT_CN = TOPIC_COUNT <= 10 ? (TOPIC_COUNT === 10 ? '十' : CN_NUM[TOPIC_COUNT]) : String(TOPIC_COUNT);
+const TOPIC_COUNT_CN =
+  TOPIC_COUNT <= 10
+    ? TOPIC_COUNT === 10
+      ? '十'
+      : CN_NUM[TOPIC_COUNT]
+    : TOPIC_COUNT <= 20
+      ? CN_NUM_2[TOPIC_COUNT - 10]
+      : String(TOPIC_COUNT);
 
 module.exports = {
   SERIES,

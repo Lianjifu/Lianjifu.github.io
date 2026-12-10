@@ -1,0 +1,630 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 04 · Agent Loop 的 turn 与 step | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第四篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 04 · Agent Loop 的 turn 与 step">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/13/deepseek-harness-04-agent-loop/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第四篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-13T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-13T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/13/deepseek-harness-04-agent-loop/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 04 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent Loop 的 turn 与 step</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-13T10:00:00+08:00">2026-12-13</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>前三篇讲的是地基：内核机制、装配、状态。这一篇讲<strong>跑起来的那台机器</strong>——模型请求一次，运行时到底按什么次序做哪几步，以及每一步失败时退到哪里。</p>
+  <p>这一篇的核心结论是：这套循环的复杂度不在「ReAct 循环」，而在于<strong>每一刻都能说清模型看见了什么、循环现在停在哪、欠着谁</strong>。</p>
+</blockquote>
+
+<h2 id="dsh-04-1-这套循环难在哪">一、这套循环难在哪</h2>
+
+<p>源码剖析系列的第四篇。上一篇讲状态存在哪；这一篇讲循环怎么在那些状态上跑。</p>
+<p>一个最小 Agent 循环长这样：发请求 → 解析工具调用 → 执行工具 → 把结果塞回上下文 → 再发请求。难点全在这个「再」字上：</p>
+<p><strong>一次请求失败，是重试还是放弃？重试的话，用同一份装配还是重新装配？</strong> 上下文被压缩了，压缩是这一轮之前生效还是下一次？用户在你等待的时候又发了一条消息，这条消息插在哪一步？</p>
+<p><code>dsh</code> 的循环实现集中在 <code>packages/core/agent-loop</code>，整个 <code>src</code> 目录只有六个文件两千余行，核心是 <code>agent.ts</code> 里的 <code>ReactLoopAgent</code>（<code>packages/core/agent-loop/src/agent.ts:111</code>）。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-loop-files.svg" alt="循环的六个文件各管一件事" loading="lazy"><figcaption>循环的六个文件各管一件事</figcaption></figure>
+<p>六个文件分工很清楚：<code>agent.ts</code> 是驱动器本体（回合、步骤、装配、派发），<code>inbox.ts</code> 是收件箱的投影与写入，<code>assistant-stream.ts</code> 负责把一次尝试折叠成「一条紧凑流 + 一串临时帧」，<code>runtime-context.ts</code> 维护运行时的上下文变量，<code>constants.ts</code> 只有几行常量，<code>index.ts</code> 负责把驱动器注册成 <code>ctx.agentLoop</code>（<code>packages/core/agent-loop/src/index.ts:284</code>）。</p>
+<p>整个目录这么小，说明它不是靠复杂度堆出来的——<strong>复杂度被推到了别的层</strong>：状态在日志里（源码剖析第 03 篇），策略在工具管线里（源码剖析第 05 篇），这里只留「次序」。注册那一行还顺带交代了它依赖谁：</p>
+<pre><code class="language-ts">// packages/core/agent-loop/src/index.ts:285
+static inject = [
+  'agents', 'sessions', 'llm', 'tools',
+  'systemPrompt', 'sessionProjections', 'sessionData',
+]</code></pre>
+<p><strong>驱动器依赖会话日志、模型适配器、工具注册表、系统提示、投影注册表</strong>——它不依赖任何具体实现，只依赖服务名。这就是源码剖析第 01 篇说的「替换实现不改调用点」在循环这一层的体现。</p>
+
+<h2 id="dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</h2>
+
+<p>两个词必须分清，因为它们的生命周期不同。</p>
+<p><strong>step 是一次模型请求加上它调的工具。</strong> 它有明确的开始（<code>step/start</code>）与结束（<code>step/end</code>）。</p>
+<p><strong>turn 是零个或多个 step。</strong> 它在认领第一条输入之前开启（<code>turn/start</code>），直到「不再欠任何东西」才关闭（<code>turn/end</code>）。</p>
+<p>回合与步骤的关系可以用一句话概括：<strong>turn 拥有 step，step 拥有请求</strong>。日志里 <code>turn/start</code> 的序号小于它包含的所有 <code>step/start</code>，<code>step/end</code> 又小于 <code>turn/end</code>——层级关系直接体现在序号顺序上，重放时不需要额外的结构信息。</p>
+<p>回合的收尾原因是一个<strong>可扩展的和类型</strong>（<code>packages/core/session/src/types.ts:193</code> 的 <code>TurnEndReasonMap</code>），七种：</p>
+<table>
+  <thead>
+    <tr><th scope="col">原因</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>completed</code></td><td>正常走完</td></tr>
+      <tr><td><code>aborted</code></td><td>被取消，带取消原因</td></tr>
+      <tr><td><code>blocked</code></td><td>被 <code>agent/pre-step</code> 拒绝，没有消耗模型调用</td></tr>
+      <tr><td><code>error</code></td><td>失败，带结构化的失败信息</td></tr>
+      <tr><td><code>max-tokens</code></td><td>至少一步撞到了输出上限</td></tr>
+      <tr><td><code>interrupted</code></td><td><strong>事后补的</strong>：崩溃留下未闭合的回合，恢复时补上</td></tr>
+      <tr><td><code>forked</code></td><td><strong>只有 fork 种子才有</strong>：在切点处仍然开着的回合被补上收尾</td></tr>
+  </tbody>
+</table>
+<p>后两种特别值得注意，注释里写得很明确：<strong>循环本身从不主动发这两个标记</strong>。<code>interrupted</code> 是恢复流程补的，<code>forked</code> 是 fork 种子构造时补的——<strong>「循环不会发」和「日志里会出现」这两件事同时成立</strong>，因为补偿路径和生成路径走的是同一套事件。</p>
+<p>这个设计让「回合为什么结束」成为一条可枚举、可查询的事实，而不是一句自然语言。</p>
+<p>循环的外壳非常朴素（<code>packages/core/agent-loop/src/agent.ts:271</code>）：</p>
+<pre><code class="language-ts">private async kick(): Promise&lt;void&gt; {
+  try {
+    while (await this.turn()) {}
+  } catch (_error) {
+    // Reported failures and cancellation stay at the driver boundary.
+  } finally {
+    if (this.phase.kind === 'running') {
+      const { turn, wakeRequested } = this.phase
+      this.setPhase({ kind: 'idle', lastTurn: turn })
+      if (wakeRequested &amp;&amp; this.inbox.hasPending) this.wakeDriver()
+    }
+  }
+}</code></pre>
+<p><code>turn()</code> 返回布尔，表示「还有没有下一个回合」。于是整个循环是 <code>while (await this.turn()) {}</code>——一个回合跑完，如果收件箱里还有东西，就地再开一个回合。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-loop-phase.svg" alt="turn 与 step 的嵌套：回合里可以有多个步骤" loading="lazy"><figcaption>turn 与 step 的嵌套：回合里可以有多个步骤</figcaption></figure>
+
+<h3 id="dsh-04-2-1-状态机是显式判别联合">2.1 状态机是显式判别联合</h3>
+
+<p>驱动器当前的处境是一个显式的类型（<code>packages/core/agent-loop/src/agent.ts:52</code>）：</p>
+<pre><code class="language-ts">type Phase =
+  | { kind: 'idle'; lastTurn: number }
+  | {
+    kind: 'maintenance'
+    abort: AbortController; lastTurn: number; wakeRequested: boolean
+  }
+  | {
+    kind: 'running'
+    abort: AbortController
+    turn: number; step: number; wakeRequested: boolean
+  }</code></pre>
+<p>三态而不是一个布尔量，好处是<strong>「维护中」和「运行中」能分开</strong>。维护态持有自己的 AbortController，但不带 turn 与 step 编号——它在语义上不属于任何一个回合。这个区分在需要临时打断运行（比如插入一次维护操作）时非常值钱：如果状态只是一个布尔，运行中和维护中就分不清，取消信号该发给谁也无从判断。</p>
+<p><code>abort</code> 挂在状态里而不是另存一个字段，也带来一条纪律：<strong>每一轮、每一个阶段都用自己那一份取消信号</strong>，不用一个全局信号贯穿始终。</p>
+<p>这些相位串起来就是一次 turn。下面的交互台把它们排成一条线——<strong>点一个相位，左边换成这一步的实现</strong>；取消与补偿的落点也在图上。</p>
+<div class="dsh-lab" id="dsh-lab-loop">
+<div class="dsh-lab-head"><b>一次 turn 的八个相位</b><span>点节点，左边换成这一步的实现</span><button class="dsh-lab-play" type="button" data-paused="0">暂停动画</button></div>
+<div class="dsh-lab-grid">
+<div class="dsh-lab-code">
+<div class="dsh-code-panel is-on" data-code="idle">
+<div class="dsh-code-head"><span>1 待命 · 相位是判别联合</span><em>agent.ts:52</em></div>
+<pre><code>// packages/core/agent-loop/src/agent.ts:52
+type Phase =
+  | { kind: 'idle'; lastTurn: number }
+  | { kind: 'maintenance'
+      abort: AbortController; lastTurn: number
+      wakeRequested: boolean }
+  | { kind: 'running'
+      abort: AbortController
+      turn: number; step: number
+      wakeRequested: boolean }</code></pre>
+<p class="dsh-code-note">三态而非布尔量：维护中不带回合编号。</p>
+</div>
+<div class="dsh-code-panel" data-code="run">
+<div class="dsh-code-head"><span>2 运行中 · 回合边界先落盘</span><em>agent.ts:324</em></div>
+<pre><code>// packages/core/agent-loop/src/agent.ts:324
+this.session.append('turn/start', { turn })</code></pre>
+<p class="dsh-code-note">回合在认领输入之前就开启。</p>
+</div>
+<div class="dsh-code-panel" data-code="prep">
+<div class="dsh-code-head"><span>3 装配请求 · 三件事定死</span><em>agent.ts:286</em></div>
+<pre><code>// packages/core/agent-loop/src/agent.ts:286
+const selection = this.model.current()
+if (selection === undefined) {
+  throw new Error(
+    `agent has no provider/model`)
+}
+const toolStep =
+  ToolStep.capture(this.loopCtx.tools, this)</code></pre>
+<p class="dsh-code-note">没有模型选型就在派发前失败。</p>
+</div>
+<div class="dsh-code-panel" data-code="stream">
+<div class="dsh-code-head"><span>4 流式返回 · 结算才持久</span><em>assistant-stream.ts:79</em></div>
+<pre><code>// core/agent-loop/src/assistant-stream.ts:79
+settle(eventType, append) {
+  const seq = append()
+  this.emit({ type: 'end', outcome: {
+    kind: 'committed', eventType, seq } })
+}</code></pre>
+<p class="dsh-code-note">chunk 帧是瞬时的，重放读不到。</p>
+</div>
+<div class="dsh-code-panel" data-code="tool">
+<div class="dsh-code-head"><span>5 工具批次 · 六个关口</span><em>pipeline.ts:305</em></div>
+<pre><code>// packages/core/tools/src/pipeline.ts:305
+async prepare(input) {
+  const created = this.createExecution(input)
+  if (created.kind !== 'ready') return created
+  const gate = await this.ctx.waterfall(
+    carrier, 'tools/pre-execute', exec, allow)
+  ...
+}</code></pre>
+<p class="dsh-code-note">pre-execute 裁决放行与审批，守卫短路。</p>
+</div>
+<div class="dsh-code-panel" data-code="settle">
+<div class="dsh-code-head"><span>6 结算落盘 · 结果按序提交</span><em>batch.ts:139</em></div>
+<pre><code>// packages/core/tools/src/batch.ts:139
+const commitReady =
+  async (): Promise&lt;void&gt; =&gt; {
+    ...
+  }</code></pre>
+<p class="dsh-code-note">工具体可重叠执行，落盘顺序必须与模型一致。</p>
+</div>
+<div class="dsh-code-panel" data-code="close">
+<div class="dsh-code-head"><span>7 回合收尾 · 七种原因</span><em>types.ts:193</em></div>
+<pre><code>// packages/core/session/src/types.ts:193
+export interface TurnEndReasonMap {
+  completed: { kind: 'completed' }
+  aborted: {
+    kind: 'aborted'
+    reason: TurnEndCancelCause
+  }
+  blocked: { kind: 'blocked' }
+  error: { kind: 'error'; error: LlmFailure }
+  'max-tokens': { kind: 'max-tokens' }
+  interrupted: { kind: 'interrupted' }
+  forked: { kind: 'forked' }
+}</code></pre>
+<p class="dsh-code-note">收尾原因可枚举，「为什么结束」有确定答案。</p>
+</div>
+<div class="dsh-code-panel" data-code="back">
+<div class="dsh-code-head"><span>8 复位待命 · 取消与补偿</span><em>agent-loop/index.ts:508</em></div>
+<pre><code>// packages/core/agent-loop/src/index.ts:508
+machine.cancel(
+  { kind: 'disposed' },
+  { keepInbox: !ready },
+)</code></pre>
+<p class="dsh-code-note">未完成的回合保留收件箱，已就绪的不留。</p>
+</div>
+</div>
+<div class="dsh-lab-canvas">
+<svg class="dsh-flow-svg" viewBox="0 0 240 374" role="img" aria-label="一次 turn 的八个相位">
+<path class="dsh-route" id="dsh-route-dsh-lab-loop" d="M 22,26 L 22,348"/>
+<path class="dsh-route-flow" d="M 22,26 L 22,348"/>
+<circle class="dsh-runner" r="4.5"><animateMotion dur="34s" repeatCount="indefinite" rotate="auto"><mpath href="#dsh-route-dsh-lab-loop" xlink:href="#dsh-route-dsh-lab-loop"/></animateMotion></circle>
+<g class="dsh-node" data-pick="idle" tabindex="0" role="button" aria-label="待命"><circle cx="22" cy="26" r="12"/><text class="dsh-num" x="22" y="30">1</text><text class="dsh-node-label" x="42" y="31">待命</text></g>
+<g class="dsh-node" data-pick="run" tabindex="0" role="button" aria-label="运行中"><circle cx="22" cy="72" r="12"/><text class="dsh-num" x="22" y="76">2</text><text class="dsh-node-label" x="42" y="77">运行中</text></g>
+<g class="dsh-node" data-pick="prep" tabindex="0" role="button" aria-label="装配请求"><circle cx="22" cy="118" r="12"/><text class="dsh-num" x="22" y="122">3</text><text class="dsh-node-label" x="42" y="123">装配请求</text></g>
+<g class="dsh-node" data-pick="stream" tabindex="0" role="button" aria-label="流式返回"><circle cx="22" cy="164" r="12"/><text class="dsh-num" x="22" y="168">4</text><text class="dsh-node-label" x="42" y="169">流式返回</text></g>
+<g class="dsh-node" data-pick="tool" tabindex="0" role="button" aria-label="工具批次"><circle cx="22" cy="210" r="12"/><text class="dsh-num" x="22" y="214">5</text><text class="dsh-node-label" x="42" y="215">工具批次</text></g>
+<g class="dsh-node" data-pick="settle" tabindex="0" role="button" aria-label="结算落盘"><circle cx="22" cy="256" r="12"/><text class="dsh-num" x="22" y="260">6</text><text class="dsh-node-label" x="42" y="261">结算落盘</text></g>
+<g class="dsh-node" data-pick="close" tabindex="0" role="button" aria-label="回合收尾"><circle cx="22" cy="302" r="12"/><text class="dsh-num" x="22" y="306">7</text><text class="dsh-node-label" x="42" y="307">回合收尾</text></g>
+<g class="dsh-node" data-pick="back" tabindex="0" role="button" aria-label="复位待命"><circle cx="22" cy="348" r="12"/><text class="dsh-num" x="22" y="352">8</text><text class="dsh-node-label" x="42" y="353">复位待命</text></g>
+</svg>
+</div>
+</div>
+<p class="dsh-lab-note">八个相位串起一次 turn。点节点换出那一步的实现；取消可以从任何一步切出去。</p>
+</div>
+
+<h2 id="dsh-04-3-收件箱是投影-不是队列">三、收件箱是投影，不是队列</h2>
+
+<p>待处理的输入——用户的补充消息、注入的上下文、排队中的提示——放在哪儿？这是循环里最容易出错的地方。</p>
+<p><code>dsh</code> 的答案是：<strong>收件箱不是队列，是会话日志的投影</strong>（<code>packages/core/agent-loop/src/inbox.ts:94</code> 的 <code>inboxProjectionDefinition</code>）。它的折叠规则只有四条：</p>
+<pre><code class="language-ts">apply(state: InboxProjectionState, event): InboxProjectionState {
+  switch (event.type) {
+    case 'agent/inbox/spliced': return foldInboxSplice(state, event)
+    case 'step/start':
+      if (state.claim.pending.length === 0) return state
+      return { ...state, claim: { ...state.claim, pending: [] } }
+    case 'turn/end': { ... }
+    case 'session/end-seed': { ... }
+    default: return state
+  }
+}</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-inbox-fold.svg" alt="收件箱的折叠规则：四条事件，四种改写" loading="lazy"><figcaption>收件箱的折叠规则：四条事件，四种改写</figcaption></figure>
+<p>四条规则的含义：</p>
+<p><strong>`agent/inbox/spliced`</strong> 归一化一次队列变更——插入、删除、替换都归约成这一种事件。</p>
+<p><strong>`step/start` 清空已认领的输入</strong>——这一步的输入已经被消费掉了。</p>
+<p><strong>`turn/end` 把没开启步骤的认领转成中断态</strong>——回合关了但还有没被消费的认领，说明它被中断了。</p>
+<p><strong>`session/end-seed` 只继承父队列，不继承父的认领</strong>——fork 出来的新会话继承父会话排着的消息，但不继承父会话那个回合里已经认领却没开启步骤的东西。继承「已认领未消费」会导致子会话凭空多出一段输入。</p>
+
+<h3 id="dsh-04-3-1-认领与归还">3.1 认领与归还</h3>
+
+<p>认领的语义在 <code>claim()</code>（<code>packages/core/agent-loop/src/inbox.ts:201</code>）里：<strong>一次取走整个 next-step 批次</strong>，如果目标是回合边界，再追加一条排队的消息；每条认领都发一个 <code>agent/inbox/claimed</code> 事件，告诉界面「这条归这一轮了」。</p>
+<pre><code class="language-ts">claim(target: InboxTarget, turn: number): UserMessage[] {
+  this.claimDiscarded = false
+  const claimed = this.mutate(
+    'next-step', 0, this.nextStep.length, [], false)
+  if (target === 'next-turn') {
+    claimed.push(...this.mutate('next-turn', 0, 1, [], false))
+  }
+  for (const message of claimed) {
+    this.dispatch.emit('agent/inbox/claimed', { message, turn })
+  }
+  return claimed
+}</code></pre>
+<p>与认领相对的是<strong>归还</strong>：<code>returnClaims()</code> 在 <code>turn/end</code> 结算之前把没开启步骤的认领还回队首，<code>restoreInterrupted()</code> 则把中断态的认领还回去。归还时还会<strong>跳过已经在队列里的同一条消息</strong>——避免重复入队。</p>
+<p>被打上 <code>claimDiscarded</code> 标记的批次不会回来。取消时收件箱被清空（<code>clear()</code> 先清 next-step 再清 next-turn），那些输入就是用户明确放弃的。</p>
+<p>写入路径的次序同样讲究（<code>packages/core/agent-loop/src/inbox.ts:280</code>）：<strong>先做边界归一化，再落盘事件，最后才广播通知</strong>。落盘在广播之前——先记事实，后广播。反过来做，界面就会先看到一条还没记录的消息。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>「队列是投影」这个选择换来一条很硬的能力：<strong>收件箱的状态永远能由日志重建</strong>。进程重启、fork、换台机器继续跑，收件箱都能从日志恢复出来，而不需要额外的持久化。如果收件箱是一个真正的内存队列，重启就得单独处理「这一批输入丢了没有」。</p>
+</aside>
+
+<h2 id="dsh-04-4-一次步骤的装配">四、一次步骤的装配</h2>
+
+<p>认领到输入之后，驱动器做四件事，顺序固定（<code>packages/core/agent-loop/src/agent.ts:286</code> 的 <code>preStep</code>）：</p>
+<p><strong>一，认领输入。</strong> <code>claim(target, position.turn)</code> 取走整个 next-step 批次。</p>
+<p><strong>二，读当前模型选择。</strong> 没有选型直接抛错——<code>has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection</code>。</p>
+<p><strong>三，捕获工具表。</strong> <code>ToolStep.capture(this.loopCtx.tools, this)</code> 把这一份注册表当前提供的条目冻结下来。</p>
+<p><strong>四，装配系统提示。</strong> <code>systemPrompt.assemble(...)</code> 把系统段落与工具 schema 组装成一份 <code>PromptAssembly</code>。</p>
+<p>然后是 <code>agent/pre-step</code> 瀑布：监听器可以接受、改写或拒绝这批消息。<strong>拒绝或改写为空</strong>，这个回合就以「没有步骤」结束——<strong>不消耗任何模型调用</strong>（<code>packages/core/agent-loop/src/agent.ts:336</code>）。</p>
+<p>瀑布的返回值是权威的：监听器返回的是「接受这批消息」还是「拒绝」，以及是否 <code>startsRequestSeries</code>（开启一个新的请求系列）。包装型监听器如果调用了 <code>next()</code>，就要把下游的决定连同 <code>startsRequestSeries</code> 一起传下去——<strong>除非它明确要替换</strong>。这条规矩保证了「表面替换」（工具变了、图像卸载了）与「延续同一系列」的区别不会被中间某个监听器抹掉。</p>
+<p>这个决定的形状是显式的（<code>packages/core/agent-loop/src/agent.ts:60</code>）：<code>{ kind: 'reject' }</code> 或者 <code>{ kind: 'enter', messages, startsRequestSeries?, assembly }</code>。<strong>`reject` 那一支不带任何消息</strong>——被拒绝的消息不会进入历史，也不会被装配引用。想表达「这条不要，但其余要」，就得在 <code>enter</code> 里改写消息列表，而不是拒绝。</p>
+<p>装配本身还决定<strong>系统提示怎么写</strong>：<code>PromptAssembly.systemUpdates(retry)</code> 区分首次与重试——首次追加全部段落，重试时只写压缩所要求的重建，且只有需要重建时才写。</p>
+
+<h3 id="dsh-04-4-1-toolstep-冻结了什么">4.1 ToolStep 冻结了什么</h3>
+
+<p><code>ToolStep</code> 这条机制值得单说（<code>packages/core/tools/src/step.ts</code>）：它冻结的是「本步骤声明了哪些工具」，本步之后的调用只允许执行这些条目；<strong>模型响应期间新增或替换的工具，下一步才生效</strong>。被撤销的工具会让本步尚未启动的调用以 <code>UNKNOWN_TOOL</code> 失败——而不是让模型调用一个它没被声明的工具。</p>
+<p>这条规则解决的是一个真实事故：模型在流式响应中途，系统换掉了某个工具的实现，如果模型随后按新工具的语义发起调用，而执行体却按旧语义跑，结果就不可预测。<strong>冻结把「这一步的世界」定死在一个时刻</strong>，代价是工具变更有一拍的延迟。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>「重试沿用同一份装配」这条有个副作用值得记住：<strong>工具表也沿用</strong>。如果模型第一次响应后系统换了工具，重试用的仍然是旧的那份装配——新工具要等下一次装配才生效。这不是 bug，是冻结的代价：重试必须复现第一次尝试的环境，否则「重试」就不是同一次尝试。</p>
+</aside>
+
+<h2 id="dsh-04-5-冻结的历史">五、冻结的历史</h2>
+
+<p>请求在派发前被冻结，这是整套循环里最容易被忽略、也最关键的一步（<code>packages/core/agent-loop/src/agent.ts:710</code>）：</p>
+<pre><code class="language-ts">deepFreeze(header)
+const boundaryMessages = session.deriveMessages()
+for (const message of boundaryMessages) {
+  if (this.frozenMessages.has(message)) continue
+  deepFreeze(message)
+  this.frozenMessages.add(message)
+}
+Object.freeze(boundaryMessages)</code></pre>
+<p>三个细节：</p>
+<p><strong>历史从日志推导</strong>（<code>session.deriveMessages()</code>），不是从内存里取。上一条已经说过这是「模型可见即已记录」的实现点。</p>
+<p><strong>逐条深冻结，用 `WeakSet` 记住已冻结的身份。</strong> 目的是：<strong>已经发出的请求，它的身份不能因为后来的变化而改变</strong>。适配器换了、设置改了、工具表变了，已经发出去的请求必须还是原来那个。用 <code>WeakSet</code> 而不是 <code>Set</code> 是为了不阻止垃圾回收——消息对象本身不该因为被记过一次就常驻。</p>
+<p><strong>先冻结再构造请求对象</strong>，冻结之后请求对象整体也是 <code>Object.freeze</code> 的。请求里还带上 <code>toolHistory</code>（工具调用在会话里的历史），因为部分供应商的接口要求工具调用与结果成对出现在历史中。</p>
+<p>冻结之后构造出来的请求对象长这样（<code>packages/core/agent-loop/src/agent.ts:715</code>）：</p>
+<pre><code class="language-ts">const request = markAgentLoopRequest(Object.freeze({
+  ...header.config,
+  messages: boundaryMessages,
+  toolHistory: session.toolHistory(),
+  ...header.tools !== undefined ? { tools: header.tools } : {},
+  sessionId: this.session.id,
+  signal,
+}))</code></pre>
+<p>七样东西：<strong>供应商配置</strong>（来自 header）、<strong>消息</strong>（冻结的推导结果）、<strong>工具历史</strong>、<strong>工具 schema</strong>（可选）、<strong>会话 id</strong>、<strong>取消信号</strong>。最后那一样是活的——它是这个请求里唯一允许在派发后改变的东西，而且它是<strong>改变的方式</strong>（取消），不是改变的内容。</p>
+<p>配套的还有模型选型的冻结：<code>provider</code>、<code>model</code>、<code>reasoningEffort</code> 在装配阶段定下，<code>agent/request</code> 事件只允许调整控制项，<strong>改这三项会被直接拒绝</strong>（<code>packages/core/agent-loop/src/agent.ts:617</code>）：</p>
+<pre><code class="language-ts">if (proposedConfig.provider !== selection.provider
+  || proposedConfig.model !== selection.model) {
+  throw new Error(
+    `agent "${this.id}": agent/request proposed `
+    + `"${proposedConfig.provider}/${proposedConfig.model}" `
+    + `after step preparation fixed `
+    + `"${selection.provider}/${selection.model}"; `
+    + `use agent.model.select() before step preparation`,
+  )
+}</code></pre>
+<p>注意这条比文档描述的更硬——想换模型，必须走 <code>agent.model.select()</code>，而且要在步骤准备之前。</p>
+<p>派发用的 prepared call 是一次性句柄：同一个 prepared call 只能派发一次，且<strong>派发前配置发生变化会被拒绝</strong>（<code>packages/llm/llm/src/index.ts:975</code>）。这解决的是热重载场景下的竞态：适配器换了，能力结果配到了另一个适配器上。</p>
+
+<h2 id="dsh-04-6-派发-重试与取消">六、派发、重试与取消</h2>
+
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-turn-step.svg" alt="一次 turn 内的 step：请求、流式、工具与落盘" loading="lazy"><figcaption>一次 turn 内的 step：请求、流式、工具与落盘</figcaption></figure>
+<p><strong>重试</strong>由 <code>agent/request-error</code> waterfall 决定：只有它明确返回「重试」，本步才重来，否则原样抛出。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-loop-retry.svg" alt="重试复现的是环境，不是流程" loading="lazy"><figcaption>重试复现的是环境，不是流程</figcaption></figure>
+<p>重试沿用<strong>同一份装配结果与工具表</strong>，不重新认领输入，也不重新准入用户消息——否则同一条用户消息会在历史里出现两次。重试也不重新走一遍 <code>pre-step</code>：上一次已经裁决过这批消息了，再问一遍可能得到不同的答案。</p>
+<p><strong>取消</strong>的原因被收敛成一个联合类型（<code>packages/core/session/src/types.ts:181</code>）：<code>user</code>（用户主动停）、<code>parent</code>（父 Agent 停带走了子步骤）、<code>hook</code>（某个钩子叫停，带一句理由）、<code>disposed</code>（驱动被释放）。落盘时用的类型还多一种 <code>legacy</code>（<code>TurnEndCancelCause</code>）——那是给早期粗粒度记录补的兼容位，<strong>没有原因的取消也被如实记下来</strong>，而不是笼统地写成「未知」。</p>
+<p>Node 的 fetch 会往取消 reason 上挂 <code>stack</code>，直接序列化会被 JSON 拒绝，所以落盘时只保留 <code>turn/end</code> 需要的字段（<code>packages/core/agent-loop/src/agent.ts:93</code>）。</p>
+<p>取消时<strong>已经启动的步骤不立即丢弃</strong>，而是等到静止再结算；未被开启的步骤不消耗任何资源。关停顺序被写死为逆序：停机 → 释放作用域 → 排空并关闭会话写路径 → 离开注册表 → 释放簿记，所有失败收集后以 <code>AggregateError</code> 抛出，不被吞掉。</p>
+<p>关停时还有一条容易被忽略的分支：<strong>初始化失败时保留收件箱</strong>。Agent 还没 ready 就被 dispose，说明它还没消费任何输入——这时候把待处理输入一起丢掉，用户的消息就无声无息地没了。实现上用 <code>dispose({ keepInbox: !ready })</code> 区分（<code>packages/core/agent-loop/src/index.ts:508</code>）。</p>
+
+<h2 id="dsh-04-7-失败步骤的补偿">七、失败步骤的补偿</h2>
+
+<p>步骤失败时，日志里可能留下一条「记了开始、但没有结果」的工具调用。这条悬空的调用会让重放卡住。</p>
+<p>修复逻辑监听 <code>session/event</code>，收集这些悬空调用，在异常路径上补记一条 <code>tool/result</code>（<code>packages/core/session/src/repair.ts:105</code> 的 <code>ToolCallRecovery</code>）。<strong>补记本身也失败，就抛 `AggregateError` 把两个原因都留着</strong>——不吞掉任何一边。</p>
+<p>补记的结果不是成功也不是失败，而是一条<strong>明确说明「这次调用没有跑起来」的错误结果</strong>。这样重放时，模型看到的是「工具没执行」，而不是一段缺失的上下文。</p>
+<p>这条补偿的价值在于它承认了一个现实：<strong>分布式系统里「已经发生但没记下来」是常态，不是异常</strong>。把补偿写进正常路径，比指望异常路径永远不失败要现实得多。</p>
+<aside class="dsh-callout dsh-callout--tip"><p class="dsh-callout-label">提示</p>
+<p>补偿逻辑本身也要能被验证：最省事的验证方式是<strong>在工具执行体里主动抛错</strong>，然后检查日志里工具调用与结果是否仍然配对。正常路径测不出来的东西，往往要靠故意制造失败才能看见。</p>
+</aside>
+
+<h2 id="dsh-04-8-上下文吃紧时怎么办">八、上下文吃紧时怎么办</h2>
+
+<p>上下文超限是绕不开的。压缩插件挂在 <code>agent/pre-step</code> 上——<strong>在请求推导之前</strong>判断压力；<code>agent/request-error</code> 只处理真正的上下文溢出。两者都命中后：先做可选的工具结果裁剪，再选摘要。</p>
+<p>两条触发路径的分工值得说清楚：<code>pre-step</code> 那条是<strong>预防</strong>——上下文还没超，只是快满了，先裁一点；<code>request-error</code> 那条是<strong>补救</strong>——真的被拒绝了，才不得不处理。前者可以随时发生，后者只在特定错误码下触发。</p>
+<p>恢复动作<strong>在已开启的步骤内完成</strong>，而且只有当裁剪或摘要推进了「表面替换代」时才重试；否则<strong>原始错误保持权威</strong>——不因为「顺手裁了点东西」就把一个真实的错误变成另一个。</p>
+<p>被裁剪或摘要过的内容，要按普通事件写回去：首次尝试之后的那次（哪怕是重试）会清掉之前累积的系统补充，把初始系统节点换成捕获下来的指令。</p>
+
+<h2 id="dsh-04-9-这套循环的账单">九、这套循环的账单</h2>
+
+<p><strong>循环很小，边界很大。</strong> 六个文件两千行不是因为这件事简单，而是因为复杂度被推给了日志、投影与工具管线。读这套代码要先读懂源码剖析第 03 篇的日志约定，否则循环里的每个 <code>session.append</code> 都只是噪音。</p>
+<p><strong>重试语义要逐处读。</strong> 重试沿用旧装配、压缩推进表面替换代、工具失败补记结果——每一条都是独立的设计决定，加起来才构成「失败时系统处在什么状态」的完整答案。</p>
+<p><strong>取消是异步的。</strong> 取消信号发出后，已经在跑的请求不会立刻停；它会等到静止。这意味着取消的延迟取决于最慢的那次调用。</p>
+<p><strong>归属不等于授权。</strong> <code>AsyncLocalStorage</code> 只能告诉你「谁发起的」，不能告诉你「凭什么允许」。后者要靠策略层自己留痕。</p>
+<p>四类失败路径各有各的落点，混在一起就容易漏：</p>
+<table>
+  <thead>
+    <tr><th scope="col">失败发生在</th><th scope="col">落点</th><th scope="col">补偿方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>装配阶段（被拒绝、缺选型）</td><td>回合关闭，没有步骤</td><td>不消耗模型调用</td></tr>
+      <tr><td>模型请求阶段</td><td><code>assistant/attempt</code></td><td>原样抛出，或由瀑布判定后重试</td></tr>
+      <tr><td>工具执行阶段</td><td><code>tool/call</code> 已在日志里</td><td>补记 <code>tool/result</code>，补记也失败则 <code>AggregateError</code></td></tr>
+      <tr><td>上下文超限</td><td><code>agent/request-error</code></td><td>裁剪或摘要推进表面替换代之后重试</td></tr>
+  </tbody>
+</table>
+
+<h3 id="dsh-04-9-1-并发模型">9.1 并发模型</h3>
+
+<p><strong>一个会话一个驱动，会话内串行。</strong> <code>ReactLoopAgent</code> 每个实例持有自己的 Phase 与 AbortController，步骤内的模型请求也是串行 <code>await</code>。工具体是唯一的并行面（源码剖析第 05 篇）。</p>
+<p>跨会话之间是各自独立的 Agent，同一进程、同一事件循环。跨 agent 的因果归属靠 <code>AsyncLocalStorage</code> 建立（<code>packages/core/agent/src/index.ts:297</code>），但它<strong>只是归属标注</strong>——不是活性证明，也不是授权。谁发起的调用能追到，但「这次调用为什么被允许」要靠策略快照。</p>
+<p>真正跨进程的是工具执行与子智能体：子智能体可以交给 ACP、Codex、Claude Code 等进程外后端。<strong>Agent 循环本身不使用 worker_threads 做隔离</strong>——全仓的 <code>worker_threads</code> 命中只在实验性包里（浏览器端预览与 inspector 桥接）。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>「一个会话一个驱动、会话内串行」这个选择，代价是<strong>同一会话内无法并行跑两个步骤</strong>。对多数场景这是对的：模型请求本来就贵，并行两个步骤只会让上下文更乱。但如果你的场景是「一次会话里同时推进多条独立任务」，那要么开多个会话（各自驱动），要么把并行放在工具层——后者更常见，也更安全。</p>
+</aside>
+
+<h2 id="dsh-04-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>拒绝的步骤不耗模型调用</td><td>让 <code>agent/pre-step</code> 拒绝消息</td><td>回合关闭且没有请求发出</td></tr>
+      <tr><td>工具表按步骤冻结</td><td>模型响应期间新增一个工具</td><td>本步调用不到它，下一步可以</td></tr>
+      <tr><td>历史不因后续变化而改变</td><td>派发后改配置</td><td>已发出的请求内容不变</td></tr>
+      <tr><td>重试不重复准入用户消息</td><td>让一次请求失败并重试</td><td>历史里用户消息只有一条</td></tr>
+      <tr><td>重试沿用同一份装配</td><td>让请求失败后换掉工具表</td><td>重试用的是旧工具表</td></tr>
+      <tr><td>失败步骤补齐工具结果</td><td>让工具执行后抛错</td><td>日志里工具调用与结果配对</td></tr>
+      <tr><td>收件箱可由日志重建</td><td>重启后读同一会话</td><td>待处理输入与重启前一致</td></tr>
+      <tr><td>fork 不继承父的认领</td><td>在回合中途 fork</td><td>子会话没有多出输入</td></tr>
+      <tr><td>取消后不留悬空调用</td><td>请求进行中取消</td><td>回合以中断原因关闭，无悬空结果</td></tr>
+  </tbody>
+</table>
+<p>其中「重试不重复准入用户消息」和「工具表按步骤冻结」最容易被忽略：它们坏掉的时候不会报错，只会<strong>悄悄改变模型看到的历史</strong>，进而让整个行为变得无法解释。</p>
+
+<h2 id="dsh-04-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你能说清一次请求的完整次序吗：从认领输入到落盘，每一步做了什么？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个步骤被拒绝时，会不会白白消耗一次模型调用？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工具表在一步之内是冻结的吗？中途新增的工具什么时候生效？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>已经派发的请求，会不会因为后来的配置变化而内容改变？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>重试时用户消息会不会被重复写进历史？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>重试时用的是不是同一份装配？换掉的工具会不会已经生效？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>上下文超限时，压缩发生在请求之前还是之后？重试会不会把压缩做两遍？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工具执行到一半失败时，日志里会不会留下悬空的调用？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>取消一个正在跑的请求，需要多久才真正停下来？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>待处理的输入存在哪儿？重启之后还在吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>fork 出来的子会话里，会不会凭空多出一段输入？</li>
+</ul>
+
+<h2 id="dsh-04-12-小结">小结</h2>
+
+<p>这一篇的循环可以压成三句：<strong>turn 拥有 step，step 拥有请求</strong>；<strong>收件箱是日志的投影，不是队列</strong>；<strong>每一步的装配与历史都在派发前冻结</strong>。前两句划清了生命周期，第三句保证了一致性。</p>
+<p>它最值得学的地方是<strong>把「进行中」和「已发生」彻底分开</strong>：在途的东西进 live 事件，发生过的东西进日志，于是重启、fork、审计全都只是同一份数据的读法。它最贵的地方是<strong>每个失败分支都要单独处理</strong>——重试、取消、压缩、补偿四条路径各有各的语义，加起来才是完整的失败模型。</p>
+<p>下一篇看循环之外那条通道：模型唯一能直接改变世界的接口——工具执行管线。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-04-1-这套循环难在哪">一、这套循环难在哪</a><a class="reading-toc-link level-2" href="#dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</a><a class="reading-toc-link level-3" href="#dsh-04-2-1-状态机是显式判别联合">2.1 状态机是显式判别联合</a><a class="reading-toc-link level-2" href="#dsh-04-3-收件箱是投影-不是队列">三、收件箱是投影，不是队列</a><a class="reading-toc-link level-3" href="#dsh-04-3-1-认领与归还">3.1 认领与归还</a><a class="reading-toc-link level-2" href="#dsh-04-4-一次步骤的装配">四、一次步骤的装配</a><a class="reading-toc-link level-3" href="#dsh-04-4-1-toolstep-冻结了什么">4.1 ToolStep 冻结了什么</a><a class="reading-toc-link level-2" href="#dsh-04-5-冻结的历史">五、冻结的历史</a><a class="reading-toc-link level-2" href="#dsh-04-6-派发-重试与取消">六、派发、重试与取消</a><a class="reading-toc-link level-2" href="#dsh-04-7-失败步骤的补偿">七、失败步骤的补偿</a><a class="reading-toc-link level-2" href="#dsh-04-8-上下文吃紧时怎么办">八、上下文吃紧时怎么办</a><a class="reading-toc-link level-2" href="#dsh-04-9-这套循环的账单">九、这套循环的账单</a><a class="reading-toc-link level-3" href="#dsh-04-9-1-并发模型">9.1 并发模型</a><a class="reading-toc-link level-2" href="#dsh-04-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-04-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-04-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>← 上一篇</small><span>会话日志与持久化</span></a></div><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>下一篇 →</small><span>工具管线与能力缝</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

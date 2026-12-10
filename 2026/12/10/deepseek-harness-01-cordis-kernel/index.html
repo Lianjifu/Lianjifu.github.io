@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 01 · Cordis 内核与插件运行时 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第一篇：ctx 代理、服务三角色、可回滚注册、epoch 推导、事件五模式与作用域方向，这套内核到底提供了哪几件事。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 01 · Cordis 内核与插件运行时">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/10/deepseek-harness-01-cordis-kernel/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第一篇：ctx 代理、服务三角色、可回滚注册、epoch 推导、事件五模式与作用域方向，这套内核到底提供了哪几件事。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-10T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-10T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/10/deepseek-harness-01-cordis-kernel/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 01 ·</span>
+      <h1 class="post-title" itemprop="name headline">Cordis 内核与插件运行时</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-10T10:00:00+08:00">2026-12-10</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>插件化这个词被用得很滥：拆成目录叫插件化，加个接口也叫插件化。</p>
+  <p>真正能换掉实现、能回滚、能被推导依赖的运行时，代码量往往不大——DeepSeek Harness 的整个插件内核只有 2929 行。这一篇是源码剖析系列的第一篇，先把这 2929 行拆开看：它提供了哪几件事，每件事替掉了什么常规做法，以及代价在哪。</p>
+</blockquote>
+
+<h2 id="dsh-01-1-插件运行时到底要提供哪几件事">一、插件运行时到底要提供哪几件事</h2>
+
+<p>这是全系列的第一篇，先把位置摆清楚。五篇的轴是<strong>从上到下走一遍一个 Agent 运行时</strong>：内核机制（这一篇）→ 运行时怎么装配（02）→ 状态存在哪（03）→ 循环怎么跑（04）→ 能力怎么交出去（05）；第 06 篇是把这五篇合起来走一遍的动态导览。素材是 DeepSeek 放出来的开源 Agent 运行时 <code>dsh</code>（<code>deepseek-ai/deepseek-harness</code>），它的插件框架不是 npm 依赖，而是整份 fork 进仓库的 <code>vendor/cordis</code>。</p>
+<p>先把问题说清楚。把代码拆成文件夹不叫插件化——那种拆法换实现仍然要改调用点。插件运行时至少得提供三件事：</p>
+<p><strong>一，注册要能回滚。</strong> 提示词段落、工具 schema、模型路由、事件监听器，这些是运行时里会不断被加加减减的东西。插件卸载时，这些注册必须跟着消失，不能靠每个插件自己记得清理。</p>
+<p><strong>二，实现要能整体替换。</strong> 文件系统、模型、子进程，这些能力往往有不止一种实现。替换实现时，调用方最好一行不改——否则「换实现」就变成了「为每种场景 fork 一份代码」。</p>
+<p><strong>三，依赖顺序要能被推导。</strong> 插件 A 用到了插件 B 提供的服务，加载顺序就不该写死在某个 <code>main</code> 函数里，而应该由声明推导出来。</p>
+<p>Cordis 的核心只有九个文件、2929 行：上下文、事件、fiber、反射、服务、注册表、日志器、工具函数和入口。仓库里的 <code>vendor/README.md</code> 记录了它相对上游的差异，分三类编号：机械重放的构建改动、提前合入的上游 PR，以及本仓库自己的补丁。</p>
+<p>为什么是 fork 而不是普通依赖，理由有三层：版本对齐（内核与仓库里其它包一起构建，不受上游发版节奏牵制）、可打补丁（上游 PR 可以提前合入，自有改动也能直接落进同一份源码）、以及<strong>上游还没发布的能力</strong>——有些机制在 fork 里已经可用，上游却还没有对应版本。代价写在后面的账单里：同步与补丁都归自己。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-core.svg" alt="Cordis 内核的四组能力" loading="lazy"><figcaption>Cordis 内核的四组能力</figcaption></figure>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>判断一个运行时是不是真的插件化，别看它有多少接口，看三件事：<strong>注册能不能回滚、实现能不能整体替换、依赖顺序是不是推导出来的</strong>。三件都成立才叫插件化；只满足第一件，那是解耦。</p>
+</aside>
+<p>这三件事在源码里各有一个落点：依赖声明在插件元数据里，能力查找在 ctx 代理里，可回滚注册在 effect 里，就绪判定在 epoch 里。下面这个交互台把这几处摆成一张栈——<strong>点哪一处，左边就换成那一处的实现</strong>。内核的「能力」不是接口清单，是这几个入口。</p>
+<div class="dsh-lab" id="dsh-lab-kernel">
+<div class="dsh-lab-head"><b>内核的五件事与各自的实现入口</b><span>点一层，左边换成它的实现</span></div>
+<div class="dsh-lab-grid">
+<div class="dsh-lab-code">
+<div class="dsh-code-panel is-on" data-code="plugin">
+<div class="dsh-code-head"><span>插件声明 · 三种形态</span><em>registry.ts:91</em></div>
+<pre><code>// vendor/cordis/src/registry.ts:91
+export type Plugin&lt;T = any&gt; =
+  | Plugin.Function&lt;T&gt;
+  | Plugin.Constructor&lt;T&gt;
+  | Plugin.Object&lt;T&gt;</code></pre>
+<p class="dsh-code-note">三种形态在注册表里被统一成一个可执行回调。</p>
+</div>
+<div class="dsh-code-panel" data-code="proxy">
+<div class="dsh-code-head"><span>ctx 代理 · 依赖查找</span><em>reflect.ts:158</em></div>
+<pre><code>// vendor/cordis/src/reflect.ts:158
+export function locate(ctx, name) {
+  const key = ctx[symbols.isolate][name]
+  let fiber = ctx.fiber
+  while (true) {
+    for (const p of fiber.provisions) {
+      if (p.name === name) impl = p
+    }
+    if (impl) return { impl }
+    fiber = fiber.parent.fiber
+  }
+}</code></pre>
+<p class="dsh-code-note">找不到就沿父 fiber 往上找；隔离域会让查找提前终止。</p>
+</div>
+<div class="dsh-code-panel" data-code="service">
+<div class="dsh-code-head"><span>服务三角色 · 提供实现</span><em>service.ts:45</em></div>
+<pre><code>// vendor/cordis/src/service.ts:45
+constructor(ctx: Context, name: string) {
+  name ??= this.constructor['provide']
+  ...
+  const check = this[symbols.check]
+  self.ctx.reflect.provide(name, self, check)
+  return self
+}</code></pre>
+<p class="dsh-code-note">服务注册时同时交出实现、校验器与作用域过滤器。</p>
+</div>
+<div class="dsh-code-panel" data-code="effect">
+<div class="dsh-code-head"><span>可回滚注册 · disposer</span><em>fiber.ts:446</em></div>
+<pre><code>// vendor/cordis/src/fiber.ts:446
+effect(execute, label = 'anonymous') {
+  this.assertActive()
+  if (this.state === FiberState.UNLOADING)
+    throw new CordisError('INACTIVE_EFFECT')
+  ...
+}</code></pre>
+<p class="dsh-code-note">卸载后再注册直接抛错；撤销按逆序且只执行一次。</p>
+</div>
+<div class="dsh-code-panel" data-code="epoch">
+<div class="dsh-code-head"><span>就绪推导 · epoch</span><em>fiber.ts:639</em></div>
+<pre><code>// vendor/cordis/src/fiber.ts:639
+_refresh() {
+  let epoch = `${this._revision}`
+  const names = Object.keys(this.inject)
+  for (const name of names) {
+    const impl = this._store[name]
+    if (!impl) { epoch = INACTIVE; break }
+    epoch += ':' + impl.uid
+  }
+  this._setEpoch(epoch)
+}</code></pre>
+<p class="dsh-code-note">依赖缺一个就是 INACTIVE，顺序不需要写死在 main 里。</p>
+</div>
+<div class="dsh-code-panel" data-code="event">
+<div class="dsh-code-head"><span>事件派发 · waterfall</span><em>events.ts:299</em></div>
+<pre><code>// vendor/cordis/src/events.ts:299
+waterfall(...args: any[]) {
+  const inner = args.pop()
+  const dispatch = () =&gt; {
+    const hook = hooks[index++]
+    if (!hook) return inner()
+    ...
+  }
+}</code></pre>
+<p class="dsh-code-note">不调用 next() 就等于否决后面整条链，包括内置行为。</p>
+</div>
+</div>
+<div class="dsh-lab-canvas">
+<div class="dsh-arch-3d">
+<div class="dsh-arch-stack">
+<button class="dsh-arch-layer" type="button" data-pick="plugin" style="--z:0px"><span class="dsh-arch-name">插件声明</span><span class="dsh-arch-sub">inject · provide · intercept</span><span class="dsh-arch-meta">registry.ts:91</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="proxy" style="--z:-16px"><span class="dsh-arch-name">ctx 代理</span><span class="dsh-arch-sub">读一个属性要走四步</span><span class="dsh-arch-meta">reflect.ts:158</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="service" style="--z:-32px"><span class="dsh-arch-name">服务三角色</span><span class="dsh-arch-sub">uid · check · filter</span><span class="dsh-arch-meta">service.ts:45</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="effect" style="--z:-48px"><span class="dsh-arch-name">可回滚注册</span><span class="dsh-arch-sub">disposer 逆序 · 只跑一次</span><span class="dsh-arch-meta">fiber.ts:446</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="epoch" style="--z:-64px"><span class="dsh-arch-name">就绪推导</span><span class="dsh-arch-sub">依赖齐了才激活</span><span class="dsh-arch-meta">fiber.ts:639</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="event" style="--z:-80px"><span class="dsh-arch-name">事件派发</span><span class="dsh-arch-sub">五种模式 · waterfall</span><span class="dsh-arch-meta">events.ts:299</span></button>
+</div>
+</div>
+</div>
+</div>
+<p class="dsh-lab-note">内核的「能力」不是接口清单，是这几个入口。点任意一处，左边换成那一处的实现。</p>
+</div>
+
+<h2 id="dsh-01-2-插件是什么-三种形态与四份元数据">二、插件是什么：三种形态与四份元数据</h2>
+
+<p>在讲机制之前，先说清楚「插件」在这套设计里到底指什么——这个定义决定了后面所有机制的形状。</p>
+<p><strong>三种形态</strong>（<code>vendor/cordis/src/registry.ts:91</code>）：<strong>函数插件</strong> <code>(ctx, config) =&gt; ...</code>、<strong>类插件</strong> <code>new (ctx, config)</code>、<strong>对象插件</strong> <code>{ apply(ctx, config) }</code>。<code>resolve()</code> 把这三种统一成一个可执行回调（<code>vendor/cordis/src/registry.ts:222</code>）：</p>
+<pre><code class="language-ts">resolve(plugin: Plugin): Function | undefined {
+  try {
+    if (typeof plugin === 'function') return plugin
+    if (isApplicable(plugin)) return plugin.apply
+  } catch {}
+}</code></pre>
+<p><strong>四份元数据</strong>写在同一个对象里（<code>vendor/cordis/src/registry.ts:103</code>）：</p>
+<pre><code class="language-ts">export interface Base&lt;T = any&gt; {
+  name?: string
+  Config?: StandardSchemaV1&lt;any, T&gt;   // 启动前用 schema 校验配置
+  inject?: Inject                     // 依赖哪些服务；没齐就不加载
+  provide?: string | string[]         // 提供哪些服务
+  intercept?: Dict&lt;boolean&gt;           // 声明自己消费哪些可拦截能力
+}</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-plugin.svg" alt="一个插件由三样东西定义：形态、元数据、挂载" loading="lazy"><figcaption>一个插件由三样东西定义：形态、元数据、挂载</figcaption></figure>
+<p>这四份元数据是整篇的基础，值得逐个说：</p>
+<p><strong>`Config` 是启动前的关卡。</strong> 配置在插件启动之前先过一遍 schema，不合规则根本不会启动。这让「配置写错了」成为启动期错误，而不是运行期的怪现象。</p>
+<p><strong>`inject` 是依赖声明。</strong> 它是第六节 epoch 推导的唯一输入。</p>
+<p><strong>`provide` 是服务声明。</strong> 声明了服务的插件，注册表才知道「这个 fiber 提供什么」。</p>
+<p><strong>`intercept` 最容易被忽略。</strong> 它声明「我消费哪些可拦截能力」——也就是我打算在哪些事件里插一脚。上下文层有配套的 <code>intercept()</code> 方法（<code>vendor/cordis/src/context.ts:131</code>）：插件加载在这个上下文之下时，服务解析出来的拦截元数据会与它合并。<strong>这让「谁在改这一段执行」变成可声明的事实，而不是靠读代码猜。</strong></p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>三种形态的差别只在于「谁来做初始化」。函数插件自己管，类插件由框架 <code>new</code> 出来再调可选的初始化钩子，对象插件用 <code>apply</code>。<strong>选哪种形态不影响它能注册什么</strong>——三种形态最后都变成一个 <code>(ctx, config)</code> 的调用。真正的差别只在异步初始化：类形态可以用一个可选的异步初始化钩子（<code>packages/core/agent-loop/src/index.ts:322</code> 就是这种），函数形态则自己写 promise。</p>
+</aside>
+
+<h2 id="dsh-01-3-ctx-是一个带依赖声明的代理">三、ctx 是一个带依赖声明的代理</h2>
+
+<h3 id="dsh-01-3-1-读一个属性要走四步">3.1 读一个属性要走四步</h3>
+
+<p><code>Context</code> 的构造函数把自己包进 Proxy（<code>vendor/cordis/src/context.ts:76</code>）：</p>
+<pre><code class="language-ts">const self = new Proxy&lt;this&gt;(this, ReflectService.handler)
+this[symbols.root] = self
+this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code></pre>
+<p>之后每次读 <code>ctx.tools</code>，代理的 get 陷阱按四步走：是不是框架的特殊属性（<code>isSpecialProperty</code>）→ 原型链上有没有（<code>Reflect.has</code>）→ 是不是注册过的 accessor → 落到 <code>internal/get</code> 瀑布，由 <code>locate()</code> 沿 fiber 链向上找「声明过这个 inject 的 fiber」及其已提交的实现（<code>vendor/cordis/src/reflect.ts:158</code>）。</p>
+<p><code>locate()</code> 的查找规则有四层，每层都能提前结束：当前 fiber 提供的实现（且隔离域匹配）→ 已提交的实现 → 声明过这个 inject 的 fiber → 沿 <code>fiber.parent.fiber</code> 往上一层。找不到就抛 <code>cannot get property "xxx" without inject</code>——<strong>依赖缺失是启动期的硬错误，不是运行期的 undefined</strong>。</p>
+<p>这个顺序有实际后果：<strong>你给插件挂上去的普通属性会被原型链挡住框架的解析</strong>。想在上下文上放一个自己的字段，得知道它落在哪一层——否则会出现「读得到但不是你要的值」这种极难查的现象。</p>
+<p>代价也在这里：读一个服务，代价取决于 fiber 链有多深。插件树越深，属性查找越慢，而这种慢会出现在最热的路径上。</p>
+<p>服务「还没就绪」和「不存在」是两回事。同步读拿到的是实例或 <code>undefined</code>；要等一个服务<strong>可用</strong>，得用服务自己提供的方法，比如启动流程里的 <code>await ctx.get('loader')?.await()</code>（<code>packages/boot/app-boot/src/index.ts:1387</code>）。等待语义挂在服务自己身上，而不是内核的通用机制——因为「就绪」的定义每个服务都不同：Loader 的就绪是配置树挂完，模型适配器的就绪是路由提交完成。</p>
+
+<h3 id="dsh-01-3-2-影子上下文与隔离域">3.2 影子上下文与隔离域</h3>
+
+<p>子上下文靠原型继承生成，<code>extend()</code> 不碰父级（<code>vendor/cordis/src/context.ts:101</code>）：</p>
+<pre><code class="language-ts">extend(meta = {}) {
+  const desc = Reflect.getOwnPropertyDescriptor(this, symbols.shadow)
+  const shadow = desc?.value
+  const self = Object.create(getTraceable(this, this))
+  ...
+}</code></pre>
+<p>所以「每个 Agent 一份独立上下文」不是 new 一个新对象，而是原型链上一份影子——继承来的服务直接可读，自己的注册落在影子这一层。</p>
+<p>还有一层是正交的：<strong>隔离域</strong>。<code>isolate(name, label)</code> 给某个服务名造一个域（<code>vendor/cordis/src/context.ts:126</code>）：</p>
+<pre><code class="language-ts">isolate(name: string, label?: symbol) {
+  const shadow = Object.create(this[symbols.isolate])
+  shadow[name] = label ?? Symbol(name)
+  return this.extend({ [symbols.isolate]: shadow })
+}</code></pre>
+<p>同一个 <code>label</code> 传给两次 <code>isolate()</code> 会把两个域接在一起；<strong>新域里的上下文不会回落到父域</strong>——在新域里提供实现之前，读这个名字会直接抛错。</p>
+<p>这就是「同一个能力在同一套运行时里有多个互不可见的实现」的机制。查服务时用 <code>ctx[symbols.isolate][name]</code> 存的符号比对，<strong>同名的不同域互不可见</strong>。配置行里那个 <code>isolate: { planMode: true }</code> 的选项，走的就是这条路径。</p>
+<p>代价是现在有两套查找规则叠在一起：一套按 fiber 链往上找，一套按隔离域横向分桶。读一段代码时，你得先判断它问的是「谁提供的」还是「哪个域里的」。</p>
+
+<h2 id="dsh-01-4-服务是三角色缝合出来的">四、服务是三角色缝合出来的</h2>
+
+<p>一个能力缝由三部分组成：<strong>服务定义</strong>声明接口、<strong>服务提供者</strong>实现它、<strong>消费者</strong>使用它，通常消费者就是模型可见的工具。</p>
+<p>Cordis 里这件事落在 <code>Service</code> 基类上。构造函数里最后一行是关键（<code>vendor/cordis/src/service.ts:45</code>）：</p>
+<pre><code class="language-ts">self.ctx.reflect.provide(name, self, this[symbols.check])</code></pre>
+<p>服务在构造时就把自己注册进了当前上下文。<code>reflect.provide()</code>（<code>vendor/cordis/src/reflect.ts:324</code>）做四件事：把属性标记为 service 类型；建一条实现记录 <code>{ uid, name, value, ctx, check, isolate }</code>；按隔离域放进 <code>store</code>；登记到 <code>fiber.provisions</code>。若 fiber 已经是 ACTIVE，就立刻广播「这个服务变了」，让依赖它的插件重新评估。</p>
+<p>三处细节值得单独记住：</p>
+<p><strong>实现带 uid。</strong> 每条实现记录有一个自增的 <code>uid</code>，它是后面 epoch 判定「实现换没换人」的唯一依据。</p>
+<p><strong>实现带可用性谓词。</strong> <code>check</code> 是一个可选的函数，依赖方只在它为真时才被唤醒。服务可以「存在但暂时不可用」，而不是不存在。</p>
+<p><strong>服务自带过滤器。</strong> <code>Service</code> 的 <code>[symbols.filter]</code> 实现是 <code>ctx[symbols.isolate][this.name] === this.ctx[symbols.isolate][this.name]</code>——不同隔离域的服务互相看不见。</p>
+<p>以文件系统为例：定义在 <code>packages/fs/fs/src/index.ts:115</code>（<code>abstract class FileSystem extends Service</code>），本地实现 <code>packages/fs/fs-local</code>，沙箱实现 <code>packages/fs/fs-sandbox</code>，模型可见的消费者是 <code>packages/fs/tool-fs</code>（声明 <code>inject = ['tools', 'fs', 'systemPrompt', 'workingDirectory']</code>）。换 provider 时消费者一行不改。</p>
+<p>服务本身还可以是<strong>可调用的</strong>。<code>Service</code> 有一个可选的 <code>[Service.invoke]</code> 静态字段，声明了它的服务在构造时会被包装成函数对象（<code>vendor/cordis/src/service.ts:53</code>），于是 <code>ctx.logger(...)</code> 这种写法成立。日志服务就是靠这一招省掉了 <code>ctx.logger.log(...)</code> 的啰嗦。</p>
+<p>三个原语合起来替掉的常规做法：</p>
+<table>
+  <thead>
+    <tr><th scope="col">原语</th><th scope="col">替掉了什么</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>ctx 代理 + <code>inject</code></td><td>手写启动顺序、全局单例</td><td>属性读取随 fiber 链深度变慢</td></tr>
+      <tr><td>服务三角色</td><td>为每种实现写一份业务分支</td><td>接口先行，provider 可以后到；换实现要重新确认语义等价</td></tr>
+      <tr><td>可回滚 effect</td><td>重启时手工清理全局注册</td><td>注册点分散，难盘点到底注册了什么</td></tr>
+  </tbody>
+</table>
+<p>盘点这件事内核也管了：<code>fiber.getEffects()</code>（<code>vendor/cordis/src/fiber.ts:596</code>）能列出一个 fiber 名下所有 effect 的标签——每个 <code>ctx.effect()</code> 都带一个 <code>label</code>，排查「谁注册了这个」时有据可查。</p>
+<p>还有两处值得知道的边界。<strong>同一个名字在一个隔离域里只能有一个实现</strong>，重复注册会直接抛 <code>service "name" has been registered at &lt;fiber name&gt;</code>——注意报错里带的是提供者的 fiber 名，报错信息本身就指向了冲突方。<strong>服务卸载时会通知依赖方</strong>，但它的 disposer 会等所有依赖方清理完再把自己从 <code>provisions</code> 里摘掉；这个「先通知、后摘除」的次序保证依赖者在 teardown 期间仍能读到服务。</p>
+
+<h2 id="dsh-01-5-注册是可回滚的-effect">五、注册是可回滚的 effect</h2>
+
+<p>Cordis 里所有会改变运行时状态的注册——提示词段落、工具 schema、模型路由、事件监听器、服务提供——最终都落到同一个原语：<code>ctx.effect()</code>，实现在 <code>vendor/cordis/src/fiber.ts:446</code>。</p>
+<pre><code class="language-ts">effect(execute: () =&gt; Effect, label = 'anonymous'): any {
+  this.assertActive()
+  if (this.state === FiberState.UNLOADING) {
+    throw new CordisError('INACTIVE_EFFECT')
+  }
+  const disposables: Disposable[] = []
+  ...
+  const dispose = () =&gt; {
+    if (disposing) return disposalTask
+    disposing = true
+    for (const disposable of disposables.splice(0).reverse()) { ... }
+    return disposalTask = task
+  }</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-effect.svg" alt="注册即效果：卸载时按相反顺序撤销" loading="lazy"><figcaption>注册即效果：卸载时按相反顺序撤销</figcaption></figure>
+
+<h3 id="dsh-01-5-1-disposer-的三条规矩">5.1 disposer 的三条规矩</h3>
+
+<p><strong>逆序。</strong> 收集的 disposer 用 <code>splice(0).reverse()</code> 执行，后注册的后撤销——这正是「谁依赖谁，谁后卸载」的语义。</p>
+<p><strong>single-shot。</strong> 重复调用 dispose 直接返回同一个 <code>disposalTask</code>，不会执行第二次。</p>
+<p><strong>卸载期拒绝注册。</strong> fiber 处于 UNLOADING 时再注册会抛 <code>INACTIVE_EFFECT</code>。这条堵住了一个真实漏洞：某个 disposer 在清理过程中又注册了新东西，会造成永远清不掉的残留。</p>
+<p>服务的注册本身也是 effect——<code>reflect.provide()</code> 的第一行就是 <code>this.ctx.fiber.effect(() =&gt; {...})</code>，返回的 disposer 负责把实现从 store 里摘掉、通知依赖方、并等待依赖方清理完毕后才从 <code>provisions</code> 移除。事件监听器同理：<code>register()</code> 把注销函数包进 <code>ctx.fiber.effect()</code>（<code>vendor/cordis/src/events.ts:318</code>），所以插件一卸载，它的监听器就自动从事件列表里消失。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>「卸载期拒绝注册」这条约束的代价是：有些清理逻辑天然会顺手再注册点东西（比如重新挂一个监听器）。这类代码在 Cordis 里必须写成两段——先在清理前把新注册准备好，卸载完成后再挂上去，不能写在 disposer 里面。踩到这条的报错信息很短，只有 <code>INACTIVE_EFFECT</code>，排查时得先想清楚「谁在清理过程中又动了运行时」。</p>
+</aside>
+
+<h3 id="dsh-01-5-2-启动失败要能整体回滚">5.2 启动失败要能整体回滚</h3>
+
+<p>插件的启动本身是一个 effect：<code>_runner.execute</code> 调用 <code>runtime.callback(ctx, config)</code>；类形态的插件先 <code>new</code>，再执行实例上的可选异步初始化钩子。</p>
+<p>effect 的执行体抛错时，框架把执行期间已经收集到的清理<strong>全部回滚</strong>，再把原始错误抛给调用方。这一条是「插件加载失败不会留下半拉子状态」的全部依据——模型适配器注册了一半、工具表已经写了三条但服务没起来，这类状态不会残留。</p>
+<p>异步清理还有一层细节：disposer 可以返回 Promise，而<strong>多个调用方可以 join 同一次异步清理</strong>（内层的 <code>effectInertia</code> 机制）。这条不是上游 Cordis 自带的，是这份 fork 自己打的补丁之一——它堵的是「A 和 B 同时卸载同一个插件，各自发起的清理互相把对方的收尾打断」这类竞态。</p>
+
+<h2 id="dsh-01-6-依赖就绪即激活-epoch-把顺序变成推导出来的">六、依赖就绪即激活：epoch 把顺序变成推导出来的</h2>
+
+<p>「谁先谁后」不是写死的，而是算出来的。<code>fiber._refresh()</code>（<code>vendor/cordis/src/fiber.ts:639</code>）给每个 fiber 算一个 epoch：</p>
+<pre><code class="language-ts">_refresh() {
+  let epoch = `${this._revision}`
+  for (const name of Object.keys(this.inject)) {
+    const impl = this._store[name]
+    if (!impl) {
+      epoch = INACTIVE
+      break
+    }
+    epoch += ':' + impl.uid
+  }
+  this._setEpoch(epoch)
+}</code></pre>
+<p>依赖的实现换了人，<code>impl.uid</code> 就变，epoch 随之变，<code>_setEpoch</code> 据此决定重载（<code>_reload()</code>）还是卸载（<code>_unload()</code>）：</p>
+<pre><code class="language-ts">private _setEpoch(epoch: string) {
+  const oldEpoch = this._runner.epoch
+  if (epoch === oldEpoch) return
+  if (this._error) return
+  this._runner.epoch = epoch
+  if (this.inertia) return
+  this._updateState(() =&gt; {
+    if (epoch !== INACTIVE &amp;&amp; oldEpoch === INACTIVE) {
+      this.inertia = this._reload()
+      return FiberState.LOADING
+    } else {
+      this.inertia = this._unload()
+      return FiberState.UNLOADING
+    }
+  })
+}</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-epoch.svg" alt="epoch 把依赖顺序变成推导出来的" loading="lazy"><figcaption>epoch 把依赖顺序变成推导出来的</figcaption></figure>
+<p>三件事由此自动成立：<strong>依赖没齐不启动</strong>（缺实现时 epoch 是 INACTIVE，fiber 不进 ACTIVE）；<strong>实现换了自动重载</strong>（不用重启进程）；<strong>启动失败整体回滚</strong>（<code>_reload()</code> 抛错时记下 <code>_error</code>、epoch 打回 INACTIVE，随后的 <code>_updateState</code> 触发 <code>_unload()</code>，把这次启动期间收集到的 effect 逆序销毁）。</p>
+<p><code>_reload()</code> 里还有一层并发保护：它先记下旧 epoch，真正执行前再比一次——如果这期间 epoch 又变了（有人同时改了配置），这次装载就作废，不去覆盖新的目标：</p>
+<pre><code class="language-ts">const oldEpoch = this._runner.epoch
+try {
+  await Promise.resolve()
+  if (this._runner.epoch === oldEpoch) {
+    await this._execute(this._runner)
+  }
+} catch (reason) {
+  this.ctx.logger.error(reason)
+  if (this._runner.epoch === oldEpoch) {
+    this._error = reason
+    this._runner.epoch = INACTIVE
+  }
+}</code></pre>
+<p>注意 <code>catch</code> 里也带这个判断：<strong>被取代的那次装载只做清理，不把自己的错误盖到新目标头上</strong>。这个细节决定了并发改配置时错误信息是否可信。</p>
+<p>配置本身在装载前先过一道校验：<code>resolveConfig()</code> 走 <code>internal/config</code> 瀑布，插件声明的 <code>Config</code> schema 在这里把关，不合 schema 的配置在插件启动之前就被拒掉。</p>
+
+<h3 id="dsh-01-6-1-fiber-的六个状态">6.1 fiber 的六个状态</h3>
+
+<p>fiber 的状态是一个六值枚举（<code>vendor/cordis/src/fiber.ts:177</code>）：PENDING、LOADING、ACTIVE、FAILED、DISPOSED、UNLOADING。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-lifecycle.svg" alt="fiber 的六个状态与三条主要路径" loading="lazy"><figcaption>fiber 的六个状态与三条主要路径</figcaption></figure>
+<p><strong>PENDING</strong> 是声明了但依赖没齐的状态——它不会自己动，等 epoch 变成可用。<strong>LOADING</strong> 是一次装载进行中，<strong>ACTIVE</strong> 是生效且服务可查。<strong>FAILED</strong> 表示装载失败过，<strong>只有 `update()` 能把它救回来</strong>（<code>_setEpoch</code> 里那句 <code>if (this._error) return</code> 就是这个意思：失败过的 fiber 不会被自动重载掩盖）。<strong>UNLOADING</strong> 是在撤销中，<strong>DISPOSED</strong> 是资源已释放。</p>
+<p><code>_revision</code> 参与 epoch 字符串，意味着<strong>配置一变，即使依赖没换，epoch 也会变</strong>，插件随之重载——这正是配置热重载能够生效的底层机制。</p>
+<p>卸载顺序也被写死了：一个 fiber 要等所有依赖它的 fiber 卸载完，才销毁自己的 effect。提供者活得比依赖者久，依赖者在 teardown 期间仍能读到服务。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>epoch 这套机制有个容易被忽略的好处：<strong>插件的加载顺序不再是一种约定，而是一种结果</strong>。新增一个插件，只要它的 <code>inject</code> 声明得对，位置随便放；它自己会在依赖就绪时激活。反过来，声明漏了，插件会一直停在 INACTIVE 而不是半启动——错得早，错得明确。</p>
+</aside>
+<p>代价是这条链本身成了没人写的文档。插件树一深，「谁把谁拽起来的」就只能靠读代码回答——插件一多，这份推导出来的依赖图会变成新的维护负担。</p>
+
+<h2 id="dsh-01-7-事件有五种派发模式">七、事件有五种派发模式</h2>
+
+<p>Cordis 的事件有五种派发方式，而且<strong>派发模式是事件对外契约的一部分</strong>：<code>emit</code> 只通知不等待、<code>parallel</code> 并行等待、<code>serial</code> 按注册顺序串行、<code>bail</code> 遇到第一个返回值就停、<code>waterfall</code> 是环绕式中间件。</p>
+<p><code>dsh</code> 的事件用 TypeScript 声明合并来声明签名，例如工具的三个关口（<code>packages/core/tools/src/events.ts:8</code>）：</p>
+<pre><code class="language-ts">declare module '@deepseek-ai/cordis' {
+  interface Events {
+    'tools/pre-execute'(
+      this: Scoped&lt;ToolsService&gt;,
+      exec: ToolExecution,
+      next: () =&gt; Promise&lt;PreToolDecision&gt;,
+    ): Promise&lt;PreToolDecision&gt;
+    'tools/execute'(
+      this: Scoped&lt;ToolsService&gt;,
+      exec: ToolDispatchExecution,
+      next: () =&gt; Promise&lt;ToolExecutionResult&gt;,
+    ): Promise&lt;ToolExecutionResult&gt;
+  }
+}</code></pre>
+
+<h3 id="dsh-01-7-1-waterfall-是环绕式中间件">7.1 waterfall 是环绕式中间件</h3>
+
+<p><code>waterfall</code> 的实现只有二十来行（<code>vendor/cordis/src/events.ts:299</code>），但语义全在里面：</p>
+<pre><code class="language-ts">waterfall(...args: any[]) {
+  const [thisArg, hooks] = this._resolve('waterfall', args)
+  const inner = args.pop()
+  let index = 0
+  const dispatch = () =&gt; {
+    while (hooks[index]?.removed) index++
+    const hook = hooks[index++]
+    if (!hook) return inner()
+    let called = false
+    const next = () =&gt; {
+      if (called) throw new Error('next() called multiple times')
+      called = true
+      return dispatch()
+    }
+    return Reflect.apply(hook.callback, thisArg, [...args, next])
+  }
+  return dispatch()
+}</code></pre>
+<p>三件事同时成立：监听器<strong>最外层先跑</strong>；不调用 <code>next()</code> 就是<strong>否决</strong>，而且否决连内置行为一起否决（<code>inner()</code> 不会被调用）；<code>next()</code> 只能调一次，第二次直接抛错。</p>
+<p>还有一个容易被忽略的细节：派发时会跳过已注销的监听器（<code>hooks[index]?.removed</code>）。插件在派发过程中卸载自己，事件链不会因此炸掉。</p>
+<p>派发模式不只是实现细节，还是<strong>可校验的契约</strong>。事件的声明里用 <code>@mode</code> 标签写明模式（<code>packages/core/tools/src/events.ts:16</code> 的三处 <code>@mode waterfall</code>，另两处是 <code>@mode emit</code>），仓库里的生成脚本会把这些声明汇成目录，并比对声明与实际派发点。声明写 <code>waterfall</code>、实际用 <code>emit</code> 派发，这种错配能在构建期被抓住。</p>
+
+<h3 id="dsh-01-7-2-五种模式怎么选">7.2 五种模式怎么选</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">模式</th><th scope="col">什么时候用</th><th scope="col">典型例子</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>emit</code></td><td>只是通知，结果无关</td><td>状态变化广播、<code>session/event</code></td></tr>
+      <tr><td><code>waterfall</code></td><td>需要包裹或否决，能改参数也能改结果</td><td>工具的 pre/execute/post 三关口</td></tr>
+      <tr><td><code>serial</code></td><td>必须按注册顺序逐个执行，且要等</td><td><code>agent/created</code> 这类生命周期事件</td></tr>
+      <tr><td><code>parallel</code></td><td>互不依赖，要同时拿到多份结果</td><td>多来源的配置汇总</td></tr>
+      <tr><td><code>bail</code></td><td>第一个给出答案的人说了算</td><td>能力路由、模型选型的裁决</td></tr>
+  </tbody>
+</table>
+<p>选错模式不会报错，只会悄悄改变语义——所以模式要写进接口契约，而不是靠约定俗成。</p>
+
+<h2 id="dsh-01-8-作用域-注册向下继承-事件向上延伸">八、作用域：注册向下继承，事件向上延伸</h2>
+
+<p><code>dsh</code> 在 Cordis 之上加了一层作用域过滤，规则是两条方向相反的。</p>
+<p><strong>注册视图向下继承</strong>——子作用域看得见祖先那一层注册的服务与工具。<strong>事件准入向上延伸</strong>——祖先的监听器收得到后代作用域发出的事件，反过来不行。</p>
+<p>实现集中在 <code>packages/core/scope/src/index.ts:170</code> 的 <code>scopeTarget()</code>：</p>
+<pre><code class="language-ts">const carrier = {
+  [CordisContext.filter](ctx: Context): boolean {
+    if (baseFilter !== undefined
+      &amp;&amp; !baseFilter.call(base, ctx)) return false
+    const tag = scopeOf(ctx)
+    if (tag === undefined) return true
+    for (let cursor = key; cursor !== undefined;
+      cursor = scopeParents.get(cursor)) {
+      if (cursor === tag) return true
+    }
+    return false
+  },
+}</code></pre>
+<p><code>ScopeKey</code> 是不透明对象，只做身份比较；<code>bindScopeParent()</code> 建父子链并带环检测。过滤器允许无标签监听器全局接收，允许标签等于自己或任一祖先的监听器接收——<strong>祖先收得到后代的事件，后代收不到祖先的</strong>。</p>
+<p>作用域的创建也是一次插件挂载（<code>packages/core/scope/src/index.ts:137</code>）：</p>
+<pre><code class="language-ts">export function createScope(
+  ctx: Context, key: ScopeKey, options?: CreateScopeOptions,
+): Scope {
+  if (options?.parent !== undefined) {
+    bindScopeParent(key, options.parent)
+  }
+  const fiber = ctx.plugin(scope)
+  const scoped: Context = fiber.ctx.extend({ [kScope]: key })
+  return {
+    ctx: scoped,
+    rawDispose: fiber.dispose,
+    dispose: () =&gt; (disposing ??= quiesceFiber(fiber)),
+  }
+}</code></pre>
+<p>关键在 <code>fiber.ctx.extend(...)</code> 这一步：<strong>作用域上下文是某个 fiber 的子上下文</strong>，所以「作用域销毁」=「那个 fiber 卸载」=「它通过这个作用域做过的注册全部撤销」。作用域不是一层过滤器，是一次真实的挂载。</p>
+<p>这条规则解决了一个很实际的问题：一个全局装配的审计、计费或配额插件，能看到它下面组合出来的每一个 Agent 的每一次工具调用，而不用在每个 Agent 里手动挂一遍。</p>
+<p>代价是层与层怎么合并有两条读法。<code>ScopedLayers</code>（<code>packages/core/scope/src/store.ts:159</code>）持有全局层加每作用域的覆盖层，<code>merge()</code> 按「全局 → 最远祖先 → 最近作用域」逐层叠加，最近作用域遮蔽同名项；而 <code>peek()</code> 刻意<strong>不</strong>看祖先链——代码注释写得很直白：调用方问的是「这个作用域自己贡献了什么」，不该顺手捡到祖先的（<code>packages/core/scope/src/store.ts:176</code>）。需要继承时用 <code>chainLayers()</code>，它按祖先到自身的顺序返回，让最近的作用域拥有最后一句话。</p>
+<p>这两条规则叠在一起，构成一个可以拿来验收的模型：<strong>同一件事，注册向下传播，事件向上传播</strong>。某个 Agent 里新增的工具，祖先看得见；某个 Agent 里发生的工具调用，祖先收得到，但隔壁 Agent 收不到。</p>
+
+<h2 id="dsh-01-9-这套内核的账单">九、这套内核的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>依赖顺序靠推导</td><td>插件加载顺序反直觉，改一个牵动一片</td><td>插件数超过一屏</td></tr>
+      <tr><td>没有特权内核</td><td>出错时不知道该改哪个包</td><td>第一次线上排障</td></tr>
+      <tr><td>三套查找规则并存</td><td>读得到但不是你要的值</td><td>同时用隔离域与作用域时</td></tr>
+      <tr><td>热路径多一层间接</td><td>属性读与事件派发都慢一截</td><td>树深且调用频繁</td></tr>
+      <tr><td>fork 内核进仓库</td><td>上游修复要自己同步，补丁自负</td><td>每次上游发版</td></tr>
+  </tbody>
+</table>
+<p><strong>热路径上多了一层间接</strong>这一条最容易被忽略：属性读要穿代理、事件派发要穿 fiber 链与作用域链、服务查找要穿隔离域表。这几层在配置期和启动期几乎不计成本，但它们出现在模型每一步、每个工具调用的路径上。性能敏感的代码要么接受这层开销，要么把结果缓存下来——<code>dsh</code> 自己对模型历史就是这么做的：推导出来后逐条冻结（那是源码剖析第 04 篇的内容）。</p>
+
+<h2 id="dsh-01-10-运行期怎么验证内核的这些性质">十、运行期怎么验证内核的这些性质</h2>
+
+<p>内核的每条性质都该有一条能注入的故障，否则它只是一句设计主张。</p>
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>依赖没齐不激活</td><td>让某个 <code>inject</code> 的服务不提供</td><td>fiber 停在 INACTIVE，不进入 ACTIVE</td></tr>
+      <tr><td>启动失败能整体回滚</td><td>让插件初始化钩子抛错</td><td>已注册的服务与监听器全部撤销</td></tr>
+      <tr><td>disposer 逆序执行</td><td>让两个 effect 各记一条销毁日志</td><td>销毁顺序与注册顺序相反</td></tr>
+      <tr><td>卸载期拒绝注册</td><td>在 disposer 里再注册一次</td><td>抛 <code>INACTIVE_EFFECT</code>，不留残留</td></tr>
+      <tr><td>waterfall 否决到底</td><td>让监听器不调 <code>next()</code></td><td>内置行为也不执行，事件返回监听器的值</td></tr>
+      <tr><td>作用域方向正确</td><td>在子作用域里发一个事件</td><td>祖先监听器收到，同级与后代收不到</td></tr>
+      <tr><td>隔离域互不可见</td><td>在另一个隔离域里注册同名服务</td><td>两侧各自独立，读到的是自己域里的实现</td></tr>
+      <tr><td>配置校验拦得住</td><td>给一个插件写不合 schema 的配置</td><td>插件启动前就被拒，错误指向那一行配置</td></tr>
+      <tr><td>失败过的插件不自愈</td><td>让一次装载失败后改配置</td><td>仍停在 FAILED，直到显式 update</td></tr>
+  </tbody>
+</table>
+<p>验证顺序也有讲究：先在<strong>单插件</strong>层面验机制（逆序、否决、拒绝注册），再在<strong>多插件</strong>层面验推导（依赖没齐、换实现触发重载）。前者失败是实现 bug，后者失败往往是插件树配错了——这两类问题的排查路径完全不同，混在一起查会浪费时间。</p>
+
+<h2 id="dsh-01-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的插件注册是不是都挂了 disposer？没挂的话，插件卸载后会留下什么？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>插件启动失败时，已经注册出去的服务、监听器会被撤销吗？还是会留半拉子状态？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>两个 effect 有先后依赖时，撤销顺序对吗？反过来会出什么问题？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>有没有插件在清理过程中又注册了新东西？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>服务的实现换了以后，依赖它的插件会自动重载，还是必须重启进程？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你依赖的服务缺了，是启动期就报错，还是运行期拿到 undefined？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的「扩展点」是真的能整体替换，还是换一种场景就得多写一份实现？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>同一个能力名在多个隔离域里各有一份实现时，调用方分得清自己在哪个域吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>事件的派发模式（通知 / 环绕 / 串行 / 短路）是写进接口契约的，还是靠默契？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>插件树超过二十个插件时，你能说清谁依赖谁吗？</li>
+</ul>
+
+<h2 id="dsh-01-12-小结">小结</h2>
+
+<p>Cordis 这 2929 行做的就三件事：把服务查找变成沿依赖链的推导，把注册变成可回滚的效果，把事件变成五种有明确语义的派发模式。上下文代理、服务三角色、epoch 推导、作用域方向，都是这三件事的展开。</p>
+<p>它最值得学的地方是<strong>把「顺序」从代码里拿出来</strong>：不写启动顺序，只写依赖声明，顺序由 uid 拼出的 epoch 推导；不写清理逻辑，只写注册，清理由 disposer 逆序完成。它最贵的地方也在这儿——推导出来的东西没人写文档，所以插件一多，读代码就成了唯一的排障手段。</p>
+<p>下一篇讲上一层：这些机制怎么被配置树组装成一台可以启动的运行时——四层补丁、逐行结算、以及「根配置恒为空」这条反直觉的强约束。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-01-1-插件运行时到底要提供哪几件事">一、插件运行时到底要提供哪几件事</a><a class="reading-toc-link level-2" href="#dsh-01-2-插件是什么-三种形态与四份元数据">二、插件是什么：三种形态与四份元数据</a><a class="reading-toc-link level-2" href="#dsh-01-3-ctx-是一个带依赖声明的代理">三、ctx 是一个带依赖声明的代理</a><a class="reading-toc-link level-3" href="#dsh-01-3-1-读一个属性要走四步">3.1 读一个属性要走四步</a><a class="reading-toc-link level-3" href="#dsh-01-3-2-影子上下文与隔离域">3.2 影子上下文与隔离域</a><a class="reading-toc-link level-2" href="#dsh-01-4-服务是三角色缝合出来的">四、服务是三角色缝合出来的</a><a class="reading-toc-link level-2" href="#dsh-01-5-注册是可回滚的-effect">五、注册是可回滚的 effect</a><a class="reading-toc-link level-3" href="#dsh-01-5-1-disposer-的三条规矩">5.1 disposer 的三条规矩</a><a class="reading-toc-link level-3" href="#dsh-01-5-2-启动失败要能整体回滚">5.2 启动失败要能整体回滚</a><a class="reading-toc-link level-2" href="#dsh-01-6-依赖就绪即激活-epoch-把顺序变成推导出来的">六、依赖就绪即激活：epoch 把顺序变成推导出来的</a><a class="reading-toc-link level-3" href="#dsh-01-6-1-fiber-的六个状态">6.1 fiber 的六个状态</a><a class="reading-toc-link level-2" href="#dsh-01-7-事件有五种派发模式">七、事件有五种派发模式</a><a class="reading-toc-link level-3" href="#dsh-01-7-1-waterfall-是环绕式中间件">7.1 waterfall 是环绕式中间件</a><a class="reading-toc-link level-3" href="#dsh-01-7-2-五种模式怎么选">7.2 五种模式怎么选</a><a class="reading-toc-link level-2" href="#dsh-01-8-作用域-注册向下继承-事件向上延伸">八、作用域：注册向下继承，事件向上延伸</a><a class="reading-toc-link level-2" href="#dsh-01-9-这套内核的账单">九、这套内核的账单</a><a class="reading-toc-link level-2" href="#dsh-01-10-运行期怎么验证内核的这些性质">十、运行期怎么验证内核的这些性质</a><a class="reading-toc-link level-2" href="#dsh-01-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-01-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div></div><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>下一篇 →</small><span>配置装配与运行时拓扑</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

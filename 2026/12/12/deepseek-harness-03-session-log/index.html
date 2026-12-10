@@ -1,0 +1,640 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 03 · 会话日志与持久化 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第三篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 03 · 会话日志与持久化">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/12/deepseek-harness-03-session-log/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第三篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-12T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-12T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/12/deepseek-harness-03-session-log/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 03 ·</span>
+      <h1 class="post-title" itemprop="name headline">会话日志与持久化</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-12T10:00:00+08:00">2026-12-12</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>前两篇讲的是内核机制与运行时怎么装配起来。这一篇讲状态：<strong>模型看见的东西、界面看见的东西、崩溃之后要重建的东西，是不是同一份数据。</strong></p>
+  <p>DeepSeek Harness 的答案是「是」——一份只追加的日志，所有视图都从它投影出来。这一篇按「事件三域 → 结算规则 → 投影 → 物理格式 → 发布协议 → 迁移与 fork」的次序走一遍这条不变式怎么落地，以及它带来的那笔账。</p>
+</blockquote>
+
+<h2 id="dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</h2>
+
+<p>源码剖析系列的第三篇。上一篇讲配置树怎么被算出来；这一篇讲算出来的运行时<strong>把状态存在哪</strong>。</p>
+<p>写 Agent 最容易出的错，不是模型答得不好，是<strong>系统自己说不清模型当时看见了什么</strong>。界面显示的对话、模型收到的历史、事后审计的记录，三者各存一份，于是必然出现「界面和实际不一致」。</p>
+<p><code>dsh</code> 对这件事的约定只有一句：<strong>模型可见即已记录</strong>（model-visible means logged）。任何一次模型请求，都必须能从持久化状态重建出来——不多，不少。</p>
+<p>这条不变式一旦成立，很多看似麻烦的问题会自己消失：崩溃恢复不用另写一套，fork 不用另写一套，转录不用另写一套，遥测不用另写一套。它们都是同一份日志的不同读法。</p>
+<p>代价是写入路径变长了。任何想让模型看见的东西，都得先设计成一个<strong>会话事件</strong>，而不是「顺手在内存里加一条」。插件作者的第一道门槛不是写业务，是判断「这东西属于落盘的，还是在途的」。</p>
+<p>判断的代价也是真的：<strong>有些东西明显不该进日志</strong>——流式 chunk、进度百分比、临时的 UI 状态。把它们塞进 durable 域，会让日志体积按交互频率增长；塞进 live 域，则重放时看不到。于是每个插件作者都要自己做一次这个取舍，而这正是这套架构把复杂度外推给使用者的地方。</p>
+<p>反过来说，<strong>日志里有的东西一定是能被复述的</strong>。一条 durable 事件意味着「这件事发生过了，而且发生过什么样」——如果某件事你不想让它出现在历史记录里，那它就不该是 durable。</p>
+
+<h2 id="dsh-03-2-事件分三个域">二、事件分三个域</h2>
+
+<p>事件按用途分三域，这是理解后面所有机制的前提。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-domains.svg" alt="事件分三个域，各有各的用途" loading="lazy"><figcaption>事件分三个域，各有各的用途</figcaption></figure>
+<p><strong>durable session events</strong> 是要落盘、能重放的事实：<code>turn/start</code>、<code>turn/end</code>、<code>step/start</code>、<code>step/end</code>、<code>user/message</code>、<code>developer/message</code>、<code>system/message</code>、<code>assistant/message</code>、<code>assistant/attempt</code>、<code>tool/call</code>、<code>tool/result</code>、<code>request/header</code>、<code>request/context</code>、<code>session/end-seed</code>。它们由 <code>SessionEventMap</code> 声明（<code>packages/core/session/src/types.ts:274</code>），并且<strong>可以由插件用 TypeScript 声明合并扩展</strong>——插件想加自己的事件，往这个接口里合并一条即可。</p>
+<p>**live <code>agent/*</code> events** 是在途观测：收件箱、步骤、状态、请求、校验、续跑。它们不落盘，因为它们描述的是「现在正在发生什么」，而不是「发生过什么」。</p>
+<p><strong>capability events</strong>（<code>fs/*</code>、<code>tools/*</code>、<code>telemetry/*</code>）是挂在缝上的策略与适配器，<strong>不依赖循环</strong>——工具执行管线不需要知道模型循环的存在就能装上守卫。</p>
+<table>
+  <thead>
+    <tr><th scope="col">域</th><th scope="col">典型事件</th><th scope="col">落盘</th><th scope="col">能重放</th><th scope="col">谁消费</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>durable session events</td><td><code>user/message</code>、<code>assistant/message</code>、<code>tool/call</code>、<code>tool/result</code></td><td>是</td><td>是</td><td>界面、模型、审计、遥测</td></tr>
+      <tr><td>live <code>agent/*</code></td><td><code>agent/inbox/claimed</code>、<code>agent/status</code>、<code>agent/request</code></td><td>否</td><td>否</td><td>在途的界面与插件</td></tr>
+      <tr><td>capability events</td><td><code>fs/write-intent</code>、<code>tools/pre-execute</code>、<code>telemetry/*</code></td><td>否</td><td>否</td><td>策略插件、守卫、观测</td></tr>
+  </tbody>
+</table>
+<p>第三域最容易被误解：它不依赖循环，所以<strong>工具执行管线可以在没有模型循环的场景里单独装配</strong>——一次性的脚本调用、批处理任务，都不需要把整个 Agent 运行时拉起来。</p>
+<p>durable 域向外广播的通道是 <code>session/event</code>（<code>packages/core/session/src/index.ts:75</code>），它带<strong>作用域过滤</strong>：agent 作用域下的监听器只收到从这个 agent 的上下文进入的会话的事件。这条过滤让「一个会话只通知关心它的监听器」成为默认。</p>
+<p>三域的分工可以用一句话检验：<strong>这件事需要在重启后还在吗？</strong> 需要，就进 durable；只是「现在正在发生」，就进 live；只是给某个能力加策略，就进 capability。</p>
+
+<h2 id="dsh-03-3-成功的产出与失败的产出分开记">三、成功的产出与失败的产出分开记</h2>
+
+<p>模型的一次尝试有三种结局，全部落在日志里，但落在<strong>不同的事件</strong>上。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-assistant.svg" alt="一次模型尝试的四种结局" loading="lazy"><figcaption>一次模型尝试的四种结局</figcaption></figure>
+<p><strong>`assistant/message`</strong> 记录模型真正生成的内容，而且<strong>内嵌产生它的那份精确的紧凑流</strong>（<code>packages/core/session/src/types.ts:274</code> 里的 <code>stream</code> 字段）。连「内容为空」和「撞到 max tokens」的成功请求也照记不误。</p>
+<p><strong>`assistant/attempt`</strong> 记录失败、重试、被取消、流中断的尝试——<strong>只留流，不进模型历史</strong>。</p>
+<p><strong>被取消且已经有可见前缀</strong>的情况特殊：它落 <code>assistant/message</code> 并打上 <code>interrupted: true</code>；<strong>一块内容都没有</strong>才退化成 <code>assistant/attempt</code>。</p>
+<p>这条分界线很重要，因为「模型没说什么」和「系统没记下来」是两件事。只有把两者分开，事后重放才不会凭空多出一段模型输出。</p>
+<p>落盘的次序也有讲究：<strong>先提交持久化事件拿到序号，再广播「结束」帧</strong>。这个顺序写在 <code>AssistantStreamAttempt.settle()</code>（<code>packages/core/agent-loop/src/assistant-stream.ts:79</code>）里：</p>
+<pre><code class="language-ts">settle(
+  eventType: 'assistant/message' | 'assistant/attempt',
+  append: () =&gt; SessionSeq,
+): void {
+  let seq: SessionSeq
+  try {
+    seq = append()
+  } catch (error: unknown) {
+    this.abandon()
+    throw error
+  }
+  this.terminal = true
+  this.emit({
+    type: 'end', attemptId: this.attemptId,
+    outcome: { kind: 'committed', eventType, seq },
+  })
+}</code></pre>
+<p><strong>落盘失败时广播的是「放弃」（`abandoned`）而不是「结束」</strong>——界面上看到的「这一轮结束」永远对应一条已经落盘的事实。</p>
+<p>流本身分三帧：开始、若干个临时 chunk、结束。chunk 帧是<strong>进程内的、瞬时的</strong>，重放时读不到也不需要读——重放读的是 durable 的结算事件，或者结算事件里内嵌的那份紧凑流。<strong>硬进程丢失发生在结算之前，就什么也不留</strong>——不猜。</p>
+<p>「紧凑流」这个说法值得解释一句：它是这次尝试的<strong>逐块时间戳记录</strong>，内容块与文本增量都在里面，但要按类型归并过，不是原始的 SSE 帧。它存在的理由是<strong>事后能精确复现「模型当时吐了什么、吐了多久」</strong>，而不只是「最终那句话是什么」。把原始流原样存下来会让日志体积失控，把最终结果存下来又丢掉了过程——紧凑流是这两者之间的折中。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>会话日志里还有一件容易被忽略的事：<strong>读路径会拒绝解读不认识的事件类型</strong>。<code>KNOWN_SESSION_EVENT_TYPES</code> 是这份构建认识的全部事件名（<code>packages/core/session/src/known-event-types.ts:9</code>），读日志时遇到表外的类型就拒绝，除非该事件带 <code>ignorable</code> 标记。注释里写明了理由：这样的日志多半由更新的 harness 写入，<strong>静默跳过一个必需事件会重建出错误的会话</strong>——那比重启失败糟得多。</p>
+</aside>
+
+<h2 id="dsh-03-4-投影-同一份日志长出界面状态与模型历史">四、投影：同一份日志长出界面状态与模型历史</h2>
+
+<p>日志是唯一事实源，但它不直接被读。有两条读路径。</p>
+<p><strong>第一条是模型历史。</strong> <code>deriveMessages()</code>（<code>packages/core/session-store/src/index.ts:558</code>）把日志投影成 <code>Message[]</code>，每次请求时调一次。模型看到的历史因此永远是从日志推出来的，不是内存里的另一份。</p>
+<p>它的实现比看起来讲究（<code>packages/core/session-store/src/index.ts:558</code>）：</p>
+<pre><code class="language-ts">deriveMessages(): Message[] {
+  const nodes = this.surface.nodes
+  const generation = this.surface.contentGeneration
+  if (generation !== this.derivedGeneration) {
+    this.derived = []
+    this.derivedNodes = 0
+    this.derivedGeneration = generation
+  }
+  for (const seq of nodes.slice(this.derivedNodes)) {
+    const msg = this.deriveEventMessage(this.log[seq]!)
+    if (msg) this.derived.push(msg)
+  }
+  this.derivedNodes = nodes.length
+  return [...this.derived]
+}</code></pre>
+<p>三点值得记住：<strong>按「面」的节点增量扩展</strong>，不是每次从头重算；<strong>内容代（`contentGeneration`）变了就整体作废重来</strong>，因为那意味着面被重建过；<strong>返回的是副本</strong>，调用方改不动缓存。</p>
+<p>还有一条细节：<strong>内容为空的 `assistant/message`（比如只带 usage 的 max-tokens 结束）推导出 null，不进 transcript</strong>。空内容不进历史，但事件仍在日志里。</p>
+
+<h3 id="dsh-03-4-1-两条读路径为什么必须分开">4.1 两条读路径为什么必须分开</h3>
+
+<p>它们服务两类完全不同的读者，诉求也不同。</p>
+<p><strong>模型历史</strong>要的是「尽可能少」：上下文有预算，多一条就是多一份 token。它关心的是语义完整的消息序列——系统段、用户消息、助手消息、工具结果，按角色排列。</p>
+<p><strong>界面状态</strong>要的是「尽可能全」：当前在等什么、上一次工具调用返回了什么、哪些行还在跑。它关心的是结构化的当前状态，而不是一段对话。</p>
+<p>如果用一份数据结构同时服务两者，要么模型上下文里塞满界面需要的细节，要么界面漏掉模型看见的东西。分成两条读路径之后，各自的裁剪互不牵连。</p>
+
+<h3 id="dsh-03-4-2-纯函数-fold-的三条规矩">4.2 纯函数 fold 的三条规矩</h3>
+
+<p><strong>第二条是界面状态。</strong> 插件注册一个<strong>纯函数 fold</strong>，把已提交的事件折叠成自己的状态，客户端通过 <code>snapshot()</code> 读它。这条路径由 <code>packages/session/session-projection</code> 提供，契约是 <code>ProjectionDefinition</code>（<code>packages/session/session-projection/src/index.ts:84</code>）：</p>
+<pre><code class="language-ts">export interface ProjectionDefinition&lt;K extends string, S&gt; {
+  key: K
+  stateSchema: ZodType&lt;S&gt;            // 校验持久化状态
+  init(
+    header: SessionHeader,
+    inheritedEventCount: SessionLogOffset,
+  ): NoInfer&lt;S&gt;
+  apply(state: NoInfer&lt;S&gt;, event: SessionEvent): NoInfer&lt;S&gt;   // 纯转移
+  wire?: {          // 客户端可见视图
+    viewSchema: ZodType&lt;...&gt;
+    view(state: NoInfer&lt;S&gt;): ...
+  }
+}</code></pre>
+<p>契约里有三个细节值得抄：</p>
+<p><strong>`apply` 必须是纯函数</strong>，而且<strong>对不关心的事件必须返回同一个引用</strong>（<code>Object.is</code>）。引用没变就等于零下游工作——这是整条投影链不重复劳动的关键。</p>
+<p><strong>`wire` 是可选的。</strong> 宿主专属的单元和客户端可见的单元分开：前者没有 <code>wire</code>，客户端根本看不到它的状态。</p>
+<p><strong>`stateSchema` 校验持久化状态。</strong> 投影的中间结果是可以落盘的，所以它自己也要能被校验。</p>
+<p>契约最后还留了一个字段：<strong>持久化缓存的失效版本号</strong>。投影的状态是可以被缓存的，缓存失效靠这个非负整数——<strong>改了状态字段或 fold 语义就要 bump 它</strong>，否则旧缓存会被当成新的用。注释里还给了例外：纯增量的可选字段（缺失不影响旧数据含义，且旧检查点的重放结果与全量重放一致）可以不 bump。</p>
+<p>领域服务与载体之间的规矩也很清楚：<code>AgentRegistry</code> 暴露 turn 与 step 状态、<code>AgentLoop</code> 持有模型选型与收件箱状态，它们<strong>等投影注册完成再对外提供</strong>，保留私有句柄，只暴露业务方法；载体（Web 客户端）只能通过 <code>snapshot()</code> 读，不能伸手进服务内部。</p>
+<p>投影注册表内部还有两处讲究。<strong>它维护水位缓存</strong>，缺失的单元<strong>惰性回填</strong>（对内存里的日志重放一遍 fold）——所以「某个单元刚注册」不需要从头重算历史。<strong>会话摘要有自己的键集合</strong>（<code>summaryKeys()</code>）：不是每个单元都该出现在会话摘要里，被排除的键有专门的标记，运行时键集合跟着标记走，而客户端视图的类型跟着另一套走——<strong>运行时知道什么，与客户端能看到什么，是两件分开的事</strong>。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>投影这条机制真正的价值是：<strong>插件想往界面上加东西，不必碰模型，也不必碰循环</strong>——注册一个 fold 单元，界面自己就多了一块。这让「加一个 UI 元素」从「改 Agent 主流程」变成了「写一个纯函数」，这是插件化真正兑现收益的地方。</p>
+</aside>
+<p>写入只有一条路，读取有两条。下面这个交互台把一次事件从写入到读取的流向画出来——<strong>点一条消息，左边换成它的发出点</strong>。两条读路径为什么必须分开，在这张图上一眼能看出来。</p>
+<div class="dsh-lab" id="dsh-lab-session">
+<div class="dsh-lab-head"><b>一次事件从写入到读取</b><span>点一条消息，左边换成它的发出点</span><button class="dsh-lab-play" type="button" data-paused="0">暂停动画</button></div>
+<div class="dsh-lab-grid">
+<div class="dsh-lab-code">
+<div class="dsh-code-panel is-on" data-code="m1">
+<div class="dsh-code-head"><span>追加事件 · 只追加</span><em>types.ts:274</em></div>
+<pre><code>// packages/core/session/src/types.ts:274
+export interface SessionEventMap {
+  'turn/start': { turn: number }
+  'user/message': UserMessage
+  'assistant/message': { ... }
+  'tool/call': { ... }
+  'tool/result': { ... }
+}</code></pre>
+<p class="dsh-code-note">事件的类型全集在这里；日志里没有别的写法。</p>
+</div>
+<div class="dsh-code-panel" data-code="m2">
+<div class="dsh-code-head"><span>推进投影 · 纯函数 fold</span><em>projection/index.ts:84</em></div>
+<pre><code>// session-projection/src/index.ts:84
+export interface ProjectionDefinition&lt;K, S&gt; {
+  key: K
+  stateSchema: ZodType&lt;S&gt;
+  init(header, inheritedEventCount): S
+  apply(state: S, event: SessionEvent): S
+  wire?: { viewSchema: ZodType&lt;...&gt; }
+}</code></pre>
+<p class="dsh-code-note">apply 对不关心的事件必须返回同一个引用。</p>
+</div>
+<div class="dsh-code-panel" data-code="m3">
+<div class="dsh-code-head"><span>界面快照 · 读侧</span><em>projection/index.ts:520</em></div>
+<pre><code>// session-projection/src/index.ts:520
+snapshot(session: Session, keys?) {
+  const view = session.readonlyView()
+  return this.snapshotData(view, keys)
+}</code></pre>
+<p class="dsh-code-note">界面读的是 fold 出来的快照，不持有运行时状态。</p>
+</div>
+<div class="dsh-code-panel" data-code="m4">
+<div class="dsh-code-head"><span>模型历史 · 另一条读路径</span><em>session-store/index.ts:558</em></div>
+<pre><code>// core/session-store/src/index.ts:558
+deriveMessages(): Message[] {
+  const surface = this.surface
+  const generation = surface.contentGeneration
+  if (generation !== this.derivedGeneration) {
+    this.derived = []
+    this.derivedGeneration = generation
+  }
+  ...
+}</code></pre>
+<p class="dsh-code-note">内容变了才重算，投影缓存跟着代数失效。</p>
+</div>
+<div class="dsh-code-panel" data-code="m5">
+<div class="dsh-code-head"><span>写入代号 · 不可变代</span><em>format.ts:59</em></div>
+<pre><code>// persistence-jsonl/src/format.ts:59
+export function generationLogFilename(
+  version: number,
+  compression: JsonlCompression,
+): string {
+  const base = sessionFormatLogFilename(
+    version)
+  const suffix = compressionSuffix(compression)
+  return `${base}${suffix}`
+}</code></pre>
+<p class="dsh-code-note">代号文件名带版本，v0 之后是 session.vN.jsonl。</p>
+</div>
+<div class="dsh-code-panel" data-code="m6">
+<div class="dsh-code-head"><span>独占发布 · 硬链接</span><em>generation.ts:816</em></div>
+<pre><code>// persistence-jsonl/src/generation.ts:816
+async function publishCurrentExclusive(
+  staged: string,
+  currentPath: string,
+  internals: JsonlGenerationInternals,
+): Promise&lt;boolean&gt; {
+  ...
+}</code></pre>
+<p class="dsh-code-note">先写临时文件，再用硬链接原子换名。</p>
+</div>
+<div class="dsh-code-panel" data-code="m7">
+<div class="dsh-code-head"><span>代号就绪 · 落位</span><em>generation.ts:833</em></div>
+<pre><code>// persistence-jsonl/src/generation.ts:833
+await internals.fs.link(staged, currentPath)
+// 链接成功才算这一代发布出去</code></pre>
+<p class="dsh-code-note">链接失败会被当作「别人先发布了」，不会覆盖。</p>
+</div>
+</div>
+<div class="dsh-lab-canvas">
+<svg class="dsh-seq-svg" viewBox="0 0 240 320" role="img" aria-label="一次事件从写入到读取">
+<defs>
+<marker id="dsh-arr-dsh-lab-session" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+<path d="M 0 0 L 10 5 L 0 10 z" fill="var(--brand)"/>
+</marker>
+</defs>
+<rect class="dsh-seq-box" x="2" y="6" width="44" height="20" rx="5"/>
+<text class="dsh-seq-part" x="24" y="20">循环</text>
+<rect class="dsh-seq-box" x="50" y="6" width="44" height="20" rx="5"/>
+<text class="dsh-seq-part" x="72" y="20">日志</text>
+<rect class="dsh-seq-box" x="98" y="6" width="44" height="20" rx="5"/>
+<text class="dsh-seq-part" x="120" y="20">投影</text>
+<rect class="dsh-seq-box" x="146" y="6" width="44" height="20" rx="5"/>
+<text class="dsh-seq-part" x="168" y="20">存储</text>
+<rect class="dsh-seq-box" x="194" y="6" width="44" height="20" rx="5"/>
+<text class="dsh-seq-part" x="216" y="20">界面</text>
+<line class="dsh-seq-life" x1="24" y1="28" x2="24" y2="300"/>
+<line class="dsh-seq-life" x1="72" y1="28" x2="72" y2="300"/>
+<line class="dsh-seq-life" x1="120" y1="28" x2="120" y2="300"/>
+<line class="dsh-seq-life" x1="168" y1="28" x2="168" y2="300"/>
+<line class="dsh-seq-life" x1="216" y1="28" x2="216" y2="300"/>
+<g class="dsh-msg-group" data-pick="m1" tabindex="0" role="button" aria-label="追加事件">
+<text class="dsh-msg-label" x="48" y="52">追加事件</text>
+<line id="dsh-sm-dsh-lab-session-m1" class="dsh-msg dsh-msg-dash" x1="24" y1="58" x2="72" y2="58" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m2" tabindex="0" role="button" aria-label="推进投影">
+<text class="dsh-msg-label" x="96" y="90">推进投影</text>
+<line id="dsh-sm-dsh-lab-session-m2" class="dsh-msg dsh-msg-dash" x1="72" y1="96" x2="120" y2="96" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m3" tabindex="0" role="button" aria-label="界面快照">
+<text class="dsh-msg-label" x="168" y="128">界面快照</text>
+<line id="dsh-sm-dsh-lab-session-m3" class="dsh-msg dsh-msg-dash" x1="120" y1="134" x2="216" y2="134" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m4" tabindex="0" role="button" aria-label="模型历史">
+<text class="dsh-msg-label" x="72" y="166">模型历史</text>
+<line id="dsh-sm-dsh-lab-session-m4" class="dsh-msg dsh-msg-back dsh-msg-dash" x1="120" y1="172" x2="24" y2="172" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m5" tabindex="0" role="button" aria-label="写入代号">
+<text class="dsh-msg-label" x="120" y="204">写入代号</text>
+<line id="dsh-sm-dsh-lab-session-m5" class="dsh-msg dsh-msg-dash" x1="72" y1="210" x2="168" y2="210" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m6" tabindex="0" role="button" aria-label="独占发布">
+<text class="dsh-msg-label" x="120" y="242">独占发布</text>
+<line id="dsh-sm-dsh-lab-session-m6" class="dsh-msg dsh-msg-dash" x1="72" y1="248" x2="168" y2="248" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<g class="dsh-msg-group" data-pick="m7" tabindex="0" role="button" aria-label="代号就绪">
+<text class="dsh-msg-label" x="120" y="280">代号就绪</text>
+<line id="dsh-sm-dsh-lab-session-m7" class="dsh-msg dsh-msg-back dsh-msg-dash" x1="168" y1="286" x2="72" y2="286" marker-end="url(#dsh-arr-dsh-lab-session)"/>
+</g>
+<circle class="dsh-seq-dot" r="3.4"><animateMotion dur="3.4s" begin="0.6s" repeatCount="indefinite"><mpath href="#dsh-sm-dsh-lab-session-m1" xlink:href="#dsh-sm-dsh-lab-session-m1"/></animateMotion></circle>
+<circle class="dsh-seq-dot" r="3.4"><animateMotion dur="3.4s" begin="1.7s" repeatCount="indefinite"><mpath href="#dsh-sm-dsh-lab-session-m2" xlink:href="#dsh-sm-dsh-lab-session-m2"/></animateMotion></circle>
+<circle class="dsh-seq-dot" r="3.4"><animateMotion dur="3.4s" begin="2.8s" repeatCount="indefinite"><mpath href="#dsh-sm-dsh-lab-session-m3" xlink:href="#dsh-sm-dsh-lab-session-m3"/></animateMotion></circle>
+</svg>
+</div>
+</div>
+<p class="dsh-lab-note">实线是主动发出的，虚线是回给循环的。写与读是两条路：写先进日志，读从投影或模型历史里来。</p>
+</div>
+
+<h2 id="dsh-03-5-物理格式-不可变代">五、物理格式：不可变代</h2>
+
+<p>日志的物理格式是 JSONL，一行一个事件。文件名带版本：<strong>v0 保留原名 `session.jsonl`，之后是 `session.vN.jsonl`，压缩再加 `.zstd`</strong>（<code>packages/session/session-persistence-jsonl/src/format.ts:59</code>）。</p>
+<p>选代规则是硬的：只取<strong>同一编码下数值最大的规范名</strong>（<code>packages/session/session-persistence-jsonl/src/index.ts:253</code> 的 <code>latestGeneration</code>）。非规范名——临时名、大写、前导零、给 v0 加版本号——都不算已提交的代。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-generation.svg" alt="每一代都是不可变的文件，迁移只前进不回退" loading="lazy"><figcaption>每一代都是不可变的文件，迁移只前进不回退</figcaption></figure>
+<p>由此得到一条硬规矩：<strong>已提交的代路径永不重命名、替换或删除</strong>。这不只是洁癖，它是后面「独占发布」能成立的前提——旧代是源，新代是产物，源必须原封不动。</p>
+<p>只读打开时，源代在内存里解码并跑完整迁移链，<strong>不落地后继代</strong>；写打开才会发布新一代。</p>
+<p>会话枚举是另一条读路径：<strong>只读的 `stat` 与 `list` 只读文件头，不解码事件</strong>，每个会话目录重扫一遍，选出数值最高的规范代（<code>packages/session/session-persistence-jsonl/src/index.ts:253</code>）。这样「列出所有会话」这种高频操作不会把整份日志读进内存——<strong>日志很大时，这条差别就是能不能用的差别</strong>。</p>
+<p>而 <code>open</code> 才走完整路径：存储的会话打开时选同一代，拒绝未来版本，或者把相邻的静态迁移链解码并组合一次，然后返回校验过的当前逻辑事件。</p>
+<p>压缩是另一条独立的维度：编码可以是明文或 zstd，文件名后缀相应是 <code>.jsonl</code> 或 <code>.jsonl.zstd</code>。选代只在<strong>同一编码</strong>内比较——<strong>明文的第 2 代和压缩的第 1 代不能混为一谈</strong>，它们是两个不同的物理序列。</p>
+<p>物理层与逻辑层的分工要分清：<strong>JSONL 后端负责物理框架</strong>——帧的划分、压缩、代的选取、独占发布；<strong>每个迁移包只负责一步 `vN -&gt; vN+1` 的语义</strong>。两者不重叠，所以「换个存储后端」不影响迁移逻辑，「加一个迁移版本」也不影响物理格式。</p>
+<aside class="dsh-callout dsh-callout--tip"><p class="dsh-callout-label">提示</p>
+<p>「已提交的代永不改动」这条规矩有一个很实用的副产品：<strong>回滚变得极其简单</strong>。新版本的数据有问题，把配置退回旧版本，旧版本读到的仍然是完整的旧代，而不是一个被新版本改写过的文件。反过来，如果允许原地改写，历史版本就成了不可信的数据，只能靠备份恢复。</p>
+</aside>
+
+<h2 id="dsh-03-6-独占发布-两个进程抢同一个会话">六、独占发布：两个进程抢同一个会话</h2>
+
+<p>写打开的流程是：抢占进程内唯一写者 → 取磁盘 lease → 解码源代 → 需要时先迁移 → <strong>编码、校验、独占发布后继代</strong>（<code>packages/session/session-persistence-jsonl/src/index.ts:501</code> 的 <code>open</code>）。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-write.svg" alt="写打开的六个步骤" loading="lazy"><figcaption>写打开的六个步骤</figcaption></figure>
+<p>发布这一步是整套持久化协议里最讲究的。流程大致是：写一个临时文件 → 校验临时文件（字节数与摘要都要对上）→ 确认源文件在这期间没被改过 → <strong>独占发布</strong>。POSIX 上独占发布用<strong>硬链接</strong>（<code>fs.link</code>），Windows 走另一条路径（<code>packages/session/session-persistence-jsonl/src/generation.ts:816</code> 的 <code>publishCurrentExclusive</code>）。</p>
+<p>撞到 <code>EEXIST</code> 说明<strong>别的进程赢了</strong>。这时正确的做法不是覆盖，而是<strong>校验赢家文件的字节与摘要</strong>，确认它就是我们要的内容，然后接受它。</p>
+<p>这条规则解决的是一个真实存在的竞态：两个进程同时打开同一个会话写会话，各自算出了下一代。硬链接保证只有一个能成功落位，输的那个去读赢家的文件并校验，而不是把对方的结果覆盖掉。</p>
+
+<h3 id="dsh-03-6-1-四道校验-一道都不能省">6.1 四道校验，一道都不能省</h3>
+
+<p>发布流程里有四次校验，它们各自防一件不同的事：</p>
+<p><strong>一，临时文件写完后的自校验。</strong> 字节数与摘要都要对上写出来的那份——防的是磁盘写坏或编码过程出错。</p>
+<p><strong>二，源文件的身份复核。</strong> 发布前再 stat 一次源文件，身份（大小、时间戳之类）变了就抛 <code>JsonlGenerationSourceChangedError</code>，因为源变了意味着迁移结果是基于一份已经不存在的输入算出来的。</p>
+<p><strong>三，赢家文件的校验。</strong> 撞到 <code>EEXIST</code> 时校验对方写的那份，而不是覆盖它。</p>
+<p><strong>四，目录项落盘。</strong> 硬链接建好之后还要同步目录项（<code>syncDirectory</code>），否则断电时可能只留下文件内容而没有目录里的名字——文件存在，但目录里查不到。</p>
+<p>这四道校验的共同点是：<strong>它们都在破坏性操作之前或紧邻破坏性操作</strong>。少一道，就多一类「平时没事、偶尔坏掉」的故障。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>这里的失败模式很阴险：如果校验做的是「文件存在就算成功」，那么一个<strong>写了一半</strong>的赢家文件会被当成合法的下一代读进来，整个会话从这一代开始就是坏的。所以发布前后的校验是字节与摘要双保险——不是冗余，是唯一能发现「赢家写坏了」的办法。</p>
+</aside>
+
+<h2 id="dsh-03-7-迁移链-每一步一个包">七、迁移链：每一步一个包</h2>
+
+<p>会话格式会演进，跨版本的迁移因此必须存在。<code>dsh</code> 的做法是<strong>每一个相邻版本迁移是一个独立的包</strong>：<code>session-format-v0-to-v1</code>、<code>v1-to-v2</code>、<code>v2-to-v3</code>、<code>v3-to-v4</code>。链的完整性由 <code>createSessionFormatChain</code> 校验（<code>packages/session/session-format/src/chain.ts</code>），<strong>缺一环直接报错</strong>：</p>
+<pre><code>Session migration v${version}-&gt;v${version+1} is missing</code></pre>
+<p><code>plan()</code> 对未来版本直接拒绝（<code>packages/session/session-format/src/chain.ts:87</code>）：</p>
+<pre><code class="language-ts">if (from &gt; this.currentVersion) {
+  throw new SessionFormatUnsupportedMigrationError(
+    `stored Session uses newer format v${from}; `
+    + `this build writes v${this.currentVersion}`,
+  )
+}</code></pre>
+<p>这条方向性很重要：<strong>旧构建读不了新格式，直接报错，而不是猜</strong>。降级场景（用旧版本打开新会话）因此会明确失败，而不是重建出一个错乱的会话。</p>
+<p>迁移是<strong>流式阶段</strong>的：每一阶段产出目标 header 与继承事件数，大日志迁移不必全量驻留内存。</p>
+<p>链上还有一层校验：<code>createSessionFormatChain</code> 检查唯一性与完整性，一个版本只能有一条对应的迁移，缺一环或有多条都在构建期就报出来。这类校验必须靠构建期做——运行时才发现，就意味着<strong>用户的历史会话恰好属于断掉的那一环时才失败</strong>。</p>
+
+<h2 id="dsh-03-8-fork-与-resume-血缘标记">八、fork 与 resume：血缘标记</h2>
+
+<p>fork 的实现是「复制一段包含切点的前缀 + 打血缘标记 + 补合成收尾」（<code>packages/core/session/src/fork.ts:21</code>）：</p>
+<pre><code class="language-ts">export function buildForkSeed(
+  events: readonly SessionEvent[], boundary: SessionSeqType,
+): SessionEvent[] {
+  const prefix = events.slice(0, boundary + 1)
+  prefix.push({
+    type: 'session/end-seed', seq: SessionSeq(boundary + 1),
+    time: events[boundary]!.time,
+    data: { inherited: true },
+  })
+  return prefix.concat(openTurnClosers(prefix, { kind: 'forked' }))
+}</code></pre>
+<p>三段各自有讲究：</p>
+<p><strong>前缀包含切点本身</strong>，子会话从切点之后开始。</p>
+<p><strong>`session/end-seed { inherited: true }` 是血缘标记</strong>，告诉后续逻辑「前面这些事件是从父会话继承来的」，不是子会话自己产生的。</p>
+<p><strong>`openTurnClosers` 补合成收尾</strong>：切点处如果还有开着的 turn 或 step，给它们补上原因记为 <code>forked</code> 的结束事件；已经闭合的原样保留。不补的话，子会话会带着一个永远开着的回合，重放时卡住。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-fork.svg" alt="fork 复制前缀、加血缘标记、补上开着的回合" loading="lazy"><figcaption>fork 复制前缀、加血缘标记、补上开着的回合</figcaption></figure>
+<p>还有一条次序要求：子会话的继承前缀与自有事件<strong>在发布前一并落盘</strong>，不会出现「先发布空会话、再补前缀」的中间态。</p>
+<p>在共享后端上还有一条更严的：<strong>父会话的前缀必须先持久化</strong>，再创建子会话。顺序反了，子会话就可能引用一段还不存在的前缀——读的时候只能靠「猜」来补。</p>
+<p>resume 是另一条路径，它不复制前缀，而是<strong>在同一个会话上继续</strong>：读出当前代、解码、接着往下写。fork 与 resume 的差别因此是「复制一份」还是「接着写」，而这条差别只体现在继承前缀的处理上，其余机制完全共用。</p>
+
+<h2 id="dsh-03-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>写路径变长</td><td>想让模型看见的东西必须先设计成事件</td><td>第一次写插件</td></tr>
+      <tr><td>多代并存占磁盘</td><td>旧代永不删除</td><td>迁移过几次之后</td></tr>
+      <tr><td>读路径偏保守</td><td>新版写的会话旧版打不开</td><td>版本回退时</td></tr>
+      <tr><td>迁移链是硬依赖</td><td>缺一个迁移包，所有跨版本会话都打不开</td><td>打包漏文件时</td></tr>
+      <tr><td>事件种类多</td><td>判断一个改动该落哪个域</td><td>写插件时</td></tr>
+  </tbody>
+</table>
+<p><strong>写路径变长了。</strong> 想让模型看见的东西，必须先设计成会话事件；插件作者多了一道判断题。</p>
+<p><strong>磁盘上同时存在多代文件。</strong> 旧代永不删除（它是源、是追溯依据），清理策略得另外设计。存储占用因此随迁移次数增长。</p>
+<p><strong>读路径偏保守。</strong> 遇到不认识的事件类型就拒绝解读，这是正确的默认值，但意味着<strong>新版 harness 写的会话，旧版打不开</strong>——升级必须连着数据格式一起走。</p>
+<p><strong>迁移链是硬依赖。</strong> 缺一个迁移包，整条链就断，所有跨版本的会话都打不开。这类依赖没法靠运行时降级化解，只能靠构建期检查兜住。</p>
+
+<h2 id="dsh-03-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>失败的尝试不进模型历史</td><td>让一次请求失败后重放</td><td>历史里没有那次的内容，只有 <code>assistant/attempt</code></td></tr>
+      <tr><td>表外事件类型拒绝解读</td><td>往日志里塞一个未知事件类型</td><td>读取失败，而不是跳过继续</td></tr>
+      <tr><td>已提交代不被改动</td><td>打开会话写一次之后</td><td>旧代文件字节与摘要不变</td></tr>
+      <tr><td>并发写只有一个赢</td><td>两个进程同时写同一个会话</td><td>一方发布成功，另一方校验赢家文件后接受</td></tr>
+      <tr><td>发布的是校验过的内容</td><td>让临时文件在校验前被改</td><td>发布失败，而不是发布出坏代</td></tr>
+      <tr><td>fork 后回合是闭合的</td><td>在 turn 中途 fork</td><td>子会话里那个回合有 <code>forked</code> 原因的收尾</td></tr>
+      <tr><td>未来格式被拒绝</td><td>用旧构建打开新版本会话</td><td>明确报错，而不是重建出错乱会话</td></tr>
+      <tr><td>空内容不进历史</td><td>让模型返回空内容</td><td>事件在日志里，transcript 里没有</td></tr>
+  </tbody>
+</table>
+<p>其中「失败的尝试不进模型历史」最值得自动化验证——它是「模型可见即已记录」这条不变式最容易破的地方，而且破的时候不会报错，只会<strong>悄悄改变模型的行为</strong>。</p>
+
+<h2 id="dsh-03-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>模型请求的输入能不能<strong>只从一份持久化日志</strong>重建出来？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>界面显示的状态和模型实际看到的内容，是从同一份数据投影出来的吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>失败的模型尝试有没有和成功的尝试分开记？混在一起就分不清「模型没说什么」和「系统没记下来」。</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的系统读到一个不认识的事件类型时，是拒绝解读还是静默跳过？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>日志写入失败时，界面收到的是「结束」还是「放弃」？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>进程崩在落盘之前，重放时会不会凭空多出一段内容？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>旧版本的数据文件有清理策略吗？还是会一直占着磁盘？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的格式迁移链完整吗？缺一环的时候会在启动时就报出来吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>读不了未来版本时，行为是明确报错还是尽力猜一个？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>fork 出来的子会话里，有没有哪个回合是永远开着的？</li>
+</ul>
+
+<h2 id="dsh-03-12-小结">小结</h2>
+
+<p>这一篇的机制可以压成一句：<strong>日志是唯一事实源，所有视图都是它的投影</strong>。为了守住这一句，代码里付出了三样东西——成功与失败分开记的两种事件、纯函数 fold 的投影 seam、以及不可变代加独占发布的持久化协议。</p>
+<p>它最值得学的是<strong>把「记录」和「展示」彻底分开</strong>：界面想要什么就去注册一个 fold，模型想要什么就去读 <code>deriveMessages()</code>，谁也不欠谁。它最贵的地方是<strong>保守</strong>：表外事件拒绝解读、旧代永不删除、迁移链缺一环就断——这些限制在正常运行时毫无存在感，出问题时每一条都会变成一次「打不开」。</p>
+<p>下一篇转到循环：模型请求一次，运行时到底按什么次序做哪几步，以及每一步失败时退到哪里。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</a><a class="reading-toc-link level-2" href="#dsh-03-2-事件分三个域">二、事件分三个域</a><a class="reading-toc-link level-2" href="#dsh-03-3-成功的产出与失败的产出分开记">三、成功的产出与失败的产出分开记</a><a class="reading-toc-link level-2" href="#dsh-03-4-投影-同一份日志长出界面状态与模型历史">四、投影：同一份日志长出界面状态与模型历史</a><a class="reading-toc-link level-3" href="#dsh-03-4-1-两条读路径为什么必须分开">4.1 两条读路径为什么必须分开</a><a class="reading-toc-link level-3" href="#dsh-03-4-2-纯函数-fold-的三条规矩">4.2 纯函数 fold 的三条规矩</a><a class="reading-toc-link level-2" href="#dsh-03-5-物理格式-不可变代">五、物理格式：不可变代</a><a class="reading-toc-link level-2" href="#dsh-03-6-独占发布-两个进程抢同一个会话">六、独占发布：两个进程抢同一个会话</a><a class="reading-toc-link level-3" href="#dsh-03-6-1-四道校验-一道都不能省">6.1 四道校验，一道都不能省</a><a class="reading-toc-link level-2" href="#dsh-03-7-迁移链-每一步一个包">七、迁移链：每一步一个包</a><a class="reading-toc-link level-2" href="#dsh-03-8-fork-与-resume-血缘标记">八、fork 与 resume：血缘标记</a><a class="reading-toc-link level-2" href="#dsh-03-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-03-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-03-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-03-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>← 上一篇</small><span>配置装配与运行时拓扑</span></a></div><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>下一篇 →</small><span>Agent Loop 的 turn 与 step</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

@@ -22,6 +22,8 @@
  toc.addEventListener('keydown',e=>{if(e.key==='Escape'&&!wide.matches){toc.open=false;toc.querySelector('summary').focus();}});
  document.querySelectorAll('.post-body pre').forEach(pre=>{
   if(pre.closest('.mermaid'))return;
+  // 交互台里的代码块随选中项切换，一次只显示一块，不放复制按钮
+  if(pre.closest('.dsh-lab'))return;
   const button=document.createElement('button');button.className='article-copy';button.type='button';button.textContent='复制代码';
   button.addEventListener('click',async()=>{try{await navigator.clipboard.writeText((pre.querySelector('code')||pre).textContent);button.textContent='已复制';}catch{button.textContent='复制失败，请手动选择';}setTimeout(()=>button.textContent='复制代码',2000);});pre.before(button);
  });
