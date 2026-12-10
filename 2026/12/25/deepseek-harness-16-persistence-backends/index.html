@@ -1,0 +1,594 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 16 · 持久化的另一半：存储与后端 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第二辑第十篇：会话日志之外的持久化怎么组织——枢纽只管名字、数据形式只管语义、后端只管介质，以及句柄、租约与冷归档各自解决什么。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 16 · 持久化的另一半：存储与后端">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/25/deepseek-harness-16-persistence-backends/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第二辑第十篇：会话日志之外的持久化怎么组织——枢纽只管名字、数据形式只管语义、后端只管介质，以及句柄、租约与冷归档各自解决什么。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-25T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-25T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/25/deepseek-harness-16-persistence-backends/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 16 ·</span>
+      <h1 class="post-title" itemprop="name headline">持久化的另一半：存储与后端</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-25T10:00:00+08:00">2026-12-25</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>第 03 篇讲会话日志，讲的是「事件怎么写进 JSONL」。那一侧是这套系统里最像教科书的机制：只追加、事件三域、成功与失败分开记。</p>
+  <p>这一篇讲它的另一半。会话日志之外还有一堆东西要持久化——工作区记录、投影缓存、设置、会话列表——它们走的是另一条路。这条路的设计有一个很反直觉的地方：<strong>枢纽不做 IO，数据形式不做介质，后端不做语义</strong>。三个角色分得干干净净，分开之后才知道谁该负责什么、出了错该找谁。</p>
+</blockquote>
+
+<h2 id="dsh-16-1-存储有两个-seam-不要混">一、存储有两个 seam，不要混</h2>
+
+<p>第一件事是分清两条路。它们经常被混为一谈，因为都是「持久化」，但形状完全不同。</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">会话日志</th><th scope="col">其他一切</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>服务</td><td><code>ctx.sessionPersistence</code></td><td><code>ctx.storage</code></td></tr>
+      <tr><td>契约</td><td><code>SessionHandle</code></td><td><code>StorageBackend</code> + <code>StorageForms</code></td></tr>
+      <tr><td>交付的后端</td><td>JSONL（产品自带）、SQLite</td><td>JSON、SQLite</td></tr>
+      <tr><td>形状</td><td>只追加的事件日志</td><td>键值 / 领域表</td></tr>
+  </tbody>
+</table>
+<p><strong>会话日志有自己的 seam</strong>。它暴露 <code>create</code> / <code>open</code> / <code>stat</code> / <code>list</code>，<strong>没有平行的持久化事件类型</strong>——存下去的还是那些 <code>SessionEvent</code>，不另造一套。</p>
+<p><strong>其余数据走存储 seam</strong>。存储子系统持久保存一切不属于会话事件日志的数据。</p>
+<p>这条区分不是洁癖。它决定了两件事：会话日志的写入路径可以极度优化（只追加、不覆盖、可回放），而其他数据的写入路径要通用（要能改、要能查、要能按版本读）。</p>
+
+<h2 id="dsh-16-2-枢纽-ctx-storage-一张名字到后端的表">二、枢纽 ctx.storage：一张名字到后端的表</h2>
+
+<p><code>Storage</code>（<code>packages/storage/storage/src/index.ts:47</code>）是汇合点，不是存储本体。</p>
+<p>它做两件事。</p>
+
+<h3 id="dsh-16-2-1-后端是一张表">2.1 后端是一张表</h3>
+
+<p><code>ctx.storage.backend</code> 是一张<strong>名字 → 后端</strong>的表。多个后端并排挂着，<strong>哪个后端服务哪个消费方，由消费方自己的配置决定</strong>（领域层的路由表），绝不是枢纽全局选一个。</p>
+<p><code>BackendRegistry.register(name, backend)</code>（<code>packages/storage/storage/src/registry.ts:25</code>）返回 disposer。重复名字、查找未知名字都抛 <code>StorageError</code>。</p>
+<p>dispose 只注销名字——<strong>拥有它的插件在注销之后自行关闭后端</strong>。这个分工保证了「谁开的谁关」，不会出现一个后端被两个插件抢着关。</p>
+<p>register 返回的 disposer 里有一处容易被忽略的守卫：</p>
+<pre><code class="language-ts">// packages/storage/storage/src/registry.ts:25
+register(name: string, backend: StorageBackend): () =&gt; void {
+  if (this.backends.has(name)) {
+    throw new StorageError('duplicate-backend', `storage backend '${name}' is already registered`)
+  }
+  this.backends.set(name, backend)
+  return () =&gt; {
+    // Remove only this registration's contribution: after dispose + re-register,
+    // a stale disposer firing again must not remove the successor.
+    if (this.backends.get(name) === backend) {
+      this.backends.delete(name)
+    }
+  }
+}</code></pre>
+<p>那个 <code>if</code> 不是多余的。插件的 disposer 可能被调用两次，也可能在注销之后名字又被新插件注册了；不比较身份的话，一个迟到的 disposer 会把<strong>后来者</strong>从表里删掉。挂载与卸载都带同样的守卫——<code>Storage.mount</code>（<code>packages/storage/storage/src/index.ts:60</code>）里也是这个形状。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p><strong>注册表里存的是身份，不是名字。</strong></p>
+<p>名字是查找用的，身份是注销用的。这一层如果只存名字，「谁该把这一条删掉」就答不出来，于是所有人都能删，所有人也会误删。</p>
+</aside>
+
+<h3 id="dsh-16-2-2-数据形式挂在枢纽上">2.2 数据形式挂在枢纽上</h3>
+
+<p>数据形式以一张<strong>可合并扩展的键 map</strong>挂载：<code>interface StorageForms {}</code>（<code>packages/storage/storage/src/index.ts:41</code>）。各包通过声明合并往这张 map 上加自己的形式。</p>
+<p>这张 map 的关键是<strong>它是可以被别的包声明合并的</strong>。领域层往里合入 <code>domain: DomainFacility</code>，于是有了 <code>ctx.storage.domain</code>；别的包想加自己的形式，同样声明合并一个键，然后在 <code>apply</code> 里 <code>mount</code> 上去。</p>
+<p>这条设计的价值在于<strong>扩展不需要改枢纽</strong>。枢纽自己不知道有哪些数据形式，它只知道「有一张可扩展的表，键由各包声明合并进来」。要加一种新形式，就写一个新包，让它声明合并一个键并挂载；枢纽的代码一行不动。</p>
+<p><code>mount(form, facility)</code> 是一个 effect，disposer 负责卸载；同一键第二次挂载抛 <code>duplicate-mount</code>。<code>form(form)</code> 解析已挂载的 facility，<strong>拥有插件还没加载就抛 `form-not-mounted`</strong>。</p>
+<p>注释给了组合方一条明确指令：<strong>据此安排插件顺序，而不是静默推迟</strong>。静默推迟会让错误在很远的地方才暴露出来。</p>
+
+<h3 id="dsh-16-2-3-一个防竞态的小设计">2.3 一个防竞态的小设计</h3>
+
+<p>每个后端插件还发布一个<strong>仅用于生命周期的服务键</strong>：<code>storageBackendServiceKey(name)</code>（<code>packages/storage/storage/src/index.ts:26</code>）。数据形式提供方注入它，于是<strong>自身的激活不会与后端的注册发生竞态</strong>。</p>
+<p>没有这个键，「数据形式加载时后端还没注册好」就是一个必然出现的时序问题。给它一个可依赖的服务键，问题从竞态变成依赖。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-storage-hub.svg" alt="枢纽、数据形式、后端：三个角色分开" loading="lazy"><figcaption>枢纽、数据形式、后端：三个角色分开</figcaption></figure>
+
+<h2 id="dsh-16-3-后端约定-拥有介质-提供可选的操作组">三、后端约定：拥有介质，提供可选的操作组</h2>
+
+<p><code>StorageBackend</code>（<code>packages/storage/storage/src/backend.ts:17</code>）的注释很短，但每个字都是约束：</p>
+<blockquote>
+  <p>一个后端拥有恰好一个介质，并在所有 facet 之间共享它的生命周期；facet 是可选成员——<strong>不能服务某类数据的后端直接省略它，解析会大声失败</strong>。</p>
+</blockquote>
+<p><code>KvFacet</code>（<code>packages/storage/storage/src/backend.ts:30</code>）是当前唯一交付的操作组。它只有一个方法：<code>open(descriptor)</code>（<code>packages/storage/storage/src/backend.ts:43</code>），打开一个具名的 unit。</p>
+<p><code>KvUnitDescriptor</code>（<code>packages/storage/storage/src/backend.ts:47</code>）携带：名字、当前格式版本、可选的兼容版本、表名清单、以及<strong>是否存在全局单例 slot</strong>。</p>
+<p>unit 名与表名必须匹配 <code>UNIT_NAME_RE</code>。这个正则要同时满足两个用途：能当文件名用，也能当 SQL 标识符片段用。一个正则同时约束两件事，比两套规则好。</p>
+
+<h3 id="dsh-16-3-1-打开后的-unit-提供什么">3.1 打开后的 unit 提供什么</h3>
+
+<p><code>loadAll</code>、<code>putRecord</code>、<code>deleteRecord</code>、<code>deleteRecords</code>、<code>setGlobal</code>、<code>close</code>。</p>
+<p><strong>unit 不对并发写入做串行化</strong>——顺序由调用方负责。这是一条省事但诚实的约定：存储层不替应用层做排序决策。</p>
+<p><strong>整文档与行存储调用在介质上是原子的</strong>，而<strong>逐记录批次在完成前中断时可能只应用一部分</strong>。这条不对称很重要：单个 <code>putRecord</code> 不会写一半，一批 <code>deleteRecords</code> 会。</p>
+
+<h2 id="dsh-16-4-数据形式-领域是语义">四、数据形式：领域是语义</h2>
+
+<p><code>DomainSpec</code>（<code>packages/storage/storage-domain/src/spec.ts:35</code>）是一个领域的声明：身份、版本、记录布局。</p>
+<p><strong>声明一次</strong>。schema 用 zod 写，因此 <code>z.infer</code> 让消费方的类型不用重复声明一遍。<code>domainTable</code>（<code>packages/storage/storage-domain/src/spec.ts:91</code>）把一个 zod schema 包成表规格。</p>
+<p>声明本身也要体检，而且体检发生在<strong>模块加载时</strong>，不是第一次打开时：</p>
+<pre><code class="language-ts">// packages/storage/storage-domain/src/spec.ts:107
+export function defineDomain&lt;S extends DomainSpec&gt;(spec: S): S {
+  if (!UNIT_NAME_RE.test(spec.name)) {
+    throw new Error(`domain name '${spec.name}' must match ${UNIT_NAME_RE}`)
+  }
+  if (!Number.isInteger(spec.version) || spec.version &lt; 0) {
+    throw new Error(`domain '${spec.name}' version must be a non-negative integer, got ${spec.version}`)
+  }
+  for (const compat of spec.compatibleVersions ?? []) {
+    if (!Number.isInteger(compat) || compat &lt; 0 || compat &gt;= spec.version) {
+      throw new Error(
+        `domain '${spec.name}' compatibleVersions entries must be non-negative integers below version ${spec.version}, got ${compat}`,
+      )
+    }
+  }
+  ...
+}</code></pre>
+<p>两条约束值得单独记：兼容版本必须<strong>严格小于</strong>当前版本（否则「兼容」就没有意义）；全局单例的 schema <strong>不许接受 `null`</strong>。</p>
+<p>后者看起来奇怪，注释解释了原因：后端把全局单例存成不透明的 JSON，用 <code>null</code> 当「从来没写过」的哨兵。所以一个允许 <code>null</code> 的全局单例，在重新打开时会被<strong>悄悄退回 `initial`</strong>——存进去的 <code>null</code> 和没存过看起来一模一样。</p>
+<p>领域层合并 <code>domain: DomainFacility</code>，所以 <code>ctx.storage.domain</code> 与 <code>ctx.storageDomain</code> 是同一个对象。</p>
+<p>领域是<strong>后端约定的唯一 Consumer</strong>，也是其他一切使用的类型化 API。产品包<strong>绝不直接触碰后端</strong>。</p>
+<p>领域运行时的写序是这一层最要紧的细节，注释写在模块头（<code>packages/storage/storage-domain/src/domain.ts:1</code>）：</p>
+<blockquote>
+  <p>读是从内存同步读的；每一次写都排在<strong>每域一条写链</strong>上，<strong>先等后端耐久</strong>，再改内存，然后发 <code>domain/changed</code>。</p>
+</blockquote>
+<p>这个次序解决的是一个具体的分叉风险：如果先改内存再等耐久，后端拒绝时内存已经变了，读到的状态和介质上的状态就对不上。现在改成先耐久，<strong>后端拒绝了内存就原样不动</strong>，读与介质不分叉。</p>
+<p>只有一种例外：后端报 <code>unknown-state</code>。那时它自己也说不准介质上是什么，于是<strong>整个域被隔离</strong>——读和后续的写都以同一个错误拒绝，直到关掉。</p>
+<p>写链的实现只有十几行，但里面有两个决定：</p>
+<pre><code class="language-ts">// packages/storage/storage-domain/src/domain.ts:287
+private enqueue&lt;T&gt;(job: () =&gt; Promise&lt;T&gt;): Promise&lt;T&gt; {
+  if (this.disposing) {
+    return Promise.reject(new DomainError('closed', `domain '${this.name}' is closed`))
+  }
+  const run = async (): Promise&lt;T&gt; =&gt; {
+    if (this.failure !== undefined) throw this.failure
+    try {
+      return await job()
+    } catch (error: unknown) {
+      if (error instanceof StorageError &amp;&amp; error.code === 'unknown-state') this.failure = error
+      throw error
+    }
+  }
+  const result = this.chain.then(run)
+  this.chain = result.then(noop, noop)
+  return result
+}</code></pre>
+<p><strong>第一，链尾用 `noop` 兜住。</strong> <code>this.chain = result.then(noop, noop)</code>——失败的那一环不会把后面的环带崩。一次写失败，后面排队的写照常跑。</p>
+<p><strong>第二，隔离是向前传播的。</strong> <code>this.failure</code> 一旦被记上，<strong>连在它之前排队的任务也会被拒</strong>（<code>run</code> 的第一行就查 <code>this.failure</code>）。理由很实在：后端说「我不知道介质上是什么」，那么在它之后跑的写就无从判断该不该继续——既然状态不可知，再写一次只会更糟。</p>
+<p>这不是「重试三次」能解决的故障。它是一个<strong>明确的终止状态</strong>。</p>
+<p>这条分工带来一个直接的好处：换后端不动调用方。JSON 后端与 SQLite 后端共用同一份契约测试套件（<code>packages/storage/storage/tests/contract.ts</code>），每个后端都要跑过同一批条款。</p>
+
+<h3 id="dsh-16-4-1-布局的两种">4.1 布局的两种</h3>
+
+<p><code>layout</code> 有两个值：</p>
+<ul>
+<li><code>single</code>（默认）：整个 unit 存成一份文档。</li>
+<li><code>per-record</code>：每条记录一份独立文档，用于<strong>记录大、稀疏、或可以单独丢弃</strong>的 unit——投影缓存就是这一类。</li>
+</ul>
+<p>逐记录布局做<strong>逐记录版本检查</strong>；行存储对两种布局都保留 unit 级的版本。</p>
+
+<h3 id="dsh-16-4-2-变更事件">4.2 变更事件</h3>
+
+<p>领域变更通过 <code>domain/changed</code>（<code>packages/storage/storage-domain/src/events.ts:46</code>）通知，载荷是 <code>DomainChanged</code>（<code>packages/storage/storage-domain/src/events.ts:11</code>）。</p>
+
+<h2 id="dsh-16-5-版本策略-三个数字而不是一个">五、版本策略：三个数字而不是一个</h2>
+
+<p>领域声明里有三个版本相关的字段，它们管的是三件不同的事。</p>
+
+<h3 id="dsh-16-5-1-当前版本">5.1 当前版本</h3>
+
+<p><code>version</code> 是当前格式版本。读的时候按所选布局强制检查。</p>
+
+<h3 id="dsh-16-5-2-兼容版本">5.2 兼容版本</h3>
+
+<p><code>compatibleVersions</code> 列出一批<strong>旧版本号</strong>，它们的存储记录<strong>当前的记录 schema 也接受</strong>。</p>
+<p>这个保证由声明领域的所有者背书：典型做法是把旧记录缺的那些字段声明成可选。</p>
+<p>读的时候直接接受这些版本，<strong>不改写已存数据</strong>；写的时候盖上当前版本号，<strong>不动没碰过的记录</strong>。</p>
+<p>所以当前 schema 必须能接受<strong>混代记录</strong>——即使 unit 上盖着当前版本的戳。这是这条策略的真实代价。</p>
+
+<h3 id="dsh-16-5-3-逐记录版本">5.3 逐记录版本</h3>
+
+<p><code>per-record</code> 文档的版本在接受集合之外时，<strong>读作不存在</strong>。</p>
+<p>这个选择和 <code>single</code> 布局不同：<code>single</code> 布局的介质版本不在当前版本与已声明兼容版本内时，拒绝并报 <code>version-mismatch</code>；<code>per-record</code> 则是「读不到就当没有」。</p>
+<p>为什么不同？因为 <code>per-record</code> 的单元定义就是「每条记录可以单独丢弃」。一条版本不对的记录，语义上就是不存在。</p>
+
+<h3 id="dsh-16-5-4-读不懂的记录怎么办">5.4 读不懂的记录怎么办</h3>
+
+<p>领域声明里还有一个字段决定 <code>open</code> 遇到不合 schema 的已存表记录时怎么办：</p>
+<ul>
+<li>缺省（默认）：<strong>整个 open 拒绝</strong>，报 <code>invalid-record</code>。这是权威数据的正确选择。</li>
+<li><code>'backup-and-skip'</code>：给那些「一条坏记录不该拖垮整个域」的域用。</li>
+</ul>
+<p>这是一个<strong>逐领域的选择</strong>，不是全局策略。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-storage-version.svg" alt="版本策略：三个数字管三件事" loading="lazy"><figcaption>版本策略：三个数字管三件事</figcaption></figure>
+
+<h2 id="dsh-16-6-批量操作的三种结局">六、批量操作的三种结局</h2>
+
+<p><code>deleteRecords</code> 是最能看出这套约定细致程度的地方。</p>
+<p><strong>正常结局</strong>：所有列出的记录都从可读状态消失，后端接受这一批之后才 resolve。拒绝时通常<strong>整批未应用</strong>。</p>
+<p><strong>不确定结局</strong>：无法建立或恢复批次状态的批量删除，以 <code>unknown-state</code> 拒绝。之后<strong>该 unit 的所有操作都以同一错误拒绝</strong>，直到 <code>close()</code> 释放它；关闭后的调用以 <code>closed</code> 拒绝。</p>
+<p>这是最要紧的一处设计。批量删除<strong>要么全成，要么全不成</strong>——但如果后端自己也不知道成没成，它不会假装知道，而是进入一个「这个 unit 现在不可用」的状态。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-storage-batch.svg" alt="批量删除的三种结局" loading="lazy"><figcaption>批量删除的三种结局</figcaption></figure>
+<p><strong>已落盘但调用方看到拒绝</strong>：<code>single</code> 布局在原子替换之后失败（比如目录 fsync 出错）时，新文件可能已经落在介质上，而调用方看到的是拒绝。</p>
+<p>这类情况的处理写得很具体：<strong>必须关闭后端及其领域，再重新打开以检查已存状态，然后决定是否重试</strong>。不能靠重试本身解决，因为可能已经删掉了。</p>
+
+<h2 id="dsh-16-7-会话日志的另一半-句柄与租约">七、会话日志的另一半：句柄与租约</h2>
+
+<p>这一节回到会话日志。第 03 篇讲的是事件怎么组织；这一节讲<strong>它们怎么落到介质上</strong>。</p>
+
+<h3 id="dsh-16-7-1-句柄是唯一入口">7.1 句柄是唯一入口</h3>
+
+<p><code>SessionHandle</code>（<code>packages/storage/storage/src/index.ts</code> 之外，在持久化 seam 的类型里）是<strong>通向已存储会话的一条打开通道</strong>。</p>
+<p>每一次日志读写都经由句柄流动，<strong>绝不经过按 id 寻址的服务方法</strong>。理由写在注释里：句柄是<strong>跨进程写租约把守的唯一入口</strong>。</p>
+<p>句柄有四条性质值得记住：</p>
+<ul>
+<li><strong>`read` 从不回退</strong>。它不会观察到比之前一次读更旧的状态。</li>
+<li><strong>写句柄读得到自己的追加</strong>。一个写句柄读自己刚追加的内容。</li>
+<li><strong>`close()` 是唯一的拆除</strong>。幂等、异步、<strong>刻意不可取消</strong>。<code>Symbol.asyncDispose</code> 委托给它。</li>
+<li><strong>已关闭句柄上的任何操作都以 `SessionHandleClosedError` 拒绝</strong>。</li>
+</ul>
+
+<h3 id="dsh-16-7-2-两种句柄-一种类型">7.2 两种句柄，一种类型</h3>
+
+<p>这一节之前还有一句该记的：<strong>每一次日志读写都经由句柄流动</strong>。这不是风格偏好，而是<strong>唯一能把「单写者所有权」这条规则落到执行上的办法</strong>——如果存在一条按 id 寻址的旁路，那条旁路就绕过了所有权检查。</p>
+<p>一种句柄类型同时服务读与写。</p>
+<p>一种句柄类型同时服务读与写。在读句柄上做修改是运行时的 <code>SessionReadOnlyError</code>，<strong>而不是类型层面的拆分</strong>。</p>
+<p>这个选择省掉了整套泛型与双类型，代价是错误从编译期挪到了运行期。</p>
+
+<h3 id="dsh-16-7-3-append-与-flush-的差别">7.3 append 与 flush 的差别</h3>
+
+<p>这是持久化里最要紧的一条语义。</p>
+<p><strong>`append` 是尽力而为</strong>：resolve 意味着这一批已被接受、已排序、并且在本后端实例上对读可见——<strong>但不承诺扛得住崩溃</strong>。后端可以在 append 背后缓冲或批量写物理。</p>
+<p><strong>`flush` 是耐久屏障</strong>：resolve 意味着<strong>每一个被确认过的 append 都已持久化</strong>，并且这个会话对其他进程已经实体化。</p>
+<p>一句注释把选择权交回调用方：<strong>必须扛住崩溃的地方就 flush</strong>；如果后端的 <code>append</code> 本身在 resolve 时就已经落盘，<code>flush</code> 就退化成「需要时才实体化」。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-storage-handle.svg" alt="句柄：append 与 flush 的差别" loading="lazy"><figcaption>句柄：append 与 flush 的差别</figcaption></figure>
+
+<h3 id="dsh-16-7-4-单写者所有权与租约">7.4 单写者所有权与租约</h3>
+
+<p>进程内的单写者所有权使得：在已有活跃持有者时，第二次 <code>open(id, 'write')</code> 以 <code>SessionAlreadyOwnedError</code> 拒绝。</p>
+<p>跨进程靠<strong>写租约</strong>。<code>SessionWriteLease</code>（<code>packages/session/session-persistence-sqlite/src/lease.ts:60</code>）是这个包的实现；租约失效时内核会释放锁。</p>
+<p>租约的实现有两个细节值得记住。</p>
+<p><strong>第一，锁是内核对象，不是文件锁。</strong> POSIX 上是非阻塞的 <code>flock(2)</code>，锁在日志旁边的 <code>session.lock</code> 上（<code>LEASE_FILENAME</code>，<code>packages/session/session-persistence-sqlite/src/lease.ts:42</code>）；Windows 上是一个由该路径派生的<strong>命名内核信号量</strong>，不是文件句柄。后者的好处很实在：读者、搜索、删目录在锁持有期间照常进行。</p>
+<p><strong>第二，POSIX 上锁的是 inode，不是路径。</strong> 所以拿到锁之后还要回头核对锁住的那个 inode 是不是锁路径上的那个文件；不是就重来（<code>packages/session/session-persistence-sqlite/src/lease.ts:113</code>）。因为锁文件被删掉又重建过的话，新文件带的是新 inode，<strong>锁住一个已被 unlink 的孤儿 inode 证明不了任何事</strong>。</p>
+<p>还有一条<strong>刻意不做</strong>的事：<strong>没有过期时间</strong>。一个活着但卡死的持有者会一直持锁，直到它的进程退出。理由写得很直白：一个卡住的写者恢复之后如果被抢占了，它的续写会把日志写花——<strong>宁可阻塞，也不允许被 expropriate</strong>。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>锁文件<strong>永远不删</strong>。</p>
+<p>每个拿到的锁都属于一个已实体化或即将实体化的会话，留下的文件保持着后来者要核对的那个稳定 inode。「清理临时文件」这个直觉在这套实现里是错的。</p>
+</aside>
+
+<h3 id="dsh-16-7-5-新鲜度的跨句柄保证">7.5 新鲜度的跨句柄保证</h3>
+
+<p>一次 <code>append</code> 或 <code>flush</code> 在写句柄上 resolve 之后，<strong>在这之后开始</strong>的每一次读——无论在哪个句柄上，也无论通过 <code>stat</code> / <code>list</code>——都至少能看到那个前缀。</p>
+<p>与变更并发的读，除了「有效的连续前缀」之外没有任何顺序承诺。</p>
+
+<h3 id="dsh-16-7-6-实体化可以推迟">7.6 实体化可以推迟</h3>
+
+<p>已创建的会话<strong>自 `create` 完成之刻起</strong>就能在本进程内被观察到，而<strong>后端可以把物理实体化推迟</strong>到第一次 <code>append</code> 或 <code>flush</code>。</p>
+<p>其他进程只能看到已实体化的会话——<strong>一个在崩溃前从未实体化的会话等于从未存在</strong>。这一句把「创建」和「持久」区分开：创建是内存事实，持久是介质事实。</p>
+
+<h2 id="dsh-16-8-sqlite-后端-schema-冷归档与迁移">八、SQLite 后端：schema、冷归档与迁移</h2>
+
+<p><code>SqliteSessionPersistence</code>（<code>packages/session/session-persistence-sqlite/src/persistence.ts:47</code>）实现持久化服务，<code>create</code>（<code>packages/session/session-persistence-sqlite/src/persistence.ts:192</code>）与 <code>open</code>（<code>packages/session/session-persistence-sqlite/src/persistence.ts:202</code>）是它的两个入口。</p>
+
+<h3 id="dsh-16-8-1-schema-版本与迁移">8.1 schema 版本与迁移</h3>
+
+<p><code>SCHEMA_VERSION = 3</code>（<code>packages/session/session-persistence-sqlite/src/schema.ts:8</code>）。这是一个会变的数字，所以必然有迁移。</p>
+<p><code>LegacySessionMigration</code>（<code>packages/session/session-persistence-sqlite/src/migration.ts:14</code>）负责从旧的 JSONL 形态迁过来。它暴露的类型 <code>JsonlBackend</code> 只挑了旧后端的一小部分能力（<code>stat</code>、<code>hasStoredJsonl</code>、<code>prepare</code>、<code>list</code>）——<strong>迁移只需要读，不需要能写</strong>。</p>
+
+<h3 id="dsh-16-8-2-冷归档-日志搬出主库">8.2 冷归档：日志搬出主库</h3>
+
+<p><code>EVENT_CODEC_COLD = 254</code>（<code>packages/session/session-persistence-sqlite/src/cold.ts:19</code>）是一个特殊的事件编码，表示「这一段已经搬走了」。</p>
+<p><code>archiveSession(directory, header, inheritedCount, ...)</code>（<code>packages/session/session-persistence-sqlite/src/cold.ts:52</code>）把一段会话归档到目录里，<code>readArchive(directory, locator, signal)</code>（<code>packages/session/session-persistence-sqlite/src/cold.ts:103</code>）再把它读回来。</p>
+<p>归档记录本身很小：一个 uuid（<code>archive</code>）、一个 sha256、一个字节数（<code>ColdArchive</code>，<code>packages/session/session-persistence-sqlite/src/cold.ts:34</code>）。<strong>内容不进库，进的是一个指针加一个校验和。</strong></p>
+<p>归档文件本身是<strong>压缩过的整段 JSONL</strong>：<code>archiveSession</code>（<code>packages/session/session-persistence-sqlite/src/cold.ts:52</code>）把 header 与事件流拼成一个 JSONL 文本，用 Zstandard 压成 <code>.jsonl.zst</code>，写的时候先写 <code>.tmp</code> 再发布成正式文件。</p>
+<p>压缩不是可有可无的。有一个硬上限：<code>MAX_ARCHIVE_BYTES = 256 * 1024 * 1024</code>（<code>packages/session/session-persistence-sqlite/src/cold.ts:22</code>），压缩后还留 1 MiB 的余量给帧头。<strong>超了就不归档</strong>，函数返回 <code>undefined</code>，调用方保留原来的数据而不是截断。</p>
+<p>事件数也要对得上：<code>count !== eventCount</code> 就返回 <code>undefined</code>。宁可这一段不搬走，也不要搬走一份条数对不上的档案。</p>
+<p>读回来的时候做两件事：按 sha256 校验（数据库在放掉内联载荷之前就把校验和钉住了），以及解压时带上同样的字节上限，防止一个坏包撑爆内存。</p>
+<p>日志无限增长是这个机制存在的理由：主库只留活跃的部分，冷的部分搬到便宜的地方，事件流里留一个「这里有归档」的标记。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-storage-cold.svg" alt="冷归档：日志搬出主库" loading="lazy"><figcaption>冷归档：日志搬出主库</figcaption></figure>
+
+<h3 id="dsh-16-8-3-两个存储后端不是一回事">8.3 两个存储后端不是一回事</h3>
+
+<p><code>JsonStorageBackend</code>（<code>packages/storage/storage-json/src/index.ts:39</code>）为每个 unit <strong>原子地重新发布一份人类可读文件</strong>（<code>writeAtomic</code>，<code>packages/storage/storage-json/src/atomic.ts:24</code>）。</p>
+<p><code>SqliteStorageBackend</code>（<code>packages/storage/storage-sqlite/src/index.ts:57</code>）在<strong>单个数据库里每行存一份文档</strong>，用于频繁更新的数据。<code>SqliteKvUnit</code>（<code>packages/storage/storage-sqlite/src/unit.ts:28</code>）是它的 unit 实现。</p>
+<p>分工很清楚：<strong>要人看、要能直接编辑、要能进 git 的用 JSON；要频繁改、要素引的用 SQLite。</strong></p>
+<p>两个后端连<strong>契约测试</strong>都是同一份（<code>packages/storage/storage/tests/contract.ts</code>）。后端之间允许有差别的地方只有一处：介质的形状。其余每一条——版本不匹配怎么拒、批量删除的语义、<code>unknown-state</code> 之后的行为——都必须逐字一致。</p>
+<p>这也是「换后端不动调用方」这句话的兑现方式：不是靠约定，是靠同一批测试逼着两个实现对齐。写第三个后端时，先跑这批测试，你会立刻知道自己漏了哪几条。</p>
+
+<h2 id="dsh-16-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>三层分工</td><td>想知道「数据存在哪」要跨三个包</td><td>第一次排查存储问题</td></tr>
+      <tr><td>append 不保证耐久</td><td>崩了丢最后一段</td><td>没 flush 就重启</td></tr>
+      <tr><td>批量删除可能半途</td><td>一批记录删了一半</td><td>逐记录布局的批次被中断</td></tr>
+      <tr><td>unknown-state 之后 unit 不可用</td><td>一个坏批次让整个 unit 停摆</td><td>介质故障</td></tr>
+      <tr><td>换后端要重跑契约</td><td>新后端的坑在测试里才暴露</td><td>接入第三个后端</td></tr>
+      <tr><td>混代记录</td><td>老记录缺字段，读的时候要兜</td><td>升级领域版本</td></tr>
+      <tr><td>冷归档两段路径</td><td>归档后的事件要多走一次 IO</td><td>长会话读取</td></tr>
+      <tr><td>租约跨进程</td><td>另一个进程抢不到写权</td><td>两个进程开同一个会话</td></tr>
+  </tbody>
+</table>
+<p>其中「append 不保证耐久」是最容易被误用的一条：它看起来像普通的异步写接口，但它的 resolve <strong>不承诺崩溃安全</strong>。代码里少一次 flush，就是一次潜在的丢日志。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>三处「不知道就承认不知道」的设计要记下来：</p>
+<ul>
+<li><strong>批量删到一半</strong>：后端说得出成没成就整批处理，说不出就报 <code>unknown-state</code>，并把整个 unit 隔离。</li>
+<li><strong>冷归档超限</strong>：不截断，直接不归档，返回 <code>undefined</code>。</li>
+<li><strong>写租约卡死</strong>：没有过期时间，宁可一直阻塞也不抢占。</li>
+</ul>
+<p>这三处的共同点是<strong>不用「看起来成功」的状态覆盖真实的不确定</strong>。自己实现的时候最容易走的弯路恰恰相反——超时了给个空结果、失败了标记成完成、对方活着就一直等。这类系统在顺利时看不出差别，出事时才发现自己已经撒了三个不同的谎。</p>
+</aside>
+
+<h2 id="dsh-16-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>句柄是唯一入口</td><td>绕过句柄直接按 id 写</td><td>没有这样的 API；所有路径都经句柄</td></tr>
+      <tr><td>单写者所有权</td><td>同一 id 打开第二个写句柄</td><td><code>SessionAlreadyOwnedError</code></td></tr>
+      <tr><td>读句柄不能写</td><td>在读句柄上 append</td><td><code>SessionReadOnlyError</code></td></tr>
+      <tr><td>append 不等于耐久</td><td>append 后直接杀进程，不 flush</td><td>最后一段可能丢，之前的在</td></tr>
+      <tr><td>flush 之后一定在</td><td>flush 后杀进程</td><td>全部在</td></tr>
+      <tr><td>跨句柄新鲜度</td><td>写句柄 append 后另开读句柄</td><td>读得到那个前缀</td></tr>
+      <tr><td>读不回退</td><td>同一个句柄连续读</td><td>后一次不早于前一次</td></tr>
+      <tr><td>批量删除全成全不成</td><td>批处理中途断电</td><td>整批应用或整批未应用</td></tr>
+      <tr><td>unknown-state 隔离</td><td>制造一次无法恢复的批量删除</td><td>该 unit 之后所有操作同错，<code>close()</code> 后释放</td></tr>
+      <tr><td>版本策略</td><td>造一份旧版本记录再读</td><td>兼容版本读得出且不改写；不在集合里读作不存在</td></tr>
+      <tr><td>权威域拒绝坏记录</td><td>域里塞一条不合 schema 的记录</td><td>整个 open 以 <code>invalid-record</code> 拒绝</td></tr>
+      <tr><td>冷归档可读回</td><td>归档一段再读</td><td>内容一致，校验和能验</td></tr>
+  </tbody>
+</table>
+<p>验证顺序：先验<strong>耐久语义</strong>（append 与 flush 的差别），再验<strong>所有权</strong>（句柄与租约），最后验<strong>版本与降级</strong>。耐久语义错了会丢数据，其余错了最多是读不出来。</p>
+<p>两条建议做成自动化回归：</p>
+<ul>
+<li><strong>append 后直接杀进程</strong>（不 flush）：最后一段可能丢，之前的必须在。这条是这一层唯一真正会丢数据的路径。</li>
+<li><strong>unknown-state 之后 unit 不可用</strong>：制造一次无法恢复的批量删除，确认该 unit 之后所有操作同错、<code>close()</code> 之后释放。</li>
+</ul>
+<p>第一条不自动化，就只能靠人肉记得「哪些地方必须 flush」——而这类知识在人脑子里活不过一次重构。</p>
+
+<h2 id="dsh-16-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的持久化有几种形状？是都塞进一个日志，还是分了 seam？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的写入接口 resolve 之后，崩溃能不能保住这一段？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>有没有一条显式的 flush 路径，还是全靠 append 的副作用？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>两个进程能同时打开同一个会话吗？写权归谁？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的读会回退吗？另一个句柄上的新数据读得到吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>批量操作中途失败，你的系统知道成没成吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的存储抽象有没有把「名字」「语义」「介质」三件事分开？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>换后端的时候，你的调用方需要改吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>领域版本升级之后，老记录你读得了吗？混代记录你的 schema 扛得住吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一条坏记录该不该拖垮整个域，这个决定是逐域定的还是全局定的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的日志会无限增长吗？搬走的那部分怎么找回来？</li>
+</ul>
+
+<h2 id="dsh-16-12-小结">小结</h2>
+
+<p>这一层做的就两件事：把「名字」「语义」「介质」分成三个角色各管一段，再把「耐久」这件事从写入接口里单独拎出来。</p>
+<p>最值得学的地方是<strong>枢纽不做 IO</strong>。<code>ctx.storage</code> 只是一张名字到后端的表加一张可扩展的形式表，它不认识 JSON，也不认识 SQLite。所有介质知识都留在后端，所有领域知识都留在数据形式里。这条分工让「换后端」变成一件只动配置的事。</p>
+<p>最贵的地方在<strong>耐久性是显式的</strong>。<code>append</code> 不承诺扛得住崩溃，<code>flush</code> 才承诺；批量删除可能半途；写租约宁可阻塞也不抢占。这些约定在顺利时完全看不出来，只有在一次断电之后才现形——而现形的时候，丢的已经是一段日志了。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-16-1-存储有两个-seam-不要混">一、存储有两个 seam，不要混</a><a class="reading-toc-link level-2" href="#dsh-16-2-枢纽-ctx-storage-一张名字到后端的表">二、枢纽 ctx.storage：一张名字到后端的表</a><a class="reading-toc-link level-3" href="#dsh-16-2-1-后端是一张表">2.1 后端是一张表</a><a class="reading-toc-link level-3" href="#dsh-16-2-2-数据形式挂在枢纽上">2.2 数据形式挂在枢纽上</a><a class="reading-toc-link level-3" href="#dsh-16-2-3-一个防竞态的小设计">2.3 一个防竞态的小设计</a><a class="reading-toc-link level-2" href="#dsh-16-3-后端约定-拥有介质-提供可选的操作组">三、后端约定：拥有介质，提供可选的操作组</a><a class="reading-toc-link level-3" href="#dsh-16-3-1-打开后的-unit-提供什么">3.1 打开后的 unit 提供什么</a><a class="reading-toc-link level-2" href="#dsh-16-4-数据形式-领域是语义">四、数据形式：领域是语义</a><a class="reading-toc-link level-3" href="#dsh-16-4-1-布局的两种">4.1 布局的两种</a><a class="reading-toc-link level-3" href="#dsh-16-4-2-变更事件">4.2 变更事件</a><a class="reading-toc-link level-2" href="#dsh-16-5-版本策略-三个数字而不是一个">五、版本策略：三个数字而不是一个</a><a class="reading-toc-link level-3" href="#dsh-16-5-1-当前版本">5.1 当前版本</a><a class="reading-toc-link level-3" href="#dsh-16-5-2-兼容版本">5.2 兼容版本</a><a class="reading-toc-link level-3" href="#dsh-16-5-3-逐记录版本">5.3 逐记录版本</a><a class="reading-toc-link level-3" href="#dsh-16-5-4-读不懂的记录怎么办">5.4 读不懂的记录怎么办</a><a class="reading-toc-link level-2" href="#dsh-16-6-批量操作的三种结局">六、批量操作的三种结局</a><a class="reading-toc-link level-2" href="#dsh-16-7-会话日志的另一半-句柄与租约">七、会话日志的另一半：句柄与租约</a><a class="reading-toc-link level-3" href="#dsh-16-7-1-句柄是唯一入口">7.1 句柄是唯一入口</a><a class="reading-toc-link level-3" href="#dsh-16-7-2-两种句柄-一种类型">7.2 两种句柄，一种类型</a><a class="reading-toc-link level-3" href="#dsh-16-7-3-append-与-flush-的差别">7.3 append 与 flush 的差别</a><a class="reading-toc-link level-3" href="#dsh-16-7-4-单写者所有权与租约">7.4 单写者所有权与租约</a><a class="reading-toc-link level-3" href="#dsh-16-7-5-新鲜度的跨句柄保证">7.5 新鲜度的跨句柄保证</a><a class="reading-toc-link level-3" href="#dsh-16-7-6-实体化可以推迟">7.6 实体化可以推迟</a><a class="reading-toc-link level-2" href="#dsh-16-8-sqlite-后端-schema-冷归档与迁移">八、SQLite 后端：schema、冷归档与迁移</a><a class="reading-toc-link level-3" href="#dsh-16-8-1-schema-版本与迁移">8.1 schema 版本与迁移</a><a class="reading-toc-link level-3" href="#dsh-16-8-2-冷归档-日志搬出主库">8.2 冷归档：日志搬出主库</a><a class="reading-toc-link level-3" href="#dsh-16-8-3-两个存储后端不是一回事">8.3 两个存储后端不是一回事</a><a class="reading-toc-link level-2" href="#dsh-16-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-16-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-16-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-16-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/24/deepseek-harness-15-workspace-deliverables/"><small>← 上一篇</small><span>工作区、变更与交付物</span></a></div><div><a href="/2026/12/26/deepseek-harness-17-frontend-gateway/"><small>下一篇 →</small><span>前端、网关与信任边界</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

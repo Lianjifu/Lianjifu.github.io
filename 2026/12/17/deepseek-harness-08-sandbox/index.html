@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 08 · 沙箱与执行边界 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第八篇：三档文件访问策略怎么从声明落成强制、沙箱装不上时为什么必须失败而不是降级裸跑，以及溢出、超时、重复三道守门。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 08 · 沙箱与执行边界">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/17/deepseek-harness-08-sandbox/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第八篇：三档文件访问策略怎么从声明落成强制、沙箱装不上时为什么必须失败而不是降级裸跑，以及溢出、超时、重复三道守门。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-17T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-17T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/17/deepseek-harness-08-sandbox/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 08 ·</span>
+      <h1 class="post-title" itemprop="name headline">沙箱与执行边界</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-17T10:00:00+08:00">2026-12-17</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>第二辑讲的是能力面。这一篇拆的是执行侧的第一道门：模型能改世界的那条通道上，「哪些文件不许动」这条规则由谁说了算，以及它说不说算的时候怎么失败。</p>
+  <p>这一篇的结论先摆出来：<strong>沙箱的全部意义在于它不是可选项</strong>。装不上就失败，绝不降级裸跑。</p>
+</blockquote>
+
+<h2 id="dsh-08-1-执行边界为什么不能只写在配置里">一、执行边界为什么不能只写在配置里</h2>
+
+<p>模型能做的事无非两种：开口说话，动手调工具。说话进不了世界，工具可以。所以「模型能不能改这个文件」这个问题，最终要由一个<strong>模型改不了的东西</strong>来回答。</p>
+<p>常见的做法是在系统提示里写一句「不要修改 X 目录」。这句话不成立，原因有三个。</p>
+<p><strong>提示是建议，不是约束。</strong> 模型可能遵守，也可能不遵守；而且当上下文里出现一段更强的指令时，遵守与否就不再由这句提示决定。</p>
+<p><strong>提示管不了路径。</strong> 模型给出的路径是一个字符串，完全可能是 <code>../../etc/passwd</code>。提示没法在字符串上判断，判断必须发生在路径被使用的那一刻。</p>
+<p><strong>提示管不了模型看不见的东西。</strong> 命令里嵌的 <code>curl</code>、脚本里嵌的 <code>rm</code>，模型自己看不见执行结果。</p>
+<p>所以这套源码的做法是：<strong>策略由宿主解析、由宿主强制</strong>。配置里写的是「声明」，真正让声明生效的是三层不同强度的强制机制——进程内的文件围栏、被包装的子进程、内核级别的 runner。</p>
+<p>难的地方也随之清楚了。一个「三档策略」听起来只是三个枚举值，但要让这三个枚举值真的落成强制，得回答五个问题：</p>
+<ul>
+<li>谁来解析这次调用适用哪一档？</li>
+<li>「工作区」是哪个目录，它从哪来？</li>
+<li>文件工具和 shell 工具用同一套策略吗？</li>
+<li>沙箱装不上的时候怎么办？</li>
+<li>策略被违反之后，模型还能不能继续？</li>
+</ul>
+<p>这五个问题构成本篇的骨架。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>判断一套沙箱设计，只看两件事：<strong>它的默认值朝哪边倒</strong>，以及<strong>它装不上的时候怎么办</strong>。策略写得再细，如果默认值是宽松的、失败时是降级的，那么沙箱只是一段可以绕过的建议。</p>
+</aside>
+
+<h2 id="dsh-08-2-三个概念-模式-策略-强制结果">二、三个概念：模式、策略、强制结果</h2>
+
+<p>这套源码只有三个概念，剩下全是它们的组合。分清这三个，后面所有的复杂度都有位置放。</p>
+
+<h3 id="dsh-08-2-1-模式-一句话说明白允许什么">2.1 模式：一句话说明白允许什么</h3>
+
+<p><code>SandboxMode</code> 是三个字符串（<code>packages/sandbox/sandbox/src/index.ts:40</code>）：</p>
+<pre><code class="language-ts">export type SandboxMode = 'read-only' | 'workspace-write' | 'danger-full-access'</code></pre>
+<p><code>read-only</code> 只允许必要的写入汇，比如 POSIX runner 授予的 <code>/dev/null</code>；<code>workspace-write</code> 允许工作区根目录、显式声明的额外目录、以及后端承诺的临时区域；<code>danger-full-access</code> 绕过约束。</p>
+<p>三件事值得单独拎出来。</p>
+<p><strong>这个词汇只管文件效果。</strong> 网络访问和进程可见性不在这套词汇里（<code>packages/sandbox/sandbox/src/index.ts:36</code>）。想顺手解决网络隔离，得另找机制。</p>
+<p><strong>只有前两档能被送到提供方。</strong> <code>ConfinedSandboxMode</code> 是 <code>Exclude&lt;SandboxMode, 'danger-full-access'&gt;</code>（<code>packages/sandbox/sandbox/src/index.ts:43</code>）。第三档的消费者直接 spawn 原始 argv，根本不调用 <code>ctx.sandbox</code>——它没有边界可传。</p>
+<p><strong>三档不是三级刻度。</strong> <code>read-only</code> 到 <code>workspace-write</code> 是加法关系，<code>danger-full-access</code> 是另一个维度：它不是「更多可写根」，而是「不设边界」。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-modes.svg" alt="三档策略：可写的范围与谁来强制" loading="lazy"><figcaption>三档策略：可写的范围与谁来强制</figcaption></figure>
+<p>下面这个交互台把三档各自落到执行上的那一步摆出来——<strong>点一档，左边换成那一档真正执行的代码</strong>，第四个节点是沙箱装不上时的落点。</p>
+<div class="dsh-lab" id="dsh-lab-sandbox">
+<div class="dsh-lab-head"><b>三档策略各自怎么落地</b><span>点节点，左边换成那一档的实现</span></div>
+<div class="dsh-lab-grid">
+<div class="dsh-lab-code">
+<div class="dsh-code-panel is-on" data-code="ro">
+<div class="dsh-code-head"><span>1 read-only · 写操作一律拒</span><em>fs-sandbox/src/index.ts:181</em></div>
+<pre><code>// packages/fs/fs-sandbox/src/index.ts:181
+if (mode === 'read-only') {
+  throw new FsError(
+    `cannot write "${target.displayPath}": ` +
+    'file access denied under read-only mode',
+    'FS_SANDBOX_DENIED')
+}</code></pre>
+<p class="dsh-code-note">读取不受影响，三档都允许读。</p>
+</div>
+<div class="dsh-code-panel" data-code="ww">
+<div class="dsh-code-head"><span>2 workspace-write · 规范化后判断包含</span><em>fs-sandbox/src/index.ts:187</em></div>
+<pre><code>// packages/fs/fs-sandbox/src/index.ts:187
+const fresh = await this.resolve(target.displayPath)
+for (const root of writableRoots(policy)) {
+  if (await isPathUnder(fresh.targetKey, root)) {
+    return fresh
+  }
+}
+throw new FsError(..., 'FS_SANDBOX_DENIED')</code></pre>
+<p class="dsh-code-note">写回去的是刚解析出的那个路径，不是旧的。</p>
+</div>
+<div class="dsh-code-panel" data-code="dfa">
+<div class="dsh-code-head"><span>3 danger-full-access · 不设边界</span><em>bash-sandbox/src/index.ts:92</em></div>
+<pre><code>// packages/shell/bash-sandbox/src/index.ts:92
+if (mode === 'danger-full-access') {
+  return SandboxBashExecutor.decorateResult(
+    await super.execute(spec),
+    result =&gt; ({ ...result,
+      sandbox: { mode, denied: false } }),
+  )
+}</code></pre>
+<p class="dsh-code-note">这一档根本不调用 ctx.sandbox。</p>
+</div>
+<div class="dsh-code-panel" data-code="closed">
+<div class="dsh-code-head"><span>4 沙箱装不上 · 失败而不是裸跑</span><em>sandbox-local/src/index.ts:549</em></div>
+<pre><code>// packages/sandbox/sandbox-local/src/index.ts:549
+if (this.selectedRunner === 'unavailable') {
+  throw new SandboxUnavailableError(mode)
+}
+// packages/sandbox/sandbox/src/index.ts:143
+export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
+<p class="dsh-code-note">原始 argv 不会被原样放回去，命令不执行。</p>
+</div>
+</div>
+<div class="dsh-lab-canvas">
+<svg class="dsh-flow-svg" viewBox="0 0 260 400" role="img" aria-label="三档策略各自怎么落地">
+<path class="dsh-route" id="dsh-route-dsh-lab-sandbox" d="M 22,30 L 22,348"/>
+<path class="dsh-route-flow" d="M 22,30 L 22,348"/>
+<circle class="dsh-runner" r="4.5"><animateMotion dur="36s" repeatCount="indefinite" rotate="auto"><mpath href="#dsh-route-dsh-lab-sandbox" xlink:href="#dsh-route-dsh-lab-sandbox"/></animateMotion></circle>
+<g class="dsh-node" data-pick="ro" tabindex="0" role="button" aria-label="read-only"><circle cx="22" cy="30" r="12"/><text class="dsh-num" x="22" y="34">1</text><text class="dsh-node-label" x="42" y="35">read-only</text></g>
+<g class="dsh-node" data-pick="ww" tabindex="0" role="button" aria-label="workspace-write"><circle cx="22" cy="136" r="12"/><text class="dsh-num" x="22" y="140">2</text><text class="dsh-node-label" x="42" y="141">workspace-write</text></g>
+<g class="dsh-node" data-pick="dfa" tabindex="0" role="button" aria-label="danger-full-access"><circle cx="22" cy="242" r="12"/><text class="dsh-num" x="22" y="246">3</text><text class="dsh-node-label" x="42" y="247">danger-full-access</text></g>
+<g class="dsh-node" data-pick="closed" tabindex="0" role="button" aria-label="沙箱装不上"><circle cx="22" cy="348" r="12"/><text class="dsh-num" x="22" y="352">4</text><text class="dsh-node-label" x="42" y="353">沙箱装不上</text></g>
+</svg>
+</div>
+</div>
+<p class="dsh-lab-note">前三档是策略，最后一个节点是策略无法执行时的落点。</p>
+</div>
+
+<h3 id="dsh-08-2-2-策略-这一次调用允许碰什么">2.2 策略：这一次调用允许碰什么</h3>
+
+<p><code>SandboxExecutionPolicy</code>（<code>packages/sandbox/sandbox/src/index.ts:50</code>）是四个字段：<code>mode</code>、<code>workspaceRoot</code>、<code>additionalWritableRoots</code>、<code>sessionId</code>。</p>
+<p><code>SandboxPolicy</code>（<code>packages/sandbox/sandbox/src/index.ts:88</code>）是它收窄后的版本，<code>mode</code> 只能是受约束的两档。</p>
+<p>三个设计决定值得注意。</p>
+<p><strong>策略逐调用携带，不挂在提供方上。</strong> 源码注释写得很直接：两个消费者可以同时用不同策略跑在同一个提供方上，一次被批准的提权重试也是一次<strong>新的调用</strong>，只是策略更宽（<code>packages/sandbox/sandbox/src/index.ts:84</code>）。代价是提供方不能缓存策略，每次都要重新包装 argv。</p>
+<p><strong>`workspaceRoot` 在用不到它的模式下也带着。</strong> 理由写在同一个接口的注释里：调用方只解析一次策略，再决定走哪条强制路径（<code>packages/sandbox/sandbox/src/index.ts:46</code>）。如果策略要按模式决定要不要携带 root，调用方就得解析两次，或者在调用点做模式分支。</p>
+<p><strong>可写根只有一处定义。</strong> <code>writableRoots(policy)</code>（<code>packages/sandbox/sandbox/src/roots.ts:103</code>）是 <code>workspace-write</code> 的规范、去重后的允许列表：工作区根、显式额外目录、<code>/tmp</code>、以及 <code>os.tmpdir()</code>。<code>read-only</code> 返回空数组。<code>canonicalPath</code>（<code>packages/sandbox/sandbox/src/roots.ts:62</code>）用 <code>realpathSync.native</code> 规范化，因为 macOS 上 <code>/tmp</code> 其实是 <code>/private/tmp</code>，按字面写就会匹配不到任何东西。</p>
+<p>代价：所有强制方都必须走这一个函数。少走一个就会出现「写工具写不了 <code>/tmp</code> 但 bash 能写」这种不对称。</p>
+
+<h3 id="dsh-08-2-3-强制结果-后端报告的事实">2.3 强制结果：后端报告的事实</h3>
+
+<p><code>ConfinedArgv</code>（<code>packages/sandbox/sandbox/src/index.ts:114</code>）是提供方交回来的东西，四样：包装后的 <code>argv</code>、<code>enforcement</code>、<code>denialSignatures</code>、<code>runnerFailureRules</code>。</p>
+<p><code>enforcement</code> 只有 <code>full</code> 和 <code>partial</code> 两个值（<code>packages/sandbox/sandbox/src/index.ts:78</code>），含义是<strong>后端对这个模式的承诺兑现到了什么程度</strong>。<code>partial</code> 表示活跃的后端或较旧的内核 ABI 只管控了承诺中的一部分文件效果。</p>
+<p><code>denialSignatures</code> 是<strong>这个后端的方言</strong>：bwrap 的只读 bind 报 <code>EROFS</code> 文本，Landlock 报 <code>EACCES</code>，Seatbelt 报 <code>EPERM</code>（<code>packages/sandbox/sandbox-local/src/index.ts:226</code>）。源码说明为什么不能取跨后端的并集：并集会声称某个后端从不产生的拒绝（<code>packages/sandbox/sandbox/src/index.ts:119</code>）。</p>
+<p><code>runnerFailureRules</code> 标记的是 runner <strong>在执行命令之前</strong>就失败了的证据（<code>packages/sandbox/sandbox/src/index.ts:100</code>），本篇第五章的主角。</p>
+
+<h2 id="dsh-08-3-策略从哪来-三级优先级与工作区根">三、策略从哪来：三级优先级与工作区根</h2>
+
+<p><code>ctx.sandboxPolicy.resolve()</code> 是唯一的解析入口（<code>packages/sandbox/sandbox-policy/src/index.ts:212</code>）。它返回完整的一份策略，调用方不需要自己拼。</p>
+
+<h3 id="dsh-08-3-1-模式的三级优先级">3.1 模式的三级优先级</h3>
+
+<p>优先级写在返回语句里，一行就够（<code>packages/sandbox/sandbox-policy/src/index.ts:219</code>）：显式传入的已批准模式，会话最后一次 <code>sandbox/mode</code> 事件，部署默认值。</p>
+<p>部署默认值是 <code>read-only</code>（<code>packages/sandbox/sandbox-policy/src/index.ts:140</code>）。这是 fail-safe 的方向：想让会话能写工作区，必须显式 opt in。</p>
+<p>会话覆盖没有单独的存储。<code>setSandboxMode</code> 追加一条 <code>sandbox/mode</code> 事件（<code>packages/sandbox/sandbox-policy/src/session-mode.ts:53</code>），一个投影单元把它折叠成该会话的当前模式（<code>packages/sandbox/sandbox-policy/src/index.ts:181</code>）。好处是覆盖状态随会话日志一起持久化，重放能复现；两个会话互相看不到对方的覆盖。</p>
+<p>代价：<code>sandbox/mode</code> 是 log-only 事件，不进模型对话历史，只进系统上下文。排查「这次为什么能写」时，要去会话事件表里翻，不能在对话里找。</p>
+
+<h3 id="dsh-08-3-2-工作区根的三个来源">3.2 工作区根的三个来源</h3>
+
+<p><code>workspace-write</code> 的边界就是「工作区根」，所以它从哪来很要紧。<code>sessionWorkspaceRoot</code>（<code>packages/sandbox/sandbox-policy/src/index.ts:230</code>）按顺序取：</p>
+<ol>
+<li><code>workingDirectory</code> 服务给出的会话目录；</li>
+<li>会话 header 里的 <code>cwd</code>；</li>
+<li>部署配置的 <code>workspaceRoot</code>，默认 <code>process.cwd()</code>。</li>
+</ol>
+<p>会话目录是相对路径或含 NUL 字节时，抛 <code>SandboxInvalidRootError</code>，错误码 <code>SANDBOX_INVALID_ROOT</code>（<code>packages/sandbox/sandbox/src/roots.ts:23</code>）。</p>
+<p>这意味着<strong>宿主把会话挪到别的目录，边界就跟着挪</strong>。工作区不是配置里写死的常量。</p>
+
+<h3 id="dsh-08-3-3-额外可写目录">3.3 额外可写目录</h3>
+
+<p><code>additionalWritableRoots</code> 是配置项与会话运行期注册的合集，两者在解析时一起快照（<code>packages/sandbox/sandbox-policy/src/index.ts:215</code>）。执行的时候再校验一遍：路径缺失、不是目录、是符号链接，都拒绝（<code>packages/sandbox/sandbox/src/roots.ts:36</code>）。</p>
+<p><code>registerWritableRoot</code>（<code>packages/sandbox/sandbox-policy/src/index.ts:252</code>）用 <code>ctx.effect</code> 注册，dispose 只移除自己那一条，别人的授权不受影响。它<strong>不写日志</strong>，所以 resume 或 fork 之后必须重新注册。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-resolve.svg" alt="策略从哪来：三级优先级与工作区根" loading="lazy"><figcaption>策略从哪来：三级优先级与工作区根</figcaption></figure>
+
+<h3 id="dsh-08-3-4-策略也进系统提示">3.4 策略也进系统提示</h3>
+
+<p><code>renderPolicyContext</code>（<code>packages/sandbox/sandbox-policy/src/index.ts:62</code>）把当前策略写进系统提示，让模型知道自己的处境。这句话里有一句很克制：<strong>不要仅因为这个策略就拒绝必要的修改</strong>——模型该试就试，碰壁了工具会告诉它边界在哪。</p>
+
+<h2 id="dsh-08-4-同一份策略-三条强制路径">四、同一份策略，三条强制路径</h2>
+
+<p>策略解析完只是拿到了一份声明。要让它生效，得看它落到哪条路径上。这套源码里有三条路径，机制完全不同，但吃的是同一份策略。</p>
+
+<h3 id="dsh-08-4-1-进程内文件围栏-fs-sandbox">4.1 进程内文件围栏：fs-sandbox</h3>
+
+<p><code>SandboxedFileSystem</code>（<code>packages/fs/fs-sandbox/src/index.ts:55</code>）继承 <code>LocalFileSystem</code>，把 resolve、stat、读取、列举、原子写、读-改-写临界区全部继承下来，只在<strong>六个改动类操作</strong>上各加一道围栏。读取一律放行——三档模式都允许读。</p>
+<p>围栏本体是 <code>checkedTarget</code>（<code>packages/fs/fs-sandbox/src/index.ts:177</code>），三档各走一条：</p>
+<ul>
+<li><code>danger-full-access</code>：原样返回目标，不围栏。</li>
+<li><code>read-only</code>：抛 <code>FsError</code>，错误码 <code>FS_SANDBOX_DENIED</code>（<code>packages/fs/fs-sandbox/src/index.ts:182</code>）。</li>
+<li><code>workspace-write</code>：<strong>重新 resolve 一次</strong>拿到最新的规范路径，再检查它是否落在某个可写根之下，不落就拒绝（<code>packages/fs/fs-sandbox/src/index.ts:187</code>、<code>packages/fs/fs-sandbox/src/index.ts:196</code>）。</li>
+</ul>
+<p>重新 resolve 这一步是重点。检查完返回的是<strong>那个新鲜的路径</strong>，后面的写操作用的就是它——不存在「在这里检查、在那里写」的窗口。源码承认残留的 TOCTOU 只有一个：围栏复查与系统调用之间，祖先符号链接被换掉（<code>packages/fs/fs-sandbox/src/index.ts:16</code>）。</p>
+<p><code>isPathUnder</code>（<code>packages/fs/fs-sandbox/src/containment.ts:58</code>）先走词法比较，不匹配再比文件系统身份（<code>dev</code> 与 <code>ino</code>）。这样 Windows 的 8.3 短名和大小写别名不会绕过围栏。</p>
+<p><strong>必须说清：这是信任代码里的策略检查，不是内核边界。</strong> 操作本身还是 <code>open</code>、<code>rename</code> 这些普通系统调用，只有目标路径不可信，所以「规范化再判断包含」对这个面就够。跑不可信代码是 shell 那条路的事。</p>
+<p>代价：这个围栏只在走文件工具时生效。绕过文件工具直接调 <code>ctx.fs</code> 的路径如果不传 <code>sandboxPolicy</code>，就落到部署默认值上（<code>packages/fs/fs-sandbox/src/index.ts:178</code>）。</p>
+
+<h3 id="dsh-08-4-2-子进程包装-bash-sandbox">4.2 子进程包装：bash-sandbox</h3>
+
+<p><code>SandboxBashExecutor</code>（<code>packages/shell/bash-sandbox/src/index.ts:45</code>）继承 <code>LocalBashExecutor</code>，做法是把命令交给 <code>ctx.sandbox</code> 包一层，拿到替换后的 argv 再 spawn。</p>
+<p><code>resolve</code>（<code>packages/shell/bash-sandbox/src/index.ts:85</code>）把完整策略贴到执行规格上，<code>execute</code>（<code>packages/shell/bash-sandbox/src/index.ts:89</code>）分两支：<code>danger-full-access</code> 直接走父类实现（<code>packages/shell/bash-sandbox/src/index.ts:92</code>），其余走 <code>confine</code>，把 <code>['bash', '-c', command]</code> 交给提供方（<code>packages/shell/bash-sandbox/src/index.ts:187</code>）。</p>
+<p><strong>每个进程单独记一份事实。</strong> <code>processFacts</code>（<code>packages/shell/bash-sandbox/src/index.ts:59</code>）按进程存下这次的模式、<code>enforcement</code>、拒绝方言、runner 失败规则。不同调用的后端方言可能不同，共用一个「最近一次包装」的值会用错的规则去归因。</p>
+
+<h3 id="dsh-08-4-3-远端执行环境-environment-守护进程">4.3 远端执行环境：environment 守护进程</h3>
+
+<p>第三条路径在 <code>packages/experimental/environment/</code> 里。一次运行带着 <code>SandboxExecutionPolicy</code> 发到目标机，守护进程在<strong>自己那台机器上</strong>解析这份策略：<code>runSandbox</code>（<code>packages/experimental/environment/src/sandbox.ts:152</code>）算出这次运行的沙箱事实，<code>confinedExec</code>（<code>packages/experimental/environment/src/sandbox.ts:206</code>）逐个包装命令，<code>execFacts</code>（<code>packages/experimental/environment/src/sandbox.ts:228</code>）判定某次 exec 的失败是不是被拒的文件效果。</p>
+<p>两个细节。</p>
+<p><strong>守护进程只带得了 `bwrap`。</strong> 守护进程是一个单独的 JavaScript 文件，只能携带「一个程序加 argv」形态的 runner；Landlock 的 launcher、macOS 与 Windows 的 runner 都是原生可执行文件，随不了这个产物（<code>packages/experimental/environment/src/sandbox.ts:25</code>）。</p>
+<p><strong>发过去的策略会被改写。</strong> <code>remoteSandboxPolicy</code>（<code>packages/sandbox/sandbox/src/remote-policy.ts:31</code>）把 <code>workspaceRoot</code> 换成<strong>目标机上</strong>的目录；<code>additionalWritableRoots</code> 和 <code>sessionId</code> 根本不发——那些是本机的目录和本机的会话身份，发过去等于凭空授权。</p>
+<p>远端的文件围栏走的是另一套包含判断（<code>packages/experimental/environment/src/worker-loop.ts:261</code>），用 <code>path.relative</code> 判前缀，而不是本地的 <code>isPathUnder</code>。这是有意的：守护进程跑在另一台机器上，比较的是那边的路径。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-paths.svg" alt="同一份策略，三条强制路径" loading="lazy"><figcaption>同一份策略，三条强制路径</figcaption></figure>
+<p>代价：三套实现，同一套「模式」语义要自己对齐。收益是换执行环境不用改工具代码。</p>
+
+<h2 id="dsh-08-5-fail-closed-装不上就不跑">五、fail-closed：装不上就不跑</h2>
+
+<p>这是本篇最要紧的一章。</p>
+
+<h3 id="dsh-08-5-1-探测与仲裁">5.1 探测与仲裁</h3>
+
+<p><code>PLATFORM_CHAINS</code>（<code>packages/sandbox/sandbox-local/src/index.ts:179</code>）给出每个平台的 runner 链：Linux 是 <code>bwrap</code> 然后 <code>landlock</code>，macOS 只有 <code>seatbelt</code>，Windows 只有 <code>windows-acl</code>。</p>
+<p>仲裁规则在 <code>chainVerdict</code>（<code>packages/sandbox/sandbox-local/src/index.ts:554</code>）：<strong>只有一个候选就直接选，不探测</strong>；有多个候选才按顺序做功能探测；全都不通就是 <code>unavailable</code>。</p>
+<p>探测是真跑一遍。bwrap 用只读的 profile 包一次 <code>true</code>（<code>packages/sandbox/sandbox-local/src/index.ts:89</code>），Seatbelt 同理（<code>packages/sandbox/sandbox-local/src/index.ts:106</code>），Windows 的 ACL runner 用 <code>cmd /c exit 0</code>（<code>packages/sandbox/sandbox-local/src/index.ts:126</code>）。有超时保护，默认 5000 毫秒（<code>packages/sandbox/sandbox-local/src/index.ts:276</code>）。</p>
+
+<h3 id="dsh-08-5-2-不可用时失败-绝不降级">5.2 不可用时失败，绝不降级</h3>
+
+<p><code>selectRunner</code>（<code>packages/sandbox/sandbox-local/src/index.ts:547</code>）见到 <code>unavailable</code> 就抛 <code>SandboxUnavailableError</code>，错误码 <code>SANDBOX_UNAVAILABLE</code>（<code>packages/sandbox/sandbox/src/index.ts:143</code>）。</p>
+<p>关键是它<strong>不返回原始 argv</strong>。抽象基类的契约写得很直接：<code>confine</code> 要么返回受约束的 argv，要么在包装阶段或 runner 执行阶段失败，<strong>静默的无约束透传永远不合法</strong>（<code>packages/sandbox/sandbox/src/index.ts:205</code>）。</p>
+<p>为什么这么严。「装不上沙箱就照常跑」等于把沙箱变成一个可选项——而沙箱的全部意义就在于是不是可选项。用户永远不知道自己有没有沙箱，直到出事那天。</p>
+<p><code>SandboxUnavailableError</code> 的错误消息直接给出补救清单：装 bubblewrap、换 Landlock 内核、确认 <code>sandbox-exec</code> 可用，或者把消费者切到 <code>danger-full-access</code>（<code>packages/sandbox/sandbox/src/index.ts:153</code>）。<strong>降级是一个显式的决定，不是默认行为。</strong></p>
+
+<h3 id="dsh-08-5-3-装上了-但准备失败">5.3 装上了，但准备失败</h3>
+
+<p>另一类失败不是「没有 runner」，而是「有 runner，但准备不出宿主状态」。<code>SandboxPreparationError</code>（<code>packages/sandbox/sandbox/src/index.ts:182</code>）有两个码：</p>
+<ul>
+<li><code>SANDBOX_PREPARATION_FAILED</code>：宿主状态准备不了，比如 Windows 的 ACL 授权或者专属临时目录建不出来。</li>
+<li><code>SANDBOX_INVALID_TEMP_ROOT</code>：宿主临时根落在工作区里面。</li>
+</ul>
+<p>第二个码的逻辑值得看一眼。Windows 侧每个会话要一个随机的私有临时目录，临时根若在工作区里面，这个目录就会<strong>继承工作区的写授权</strong>。所以这种情况直接拒绝（<code>packages/sandbox/sandbox-local/src/index.ts:434</code>），连一次 ACL 修改都不做。</p>
+<p>准备失败时提供方先回滚再抛错，命令不跑（<code>packages/sandbox/sandbox/src/index.ts:179</code>）。</p>
+
+<h3 id="dsh-08-5-4-命令没跑-与-命令被拒-必须分开">5.4 「命令没跑」与「命令被拒」必须分开</h3>
+
+<p>这是 fail-closed 里最容易做错的地方，也是第五章真正的技术内容。</p>
+<ul>
+<li><strong>拒绝（denial）</strong>：沙箱正常工作，命令跑了，内核拒绝了某个文件效果。stderr 里是这个后端的方言。</li>
+<li><strong>runner 失败（runner failure）</strong>：沙箱自己没起来，命令<strong>根本没跑</strong>。这是基础设施故障，报成任务失败会把问题指向错误的地方。</li>
+</ul>
+<p>分类规则在 <code>classifyRunnerFailure</code>（<code>packages/sandbox/sandbox/src/diagnostics.ts:65</code>）：非零退出码，满足规则自己的退出码门控，逐行扫 stderr，先按<strong>整行相等</strong>排除信息性行，再看这行里有没有致命签名。</p>
+<p><strong>退出码本身永远不证明 runner 失败。</strong> 一个只是恰好打印了那段签名的普通命令会被误判。每个后端的规则都带退出码门控：Landlock 用 125 加 <code>landlock-run: </code> 前缀，Windows 的 ACL runner 用 127 加 <code>windows-acl-run: </code>（<code>packages/sandbox/sandbox-local/src/index.ts:252</code>）。Landlock 还把「older Landlock ABI 的部分强制执行」列为信息性行，免得每次受限运行都被当成故障（<code>packages/sandbox/sandbox-local/src/index.ts:257</code>）。</p>
+<p>消费方先查 runner 失败，再查拒绝（<code>packages/shell/bash-sandbox/src/index.ts:120</code>）。顺序反了会把「沙箱没起来」报成「你的命令被拒绝了」。</p>
+<p>spawn 阶段的归因更保守。<code>isRunnerSpawnFailure</code>（<code>packages/sandbox/sandbox/src/diagnostics.ts:33</code>）只认 <code>ENOENT</code> 与 <code>EACCES</code>，且要求错误的 <code>path</code> 恰好等于 <code>argv[0]</code>，并且要先独立确认调用方的工作目录本身是可用的——否则一个「工作目录不存在」会被误报成「runner 坏了」。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-failclosed.svg" alt="fail-closed：装不上就不跑" loading="lazy"><figcaption>fail-closed：装不上就不跑</figcaption></figure>
+<p>代价：每个新后端都要维护一组方言签名，而且这套规则本身是一个长期维护点。收益是失败时能立刻分清是环境的错还是命令的错。</p>
+
+<h2 id="dsh-08-6-拒绝之后-三条让调用继续的路">六、拒绝之后：三条让调用继续的路</h2>
+
+<p>策略说「不许写」之后，事情并没有结束。模型会继续尝试，人也会需要某些写入。源码给了三条路，粒度和批准强度都不同。</p>
+
+<h3 id="dsh-08-6-1-提权-一次性的更宽模式">6.1 提权：一次性的更宽模式</h3>
+
+<p><code>WIDER_MODES</code>（<code>packages/sandbox/sandbox/src/escalation.ts:64</code>）定义了加法阶梯：<code>read-only</code> 可以申请 <code>workspace-write</code> 或 <code>danger-full-access</code>，<code>workspace-write</code> 只能申请 <code>danger-full-access</code>。</p>
+<p><code>approveEscalation</code>（<code>packages/sandbox/sandbox/src/escalation.ts:223</code>）是判定过程，顺序是硬的：</p>
+<ol>
+<li>请求的模式等于或窄于当前有效模式，直接返回当前模式，不问人（<code>packages/sandbox/sandbox/src/escalation.ts:225</code>）。<strong>沙箱只放宽，不收紧。</strong></li>
+<li>要更宽但不在阶梯上，抛 <code>SANDBOX_ESCALATION_INVALID_ARGUMENT</code>（<code>packages/sandbox/sandbox/src/escalation.ts:229</code>）。</li>
+<li>没有审批服务，或者这次调用没有 Agent 可路由，抛 <code>SANDBOX_ESCALATION_UNAVAILABLE</code>——<strong>失败，不是放行</strong>（<code>packages/sandbox/sandbox/src/escalation.ts:235</code>）。</li>
+<li>用户拒绝是 <code>SANDBOX_ESCALATION_REJECTED</code>，审批中途取消是 <code>SANDBOX_ESCALATION_CANCELLED</code>（<code>packages/sandbox/sandbox/src/escalation.ts:263</code>）。</li>
+</ol>
+<p>提权只对<strong>这一次调用</strong>生效。下一次调用重新解析策略，又回到原档。</p>
+<p>模型侧有一套配套词汇。<code>sandboxDenialMarker</code>（<code>packages/sandbox/sandbox/src/escalation.ts:108</code>）是统一的拒绝标记，<code>escalationHintMarker</code>（<code>packages/sandbox/sandbox/src/escalation.ts:121</code>）是同回合的提权提示。提示挂在决定点上，模型不必回头去翻工具描述。参数上 <code>sandbox_permissions</code> 与 <code>justification</code> 必须成对出现，理由不能是空串（<code>packages/sandbox/sandbox/src/escalation.ts:88</code>）。</p>
+
+<h3 id="dsh-08-6-2-授权-给一个目录开一张许可">6.2 授权：给一个目录开一张许可</h3>
+
+<p><code>registerWritableRoot</code>（<code>packages/sandbox/sandbox-policy/src/index.ts:252</code>）给某个会话的<strong>后续</strong> workspace-write 操作多开一个目录。它是运行期状态，不进日志；dispose 只撤自己那一条；已经在跑的操作和进程保留已解析的权限。Windows 上额外目录授权只对 harness 文件工具生效，进程看不到它们（<code>packages/sandbox/sandbox/src/index.ts:59</code>）。</p>
+
+<h3 id="dsh-08-6-3-换模式-整个会话换一档">6.3 换模式：整个会话换一档</h3>
+
+<p><code>setSandboxMode</code> 追加一条 <code>sandbox/mode</code> 事件（<code>packages/sandbox/sandbox-policy/src/session-mode.ts:53</code>）。这是最粗的一档：影响该会话之后的所有受限调用，写进日志所以能重放。</p>
+<p>三条路的粒度分别是「一次调用」「一个目录」「整个会话」，批准强度分别是「有人点同意」「没人管」「没人管但留痕」。混用会出「这次写到底谁批准的」说不清的情况。</p>
+<p>代价：提权这条路每次都要走一遍审批交互，模型在一个被反复拒绝的任务上会消耗很多轮次。</p>
+
+<h2 id="dsh-08-7-与第一辑的接口-权限之外的另一半">七、与第一辑的接口：权限之外的另一半</h2>
+
+<h3 id="dsh-08-7-1-第一辑里沙箱只出现过一次">7.1 第一辑里沙箱只出现过一次</h3>
+
+<p>第 05 篇讲工具管线与能力缝的时候，沙箱在扩展面那张表里出现过一行，备注是「三档文件访问策略；无法强制时失败，绝不降级裸跑」。讲能力缝的时候还有一句「沙箱不是更严的本地」。</p>
+<p>这一篇拆的是那一行下面的东西。</p>
+<p><strong>第一辑讲的是缝。</strong> <code>ctx.sandbox</code> 是服务定义，一个抽象类（<code>packages/sandbox/sandbox/src/index.ts:209</code>）；<code>sandbox-local</code> 是提供方；<code>bash-sandbox</code> 与 <code>fs-sandbox</code> 是消费者。三个角色齐全，缝就成立。</p>
+<p><strong>这一篇讲的是缝里面。</strong> 模式怎么解析、策略怎么落到强制、装不上的时候怎么失败、失败之后怎么分责任。</p>
+<p>第一辑那句「选择权在配置里，不在代码里」，在这一篇有具体落点：提供方是插件，装哪个插件由配置决定，而工具代码一行不改。<code>fs-sandbox</code> 继承 <code>fs-local</code>，<code>bash-sandbox</code> 继承 <code>bash-local</code>，继承来的全是实际执行逻辑，围栏只是加在上面的一层。</p>
+<p>第一辑那句「沙箱不是更严的本地，是同世界约束」，在这一篇补上后半句：它管的是<strong>文件效果</strong>，网络与进程可见性不在这套词汇里（<code>packages/sandbox/sandbox/src/index.ts:36</code>）。想要真正的隔离，得换容器、microVM 或远程执行器，不是换一个沙箱档位。</p>
+<p>执行边界不只是「能不能写这个文件」。还有三件事会让一次运行失控，而且它们和沙箱是两套独立的机制——沙箱管权限，这三道管的是<strong>规模、时长和节奏</strong>。</p>
+
+<h3 id="dsh-08-7-2-溢出-spill">7.2 溢出：spill</h3>
+
+<p>工具结果可能大到一次就把整轮上下文撑爆。spill 存储把超长文本落到磁盘，模型拿到的只是一个定位符加一句检索指引。</p>
+<p><code>bound</code>（<code>packages/spill/spill-policy/src/index.ts:92</code>）先估 token，超过 <code>maxInlineTokens</code> 就存。存下来的是完整原文，模型看到的是<strong>保留下来的首尾加一段省略号</strong>：<code>retainContent</code>（<code>packages/spill/spill-policy/src/retention.ts:48</code>）把预算对半分给头尾，中间用 <code>[...]</code> 断开。</p>
+<p>图片不可分割，所以预算切在一张图上时，那部分预算就浪费了。</p>
+<p>两个容易被忽略的细节。<strong>通知本身也要算钱</strong>：预留的那份预算要够放下省略通知，放不下就直接抛错（<code>packages/spill/spill-policy/src/index.ts:114</code>）。<strong>存失败不是失败</strong>：保存出错时保留内联内容，只 warn 一句，不把一次成功的工具调用变成 <code>isError</code>（<code>packages/spill/spill-policy/src/index.ts:129</code>）。</p>
+<p>本地后端把文件写在私有根下的会话目录里，随机文件名，排他且仅所有者可写（<code>packages/spill/spill-local/src/store.ts:108</code>）。</p>
+<p><strong>它拦什么</strong>：一个巨大的工具结果吃掉整轮上下文。</p>
+<p><strong>它拦不住什么</strong>：模型主动把内容读回来；也拦不住许多个中等结果叠加——预算是按单个结果算的。</p>
+
+<h3 id="dsh-08-7-3-超时-timeout-policy">7.3 超时：timeout-policy</h3>
+
+<p>工具自己声明 <code>timeoutMs</code>，包装器给它装一个截止时间（<code>packages/guard/timeout-policy/src/index.ts:56</code>、<code>packages/guard/timeout-policy/src/index.ts:61</code>）。</p>
+<p>自己的定时器触发时，结果被换成一份结构化的 <code>TOOL_TIMEOUT</code>（<code>packages/guard/timeout-policy/src/index.ts:41</code>）。判定用的是<strong>错误码的作用域</strong>：只有码是本插件自己的那个 <code>TOOL_TIMEOUT</code> 才算它的定时器打响了，外层传下来的截止时间会被当成普通的取消（<code>packages/guard/timeout-policy/src/index.ts:73</code>）。</p>
+<p>工具没声明 <code>timeoutMs</code> 就直接放行，不装截止时间（<code>packages/guard/timeout-policy/src/index.ts:58</code>）。</p>
+<p><strong>它拦什么</strong>：一个挂住的调用把整个回合吊死。</p>
+<p><strong>它拦不住什么</strong>：不理会 <code>signal</code> 的工具——取消是协作式的，工具必须自己实现；也拦不住合法的长时间任务，那属于后台作业那条路。</p>
+
+<h3 id="dsh-08-7-4-重复-repeat-tool-reminder">7.4 重复：repeat-tool-reminder</h3>
+
+<p>这个守卫数的是「同一个 Agent 连续调同一个工具、参数完全相同」（<code>packages/guard/repeat-tool-reminder/src/index.ts:205</code>）。参数先做深键排序再序列化，所以只有属性顺序不同的两次调用算作同一次（<code>packages/guard/repeat-tool-reminder/src/index.ts:118</code>）。</p>
+<p>默认阈值是 <code>[3, 5, 8]</code>（<code>packages/guard/repeat-tool-reminder/src/index.ts:60</code>）。第一个阈值给一句温和提醒，之后给一份详细的：工具名、连续次数、参数预览（<code>packages/guard/repeat-tool-reminder/src/index.ts:78</code>）。参数预览有长度上限，但链的键永远比完整的规范串——预览短了不影响判定精度。</p>
+<p>用户插话会清掉整条链（<code>packages/guard/repeat-tool-reminder/src/index.ts:241</code>）。跨一条用户消息的重复不算循环。</p>
+<p>被拒绝的调用也计数（<code>packages/guard/repeat-tool-reminder/src/index.ts:200</code>）。模型死磕一个被拒的调用，正是要打断的那种循环。</p>
+<p><strong>它拦什么</strong>：原地打转。</p>
+<p><strong>它拦不住什么</strong>：它只能<strong>提醒</strong>——往上下文里塞一条消息，不否决任何调用（<code>packages/guard/repeat-tool-reminder/src/index.ts:231</code>）。真正正当的重复调用，比如轮询一个文件，会收到误报，除非把那个工具写进 <code>restartCountAfter</code>（<code>packages/guard/repeat-tool-reminder/src/index.ts:44</code>）。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-guards.svg" alt="三道守门：各拦什么、各拦不住什么" loading="lazy"><figcaption>三道守门：各拦什么、各拦不住什么</figcaption></figure>
+<p>代价：三道都不是强制边界。spill 是尽力而为，timeout 依赖工具配合，repeat 只能提醒。所以它们的失败形态是同一种——<strong>看起来还在跑，其实已经失控了</strong>。</p>
+
+<h2 id="dsh-08-8-扩展面-可以换什么-以及两套语义">八、扩展面：可以换什么，以及两套语义</h2>
+
+<p>同一套模式语义，换实现就是换一整套行为。</p>
+
+<h3 id="dsh-08-8-1-能换什么">8.1 能换什么</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">能力</th><th scope="col">本地实现</th><th scope="col">受限实现</th><th scope="col">差别在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>文件系统</td><td><code>fs-local</code></td><td><code>fs-sandbox</code></td><td>读一样放行；六个改动操作各加一道围栏</td></tr>
+      <tr><td>Shell</td><td><code>bash-local</code></td><td><code>bash-sandbox</code>、<code>pwsh-sandbox</code></td><td>argv 被包一层；执行器负责结果归因</td></tr>
+      <tr><td>进程</td><td>无</td><td><code>sandbox-local</code> 的 runner 链</td><td>bwrap、Landlock、Seatbelt、ACL 受限令牌</td></tr>
+  </tbody>
+</table>
+<p>两种换法的代价不同。文件系统那一层是<strong>进程内检查</strong>，便宜、可移植，但不是内核边界，而且只在走文件工具时生效。Shell 那一层是<strong>内核级隔离</strong>，贵、要装东西，但管的是模型完全看不见的代码。</p>
+
+<h3 id="dsh-08-8-2-windows-acl-与-unix-沙箱的差别">8.2 Windows ACL 与 Unix 沙箱的差别</h3>
+
+<p>同一个模式在两个平台上是两种实现，差别比「换个后端」大得多。</p>
+<p><strong>机制不同。</strong> Unix 侧是挂载与系统调用过滤：bwrap 的 mount profile、Landlock 的系统调用、Seatbelt 的 SBPL profile。Windows 侧是访问检查：一个 <code>WRITE_RESTRICTED</code> 令牌，它的 restricting SID 列表里装着工作区写 SID 和临时目录写 SID，写访问检查取交集，只有带着这两个 SID 之一有写 ACE 的地方才通过（<code>packages/sandbox/sandbox-windows-acl/src/index.ts:1</code>）。令牌还被降到 Low integrity，每个被授予的目录带 Low no-write-up 标签（<code>packages/sandbox/sandbox-windows-acl/src/index.ts:290</code>）。</p>
+<p><strong>管的东西不同。</strong> Unix 侧读写都写进 profile，读也在约束里。Windows 侧的交集检查只覆盖写访问，所以<strong>读完全不受限</strong>（<code>packages/sandbox/sandbox-windows-acl/src/index.ts:27</code>）。这就是为什么 <code>windows-acl</code> 报的 <code>enforcement</code> 永远是 <code>partial</code>（<code>packages/sandbox/sandbox-local/src/index.ts:197</code>）。</p>
+<p><strong>授权模型不同。</strong> Windows 侧的写 SID 是<strong>每个工作区一个</strong>，由规范工作区路径确定性导出（<code>packages/sandbox/sandbox-local/src/index.ts:9</code>）。工作区根的 ACE 每个工作区每台机器只落一次，之后每次 provision 命中「精确 ACE 跳过」，不必重新传播整棵树。而临时目录是<strong>每个会话一个</strong>随机私有目录加一个<strong>独立</strong>的 SID，所以共用同一个工作区的两个会话进不了对方的临时树（<code>packages/sandbox/sandbox-local/src/index.ts:427</code>）。</p>
+<p><strong>代价也不同。</strong> 工作区的 ACE <strong>永不撤销</strong>——它就是那个跨会话复用缓存（<code>packages/sandbox/sandbox-local/src/index.ts:509</code>）。临时 ACE 在提供方 dispose 时撤销，目录一并删掉。崩溃残留不会被回收，但新的提供方不会复用残留的路径或 SID，所以残留只是一份垃圾，不是一份授权。</p>
+<p>还有两条 Unix 侧没有的边界：NTFS 硬链接把同一个文件对象别名到工作区外的路径；被别的 AppContainer 工具 ACL 过的目录树，Low integrity 子进程读不了。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-sandbox-windows.svg" alt="Windows ACL 与 Unix 沙箱：同一个模式，两种机制" loading="lazy"><figcaption>Windows ACL 与 Unix 沙箱：同一个模式，两种机制</figcaption></figure>
+
+<h2 id="dsh-08-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>策略解析成额外一层</td><td>每个后端都要记得调 <code>resolve()</code></td><td>第一次写新的能力后端</td></tr>
+      <tr><td>语义要自己对齐</td><td>fs 围栏和 runner 的可写根差一点</td><td>第一次加新的强制方言</td></tr>
+      <tr><td>fail-closed 表现钝</td><td>配置没写对只看到「沙箱不可用」</td><td>第一次装错环境</td></tr>
+      <tr><td>拒绝方言要逐个维护</td><td>新 runner 要加一组签名</td><td>第一次加新平台</td></tr>
+      <tr><td>强制层数多</td><td>一个写操作被查了两遍</td><td>第一次做性能分析</td></tr>
+      <tr><td>提权要等一轮</td><td>模型被拒后要多花一次交互</td><td>第一次遇到要写工作区的任务</td></tr>
+      <tr><td>spill 是尽力而为</td><td>大结果照样进上下文</td><td>第一次设错 <code>maxInlineTokens</code></td></tr>
+      <tr><td>repeat 只能提醒</td><td>循环照样发生，只是不那么吵</td><td>第一次死磕一个工具</td></tr>
+  </tbody>
+</table>
+<p><strong>策略解析成额外一层。</strong> 这套设计把「解析」和「强制」分开，中间多一次调用、多一份结构。每个新写的后端都得记得先 <code>resolve()</code> 再执行，忘了就会静默用上部署默认值——这类错误在第一次发生时不报错。</p>
+<p><strong>fail-closed 的表现是钝的。</strong> 沙箱装不上，报出来的是 <code>SANDBOX_UNAVAILABLE</code>，看不出是哪个 runner 链没通、是没装 bubblewrap 还是内核太老。排查成本落在运维上，不在代码里。</p>
+<p><strong>强制层数多。</strong> 同一个写操作，文件工具走一遍围栏，shell 走一遍 runner。两次检查的语义要一致，否则就会出现「写工具不让写但 bash 能写」的不对称。这套源码用 <code>writableRoots</code> 这一个函数来保证一致，但保证的是「用了这个函数」，不是「不会用错」。</p>
+
+<h2 id="dsh-08-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入什么</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>沙箱不可用即失败</td><td>把 <code>bwrap</code> 从 <code>PATH</code> 里移走，并让 Landlock launcher 也不可用</td><td>报 <code>SANDBOX_UNAVAILABLE</code>，命令不执行，绝不退回裸跑</td></tr>
+      <tr><td>装上但不准备失败</td><td>把宿主临时根指到工作区里面</td><td>报 <code>SANDBOX_INVALID_TEMP_ROOT</code>，一次 ACL 修改都没发生</td></tr>
+      <tr><td>默认档是只读</td><td>不配 <code>mode</code>，装 <code>fs-sandbox</code> 与 <code>bash-sandbox</code></td><td>写操作报 <code>FS_SANDBOX_DENIED</code>，读取正常</td></tr>
+      <tr><td>会话覆盖压过部署默认</td><td>给会话写一条 <code>sandbox/mode</code> 事件</td><td>之后的调用按新档执行，重放后档位不变</td></tr>
+      <tr><td>边界跟着会话走</td><td>把会话的工作目录改到别的目录</td><td><code>workspace-write</code> 随之改边界，旧目录写不了</td></tr>
+      <tr><td>额外根必须是真的目录</td><td>注册一个不存在的路径或一个符号链接</td><td>注册被拒，不是「先放着以后再说」</td></tr>
+      <tr><td>拒绝与 runner 失败要分开</td><td>让 runner 打印致命签名后以门控退出码退出</td><td>报成 <code>SANDBOX_UNAVAILABLE</code>，不是普通任务失败</td></tr>
+      <tr><td>普通命令不算 runner 失败</td><td>让被执行的命令自己打印同一段签名</td><td>报成普通失败，不报沙箱不可用</td></tr>
+      <tr><td>路径别名绕不过围栏</td><td>用 <code>..</code> 或符号链接指向工作区外的文件</td><td>写被拒，报错里的路径是解析后的真实位置</td></tr>
+      <tr><td>逃逸要用新的一次调用</td><td>对被拒的调用加 <code>sandbox_permissions</code> 重试</td><td>走审批，批准后只这一次生效，下次回到原档</td></tr>
+      <tr><td>大结果会被落盘</td><td>把 <code>maxInlineTokens</code> 设小，让工具返回大结果</td><td>结果变成首尾加省略号加一个定位符，原始内容在磁盘上</td></tr>
+      <tr><td>挂住的调用会超时</td><td>让工具声明 <code>timeoutMs</code> 然后一直不返回</td><td>结果是 <code>TOOL_TIMEOUT</code>，回合继续往下走</td></tr>
+      <tr><td>重复调用会被点名</td><td>让模型连着三次调同一个工具、参数完全一样</td><td>第三次之后上下文里多一条重复提醒，调用本身没被否决</td></tr>
+      <tr><td>额外根在 Windows 上只管文件工具</td><td>在 Windows 上注册一个额外可写目录</td><td>文件工具能写，进程写不了</td></tr>
+  </tbody>
+</table>
+<p>三处容易回归。「拒绝」与「runner 失败」的分界判据是「退出码门控 + 致命签名」两者同时成立，退出码本身不算数（<code>packages/sandbox/sandbox/src/index.ts:98</code>）：runner 真失败时报沙箱不可用，普通命令恰好打印同样签名时报普通失败。提权必须验证它只生效一次——批准后紧接着的下一调用要回到原档。三道守门要盯住「拦不住」的那一半：spill 看原始内容确实在磁盘上，timeout 看回合确实继续了，repeat 看调用确实没有被拦下来。</p>
+
+<h2 id="dsh-08-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的策略默认值是 <code>read-only</code> 吗？想放宽是显式 opt in 的，还是默认就松的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>沙箱不可用时，系统是失败还是悄悄退回裸跑？失败的话，错误码能被上层路由吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>「命令被拒绝」和「沙箱自己没起来」在你的代码里能分得开吗？分不开就会把基础设施故障报成任务失败。</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你自己的强制方言登记在册吗？新增一个 runner 的时候，退出码门控和致命签名都补齐了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>策略是逐调用解析的吗？还是被你缓存成了长期状态？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>「工作区」的根跟着会话走吗？宿主挪了会话，边界跟着挪了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>额外可写目录在注册时校验了吗？缺失、不是目录、符号链接这三种都在注册那一刻拒掉了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>运行期注册的额外目录，resume 或 fork 之后重新注册了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的后端在 Windows 上是不是只管写？读不受限这件事有没有被上层误当成受控？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>大结果落盘的预算设对了吗？预算是按单个结果算的，多个中等结果叠加的情况算过吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>卡住的工具声明 <code>timeoutMs</code> 了吗？没声明的工具在包装器眼里是「不会超时」的。</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>重复调用的提醒够用吗？如果某个工具本来就会被反复调用，它在 <code>restartCountAfter</code> 里吗？</li>
+</ul>
+
+<h2 id="dsh-08-12-小结">小结</h2>
+
+<p>这一篇做了三件事：<strong>把三档文件访问策略从声明变成强制</strong>（<code>ctx.sandboxPolicy.resolve()</code> 解析出策略，三条路径各自落成执行），<strong>把「装不上」变成一次可见的失败而不是一次静默的降级</strong>（<code>SANDBOX_UNAVAILABLE</code> 与 <code>SANDBOX_PREPARATION_FAILED</code> 都带着命令没跑的证据），并且<strong>分清了失败的责任</strong>（拒绝是沙箱在工作，runner 失败是沙箱没起来）。</p>
+<p>最值得学的是那个默认值链条：从部署默认 <code>read-only</code>，到会话覆盖，到已批准的提权，每一层的默认值都倒向更严的一侧；沙箱不可用时的行为是失败而不是降级；审批服务缺失时提权也失败。一条链上只要有一环倒向宽松，整套东西就废了。</p>
+<p>最贵的地方是维护：每个后端一套拒绝方言、一套 runner 失败签名、一个可写根推导；Windows 与 Unix 之间的语义差还要单独对账。再加上策略解析这一层间接，写错一个调用点不会立刻报错，只会在第一次越权时被发现。</p>
+<p>下一篇讲第 09 篇「权限审批与交互回合」。这一篇只碰到了审批的一个切面——沙箱提权要问人一次。审批本身是一套独立机制：谁来问、问什么、结果怎么落盘、人不在线时怎么办、一次批准覆盖几个调用。沙箱的提权只是它的一个消费者。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-08-1-执行边界为什么不能只写在配置里">一、执行边界为什么不能只写在配置里</a><a class="reading-toc-link level-2" href="#dsh-08-2-三个概念-模式-策略-强制结果">二、三个概念：模式、策略、强制结果</a><a class="reading-toc-link level-3" href="#dsh-08-2-1-模式-一句话说明白允许什么">2.1 模式：一句话说明白允许什么</a><a class="reading-toc-link level-3" href="#dsh-08-2-2-策略-这一次调用允许碰什么">2.2 策略：这一次调用允许碰什么</a><a class="reading-toc-link level-3" href="#dsh-08-2-3-强制结果-后端报告的事实">2.3 强制结果：后端报告的事实</a><a class="reading-toc-link level-2" href="#dsh-08-3-策略从哪来-三级优先级与工作区根">三、策略从哪来：三级优先级与工作区根</a><a class="reading-toc-link level-3" href="#dsh-08-3-1-模式的三级优先级">3.1 模式的三级优先级</a><a class="reading-toc-link level-3" href="#dsh-08-3-2-工作区根的三个来源">3.2 工作区根的三个来源</a><a class="reading-toc-link level-3" href="#dsh-08-3-3-额外可写目录">3.3 额外可写目录</a><a class="reading-toc-link level-3" href="#dsh-08-3-4-策略也进系统提示">3.4 策略也进系统提示</a><a class="reading-toc-link level-2" href="#dsh-08-4-同一份策略-三条强制路径">四、同一份策略，三条强制路径</a><a class="reading-toc-link level-3" href="#dsh-08-4-1-进程内文件围栏-fs-sandbox">4.1 进程内文件围栏：fs-sandbox</a><a class="reading-toc-link level-3" href="#dsh-08-4-2-子进程包装-bash-sandbox">4.2 子进程包装：bash-sandbox</a><a class="reading-toc-link level-3" href="#dsh-08-4-3-远端执行环境-environment-守护进程">4.3 远端执行环境：environment 守护进程</a><a class="reading-toc-link level-2" href="#dsh-08-5-fail-closed-装不上就不跑">五、fail-closed：装不上就不跑</a><a class="reading-toc-link level-3" href="#dsh-08-5-1-探测与仲裁">5.1 探测与仲裁</a><a class="reading-toc-link level-3" href="#dsh-08-5-2-不可用时失败-绝不降级">5.2 不可用时失败，绝不降级</a><a class="reading-toc-link level-3" href="#dsh-08-5-3-装上了-但准备失败">5.3 装上了，但准备失败</a><a class="reading-toc-link level-3" href="#dsh-08-5-4-命令没跑-与-命令被拒-必须分开">5.4 「命令没跑」与「命令被拒」必须分开</a><a class="reading-toc-link level-2" href="#dsh-08-6-拒绝之后-三条让调用继续的路">六、拒绝之后：三条让调用继续的路</a><a class="reading-toc-link level-3" href="#dsh-08-6-1-提权-一次性的更宽模式">6.1 提权：一次性的更宽模式</a><a class="reading-toc-link level-3" href="#dsh-08-6-2-授权-给一个目录开一张许可">6.2 授权：给一个目录开一张许可</a><a class="reading-toc-link level-3" href="#dsh-08-6-3-换模式-整个会话换一档">6.3 换模式：整个会话换一档</a><a class="reading-toc-link level-2" href="#dsh-08-7-与第一辑的接口-权限之外的另一半">七、与第一辑的接口：权限之外的另一半</a><a class="reading-toc-link level-3" href="#dsh-08-7-1-第一辑里沙箱只出现过一次">7.1 第一辑里沙箱只出现过一次</a><a class="reading-toc-link level-3" href="#dsh-08-7-2-溢出-spill">7.2 溢出：spill</a><a class="reading-toc-link level-3" href="#dsh-08-7-3-超时-timeout-policy">7.3 超时：timeout-policy</a><a class="reading-toc-link level-3" href="#dsh-08-7-4-重复-repeat-tool-reminder">7.4 重复：repeat-tool-reminder</a><a class="reading-toc-link level-2" href="#dsh-08-8-扩展面-可以换什么-以及两套语义">八、扩展面：可以换什么，以及两套语义</a><a class="reading-toc-link level-3" href="#dsh-08-8-1-能换什么">8.1 能换什么</a><a class="reading-toc-link level-3" href="#dsh-08-8-2-windows-acl-与-unix-沙箱的差别">8.2 Windows ACL 与 Unix 沙箱的差别</a><a class="reading-toc-link level-2" href="#dsh-08-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-08-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-08-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-08-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/16/deepseek-harness-07-llm-adapter/"><small>← 上一篇</small><span>模型接入层：一次请求怎么发出去</span></a></div><div><a href="/2026/12/18/deepseek-harness-09-approval-interaction/"><small>下一篇 →</small><span>权限、审批与交互回合</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

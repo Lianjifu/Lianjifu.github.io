@@ -1,0 +1,584 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 15 · 工作区、变更与交付物 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第二辑第九篇：工作区为什么用规范路径上的稳定身份，会话账本由谁说了算，以及一轮跑完之后改了什么、交付了什么是怎么算出来的。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 15 · 工作区、变更与交付物">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/24/deepseek-harness-15-workspace-deliverables/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第二辑第九篇：工作区为什么用规范路径上的稳定身份，会话账本由谁说了算，以及一轮跑完之后改了什么、交付了什么是怎么算出来的。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-24T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-24T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/24/deepseek-harness-15-workspace-deliverables/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 15 ·</span>
+      <h1 class="post-title" itemprop="name headline">工作区、变更与交付物</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-24T10:00:00+08:00">2026-12-24</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一轮对话跑完，Agent 改了几个文件、产出了什么，这两件事必须能被机器算出来，而不是靠模型在最后一段话里自己说。</p>
+  <p>这一层有两个独立的机制：<strong>工作区</strong>是「哪几个会话属于同一个目录」的持久记录，<strong>产出物</strong>是「这一轮到底动了什么」的实测。两者都不在 agent loop 主干里，都是宿主侧的可选能力，但它们是第 17 篇要讲的前端与第 18 篇要讲的会话检索能落地的前提——没有工作区就没有会话的分组，没有变更记录就没有「这一轮做了什么」的答案。</p>
+</blockquote>
+
+<h2 id="dsh-15-1-这一层解决什么">一、这一层解决什么</h2>
+
+<p>先说清问题。一轮对话结束后，有三件事需要落地：</p>
+<ul>
+<li><strong>归属</strong>：这次会话在哪个目录里工作？它和上一次在同一个目录里的会话是什么关系？</li>
+<li><strong>变更</strong>：这一轮改了哪些文件？加了几行、删了几行？</li>
+<li><strong>交付</strong>：模型说「我把报告写在 <code>report.md</code>」——它真的写了吗？写在哪？</li>
+</ul>
+<p>三件事的共同难点是<strong>不能相信模型的自我陈述</strong>。模型说改了三个文件，这是模型的措辞；真相在文件系统里。</p>
+<p>所以这一层的分工是：</p>
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">回答什么</th><th scope="col">真源</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>工作区</td><td>会话与目录的归属关系</td><td>持久记录里的会话账本</td></tr>
+      <tr><td>变更记录</td><td>这一轮动了哪些文件</td><td>git 树快照 + 文件工具前后的整文件捕获</td></tr>
+      <tr><td>交付声明</td><td>模型想交付什么</td><td>模型调用 <code>present</code> 工具的记录</td></tr>
+  </tbody>
+</table>
+<p>第二条最有意思，因为它用<strong>两套来源</strong>把真相拼出来，一套管 git 管得到的路径，一套管 git 管不到的路径。</p>
+
+<h2 id="dsh-15-2-工作区是什么-一个规范路径上的稳定身份">二、工作区是什么：一个规范路径上的稳定身份</h2>
+
+<h3 id="dsh-15-2-1-id-与路径分离">2.1 id 与路径分离</h3>
+
+<p><code>Workspace</code> 接口在 <code>packages/workspace/workspace/src/types.ts:69</code>。它有六个字段：<code>id</code>、<code>path</code>、<code>title</code>、<code>createdAt</code>、<code>updatedAt</code>、<code>sessionIds</code>。</p>
+<p><code>id</code> 是<strong>生成的 uuid，不是路径</strong>。这一点是刻意的，注释写得很清楚：路径规范化会改写路径，而一个引用锚点必须保持稳定。</p>
+<p>如果 id 就是路径，那么把工作目录从 <code>/tmp/proj</code> 移到 <code>/srv/proj</code>，或者把一个符号链接换成真实目录，所有引用都要跟着改。id 与路径分离之后，路径可以规范化、可以校验、可以随时变，而引用锚点不动。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-identity.svg" alt="工作区：一个规范路径上的稳定身份" loading="lazy"><figcaption>工作区：一个规范路径上的稳定身份</figcaption></figure>
+
+<h3 id="dsh-15-2-2-规范路径是唯一性判据">2.2 规范路径是唯一性判据</h3>
+
+<p>路径字段存的是创建时 <code>fs.realpath</code> 的结果（<code>packages/workspace/workspace/src/paths.ts:16</code>）：尾部斜杠、<code>..</code> 与符号链接全部解析掉。</p>
+<p>唯一性就等于<strong>规范路径的字符串相等</strong>。这带来一个反直觉的后果：<strong>指向已被拥有目录的符号链接会与之冲突</strong>。符号链接不是另一个工作区，它是同一个目录的另一个名字。</p>
+<p>路径规范化之后<strong>永不重写</strong>，哪怕那个目录后来消失了。消失是一个状态（<code>status()</code> 返回 <code>'missing-dir'</code>），不是一个新的路径。</p>
+
+<h3 id="dsh-15-2-3-成员资格-账本为准">2.3 成员资格：账本为准</h3>
+
+<p>最容易搞错的一条：<strong>工作区的成员不是从会话的 cwd 推出来的</strong>。</p>
+<p>真源是记录里那条有序的 <code>sessionIds</code> 账本。cwd 只在<strong>入会的时候</strong>被校验一次——会话的 header 里那个 cwd 必须解析成一个现存目录，并且等于工作区路径。</p>
+<p>这条设计的理由在第 03 篇讲会话日志时已经出现：cwd 是可以变的，而账本是显式写下来的。用 cwd 推导成员，等于让「这个会话属于哪个工作区」变成一个每次都要重算、结果还会变的推论。</p>
+
+<h2 id="dsh-15-3-账本的四条写操作">三、账本的四条写操作</h2>
+
+<p><code>WorkspaceEntity</code>（<code>packages/workspace/workspace/src/entity.ts:78</code>）实现了这个接口。四条写操作各有各的失败语义。</p>
+
+<h3 id="dsh-15-3-1-attach-新会话进账">3.1 attach：新会话进账</h3>
+
+<p><code>attachSession(sessionId)</code>（<code>packages/workspace/workspace/src/entity.ts:123</code>）把一个会话记到账本头部。</p>
+<p>新会话的 header cwd 必须解析到一个现存目录，且等于工作区路径。未知 id、缺失或非法的 cwd 值、不匹配，全部<strong>拒绝且不写入</strong>。</p>
+<p>已经记在账上的 id 再 attach 一次，<strong>解析成功但不写入</strong>——除了每次被接受的变更都要做的那一次「剪掉过滤掉的候选」。</p>
+<p>这条「已记过就跳过校验」的规则有前提，代码注释写得很清楚：<strong>cwd 事实是在它第一次 attach 时查过的，而两个输入（存下来的 header cwd 与工作区路径）都是不可变的</strong>。所以第二次 attach 没有新事实可查，查了也是查同样的东西。</p>
+<pre><code class="language-ts">// packages/workspace/workspace/src/entity.ts:123
+async attachSession(sessionId: SessionId): Promise&lt;void&gt; {
+  if (!this.record.sessionIds.includes(sessionId)) {
+    const header = await this.host.readSessionHeader(sessionId)
+    if (header.cwd === undefined) {
+      throw new Error(
+        `cannot attach session '${sessionId}' to workspace '${this.record.path}': `
+        + 'its stored header carries no cwd to validate against',
+      )
+    }
+    ...
+  }
+  ...
+}</code></pre>
+<p>注意错误消息里带了<strong>工作区路径</strong>而不只是 id。排查「为什么这个会话进不去」时，光看 id 不知道是哪个工作区在拒绝。</p>
+
+<h3 id="dsh-15-3-2-insertsessionbefore-显式排序">3.2 insertSessionBefore：显式排序</h3>
+
+<p><code>insertSessionBefore(sessionId, beforeSessionId?)</code>（<code>packages/workspace/workspace/src/entity.ts:165</code>）是一个 DOM 风格的插入：给了锚点就插到锚点前面，不给就追加到末尾。</p>
+<p>只有被移动的那一个 id 改变位置。会话或锚点不在账本上，<strong>拒绝且不写入</strong>，报 <code>WorkspaceMoveInvalidError</code>（<code>packages/workspace/workspace/src/entity.ts:19</code>）。</p>
+
+<h3 id="dsh-15-3-3-detach-移出账本">3.3 detach：移出账本</h3>
+
+<p><code>detachSession(sessionId)</code>（<code>packages/workspace/workspace/src/entity.ts:188</code>）是<strong>幂等</strong>的：不在账上的 id 解析成功但不写入。</p>
+<p>它<strong>从不碰会话自己的日志</strong>。把会话移出工作区，只是账本不再记它，日志还在那里，第 18 篇讲的检索照样能找回来。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>「工作区」和「会话」是两回事。</p>
+<p>工作区是<strong>目录的账本</strong>，会话是<strong>对话的账本</strong>。detach 只是把一条会话从目录账本上摘下来，对话本身一个字都没少。</p>
+<p>这条区分让「换一个目录继续」和「这个会话不存在了」变成两件互不相关的事——前者是一次 detach，后者是一次日志删除。</p>
+</aside>
+
+<h3 id="dsh-15-3-4-顺序由谁决定">3.4 顺序由谁决定</h3>
+
+<p>账本顺序是<strong>手工维护</strong>的：新建的会话插在前面，重排走 <code>insertSessionBefore</code>，而<strong>活动不会重排</strong>。</p>
+<p>这一条容易被忽略。翻过几次会话之后，你希望它还是你排的那个顺序，而不是「最近用过的在最前」。后者会让工作区里的会话列表每次打开都不一样。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-ledger.svg" alt="账本的四条写操作与各自的失败语义" loading="lazy"><figcaption>账本的四条写操作与各自的失败语义</figcaption></figure>
+
+<h3 id="dsh-15-3-5-几条不写日志的门槛">3.5 几条不写日志的门槛</h3>
+
+<p><code>WorkspaceRegistry</code>（<code>packages/workspace/workspace/src/index.ts:254</code>）上挂着几个专门的错误类型：<code>WorkspaceUnknownSessionError</code>、<code>WorkspaceActiveSessionError</code>、<code>WorkspaceArchivedSessionPinError</code>、<code>WorkspaceActiveSessionsError</code>、<code>WorkspaceOrderInvalidError</code>（<code>packages/workspace/workspace/src/index.ts:50</code> 起）。</p>
+<p>它们各有各的门槛：归档的会话能不能被置顶、活动中的会话能不能被移走、归档时能不能有活动会话。这类门槛是<strong>产品规则</strong>，不是实现细节，所以它们有专门的错误类型，而不是笼统的「操作失败」。</p>
+
+<h2 id="dsh-15-4-目录没了怎么办-候选保留-准入收紧">四、目录没了怎么办：候选保留，准入收紧</h2>
+
+<p>这是这一层最讲究的一条。</p>
+<p>一个候选会话的 cwd 在解析路径或 <code>stat</code> 时返回 <code>ENOENT</code>，<strong>这个候选仍然保留</strong>——哪怕它是一个断了的符号链接。目录可能只是被临时移走了，不是被删了。</p>
+<p>但<strong>新的会话进不来</strong>：目录不在了，新会话的 cwd 校验必然失败。</p>
+<p>两条规则合起来是一个明确的区分：</p>
+<ul>
+<li><strong>已有的归属关系不因为外部世界的变动而丢失</strong>（目录被移走、会话还在）。</li>
+<li><strong>新的归属关系不能凭空建立</strong>（目录不在，谁也进不来）。</li>
+</ul>
+<p>「后续的一次变更会剪掉过滤掉的候选，但不会剪掉目录缺失的候选」——这一句在类型注释里写得很长，但意思是：<strong>剪枝只剪那些本来就无效的候选，不剪那些暂时找不到目录的候选</strong>。</p>
+<p><code>status()</code>（<code>packages/workspace/workspace/src/entity.ts:194</code>）做的是<strong>不缓存的</strong>实时检查：目录现在还在不在。这是一个「目录可能只是被临时移走了」这个假设的配套——记录不改，状态现查。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-missing.svg" alt="目录没了：候选保留，准入收紧" loading="lazy"><figcaption>目录没了：候选保留，准入收紧</figcaption></figure>
+
+<h2 id="dsh-15-5-交付的两条路-声明与实测">五、交付的两条路：声明与实测</h2>
+
+<h3 id="dsh-15-5-1-presentedfile-模型声明的交付">5.1 PresentedFile：模型声明的交付</h3>
+
+<p><code>PresentedFile</code>（<code>packages/deliverables/tool-present/src/types.ts:5</code>）只有两个字段：<code>path</code> 和可选的 <code>description</code>。</p>
+<p>它是<strong>模型通过 `present` 工具声明</strong>的。<code>tool-present</code> 这个包注册一个工具（<code>packages/deliverables/tool-present/src/index.ts:33</code>），模型调用它就是「我要把这个文件交给你」。</p>
+<p>注意它的注释措辞：<strong>「当前内容仍然留在源路径上」</strong>。<code>present</code> 不搬文件、不复制文件，它只是声明一个交付物，文件还在原地。</p>
+
+<h3 id="dsh-15-5-2-workspacechangedfile-一个改动的文件">5.2 WorkspaceChangedFile：一个改动的文件</h3>
+
+<p><code>WorkspaceChangedFile</code>（<code>packages/deliverables/workspace-changes/src/types.ts:5</code>）是实测的结果：路径、显示名、增删行数，可能带 <code>binary</code> 或 <code>oversized</code> 标记。</p>
+<p><code>display</code> 这个字段值得单说。它是一个<strong>排序键兼标签</strong>，按位置分四种写法：</p>
+<table>
+  <thead>
+    <tr><th scope="col">情况</th><th scope="col">display 写法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>工作目录里的相对路径</td><td>相对路径本身</td></tr>
+      <tr><td>工作目录之上的仓库文件</td><td><code>../</code> 开头的路径</td></tr>
+      <tr><td>家目录之下</td><td><code>~</code> 开头的路径</td></tr>
+      <tr><td>其余情况</td><td>绝对路径</td></tr>
+  </tbody>
+</table>
+<p>无论哪种，都用斜杠分隔。为什么要这么麻烦？因为<strong>同一个文件在不同会话里应该长得一样</strong>。如果只给绝对路径，用户在两台机器上看同一个工作区，显示就不一致。</p>
+<p>增删行数对二进制文件和超限文件是 0——不是「没改」，是<strong>数不出来</strong>。这两种文件会带上 <code>binary</code> 或 <code>oversized</code> 标记，标记存在时行数没有意义。</p>
+
+<h3 id="dsh-15-5-3-一轮结束时的摘要">5.3 一轮结束时的摘要</h3>
+
+<p><code>WorkspaceChangesSummary</code>（<code>packages/deliverables/workspace-changes/src/types.ts:25</code>）是「一轮的改动摘要」：轮号、这一轮开始时的工作目录、文件列表（按 <code>display</code> 排序，有上限）、<strong>完整</strong>的文件总数、以及全量的增删行数。</p>
+<p>注意这几个数字的关系：列表有上限（<code>maxFiles</code>，<code>packages/deliverables/workspace-changes/src/index.ts:41</code>），但 <code>total</code>、<code>added</code>、<code>deleted</code> 是<strong>全量的</strong>，包含被上限砍掉的文件。</p>
+<p>这个设计解决了一个很实际的问题：显示可以截断，账不能截断。用户看到的列表可能只有 20 个文件，但摘要说的是「这一轮一共动了 340 个文件，加了 1.2 万行」。</p>
+
+<h3 id="dsh-15-5-4-声明与实测怎么对">5.4 声明与实测怎么对</h3>
+
+<p>两条路互相独立：<code>present</code> 是模型说的，变更记录是系统测的。两者都会进日志，也都由客户端读取——Web 端的产出物插件在轮末渲染它们。</p>
+<p>这个「两个来源都留着」的选择很关键。如果只留实测，那么模型声明「我改好了」但实际没写文件这件事就消失了，用户看到的是一个「没改过」的列表，没有任何线索。如果只留声明，那么模型说改了十个文件用户就得信。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p><strong>声明是模型的意图，实测是系统的事实。</strong></p>
+<p>两条记录不合并、不互相覆盖，因为它们回答的是两个不同的问题。「模型想交付什么」和「实际动了什么」可以不一致——而<strong>不一致本身就是最有用的信息</strong>：模型说要交付 A 却没写 A，说明它以为自己做过了；模型说交付 A 而实测显示改的是 B，说明它搞错了目标。</p>
+<p>把这两条合成一条，就丢掉了这个信号。</p>
+</aside>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-deliver.svg" alt="交付的两条路：声明与实测" loading="lazy"><figcaption>交付的两条路：声明与实测</figcaption></figure>
+
+<h2 id="dsh-15-6-快照与对比-git-覆盖不到的路">六、快照与对比：git 覆盖不到的路</h2>
+
+<h3 id="dsh-15-6-1-两套来源">6.1 两套来源</h3>
+
+<p><code>TurnRecorder</code>（<code>packages/deliverables/workspace-changes/src/recorder.ts:116</code>）是每会话的轮次记录器，它同时做两件事：</p>
+<ul>
+<li>在轮开始和轮结束时各取一次 <strong>git 工作树快照</strong>（<code>packages/deliverables/workspace-changes/src/git.ts:127</code> 的 <code>locateGitWorkspace</code>）；</li>
+<li>在<strong>每次文件工具编辑前后</strong>各取一次<strong>整文件捕获</strong>。</li>
+</ul>
+<p>git 快照管的是 git 覆盖得到的路径；整文件捕获管的是 git 覆盖不到的路径。</p>
+
+<h3 id="dsh-15-6-2-为什么需要整文件捕获">6.2 为什么需要整文件捕获</h3>
+
+<p>不是所有工作目录都是 git 仓库。而且即使在 git 仓库里，<code>.gitignore</code> 里的文件、构建产物、临时文件都不在 git 的视野里。</p>
+<p>这些路径上的编辑，git 快照一个都看不见。整文件捕获是兜底：文件工具改之前把这个文件的内容读下来，改之后再读一次，两份一比就知道变了没有。</p>
+<p>捕获本身有代价——一次读整个文件。所以它只在<strong>文件工具编辑</strong>这条路径上触发，不是每轮都全量扫描。</p>
+
+<h3 id="dsh-15-6-3-两套来源怎么合">6.3 两套来源怎么合</h3>
+
+<p>合并规则写在包的采集规则里，大致是：</p>
+<ul>
+<li><strong>git 覆盖到的路径</strong>：用 git 的树差异与 numstat 给行数。</li>
+<li><strong>git 覆盖不到的路径</strong>：用整文件捕获前后对比得出变化，必要时按「源删除 + 目标新增」处理移动。</li>
+<li><strong>停止的提交</strong>：只贡献实际的文件净变化。</li>
+</ul>
+<p>移动形成源删除与目标新增——这两条都记，模型或用户能看出这是一个移动而不是一次删除加一次创建。</p>
+<p>合并的顺序也有讲究：<strong>git 覆盖到的路径以 git 为准</strong>，整文件捕获只补 git 覆盖不到的那些。反过来的话，在 git 仓库里一次 <code>git checkout</code> 造成的批量回滚会被整文件捕获误判成「模型改了一百个文件」——因为捕获看到的确实是改前改后内容不同，但它不知道那是 git 干的。</p>
+<p><strong>两套来源的分工就是按「谁更权威」划的</strong>，不是按「谁先看到」划的。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-changes.svg" alt="变更的两套来源：git 快照与整文件捕获" loading="lazy"><figcaption>变更的两套来源：git 快照与整文件捕获</figcaption></figure>
+
+<h2 id="dsh-15-7-对比的三个形态与两个降级">七、对比的三个形态与两个降级</h2>
+
+<p><code>WorkspaceFileDiff</code>（<code>packages/deliverables/workspace-changes/src/types.ts:57</code>）是一个判别联合，三种形态：</p>
+<ul>
+<li><code>text</code>：正常文本对比，带 hunks。</li>
+<li><code>binary</code>：有一侧是 git 报告的二进制文件，或含 NUL 字节。<strong>不提供任何行</strong>。</li>
+<li><code>oversized</code>：有一侧超过 <code>maxFileBytes</code>（<code>packages/deliverables/workspace-changes/src/index.ts:46</code>）。<strong>不提供任何行</strong>。</li>
+</ul>
+<p>对比是<strong>按需算的</strong>——<code>WorkspaceChanges</code> 这个 Host 服务在有人问的时候才计算 diff，不预先把所有文件的对比都算好存着。</p>
+<p>hunk 是标准 unified diff 的形状：三个上下文行，每行保留 <code>+</code>、<code>-</code> 或空格前缀（<code>WorkspaceDiffHunk</code>，<code>packages/deliverables/workspace-changes/src/types.ts:43</code>）。</p>
+
+<h3 id="dsh-15-7-1-超时降级-粗对比">7.1 超时降级：粗对比</h3>
+
+<p><code>compareText(before, after, timeoutMs)</code>（<code>packages/deliverables/workspace-changes/src/compare.ts:38</code>）有一个超时参数 <code>diffTimeoutMs</code>（<code>packages/deliverables/workspace-changes/src/index.ts:48</code>）。</p>
+<p>超时了怎么办？<strong>每一行都当成被替换</strong>，同时把结果标成 <code>coarse</code>。</p>
+<p>这是一种诚实的降级：不给一个可能算了一半的正确结果，而是给一个明确标注为粗糙的结果。「我算不完，但整个文件都变了」这个结论，比一个算到一半的行级对比有用得多，也不容易误导。</p>
+<p>实现是借标准 diff 的能力，但把超时当成了一个正常分支：</p>
+<pre><code class="language-ts">// packages/deliverables/workspace-changes/src/compare.ts:38
+export function compareText(before: string | null, after: string | null, timeoutMs: number): Comparison {
+  const oldText = terminated(before ?? '')
+  const newText = terminated(after ?? '')
+  const patch = structuredPatch('', '', oldText, newText, undefined, undefined,
+    { context: CONTEXT_LINES, timeout: timeoutMs })
+  let hunks: WorkspaceDiffHunk[]
+  let coarse = false
+  if (patch === undefined) {
+    coarse = true
+    const oldLines = lines(oldText)
+    const newLines = lines(newText)
+    hunks = [{
+      oldStart: 1, oldLines: oldLines.length,
+      newStart: 1, newLines: newLines.length,
+      lines: [...oldLines.map(line =&gt; `-${line}`), ...newLines.map(line =&gt; `+${line}`)],
+    }]
+  } else {
+    hunks = patch.hunks.map(({ oldStart, oldLines, newStart, newLines, lines: body }) =&gt;
+      ({ oldStart, oldLines, newStart, newLines, lines: body }))
+  }
+  ...
+}</code></pre>
+<p><code>structuredPatch</code> 返回 <code>undefined</code> 就是超时了（它不是抛错，是「没算出来」）。于是降级路径只有一条：<strong>整个文件算成一个 hunk</strong>。</p>
+
+<h3 id="dsh-15-7-2-捕获的等价判断">7.2 捕获的等价判断</h3>
+
+<p><code>sameCapture(a, b)</code>（<code>packages/deliverables/workspace-changes/src/capture.ts:81</code>）判断两份捕获是否相同，用来避免「编辑前后内容其实一样」时产生一条假的变更记录。</p>
+<p>这一步不是可有可无的。文件工具的一次「编辑」如果目标内容本来就等于要写的内容，文件系统上<strong>什么都没变</strong>；如果不做等价判断，这次编辑会留下一条「改了一个文件，加了 0 行删了 0 行」的记录。</p>
+<p>这类假记录的危害是<strong>稀释</strong>。一次会话改了三个文件，其中一个是空操作，摘要就会显示四个。行数加起来可能对，但文件数不对——而文件数恰恰是用户最先看的那一个数字。</p>
+<p><code>sameCapture(a, b)</code>（<code>packages/deliverables/workspace-changes/src/capture.ts:81</code>）判断两份捕获是否相同，用来避免「编辑前后内容其实一样」时产生一条假的变更记录。</p>
+
+<h2 id="dsh-15-8-扩展面-产出物可以挂在哪儿">八、扩展面：产出物可以挂在哪儿</h2>
+
+<p>产出物这一层由 <code>packages/deliverables</code> 下的四个包组成：</p>
+<table>
+  <thead>
+    <tr><th scope="col">包</th><th scope="col">装什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>tool-present</code></td><td>模型声明交付的工具与事件</td></tr>
+      <tr><td><code>workspace-changes</code></td><td>快照、捕获、对比与摘要</td></tr>
+      <tr><td><code>deliverable-file-references</code></td><td>把产出物变成文件引用（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）</td></tr>
+      <tr><td>客户端 <code>ui-deliverables</code></td><td>轮末渲染</td></tr>
+  </tbody>
+</table>
+<p><code>workspace-changes</code> 的入口是 <code>apply(ctx, config)</code>（<code>packages/deliverables/workspace-changes/src/index.ts:97</code>），配置项就是前面提到的三个上限：<code>maxFiles</code>、<code>maxFileBytes</code>、<code>diffTimeoutMs</code>。</p>
+
+<h3 id="dsh-15-8-1-交付物怎么变成文件引用">8.1 交付物怎么变成文件引用</h3>
+
+<p><code>deliverable-file-references</code>（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）不产出任何数据，它只是<strong>往系统提示词里注册一段指引</strong>。</p>
+<p>这段指引有意思的地方在于它同时规定了<strong>该做什么和不该做什么</strong>：</p>
+<ul>
+<li>图片用 <code>![说明](&lt;/绝对路径&gt;)</code>，普通文件用 <code>[说明](&lt;/绝对路径&gt;)</code>，路径含空格时用尖括号包起来。</li>
+<li><strong>不要为了列出改过的源文件而调用 `present`</strong>——那是变更摘要的活。</li>
+<li><code>present</code> 留给<strong>完整的交付物</strong>：图片、Office 文档、表格、幻灯片。</li>
+<li>提到一个已存在的文件时都要链到绝对路径，已知行号可以加 <code>#L24</code> 或 <code>#L24-L30</code>。</li>
+</ul>
+<p>它还规定<strong>标签的写法</strong>：用文件名或清楚的别名，只在需要区分时补几个父目录，完整路径不进标签；默认只给名字，需要精确位置时在后面加 <code>:24</code> 或 <code>:24–30</code>，<strong>不加 `#` 或 `L`</strong>。</p>
+<p>这一段的价值在于它把「交付物」这件事<strong>前移到了模型的行为规范里</strong>。系统提示词是模型唯一能看到的规则来源，与其事后从它的输出里猜哪些是交付物，不如一开始就说清楚哪些是。</p>
+<p><code>retirement</code> 字段（<code>packages/deliverables/deliverable-file-references/src/index.ts:29</code>）是这一套提示词注册机制的一个好细节：这段指引有名字、有顺序、也有<strong>退役文案</strong>。宿主换掉了呈现方式，这段指引就该被明确地撤掉，而不是留着一份已经不适用的规则让模型继续照做。</p>
+<p>三个上限的共同点是<strong>它们划的是「算」的边界，不是「记」的边界</strong>。文件列表可以截断，摘要的总数永远是全量的；二进制文件不给行，但一定出现在列表里；diff 算不完就给粗粒度，但文件一定在。</p>
+<p>这正好是第 03 篇那条不变式在这一层的延续：<strong>日志是全量事实，请求是投影</strong>。这三个上限都是投影上的裁剪，事实本身没有丢——想看全部，重新算一次就行。</p>
+<p>代价是<strong>算力</strong>：<code>maxFiles</code> 决定要算多少个文件的 diff，<code>maxFileBytes</code> 决定多大的文件要放弃行级对比，<code>diffTimeoutMs</code> 决定单次 diff 能算多久。三个数一起构成这一层的算力预算。</p>
+
+<h2 id="dsh-15-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>整文件捕获有代价</td><td>编辑大文件时明显变慢</td><td>文件工具改一个几 MB 的文件</td></tr>
+      <tr><td>三层存储</td><td>工作区、变更、交付各存一份</td><td>想统一查「这个会话干了什么」</td></tr>
+      <tr><td>快照只在轮边界</td><td>轮中间的状态看不到</td><td>想要轮内的中间态</td></tr>
+      <tr><td>git 覆盖不到就要另算一套</td><td>两套来源的合并规则不好懂</td><td>在非 git 目录里工作</td></tr>
+      <tr><td>粗对比会骗人</td><td>一整个文件显示成全替换</td><td>大文件 diff 超时</td></tr>
+      <tr><td>账本与现实可能脱节</td><td>目录没了，账还留着</td><td>工作目录被移走或删除</td></tr>
+  </tbody>
+</table>
+<p>其中「账本与现实可能脱节」是刻意保留的：目录消失时保留候选，是为了不因为外部世界的临时变动而丢掉归属关系。代价是账本会记住一些已经不存在的东西。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>三处「刻意不一致」要记下来，它们不是 bug：</p>
+<ul>
+<li><strong>账本记得，目录没了</strong>：候选保留，新的进不来。</li>
+<li><strong>列表截断，数字全量</strong>：<code>files</code> 有上限，<code>total</code> / <code>added</code> / <code>deleted</code> 不截。</li>
+<li><strong>算不完就不给</strong>：diff 超时给粗粒度，不给半个结果。</li>
+</ul>
+<p>每一处都是「宁可少给信息，不给可能错的信息」。写自己的实现时，如果这三处选了另一边，就要在别处补上代价。</p>
+</aside>
+
+<h2 id="dsh-15-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>成员不由 cwd 推导</td><td>把会话的 cwd 改掉</td><td>账本不变；改 cwd 只是下一次校验会失败</td></tr>
+      <tr><td>id 与路径分离</td><td>把工作目录改名</td><td>id 不变，引用锚点继续有效</td></tr>
+      <tr><td>规范路径是唯一判据</td><td>用符号链接指向已拥有的目录</td><td>attach 被拒：冲突</td></tr>
+      <tr><td>attach 拒绝非法 cwd</td><td>给一个不存在的目录</td><td>拒绝且不写入</td></tr>
+      <tr><td>detach 幂等</td><td>detach 一个不存在的 id</td><td>解析成功，不写日志</td></tr>
+      <tr><td>detach 不动日志</td><td>detach 之后去查会话日志</td><td>日志原样还在</td></tr>
+      <tr><td>顺序不由活动决定</td><td>连开几个会话</td><td>账本顺序不变</td></tr>
+      <tr><td>目录消失保留候选</td><td>把工作目录移走</td><td>候选还在，<code>status()</code> 报 <code>missing-dir</code>，新会话进不来</td></tr>
+      <tr><td>摘要全量</td><td>改超过 <code>maxFiles</code> 个文件</td><td>列表被截断，<code>total</code> 与行数是全量的</td></tr>
+      <tr><td>二进制不给行</td><td>改一个二进制文件</td><td>出现在列表里，<code>binary</code> 标记，行数为 0</td></tr>
+      <tr><td>超时不伪装精确</td><td>改一个巨大的文件</td><td><code>coarse</code> 为真，整文件显示成替换</td></tr>
+      <tr><td>声明与实测分开</td><td>模型 <code>present</code> 一个没写的文件</td><td>声明有，实测没有，两条记录都在</td></tr>
+      <tr><td>移动算两次</td><td>移动一个文件</td><td>源删除 + 目标新增各一条</td></tr>
+  </tbody>
+</table>
+<p>验证顺序：先验<strong>归属</strong>（账本与规范的边界），再验<strong>变更</strong>（两套来源与降级），最后验<strong>交付</strong>（声明与实测的一致性）。归属错了后面全错，变更错了数字不对，交付错了是呈现问题。</p>
+<p>其中两条最好做成自动化回归，因为它们是<strong>静默失败</strong>：</p>
+<ul>
+<li><strong>空操作不产生记录</strong>：文件工具写一遍相同内容，摘要里的文件数必须不变。</li>
+<li><strong>声明与实测可以不一致</strong>：模型 <code>present</code> 一个不存在的文件，两条记录都必须还在。</li>
+</ul>
+<p>这两条坏了不会报错，只会<strong>给你一个看起来正常的数字</strong>。别的性质坏了会抛异常，这两条坏了只会让人相信一个假账。</p>
+
+<h2 id="dsh-15-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的会话归属是显式记账的，还是从工作目录推出来的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>用户改了工作目录的名字，你的历史引用还指得对吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个指向已拥有目录的符号链接，你会不会当成另一个工作区？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工作目录被移走之后，历史会话还在账上吗？新的会话进得来吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的会话列表顺序是手工排的，还是「最近用的在前」这种会变的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一轮改了几十个文件，你的摘要给的是全量还是显示上限？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的变更检测覆盖非 git 的路径吗？那条路靠什么？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个二进制文件改了，你的统计是「没改」还是「数不出来」？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的 diff 算超时了，输出是半个结果还是一个明确标注的粗结果？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>模型说「我改好了」而实际没改，你的系统能看出来吗？</li>
+</ul>
+
+<h2 id="dsh-15-12-小结">小结</h2>
+
+<p>这一层做的就两件事：把「哪几个会话属于同一个目录」写成一条显式的账本，把「这一轮到底动了什么」写成机器算出来的数字。</p>
+<p>最值得学的地方是<strong>归属与实测分离</strong>。归属是显式记账的，成员资格只在写入时校验一次；变更是实测的，两套来源各管一段；交付声明则独立留着，不与实测混为一谈。三者互不覆盖，所以任何一处出问题都看得见。</p>
+<p>最贵的地方是<strong>代价落在看不见的地方</strong>：整文件捕获、轮边界快照、粗对比降级，每一个都是为了「数字可信」付的钱。生产环境里最常见的抱怨——「为什么改个大文件这么慢」「为什么整个文件都显示成改了」——答案都在这一层。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-15-1-这一层解决什么">一、这一层解决什么</a><a class="reading-toc-link level-2" href="#dsh-15-2-工作区是什么-一个规范路径上的稳定身份">二、工作区是什么：一个规范路径上的稳定身份</a><a class="reading-toc-link level-3" href="#dsh-15-2-1-id-与路径分离">2.1 id 与路径分离</a><a class="reading-toc-link level-3" href="#dsh-15-2-2-规范路径是唯一性判据">2.2 规范路径是唯一性判据</a><a class="reading-toc-link level-3" href="#dsh-15-2-3-成员资格-账本为准">2.3 成员资格：账本为准</a><a class="reading-toc-link level-2" href="#dsh-15-3-账本的四条写操作">三、账本的四条写操作</a><a class="reading-toc-link level-3" href="#dsh-15-3-1-attach-新会话进账">3.1 attach：新会话进账</a><a class="reading-toc-link level-3" href="#dsh-15-3-2-insertsessionbefore-显式排序">3.2 insertSessionBefore：显式排序</a><a class="reading-toc-link level-3" href="#dsh-15-3-3-detach-移出账本">3.3 detach：移出账本</a><a class="reading-toc-link level-3" href="#dsh-15-3-4-顺序由谁决定">3.4 顺序由谁决定</a><a class="reading-toc-link level-3" href="#dsh-15-3-5-几条不写日志的门槛">3.5 几条不写日志的门槛</a><a class="reading-toc-link level-2" href="#dsh-15-4-目录没了怎么办-候选保留-准入收紧">四、目录没了怎么办：候选保留，准入收紧</a><a class="reading-toc-link level-2" href="#dsh-15-5-交付的两条路-声明与实测">五、交付的两条路：声明与实测</a><a class="reading-toc-link level-3" href="#dsh-15-5-1-presentedfile-模型声明的交付">5.1 PresentedFile：模型声明的交付</a><a class="reading-toc-link level-3" href="#dsh-15-5-2-workspacechangedfile-一个改动的文件">5.2 WorkspaceChangedFile：一个改动的文件</a><a class="reading-toc-link level-3" href="#dsh-15-5-3-一轮结束时的摘要">5.3 一轮结束时的摘要</a><a class="reading-toc-link level-3" href="#dsh-15-5-4-声明与实测怎么对">5.4 声明与实测怎么对</a><a class="reading-toc-link level-2" href="#dsh-15-6-快照与对比-git-覆盖不到的路">六、快照与对比：git 覆盖不到的路</a><a class="reading-toc-link level-3" href="#dsh-15-6-1-两套来源">6.1 两套来源</a><a class="reading-toc-link level-3" href="#dsh-15-6-2-为什么需要整文件捕获">6.2 为什么需要整文件捕获</a><a class="reading-toc-link level-3" href="#dsh-15-6-3-两套来源怎么合">6.3 两套来源怎么合</a><a class="reading-toc-link level-2" href="#dsh-15-7-对比的三个形态与两个降级">七、对比的三个形态与两个降级</a><a class="reading-toc-link level-3" href="#dsh-15-7-1-超时降级-粗对比">7.1 超时降级：粗对比</a><a class="reading-toc-link level-3" href="#dsh-15-7-2-捕获的等价判断">7.2 捕获的等价判断</a><a class="reading-toc-link level-2" href="#dsh-15-8-扩展面-产出物可以挂在哪儿">八、扩展面：产出物可以挂在哪儿</a><a class="reading-toc-link level-3" href="#dsh-15-8-1-交付物怎么变成文件引用">8.1 交付物怎么变成文件引用</a><a class="reading-toc-link level-2" href="#dsh-15-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-15-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-15-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-15-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/deepseek-harness-14-context-budget/"><small>← 上一篇</small><span>上下文预算：注入、计量与压缩</span></a></div><div><a href="/2026/12/25/deepseek-harness-16-persistence-backends/"><small>下一篇 →</small><span>持久化的另一半：存储与后端</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

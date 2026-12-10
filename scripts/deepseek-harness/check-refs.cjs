@@ -18,6 +18,19 @@ const REF_FILE = path.join(ROOT, 'docs/deepseek-harness-upstream.txt');
 const RAW = 'https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/HEAD/';
 const API = 'https://api.github.com/repos/deepseek-ai/deepseek-harness/git/trees/HEAD?recursive=1';
 
+/* 取回的文件缓存在本地，重复跑体检不必再走网络 */
+const CACHE = path.join(require('os').tmpdir(), 'dsh-refcache');
+const cached = (url) => {
+  const key = path.join(CACHE, url.replace(/[^A-Za-z0-9.-]+/g, '_'));
+  if (fs.existsSync(key)) return fs.readFileSync(key, 'utf8');
+  return null;
+};
+const cache = (url, body) => {
+  const key = path.join(CACHE, url.replace(/[^A-Za-z0-9.-]+/g, '_'));
+  fs.mkdirSync(CACHE, { recursive: true });
+  fs.writeFileSync(key, body);
+};
+
 const get = (url) =>
   new Promise((resolve) => {
     const req = https.get(url, { headers: { 'User-Agent': 'dsh-check-refs' } }, (res) => {
@@ -64,11 +77,12 @@ async function main() {
   }
   console.log('正文里引用了 ' + refs.size + ' 个上游文件。');
 
-  const tree = await get(API);
+  const tree = cached(API) || (await get(API));
   if (!tree) {
     console.log('拿不到上游文件树（网络不通），本次检查跳过。');
     return;
   }
+  cache(API, tree);
   const paths = new Set(
     JSON.parse(tree)
       .tree.filter((t) => t.type === 'blob')
@@ -83,8 +97,10 @@ async function main() {
       missing++;
       continue;
     }
-    const body = await get(RAW + file);
+    const url = RAW + file;
+    const body = cached(url) || (await get(url));
     if (!body) continue;
+    cache(url, body);
     const total = body.split('\n').length;
     for (const n of lines) {
       if (n > total) {

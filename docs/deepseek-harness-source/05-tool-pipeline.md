@@ -91,7 +91,7 @@ export function projectToolSchema(
 
 ### 3.2 审批：服务缺失即拒绝
 
-审批由 `ctx.approval` 提供，结局有三种：放行一次、拒绝、取消（`packages/core/tools/src/error-codes.ts`）。但真正值得注意的是**拿不到审批服务时的行为**（`packages/core/tools/src/pipeline.ts:568`）：
+审批由 `ctx.approval` 提供，结局有三种：放行一次、拒绝、取消（`packages/core/tools/src/error-codes.ts`）。但**拿不到审批服务时的行为**才是这条管线最该盯的地方（`packages/core/tools/src/pipeline.ts:568`）：
 
 ```ts
 if (approval === undefined) {
@@ -107,7 +107,7 @@ if (exec.agent === undefined) {
 
 **审批服务不存在、或者这次调用没有 Agent 可路由，一律拒绝，不放行。** 这是整条管线里最重要的一条默认值。
 
-还有一层：**审批事件本身可以落盘**（`approval/asked`、`approval/decided`、`approval/policy` 都在会话事件表里）。也就是说「谁在什么时候批准了一次写文件」是留痕的，不是只在内存里发生过。
+还有一层：**审批事件本身可以落盘**（`approval/asked`、`approval/decided`、`approval/policy` 都在会话事件表里）。「谁在什么时候批准了一次写文件」因此是留痕的，不是只在内存里发生过。
 
 守卫本身也不都是拦截器。超时策略是个 `tools/execute` 包装器：它把执行信号换成派生的截止时间，结束时**用错误码的作用域判定**是否是自己的定时器触发——不这么做就会把外层传下来的 deadline 误判成自己的超时。而「重复工具提醒」这类守卫是**纯建议型**：只在执行后阶段富化模型上下文，不否决调用。
 

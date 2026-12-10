@@ -50,22 +50,24 @@ curl -s "https://raw.githubusercontent.com/deepseek-ai/deepseek-harness/HEAD/<pa
 
 体量一栏是该范围内非测试 `.ts` / `.tsx` 文件数（不含测试与 `node_modules`）。
 
-| 建议篇号 | 标题 | 上游范围（源文件数） | 这篇要回答的问题 | 上游文档 |
+| 篇号 | 标题 | 上游范围（源文件数） | 这篇要回答的问题 | 上游文档 |
 | --- | --- | ---: | --- | --- |
-| 07 | 子智能体与跨进程委派 | `packages/subagent` 131 + `packages/team` 21 + `packages/acp` 19 | 子运行时怎么被激活、隔离、回收；进程内 spawn 与 fork 的差别；把子智能体交给 ACP / Codex / Claude Code 时边界落在哪 | `subsystems/subagent.zh.md`（37 KB）、`subsystems/agent-team.zh.md`、`subsystems/claude-code-mods.zh.md` |
+| 07 | 模型接入层 | `packages/llm` 190（`llm` / `llm-deepseek` / `llm-pi-ai` / `token-meter` / `llm-retry`） | provider 抽象到底抽象了什么；七种流式词汇怎么定义；动态增减工具为什么需要 beta 通道；路由与重试归谁 | `subsystems/llm-streaming.zh.md`（64 KB）、`docs/deepseek-llm-api-wire-extensions.zh.md` |
 | 08 | 沙箱与执行边界 | `packages/sandbox` 55 + `packages/spill` 17 + `packages/guard` 4 + `fs-sandbox` / `bash-sandbox` / `pwsh-sandbox` | 三档文件访问策略怎么落成强制；装不上沙箱时怎么 fail-closed；上下文溢出、工具超时、重复调用这三道守门各拦什么 | `subsystems/sandbox.zh.md`、`subsystems/spill.zh.md`、`subsystems/environment.zh.md` |
-| 09 | 模型接入层 | `packages/llm` 190（`llm` / `llm-deepseek` / `llm-pi-ai` / `token-meter` / `llm-retry`） | provider 抽象到底抽象了什么；七种流式词汇怎么定义；动态增减工具为什么需要 beta 通道；路由与重试归谁 | `subsystems/llm-streaming.zh.md`（64 KB）、`docs/deepseek-llm-api-wire-extensions.zh.md` |
+| 09 | 权限、审批与交互回合 | `packages/interaction` 39（`user-approval` / `permission-presets` / `user-questions` / `action-cards` / `tool-ask-user`） | 审批的标识、结果、审计怎么走；预设与 `custom` 的关系；模型提问后人类回答怎么回到会话里 | `subsystems/approval.zh.md`、`subsystems/permission-presets.zh.md`、`subsystems/user-questions.zh.md` |
 | 10 | 外部能力怎么接进来 | `packages/mcp` 66 + `packages/skill` 26 + `packages/extensions` 85 + `packages/boot/plugin-market` | MCP 客户端 / 管理 / 资源三块怎么分工；技能的多来源发现与优先级；插件市场与推荐链路 | `subsystems/mcp.zh.md`、`subsystems/skills.zh.md`、`subsystems/extensions.zh.md` |
-| 11 | 前端、网关与信任边界 | `packages/api` 248（9 个 controller）+ `packages/host` 67 + `packages/client` 2,345 | 双通道（HTTP POST + WebSocket）为什么这样切；浏览器侧的信任检查拦的是什么；多端怎么保持同一份状态 | `subsystems/web-client.zh.md`、`subsystems/web-server.zh.md`、`docs/api-gateway.zh.md` |
-| 12 | 权限、审批与交互回合 | `packages/interaction` 39（`user-approval` / `permission-presets` / `user-questions` / `action-cards` / `tool-ask-user`） | 审批的标识、结果、审计怎么走；预设与 `custom` 的关系；模型提问后人类回答怎么回到会话里 | `subsystems/approval.zh.md`、`subsystems/permission-presets.zh.md`、`subsystems/user-questions.zh.md` |
-| 13 | 上下文预算：注入、计量、压缩 | `packages/context` 41 + `packages/compaction` 33 + `packages/llm/token-meter` 12 | 上下文从哪来（会话引用 / 时间 / 指令 / 文件引用）；token 怎么量；什么条件下触发压缩、压完保留什么 | `subsystems/compaction.zh.md`、`subsystems/token-meter.zh.md`、`subsystems/session-reference.zh.md`、`subsystems/system-prompt.zh.md` |
-| 14 | 工作区、变更与交付物 | `packages/workspace` 6 + `packages/deliverables` 25 | 工作区是什么实体、谁拥有它；一轮改了哪些文件怎么被记录；`PresentedFile` 与「交付」的差别 | `subsystems/workspace.zh.md`（43 KB）、`subsystems/deliverables.zh.md`（worktree 的文档存在但实现在 `packages/experimental/`，暂不并入） |
-| 15 | 持久化的另一半 | `packages/storage` 24 + `packages/session/session-persistence-sqlite` 120 | 第 03 篇只讲了 JSONL 一侧；SQLite 后端的域 / 版本 / 打开语义有什么不同；`ctx.storage` 为什么不碰 IO | `subsystems/persistence.zh.md`（23 KB）、`subsystems/storage.zh.md` |
-| 16 | 长任务、调度与目标 | `packages/schedule` 59 + `packages/jobs` 23 + `packages/goal` 23 | 定时任务的重复规则有哪几种输入；后台作业的输出环；跨进程重启的目标怎么记轮次（上限 256） | `subsystems/schedule.zh.md`（18 KB）、`subsystems/jobs.zh.md`（26 KB）、`subsystems/goal.zh.md` |
-| 17 | 编排与脚本化 | `packages/workflow` 29 + `packages/ptc-runtime` 74 | `agent()` / `parallel()` / `pipeline()` / `phase()` 四种编排原语怎么组合；宿主函数作为程序全局变量的绑定模型 | `subsystems/workflow.zh.md`、`subsystems/ptc-runtime.zh.md` |
+| 11 | 子智能体与跨进程委派 | `packages/subagent` 131 + `packages/team` 21 + `packages/acp` 19 | 子运行时怎么被激活、隔离、回收；进程内 spawn 与 fork 的差别；把子智能体交给 ACP / Codex / Claude Code 时边界落在哪 | `subsystems/subagent.zh.md`（37 KB）、`subsystems/agent-team.zh.md`、`subsystems/claude-code-mods.zh.md` |
+| 12 | 编排与脚本化 | `packages/workflow` 29 + `packages/ptc-runtime` 74 | `agent()` / `parallel()` / `pipeline()` / `phase()` 四种编排原语怎么组合；宿主函数作为程序全局变量的绑定模型 | `subsystems/workflow.zh.md`、`subsystems/ptc-runtime.zh.md` |
+| 13 | 长任务、调度与目标 | `packages/schedule` 59 + `packages/jobs` 23 + `packages/goal` 23 | 定时任务的重复规则有哪几种输入；后台作业的输出环；跨进程重启的目标怎么记轮次（上限 256） | `subsystems/schedule.zh.md`（18 KB）、`subsystems/jobs.zh.md`（26 KB）、`subsystems/goal.zh.md` |
+| 14 | 上下文预算：注入、计量与压缩 | `packages/context` 41 + `packages/compaction` 33 + `packages/llm/token-meter` 12 | 上下文从哪来（会话引用 / 时间 / 指令 / 文件引用）；token 怎么量；什么条件下触发压缩、压完保留什么 | `subsystems/compaction.zh.md`、`subsystems/token-meter.zh.md`、`subsystems/session-reference.zh.md`、`subsystems/system-prompt.zh.md` |
+| 15 | 工作区、变更与交付物 | `packages/workspace` 6 + `packages/deliverables` 25 | 工作区是什么实体、谁拥有它；一轮改了哪些文件怎么被记录；`PresentedFile` 与「交付」的差别 | `subsystems/workspace.zh.md`（43 KB）、`subsystems/deliverables.zh.md` |
+| 16 | 持久化的另一半 | `packages/storage` 24 + `packages/session/session-persistence-sqlite` 120 | 第 03 篇只讲了 JSONL 一侧；SQLite 后端的域 / 版本 / 打开语义有什么不同；`ctx.storage` 为什么不碰 IO | `subsystems/persistence.zh.md`（23 KB）、`subsystems/storage.zh.md` |
+| 17 | 前端、网关与信任边界 | `packages/api` 248（9 个 controller）+ `packages/host` 67 + `packages/client` 2,345 | 双通道（HTTP POST + WebSocket）为什么这样切；浏览器侧的信任检查拦的是什么；多端怎么保持同一份状态 | `subsystems/web-client.zh.md`、`subsystems/web-server.zh.md`、`docs/api-gateway.zh.md` |
 | 18 | 会话检索与反馈 | `packages/session-query` 52 + `packages/feedback` 11 | 逻辑记录与提供方无关的过滤器怎么定义；会话谱系怎么表达；反馈的持久化与并发约定 | `subsystems/session-query.zh.md`、`subsystems/feedback.zh.md` |
 
-**建议先写 07、08、09 三篇。** 理由：这三块是 dsh 与其它 Agent 框架差别最大的地方（子运行时、沙箱强制、provider 抽象），失败语义最硬（fail-closed、activation 协议、流式词汇都有明确契约），上游文档也最成体系，可以直接用来交叉核对。三篇跑通后，写作路径与产出质量就验证完了，再决定 10–18 的取舍。
+篇号按**叙事顺序**排，不按包的大小排：模型（07）→ 执行（08）→ 人（09）→ 外部（10）→ 派生（11）→ 编排（12）→ 时间（13）→ 上下文（14）→ 产物（15）→ 存储（16）→ 触达（17）→ 回看（18）。读者从最上游一路读到最下游，每一篇都能接住上一篇。
+
+**这十二篇已经全部写完（第二辑 07–18）。** 写作路径先按 07、08、09 三篇试点跑通——这三块是 dsh 与其它 Agent 框架差别最大的地方（provider 抽象、沙箱强制、人的介入），失败语义最硬（流式词汇、fail-closed、审批协议都有明确契约），上游文档也最成体系，可以直接用来交叉核对——三篇跑通后再铺开其余九篇。
 
 ## 四、B 档：并入某篇当一章
 

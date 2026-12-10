@@ -22,13 +22,14 @@ const SRC_DIR = path.join(ROOT, 'docs/deepseek-harness-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
 /* ---------- 锚点 ---------- */
-/* dsh-<篇号>-<章序>-<节序>-<标题>；标题里的「一、」「3.1 」这类前缀去掉 */
+/* dsh-<篇号>-<章序>-<节序>-<标题>；标题里的「一、」「3.1 」「第一章」这类前缀去掉 */
 const CN_NUM = '一二三四五六七八九十';
 
 function slugify(title) {
   return String(title)
+    .replace(/^第[一二三四五六七八九十\d]+[章篇]/, '')
     .replace(/^[一二三四五六七八九十]+、/, '')
-    .replace(/^\d+(\.\d+)*\.?[\s　]*/, '')
+    .replace(/^\d+(\.\d+)*[、.．]?[\s　]*/, '')
     .trim()
     .toLowerCase()
     .replace(/[^\p{Letter}\p{Number}]+/gu, '-')
@@ -93,16 +94,28 @@ const ctx = {
 function buildBody(src, no) {
   const out = [];
   const toc = [];
+  const used = new Set();
+  /* 同一篇里锚点不能重：重复的加序号后缀 */
+  const uniq = (id) => {
+    if (!used.has(id)) {
+      used.add(id);
+      return id;
+    }
+    let i = 2;
+    while (used.has(id + '-' + i)) i++;
+    used.add(id + '-' + i);
+    return id + '-' + i;
+  };
 
   src.chapters.forEach((ch, ci) => {
-    ch.id = 'dsh-' + no + '-' + (ci + 1) + '-' + slugify(ch.title);
+    ch.id = uniq('dsh-' + no + '-' + (ci + 1) + '-' + slugify(ch.title));
     out.push('<h2 id="' + ch.id + '">' + ch.title + '</h2>');
     toc.push({ level: 2, id: ch.id, text: ch.title });
     const pre = mdToHtml(ch.pre, ctx);
     if (pre.trim()) out.push(pre);
     ch.sections.forEach((sec, si) => {
       const n = sec.no ? sec.no.split('.')[1] : String(si + 1);
-      sec.id = 'dsh-' + no + '-' + (ci + 1) + '-' + n + '-' + slugify(sec.title);
+      sec.id = uniq('dsh-' + no + '-' + (ci + 1) + '-' + n + '-' + slugify(sec.title));
       out.push('<h3 id="' + sec.id + '">' + sec.title + '</h3>');
       toc.push({ level: 3, id: sec.id, text: sec.title });
       const body = mdToHtml(sec.body, ctx);
@@ -177,7 +190,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
   <script src="/js/portal.js?v=7" defer></script>
-  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
   <script src="/js/deepseek-harness.js?v=1" defer></script>
 </head>

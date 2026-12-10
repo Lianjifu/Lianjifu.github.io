@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 14 · 上下文预算：注入、计量与压缩 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="DeepSeek Harness 源码剖析第二辑第八篇：上下文从哪来、token 怎么量、压缩为什么不是删除而是替换，以及选段与摘要背后的两条硬约束。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 14 · 上下文预算：注入、计量与压缩">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/23/deepseek-harness-14-context-budget/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码剖析第二辑第八篇：上下文从哪来、token 怎么量、压缩为什么不是删除而是替换，以及选段与摘要背后的两条硬约束。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-23T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-23T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/23/deepseek-harness-14-context-budget/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 14 ·</span>
+      <h1 class="post-title" itemprop="name headline">上下文预算：注入、计量与压缩</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-23T10:00:00+08:00">2026-12-23</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>「上下文不够了」是每个 Agent 框架都会遇到的问题。常见的处理是把最早的对话丢掉，或者把工具结果截断。这两种做法都能让请求发出去，代价是模型突然失去了它本来知道的东西，而且没人说得清它到底丢了什么。</p>
+  <p>这一篇拆 DeepSeek Harness 的这一层：上下文由哪几路注入拼成、token 怎么量、压缩的产物长什么样、选哪一段来压为什么有两条不能破的约束。第一辑第 04 篇讲 Agent Loop 时，第八章「上下文吃紧时怎么办」只用一句话提过压缩；这里把它展开成一件可以逐行核对的事。</p>
+</blockquote>
+
+<h2 id="dsh-14-1-上下文不是一块内存-是四笔账">一、上下文不是一块内存，是四笔账</h2>
+
+<p>先说清这件事难在哪。一次请求的上下文不是「一段聊天记录」，而是四类东西叠在一起：</p>
+<ul>
+<li><strong>系统消息</strong>：系统提示词与 agent 指令文件，是每一次请求都要重发的那部分。</li>
+<li><strong>工具声明</strong>：模型的工具 schema，工具多了它自己就占掉几千 token。</li>
+<li><strong>对话与工具结果</strong>：消息、模型回复、工具调用与工具返回。</li>
+<li><strong>临时投影</strong>：这一轮里临时插进来的东西——时间、别的会话的片段、文件的片段。</li>
+</ul>
+<p>难的地方有三层。</p>
+<p><strong>第一层，量不准。</strong> 上下文不是静态的：工具结果可能一次塞进几十万字符，也可能一行都没有；压缩刚做掉一段，请求的体积立刻掉一截。用「消息条数」当预算单位完全失效。</p>
+<p><strong>第二层，不同 provider 的计价不一样。</strong> 同一段文本，在这条路由上算多少 token，取决于这条路由的计价规则；图片更麻烦，有的 provider 报视觉 token，有的不报。换个 provider，同一段历史的体积能差一倍。</p>
+<p><strong>第三层，压缩本身会改变账。</strong> 压缩要调一次模型生成摘要，这一次调用也要钱、也要上下文；而压缩之后，原来的历史并没有从日志里消失，只是不再进入请求。<strong>日志是全量事实，请求是投影</strong>——这正是第 03 篇那条不变式在上下文这一层的延续。</p>
+<p>所以这套源码的做法是：把「注入」「计量」「压缩」拆成三块独立的机制，各自有明确边界。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-context-inject.svg" alt="上下文的四类内容与三块机制" loading="lazy"><figcaption>上下文的四类内容与三块机制</figcaption></figure>
+<p>注入有四路，计量给三个数字，压缩只做替换。三块之间的接口是 <code>TokenMeasurement</code>：计量把当前请求的体积算成一个快照，压缩拿着这个快照去决定压哪一段。</p>
+
+<h2 id="dsh-14-2-上下文从哪来-四路注入">二、上下文从哪来：四路注入</h2>
+
+<h3 id="dsh-14-2-1-agent-指令-一份会变价的文件">2.1 agent 指令：一份会变价的文件</h3>
+
+<p><code>packages/context/agent-instructions</code> 把 agent 指令文件读进上下文。它的关键不是「读文件」，而是<strong>判断这份指令变了没有</strong>：指令内容算一个 SHA-1（<code>packages/context/agent-instructions/src/digest.ts:14</code>），哈希变了才算新指令。</p>
+<p>没有这个哈希，每一轮都要把指令文件重新读一遍、重新比一遍；有了它，判断变成一次常数比较。</p>
+
+<h3 id="dsh-14-2-2-会话引用-把另一个会话的一段当上下文">2.2 会话引用：把另一个会话的一段当上下文</h3>
+
+<p><code>packages/context/session-reference</code> 解决的是「我要引用另一个会话里的某一段」。它不是一个插件，而是一个<strong>远程类型</strong>：<code>SessionReferenceResolver</code> 继承 <code>TypertRemoteService</code>（<code>packages/context/session-reference/src/index.ts:107</code>）。</p>
+<p>这一点值得停一下。会话引用不是一段文本，而是一种<strong>类型</strong>——它的值要向持有那段历史的会话去要。这意味着引用可以跨会话、跨进程，甚至跨进程重启后仍然成立，因为被引用的内容在日志里，而日志是持久事实。</p>
+<p>引用还有序列化与溢出两套处理（<code>packages/context/session-reference/src/serialization.ts</code>、<code>spill.ts</code>）：引用要能被写进日志，被引用的内容本身可能远超上下文预算，所以它有自己的一份落盘表示。</p>
+
+<h3 id="dsh-14-2-3-时间上下文-请求带在哪一带">2.3 时间上下文：请求带在哪一带</h3>
+
+<p><code>packages/context/time-context</code> 往上下文里放时间。难处不在「现在几点」，在<strong>时区</strong>：<code>packages/context/time-context/src/request-zone.ts</code> 处理请求时区，日志里的时间戳是绝对的，但「今天」是相对的。</p>
+<p>时区错一次的代价很直接：凌晨的任务被记成前一天，跨零点的日程算错一天。</p>
+
+<h3 id="dsh-14-2-4-文件引用-把文件的一段夹带进请求">2.4 文件引用：把文件的一段夹带进请求</h3>
+
+<p><code>packages/context/file-reference</code> 提供文件引用的语法。语法解析在 <code>packages/context/file-reference/src/grammar.ts</code>，其中 <code>activeAtToken</code>（<code>packages/context/file-reference/src/grammar.ts:16</code>）负责判断光标位置当前激活的是哪个引用。</p>
+<p>「激活」这个概念是这类语法共有的：输入框里可能同时躺着三个文件引用，光标在哪个上，决定这次请求带的是哪一段。</p>
+
+<h3 id="dsh-14-2-5-四路的共同约束">2.5 四路的共同约束</h3>
+
+<p>四路注入有一个共同点：<strong>它们产出的都是内容块（`ContentBlock`），不是字符串</strong>。时间、文件片段、会话片段最后都要变成模型能读的块，才能进请求。</p>
+<p>这不是风格问题。图片、工具结果、引用片段在模型侧是不同类型的东西；把它们拍平成字符串就再也分不出来了。<code>packages/llm/llm/src/types.ts</code> 里的内容块词汇是整套上层机制的地基，第 07 篇讲模型接入层时讲的「provider 中立的内容块」，就是它。</p>
+
+<h2 id="dsh-14-3-token-怎么量-三个数字而不是一个">三、token 怎么量：三个数字而不是一个</h2>
+
+<h3 id="dsh-14-3-1-一个测量快照">3.1 一个测量快照</h3>
+
+<p><code>packages/llm/token-meter</code> 提供计量服务。核心方法 <code>measure(session, requestHeader?)</code> 返回一个 <code>TokenMeasurement</code>（<code>packages/llm/token-meter/src/index.ts:150</code>）：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">装什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>logRevision</code></td><td>已消费的持久事件数，等于下一个未读事件的 seq</td></tr>
+      <tr><td><code>baseline</code></td><td>这次测量的锚点：没有、启发式估算、还是 provider 报的真实用量</td></tr>
+      <tr><td><code>surfaceDeltaTokens</code></td><td>相对锚点，当前表层内容的有符号重定价</td></tr>
+      <tr><td><code>totalTokens</code></td><td>当前的请求加响应压力，非负</td></tr>
+      <tr><td><code>surfaceTokens</code></td><td>当前表层各节点价格之和</td></tr>
+      <tr><td><code>nodes</code></td><td>当前表层节点，按位置从头到尾</td></tr>
+  </tbody>
+</table>
+<p>这个结构的设计要点在 <code>baseline</code> 与 <code>surfaceDeltaTokens</code> 的分工：<strong>总量不是每轮重算的，而是从一个锚点加上增量</strong>。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-context-meter.svg" alt="三个数字：报的、推的、容量的" loading="lazy"><figcaption>三个数字：报的、推的、容量的</figcaption></figure>
+
+<h3 id="dsh-14-3-2-节点上的两个价">3.2 节点上的两个价</h3>
+
+<p>每个表层节点带两个价格（<code>packages/llm/token-meter/src/types.ts:38</code>）：</p>
+<ul>
+<li><code>tokens</code> 是<strong>路由价</strong>：按这条路由自己的计价规则算出来的价格。图片按路由声明的视觉价算，路由没声明就退回固定启发式。</li>
+<li><code>heuristicTokens</code> 是<strong>固定启发式价</strong>：与路由无关。</li>
+</ul>
+<p>两个价并存，是因为「替换」也要计价。压缩把一段历史换成一句摘要，这一句摘要要按同一个口径计价，否则投影折叠和它自己的追加对不上账。</p>
+
+<h3 id="dsh-14-3-3-三个对外的数字">3.3 三个对外的数字</h3>
+
+<p>对外暴露的是三个投影（<code>packages/llm/token-meter/src/projection.ts:32</code>）：</p>
+<ul>
+<li><code>pressureTokens</code>：<strong>provider 报告的最近一次请求的 prompt 大小</strong>。未缓存输入加缓存读写，不含响应输出——所以这一轮流式输出时它不涨。provider 报告用量之前，这个字段不存在。</li>
+<li><code>projectedTokens</code>：<strong>下一次请求的 prompt 会花多少</strong>。等于 <code>pressureTokens</code> 加上自那次采样以来表层增减的启发式重定价。</li>
+<li><code>contextWindow</code>：最新记录的路由容量，适配器没报就是没有。</li>
+</ul>
+<p><code>projectedTokens</code> 是这套机制里最讲究的一个数字。注释里写得很清楚（<code>packages/llm/token-meter/src/projection.ts:40</code>）：<strong>只估增量，所以这个数字仍然锚在 provider 上，同时又能对压缩立刻反应</strong>——而 <code>pressureTokens</code> 做不到，因为压缩不报告自己的用量。</p>
+<p>压缩刚做掉一大段，<code>pressureTokens</code> 纹丝不动，<code>projectedTokens</code> 立刻掉下来。</p>
+<p>三个数字不是三个冗余的视图，它们各自的<strong>更新时间点</strong>不一样，这决定了什么时候该看哪个：</p>
+<table>
+  <thead>
+    <tr><th scope="col">数字</th><th scope="col">更新时机</th><th scope="col">谁来更新</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>pressureTokens</code></td><td>每次 provider 报用量之后</td><td>provider</td></tr>
+      <tr><td><code>projectedTokens</code></td><td>表层每一次增减</td><td>计量服务</td></tr>
+      <tr><td><code>contextWindow</code></td><td>路由换了或容量被报出来时</td><td>适配器</td></tr>
+  </tbody>
+</table>
+<p>所以「上下文还剩多少」这个问题有一个<strong>可靠的问法</strong>：不要问 <code>pressureTokens</code>，要问 <code>projectedTokens</code> 相对 <code>contextWindow</code> 的比例。</p>
+<p>因为压缩不会报自己的用量，<code>pressureTokens</code> 在一次大幅压缩之后<strong>会明显偏高</strong>——它描述的是上一次真实请求的体积，而那一次请求确实带着那一大段历史。这时候拿它跟容量比，就会得出「已经超了」的错误结论，而实际上请求早就瘦下来了。</p>
+<p>反过来，只看 <code>projectedTokens</code> 也不够：它是<strong>估算</strong>。一个从零起算、还没发过请求的会话，它的 <code>pressureTokens</code> 不存在，只有 <code>projectedTokens</code>。这个字段存在的意义就是<strong>给没有锚点的会话一个可用的数字</strong>。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-context-compact.svg" alt="压缩是替换不是删除" loading="lazy"><figcaption>压缩是替换不是删除</figcaption></figure>
+
+<h3 id="dsh-14-3-4-组成不等于成本">3.4 组成不等于成本</h3>
+
+<p>第四个投影 <code>ContextBreakdownProjection</code>（<code>packages/llm/token-meter/src/projection.ts:61</code>）把下一次请求拆成三份：<code>systemTokens</code>、<code>toolsTokens</code>、<code>messageTokens</code>。</p>
+<p>三个数字全部用固定启发式密度算，<strong>不会和 provider 锚定的 `projectedTokens` 相加</strong>。注释给了原因：估算器对中文与 JSON schema 一律低估，而这正是锚定要挡掉的误差。</p>
+<p>所以这个投影的用法是「看组成」，不是「看总量」：某轮工具声明占了六成，说明该换工具表而不是压缩历史。</p>
+<p>估算器对一个内容块的定价大致是这样：</p>
+<pre><code class="language-ts">// packages/llm/token-meter/src/estimate.ts:29
+export function estimateStructuralBlock(block: ContentBlock): number {
+  if (block.type === 'image') {
+    const { offloaded: _offloaded, ...reference } = block
+    return BLOCK_OVERHEAD + Math.ceil(JSON.stringify(reference).length / CHARS_PER_TOKEN)
+  }
+  return BLOCK_OVERHEAD + Math.ceil(JSON.stringify(block).length / CHARS_PER_TOKEN)
+}</code></pre>
+<p>图片那一支特别值得看：<code>offloaded</code> 标记被剥掉再算。图片省略留下的占位标记<strong>不改变这个「只算引用」的启发式价</strong>——占位符的价格归路由管。</p>
+<p>固定密度这件事的代价也要说清：它把一段文本按字符数除以一个常数来算，<strong>不区分中文与英文，不区分代码与散文</strong>。中文在 UTF-8 里三个字节一个字符，但一个 token 装的汉字数明显少于一个 token 装的英文字母数——所以这个估算对中文系统性偏低。</p>
+
+<h3 id="dsh-14-3-5-o-1-的折叠">3.5 O(1) 的折叠</h3>
+
+<p>计量不是每次都从头扫。<code>advanceMeasurement(state, event)</code>（<code>packages/llm/token-meter/src/measurement-projection.ts:45</code>）把一个事件折叠进已有状态，代价是常数。</p>
+<p>这条约束的实际收益在长会话上体现出来：一个跑了几百轮的会话，每轮都重算全量历史是 O(n²)。折叠把每轮变成 O(1)。</p>
+
+<h2 id="dsh-14-4-压缩的形状-不是删除-是替换">四、压缩的形状：不是删除，是替换</h2>
+
+<h3 id="dsh-14-4-1-三个事件">4.1 三个事件</h3>
+
+<p>压缩通过 <code>compaction/*</code> 三个会话事件表达（<code>packages/compaction/compaction/src/types.ts</code>）：</p>
+<table>
+  <thead>
+    <tr><th scope="col">事件</th><th scope="col">载荷要点</th><th scope="col">作用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>compaction/start</code></td><td><code>{ turn }</code></td><td>取日志锁；数字标识自动轮次，<code>null</code> 标识独立的手动尝试</td></tr>
+      <tr><td><code>compaction/summary</code></td><td>摘要、被遮蔽的范围与 seq、被遮蔽的 token 数、provider、model、usage</td><td>记录这次压缩做了什么</td></tr>
+      <tr><td><code>compaction/end</code></td><td><code>{ turn, error? }</code></td><td>释放锁；<code>error</code> 记录失败的尝试</td></tr>
+  </tbody>
+</table>
+<p>三个事件<strong>只写日志，不进表层</strong>。摘要本身承载在另一条 <code>user/message</code> 上，带一个 <code>surfaceOp: { op: 'replace', startSeq, endSeq }</code>。</p>
+
+<h3 id="dsh-14-4-2-锁的语义">4.2 锁的语义</h3>
+
+<p>锁括住整个操作：先追加 <code>compaction/start</code>，然后生成摘要、写 <code>compaction/summary</code> 与那条替换消息，最后才追加 <code>compaction/end</code>。</p>
+<p>最后才释放，意味着<strong>中途崩溃会留下一条有 `start` 没有 `end` 的遗留锁</strong>——一个可以被检测出来的状态，而不是一条谎称「压缩已完成」的 <code>end</code>。这个次序是刻意的：崩溃要能被看见。</p>
+
+<h3 id="dsh-14-4-3-替换不是删除">4.3 替换不是删除</h3>
+
+<p>这是这一层最要紧的一条。压缩<strong>不删日志</strong>。日志里那几十轮历史原样保留，只是请求不再携带它们。产物 <code>CompactionResult</code>（<code>packages/compaction/compaction/src/types.ts:94</code>）里同时带着摘要、被遮蔽的范围、被遮蔽的 seq 列表和被遮蔽的 token 数。</p>
+<p>压缩之后那段时间在事实层面仍然存在，只是不在「上下文」里。想找回它，走第 18 篇讲的那条路。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>「替换」这个说法容易被误解成「摘要顶替了那段历史」。</p>
+<p>准确的说法是：<strong>表层被换掉了，日志没有</strong>。表层是这一次请求带的那些节点；日志是全部事件。压缩做的是在表层上做一次 <code>replace</code> 操作——旧节点从表层消失，新摘要节点落在同一个位置——而日志里那些旧事件一字未动。</p>
+<p>这正是第 03 篇那条不变式在压缩这一层的具体形态：<strong>日志是全量事实，表层是投影</strong>。压缩改的是投影。</p>
+</aside>
+
+<h3 id="dsh-14-4-4-一个容易读错的地方">4.4 一个容易读错的地方</h3>
+
+<p><code>shadowedRange</code> 是 <code>{ start, end }</code> 两个 seq，看着像一个数值区间。它不是。</p>
+<p>注释写得很直白（<code>packages/compaction/compaction/src/types.ts</code>）：这是<strong>表层位置跨度</strong>，不是数值区间。因为一次替换会在旧范围的位置上落一个新的、高 seq 的摘要节点，于是 <code>start</code> 可能<strong>大于</strong> <code>end</code>。</p>
+<p>真正权威的是 <code>shadowedSeqs</code>——按表层顺序排列的被遮蔽节点全集合。想还原「压掉了哪些」，只能读它。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p><code>shadowedRange</code> 的 <code>start</code> 可能大于 <code>end</code>，这不是 bug。</p>
+<p>一次替换会在旧范围的位置上落一个新的、高 seq 的摘要节点。于是「范围的起点」在表层位置上排在「范围的终点」之后——<strong>位置不是数值</strong>。</p>
+<p>任何按 <code>start</code>/<code>end</code> 的大小关系判断「被压掉的是哪一段」的代码都会在这里出错。</p>
+</aside>
+
+<h2 id="dsh-14-5-选哪一段压-两条硬约束">五、选哪一段压：两条硬约束</h2>
+
+<h3 id="dsh-14-5-1-保留一条最近的尾巴">5.1 保留一条最近的尾巴</h3>
+
+<p><code>selectCompactableRange(session, measurement, retainTokens)</code>（<code>packages/compaction/compaction-basic/src/region.ts:118</code>）是这段逻辑的核心。它从表层<strong>末尾往前</strong>累加节点价格，直到累计值达到 <code>retainTokens</code> 为止。</p>
+<p>「从后往前」这个方向是必然的：最近的历史最有价值，工具调用与工具结果往往连着，压掉它们等于让模型忘掉自己刚做过什么。</p>
+<p>累计到位置 <code>keepFromIdx</code> 之后还有一道判断：如果它已经退到第一个可压节点之前，本次压缩不成立，返回 <code>null</code>。</p>
+<p>这段逻辑的骨架只有十几行：</p>
+<pre><code class="language-ts">// packages/compaction/compaction-basic/src/region.ts:118
+let accumulated = 0
+let keepFromIdx = pricedNodes.length
+for (let index = pricedNodes.length - 1; index &gt;= 0; index -= 1) {
+  accumulated += pricedNodes[index]!.tokens
+  keepFromIdx = index
+  if (accumulated &gt;= retainTokens) break
+}
+if (keepFromIdx &lt;= firstIdx) return null
+
+while (keepFromIdx &gt; firstIdx) {
+  if (toolPairingBalancedBefore(session, surfaceNodes[keepFromIdx]!)) break
+  keepFromIdx -= 1
+}</code></pre>
+<p>两段循环各管一件事：前一段算「尾巴要留多少」，后一段保证「切点配平」。两段都越过 <code>firstIdx</code> 就放弃本次压缩。</p>
+<p>注意 <code>accumulated</code> 加的是 <code>pricedNodes[index].tokens</code>——<strong>路由价</strong>，不是启发式价。留多少尾巴，是按这条路由的真实成本算的。</p>
+
+<h3 id="dsh-14-5-2-不切开工具调用与工具结果">5.2 不切开工具调用与工具结果</h3>
+
+<p><code>toolPairingBalancedBefore(session, seq)</code>（<code>packages/compaction/compaction/src/tool-pairing.ts:112</code>）检查在这个位置之前，工具调用与工具结果是不是配平的。</p>
+<p>不配平就不能切。切在中间的话，模型会看到一条没有返回结果的工具调用，或者一条没有调用来源的工具返回。前者让模型以为工具还在跑，后者让模型凭空多出一个结果。</p>
+<p>压缩的代码因此会<strong>往前退</strong>，退到一个配平的位置为止。</p>
+
+<h3 id="dsh-14-5-3-系统消息永不进入范围">5.3 系统消息永不进入范围</h3>
+
+<p>范围起点不是节点 0。<code>firstIdx</code> 的算法是：表层第 0 个节点是 <code>system/message</code> 的话，从 1 开始；否则从 0 开始（<code>packages/compaction/compaction-basic/src/region.ts:118</code>）。</p>
+<p>系统消息永远留在请求里。压掉它等于把系统提示词也压了，那不是压缩，是关掉 agent。</p>
+
+<h3 id="dsh-14-5-4-一道自检">5.4 一道自检</h3>
+
+<p><code>selectCompactableRange</code> 还会核对计量给出的节点序列和会话当前的表层节点<strong>逐个相等</strong>（<code>packages/compaction/compaction-basic/src/region.ts:118</code>）。不一致直接抛错。</p>
+<p>这条检查看起来多余，其实防的是一类难查的竞态：表层刚被替换过，计量还是上一版快照。按旧快照去切新表层，会切出一段根本不存在的位置。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-context-region.svg" alt="选段的两条硬约束" loading="lazy"><figcaption>选段的两条硬约束</figcaption></figure>
+
+<h2 id="dsh-14-6-摘要怎么生成-一次带标记的模型调用">六、摘要怎么生成：一次带标记的模型调用</h2>
+
+<p>摘要由 <code>compaction-basic</code> 这个后端生成。<code>summarizeWithLlm</code>（<code>packages/compaction/compaction-basic/src/summarizer.ts:103</code>）发起一次模型调用，<code>frameSummary</code>（<code>packages/compaction/compaction-basic/src/summarizer.ts:165</code>）把返回的块整理成摘要。</p>
+<p>这次调用有两个特殊之处。</p>
+<p><strong>它带一个标记。</strong> <code>compaction/summary</code> 的载荷里有 <code>llmStreamCall: true</code>，表示「生成结果时恰好通过此上下文发起了一次调用」。带上这个标记时，载荷必须同时提供完整的 <code>rawOutput</code>。</p>
+<p>为什么需要这个标记？因为 <code>compaction/summary</code> 是<strong>只写日志</strong>的事件，它自己不下发给别人。调用方要重建这一次请求，需要知道「日志里哪一段是这次摘要调用的原文」。不带标记的 <code>rawOutput</code> 判定不了调用路径——同样一段文本也可能是用户输入的。</p>
+<p><strong>它的结果不是直接进表层。</strong> 摘要先被 <code>frameSummary</code> 整形成内容块，再作为一条 <code>user/message</code> 的 <code>surfaceOp</code> 替换进去。替换消息的来源由 <code>compactCheckpointSource(compactionId, sourceCommandId?)</code> 构造（<code>packages/compaction/compaction/src/checkpoint.ts:32</code>），这样这条替换消息在日志里有一个稳定、可回放的身份。</p>
+
+<h2 id="dsh-14-7-另外两种手段-剪枝与图片省略">七、另外两种手段：剪枝与图片省略</h2>
+
+<p>压缩不只是「总结历史」。同一批包里有另外两个后端，它们各自砍掉一样东西。</p>
+
+<h3 id="dsh-14-7-1-工具结果剪枝">7.1 工具结果剪枝</h3>
+
+<p><code>packages/compaction/compaction-tool-result-pruner</code> 处理工具结果太长的情况。它不删消息，只把工具结果<strong>中间</strong>的一段换成占位标记：<code>PRUNE_MARKER</code> 是 <code>\n\n[... tool result middle pruned ...]\n\n</code>（<code>packages/compaction/compaction-tool-result-pruner/src/config.ts:7</code>）。</p>
+<p>保留头尾、剪掉中间，是工具结果这类内容的性质决定的：开头是参数，结尾是结论，中间常常是几万行日志。</p>
+
+<h3 id="dsh-14-7-2-图片省略">7.2 图片省略</h3>
+
+<p><code>packages/compaction/compaction-image-offload</code> 处理图片。<code>offloadOldestImages(session, sourceEventSeqs, count)</code>（<code>packages/compaction/compaction-image-offload/src/image-offload.ts:16</code>）按深度优先计数挑出确切要省掉的图片位置。</p>
+<p>它选的是<strong>最老</strong>的图片，而不是最大的图片。理由是模型对最近几张图仍然敏感，对十轮前的图早就忘了。</p>
+
+<h3 id="dsh-14-7-3-三种手段的分工">7.3 三种手段的分工</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">手段</th><th scope="col">砍掉什么</th><th scope="col">保留什么</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>摘要替换</td><td>一整段历史</td><td>一句摘要</td><td>细节永久丢失，但事实还在日志里</td></tr>
+      <tr><td>工具结果剪枝</td><td>工具结果中段</td><td>头与尾</td><td>结论在，中间过程没了</td></tr>
+      <tr><td>图片省略</td><td>最老的图片</td><td>最近的图</td><td>老图的内容模型再也看不到</td></tr>
+  </tbody>
+</table>
+<p>三者的共同点是<strong>都不删日志</strong>。它们只在请求这一层做减法。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-context-tools.svg" alt="三种压缩手段各自砍掉什么" loading="lazy"><figcaption>三种压缩手段各自砍掉什么</figcaption></figure>
+
+<h2 id="dsh-14-8-扩展面-压缩可以放在哪些位置">八、扩展面：压缩可以放在哪些位置</h2>
+
+<p><code>CompactionEngine</code>（<code>packages/compaction/compaction/src/index.ts:119</code>）给了三个入口。</p>
+<p><code>compactIfNeeded(agent, trigger, signal)</code>（<code>packages/compaction/compaction/src/index.ts:136</code>）是自动策略，两个触发原因：<code>pressure</code> 与 <code>context-overflow</code>（<code>packages/compaction/compaction/src/types.ts</code>）。前者是常规压力，后者是上下文溢出——溢出时实现可以比普通压力更激进。</p>
+<p><code>compactNow(agent, signal)</code>（<code>packages/compaction/compaction/src/index.ts:162</code>）是强制压缩，即使没到压力也给空闲会话做一次有效缩减。它作为<strong>轮次之间</strong>的 agent maintenance 运行；没有有效范围时返回 <code>null</code> 且不写入。</p>
+<p><code>compactRegion(...)</code>（<code>packages/compaction/compaction/src/index.ts:188</code>）针对显式指定、两端都包含的平衡选区，不含开头的系统消息。</p>
+<p>三个入口背后是同一个实现族：基于 tokenizer 或模板的后端是兄弟包，各自实现同一接口。压缩是<strong>一项可选能力</strong>，不在 agent loop 主干里——这一点和第 05 篇讲的「能力缝」是同一条原则。</p>
+
+<h2 id="dsh-14-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>启发式估算偏低</td><td>中文与 JSON schema 的 token 数明显偏小</td><td>用估算值做容量规划</td></tr>
+      <tr><td>计量锚在 provider</td><td>换 provider 之前历史体积可能突然翻倍</td><td>多 provider 混合路由</td></tr>
+      <tr><td>压缩不可逆于请求</td><td>细节丢了就是丢了，只能回日志找</td><td>需要模型引用很早的具体数字</td></tr>
+      <tr><td>摘要本身消耗上下文</td><td>压缩要调一次模型，这一次调用也要钱</td><td>高频自动压缩</td></tr>
+      <tr><td>遗留锁要处理</td><td>崩溃后有 <code>start</code> 无 <code>end</code>，后续压缩被挡住</td><td>压缩过程中崩溃</td></tr>
+      <tr><td>路由价与启发式价并存</td><td>两套价格容易算错账</td><td>自己写投影或工具</td></tr>
+  </tbody>
+</table>
+<p>其中「遗留锁要处理」这一条值得单说：它是一个<strong>故意保留的失败状态</strong>。压测与恢复流程要能识别它，而识别之后要能安全地重新开始一次压缩。这套机制因此把「崩溃」和「压缩失败」区分开——前者有 <code>start</code> 无 <code>end</code>，后者有 <code>end</code> 且带 <code>error</code>。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>自动压缩有一条容易被忽略的顺序：<strong>先取锁，再动手</strong>。</p>
+<p><code>compaction/start</code> 与空闲/日志校验是同步相邻的，所以那个持久的开启标记<strong>就是压缩锁本身</strong>，在摘要生成让出控制权之前就已经拿到。</p>
+<p>这个次序不能反。反过来的话，两个并发触发会同时看到「还没有锁」，各自动手，产出两条摘要事件，而表层只被替换一次——日志与投影就此分叉。</p>
+</aside>
+
+<h2 id="dsh-14-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<p>上下文预算的每一条性质都该有一条能注入的故障。</p>
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>压缩不删日志</td><td>压掉一段之后去查日志</td><td>原消息原样还在，只是没进请求</td></tr>
+      <tr><td>替换不是删除</td><td>压掉一段后看表层节点</td><td>旧节点消失，新摘要节点落在同一位置</td></tr>
+      <tr><td>系统消息不被压</td><td>触发一次自动压缩</td><td>系统消息仍在请求里</td></tr>
+      <tr><td>工具配对不被切开</td><td>在工具调用与结果之间制造压点</td><td>压点往前退到配平处</td></tr>
+      <tr><td>保留尾巴生效</td><td>把 <code>retainTokens</code> 设成很大</td><td>压缩范围被压到最小甚至返回 <code>null</code></td></tr>
+      <tr><td>遗留锁可检测</td><td>在生成摘要时崩溃</td><td>有 <code>compaction/start</code> 无 <code>compaction/end</code>，后续压缩被挡住</td></tr>
+      <tr><td>摘要调用可重建</td><td>从日志重建一次压缩</td><td><code>llmStreamCall</code> 标记与 <code>rawOutput</code> 齐全，调用路径判定得出</td></tr>
+      <tr><td>计量与表层一致</td><td>让表层与计量快照错开一拍</td><td><code>selectCompactableRange</code> 抛错而不是切错位置</td></tr>
+      <tr><td>投影对压缩反应</td><td>压掉一大段后立刻读 <code>projectedTokens</code></td><td>数字立刻下降，<code>pressureTokens</code> 不变</td></tr>
+      <tr><td>剪枝只动中间</td><td>给一个超长工具结果</td><td>头尾保留，中间是占位标记</td></tr>
+  </tbody>
+</table>
+<p>验证顺序也有讲究：先验<strong>不变量</strong>（日志不删、系统消息不被压、配对不被切开），再验<strong>数字</strong>（投影、计量、估算）。前者坏了一定是实现 bug；后者坏了一半是估算口径的正常误差——先分清这两类，省掉大量白查。</p>
+
+<h2 id="dsh-14-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的上下文有几种来源？每一种是不是都走内容块，而不是拍平成字符串？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你算 token 用的是哪家的口径？换 provider 之后这个数字还成立吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>上下文变小时，你是删历史还是替换历史？删掉的部分还能从哪儿找回来？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的压缩会不会把系统提示词一起压掉？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>压缩点会不会正好切在工具调用与工具结果之间？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>压缩过程中崩溃，重启之后系统知道「上次没压完」吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>生成摘要的那次模型调用，在日志里能不能被还原出来？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你有没有区分「provider 报的用量」和「自己估的 token」？两个数放在一起会误导谁？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一次压缩要调一次模型，这一次调用的成本算进预算了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工具结果被截断的时候，你留的是头尾还是随手截了前半段？</li>
+</ul>
+
+<h2 id="dsh-14-12-小结">小结</h2>
+
+<p>这一层做的就两件事：把上下文拼成一份可算账的请求，把算不过来的时候换成一份更小但仍可追查的请求。</p>
+<p>最值得学的地方是<strong>压缩不是删除</strong>。日志保持全量，压缩只改请求这一层的投影，被压掉的内容永远能从日志里找回来——这条不变式让「上下文不够了」从一个丢信息的动作变成一个可逆的换算。</p>
+<p>最贵的地方也在同一处：换算是有损的，而且这个损失在请求这一层不可逆。一句摘要替不掉几十轮具体数字。压缩能救的是<strong>能继续</strong>的会话，不是<strong>能想清楚</strong>的会话——后者要靠第 18 篇讲的那条路，把过去找回来。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-14-1-上下文不是一块内存-是四笔账">一、上下文不是一块内存，是四笔账</a><a class="reading-toc-link level-2" href="#dsh-14-2-上下文从哪来-四路注入">二、上下文从哪来：四路注入</a><a class="reading-toc-link level-3" href="#dsh-14-2-1-agent-指令-一份会变价的文件">2.1 agent 指令：一份会变价的文件</a><a class="reading-toc-link level-3" href="#dsh-14-2-2-会话引用-把另一个会话的一段当上下文">2.2 会话引用：把另一个会话的一段当上下文</a><a class="reading-toc-link level-3" href="#dsh-14-2-3-时间上下文-请求带在哪一带">2.3 时间上下文：请求带在哪一带</a><a class="reading-toc-link level-3" href="#dsh-14-2-4-文件引用-把文件的一段夹带进请求">2.4 文件引用：把文件的一段夹带进请求</a><a class="reading-toc-link level-3" href="#dsh-14-2-5-四路的共同约束">2.5 四路的共同约束</a><a class="reading-toc-link level-2" href="#dsh-14-3-token-怎么量-三个数字而不是一个">三、token 怎么量：三个数字而不是一个</a><a class="reading-toc-link level-3" href="#dsh-14-3-1-一个测量快照">3.1 一个测量快照</a><a class="reading-toc-link level-3" href="#dsh-14-3-2-节点上的两个价">3.2 节点上的两个价</a><a class="reading-toc-link level-3" href="#dsh-14-3-3-三个对外的数字">3.3 三个对外的数字</a><a class="reading-toc-link level-3" href="#dsh-14-3-4-组成不等于成本">3.4 组成不等于成本</a><a class="reading-toc-link level-3" href="#dsh-14-3-5-o-1-的折叠">3.5 O(1) 的折叠</a><a class="reading-toc-link level-2" href="#dsh-14-4-压缩的形状-不是删除-是替换">四、压缩的形状：不是删除，是替换</a><a class="reading-toc-link level-3" href="#dsh-14-4-1-三个事件">4.1 三个事件</a><a class="reading-toc-link level-3" href="#dsh-14-4-2-锁的语义">4.2 锁的语义</a><a class="reading-toc-link level-3" href="#dsh-14-4-3-替换不是删除">4.3 替换不是删除</a><a class="reading-toc-link level-3" href="#dsh-14-4-4-一个容易读错的地方">4.4 一个容易读错的地方</a><a class="reading-toc-link level-2" href="#dsh-14-5-选哪一段压-两条硬约束">五、选哪一段压：两条硬约束</a><a class="reading-toc-link level-3" href="#dsh-14-5-1-保留一条最近的尾巴">5.1 保留一条最近的尾巴</a><a class="reading-toc-link level-3" href="#dsh-14-5-2-不切开工具调用与工具结果">5.2 不切开工具调用与工具结果</a><a class="reading-toc-link level-3" href="#dsh-14-5-3-系统消息永不进入范围">5.3 系统消息永不进入范围</a><a class="reading-toc-link level-3" href="#dsh-14-5-4-一道自检">5.4 一道自检</a><a class="reading-toc-link level-2" href="#dsh-14-6-摘要怎么生成-一次带标记的模型调用">六、摘要怎么生成：一次带标记的模型调用</a><a class="reading-toc-link level-2" href="#dsh-14-7-另外两种手段-剪枝与图片省略">七、另外两种手段：剪枝与图片省略</a><a class="reading-toc-link level-3" href="#dsh-14-7-1-工具结果剪枝">7.1 工具结果剪枝</a><a class="reading-toc-link level-3" href="#dsh-14-7-2-图片省略">7.2 图片省略</a><a class="reading-toc-link level-3" href="#dsh-14-7-3-三种手段的分工">7.3 三种手段的分工</a><a class="reading-toc-link level-2" href="#dsh-14-8-扩展面-压缩可以放在哪些位置">八、扩展面：压缩可以放在哪些位置</a><a class="reading-toc-link level-2" href="#dsh-14-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-14-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-14-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-14-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/22/deepseek-harness-13-long-running/"><small>← 上一篇</small><span>长任务、调度与目标</span></a></div><div><a href="/2026/12/24/deepseek-harness-15-workspace-deliverables/"><small>下一篇 →</small><span>工作区、变更与交付物</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

@@ -25,20 +25,33 @@ const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 const HERO = {
   eyebrow: 'DeepSeek Harness 源码剖析',
   title1: '2929 行内核，',
-  title2: '一次请求走完全程。',
+  title2: '十八篇拆到底。',
   intro:
-    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，六篇从内核讲到一次请求的完整链路：插件内核提供哪几件事、运行时怎么装配、状态存在哪、循环怎么跑、工具怎么交出去，最后一篇把这五篇合起来动态走一遍。',
+    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分两辑十八篇：第一辑六篇讲骨架——内核、装配、状态、循环、工具，一次请求走完全程；第二辑十二篇讲能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索。',
   count: (n) => n,
 };
 
-const PART = {
-  id: 'dsh-core',
-  no: '01',
-  title: '源码剖析',
-  en: 'Source Tour',
-  desc:
-    '六篇一条线：先看运行时内核提供哪几件事，再看这些机制怎么被装配起来、状态存在哪、循环怎么跑、能力怎么交出去，最后一篇把前五篇合起来动态走一遍。',
-};
+/* 两辑：骨架与能力面 */
+const GROUPS = [
+  {
+    id: 'dsh-skeleton',
+    no: '01',
+    title: '骨架',
+    en: 'Skeleton',
+    desc:
+      '六篇一条线：先看运行时内核提供哪几件事，再看这些机制怎么被装配起来、状态存在哪、循环怎么跑、能力怎么交出去，最后一篇把前五篇合起来动态走一遍。',
+    list: series.listOf(1),
+  },
+  {
+    id: 'dsh-capability',
+    no: '02',
+    title: '能力面',
+    en: 'Capabilities',
+    desc:
+      '十二篇铺开骨架之外的那一圈：模型怎么接、执行怎么被约束、人怎么介入、外部能力怎么进来、运行时怎么派生、多个 agent 怎么编排、时间与上下文怎么管、产物与存储怎么落、前端怎么触达、过去的事怎么回看。',
+    list: series.listOf(2),
+  },
+];
 
 /* ---------- 工具 ---------- */
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -74,16 +87,39 @@ function buildCategoryPage() {
   );
   const footer = shell.slice(shell.indexOf('<footer class="portal-footer">'));
 
-  const navItem =
-    `<a class="chapter-link" href="#${PART.id}"><span>${PART.no}</span>${PART.title}<small>${String(built.length).padStart(2, '0')}</small></a>`;
+  const builtOf = (list) => list.filter((c) => built.some((b) => b.no === c.no));
 
-  const items = built
-    .map(
-      (c) => `              <li>
+  const navItems = GROUPS.map(
+    (g) =>
+      `<a class="chapter-link" href="#${g.id}"><span>${g.no}</span>${g.title}<small>${String(builtOf(g.list).length).padStart(2, '0')}</small></a>`
+  ).join('\n            ');
+
+  const chapters = GROUPS.map((g) => {
+    const items = builtOf(g.list)
+      .map(
+        (c) => `              <li>
                 <a href="${series.urlOf(c.no)}"><span class="code-entry-number">${c.no}</span><span>${esc(c.title)}</span><span class="code-entry-arrow" aria-hidden="true">↗</span></a>
               </li>`
-    )
-    .join('\n');
+      )
+      .join('\n');
+    return `          <section
+            class="code-chapter"
+            id="${g.id}"
+            aria-labelledby="chapter-title-${g.id}"
+          >
+            <header class="code-chapter-head">
+              <p class="eyebrow">PART / ${g.no}</p>
+              <div>
+                <h2 id="chapter-title-${g.id}">${g.no} · ${g.title}</h2>
+                <span>${String(builtOf(g.list).length).padStart(2, '0')} 篇</span>
+              </div>
+              <p>${g.desc}</p>
+            </header>
+            <ol class="code-entries">
+${items}
+            </ol>
+          </section>`;
+  }).join('\n');
 
   const others = catalog.SERIES.filter((o) => o.cat !== series.CAT)
     .map(
@@ -142,7 +178,7 @@ ${header}
             >
           </div>
           <p class="agent-count">
-            ${String(total).padStart(2, '0')} <span>篇文章</span><b>·</b>01 <span>组剖析</span>
+            ${String(total).padStart(2, '0')} <span>篇文章</span><b>·</b>${String(GROUPS.length).padStart(2, '0')} <span>辑剖析</span>
           </p>
         </div>
       </section>
@@ -151,37 +187,21 @@ ${header}
           <p class="eyebrow">READING MAP</p>
           <p class="code-nav-title">专题导航</p>
           <nav aria-label="专题导航">
-            ${navItem}
+            ${navItems}
           </nav>
           <a class="code-return" href="/archives/">返回博客目录 ↗</a>
         </aside>
         <details class="code-picker">
           <summary>
-            选择专题 · <span id="current-chapter">${PART.title}</span
+            选择专题 · <span id="current-chapter">${GROUPS[0].title}</span
             ><span aria-hidden="true">⌄</span>
           </summary>
           <nav aria-label="移动专题导航">
-            ${navItem}
+            ${navItems}
           </nav>
         </details>
         <div class="code-chapters">
-          <section
-            class="code-chapter"
-            id="${PART.id}"
-            aria-labelledby="chapter-title-${PART.id}"
-          >
-            <header class="code-chapter-head">
-              <p class="eyebrow">PART / ${PART.no}</p>
-              <div>
-                <h2 id="chapter-title-${PART.id}">${PART.no} · ${PART.title}</h2>
-                <span>${String(total).padStart(2, '0')} 篇</span>
-              </div>
-              <p>${PART.desc}</p>
-            </header>
-            <ol class="code-entries">
-${items}
-            </ol>
-          </section>
+${chapters}
         </div>
       </div>
       <section
@@ -345,9 +365,11 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
   }
   /* 分篇卡每次都重建 */
   {
-    const items = built
-      .map(
-        (c) => `            <a
+    const builtOf = (list) => list.filter((c) => built.some((b) => b.no === c.no));
+    const cards = GROUPS.map((g, gi) => {
+      const items = builtOf(g.list)
+        .map(
+          (c) => `            <a
               href="${series.urlOf(c.no)}"
               class="archive-item archive-item--table"
             >
@@ -356,8 +378,22 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
               <span class="archive-item-desc">${esc(descOf(c))}</span>
               <span class="archive-arrow" aria-hidden="true">↗</span>
             </a>`
-      )
-      .join('\n');
+        )
+        .join('\n');
+      return `          <div class="archive-card archive-card--part-dsh-${gi === 0 ? 'skeleton' : 'capability'}">
+            <div class="archive-card-header">
+              <span class="archive-card-icon"></span>
+              <div class="archive-card-info">
+                <div class="archive-card-title">
+                  <span>Part ${gi + 1} · ${g.title}</span>
+                  <span class="archive-card-sub">${g.en}</span>
+                </div>
+                <div class="archive-card-desc">${g.desc}</div>
+              </div>
+            </div>
+${items}
+          </div>`;
+    }).join('\n');
 
     const first = built[0];
     const order = catalog.SERIES.findIndex((s) => s.cat === series.CAT) + 1;
@@ -370,25 +406,13 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
             <div>
               <span class="section-index">${String(order).padStart(2, '0')} / READING PATH</span>
               <h2>${series.SERIES}</h2>
-              <p>2929 行内核，一次请求走完全程。</p>
+              <p>2929 行内核，十八篇拆到底。</p>
             </div>
             <a class="text-link" href="${series.urlOf(first.no)}"
               >从这里开始 <span aria-hidden="true">↗</span></a
             >
           </header>
-          <div class="archive-card archive-card--part-dsh">
-            <div class="archive-card-header">
-              <span class="archive-card-icon"></span>
-              <div class="archive-card-info">
-                <div class="archive-card-title">
-                  <span>Part 1 · ${PART.title}</span>
-                  <span class="archive-card-sub">${PART.en}</span>
-                </div>
-                <div class="archive-card-desc">${PART.desc}</div>
-              </div>
-            </div>
-${items}
-          </div>
+${cards}
         </section>
 `;
     const start = s.indexOf('        <section\n          class="archive-series-section archive-series-section--deepseek-harness"');
@@ -409,12 +433,14 @@ ${items}
 {
   const p = path.join(ROOT, 'css/archives.css');
   let css = fs.readFileSync(p, 'utf8');
-  if (!css.includes('archive-card--part-dsh')) {
+  if (!css.includes('archive-card--part-dsh-skeleton')) {
     css +=
-      '\n.page-archives .archive-card--part-dsh .archive-card-icon { background: #2f6f8f; }\n' +
-      '.page-archives .archive-card--part-dsh .archive-num { background: rgba(47, 111, 143, 0.12); color: #2f6f8f; }\n';
+      '\n.page-archives .archive-card--part-dsh-skeleton .archive-card-icon { background: #2f6f8f; }\n' +
+      '.page-archives .archive-card--part-dsh-skeleton .archive-num { background: rgba(47, 111, 143, 0.12); color: #2f6f8f; }\n' +
+      '.page-archives .archive-card--part-dsh-capability .archive-card-icon { background: #b5652f; }\n' +
+      '.page-archives .archive-card--part-dsh-capability .archive-num { background: rgba(181, 101, 47, 0.12); color: #b5652f; }\n';
     fs.writeFileSync(p, css);
-    console.log('  css/archives.css 新增 .archive-card--part-dsh');
+    console.log('  css/archives.css 新增本专题的两张分辑卡配色');
   }
 }
 

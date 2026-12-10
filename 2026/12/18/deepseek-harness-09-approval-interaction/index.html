@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码剖析 09 · 权限、审批与交互回合 | DeepSeek Harness 源码剖析</title>
+  <meta name="description" content="源码剖析第九篇：审批的标识、闭合结果与审计对怎么走，权限预设与派生的 custom 是什么关系，提问的答案如何回到会话，以及不可逆操作必须人批靠什么保证。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码剖析 09 · 权限、审批与交互回合">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/18/deepseek-harness-09-approval-interaction/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="源码剖析第九篇：审批的标识、闭合结果与审计对怎么走，权限预设与派生的 custom 是什么关系，提问的答案如何回到会话，以及不可逆操作必须人批靠什么保证。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-18T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-18T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/18/deepseek-harness-09-approval-interaction/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码剖析</strong
+                    ><small>从插件内核到一次请求走完全程</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
+      <span class="article-kicker">源码剖析 09 ·</span>
+      <h1 class="post-title" itemprop="name headline">权限、审批与交互回合</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-18T10:00:00+08:00">2026-12-18</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>审批这个词在很多系统里只是一枚布尔开关：弹一个窗，点一下，继续。</p>
+  <p>这一篇要拆的是另一种东西：<strong>一次审批是一次有边界、有身份、有记忆的交互回合</strong>。它有标识、有一组闭合的结果、有一对只进日志的审计事件，还必须落在某个打开的回合里。</p>
+  <p>拆开之后能看清三件事：这套机制靠什么保证「不可逆操作必须人批」，靠什么保证不了；权限预设和它派生的 <code>custom</code> 是什么关系；模型向人提问的答案怎么回到会话里去。</p>
+</blockquote>
+
+<h2 id="dsh-09-1-人批一次操作-难在哪">一、人批一次操作，难在哪</h2>
+
+<p>审批的难处不在「弹窗」，在<strong>它的产物是什么</strong>。</p>
+<p>一次审批的产物应该是一张<strong>一次性的、只覆盖被问的那一个动作的授权凭据</strong>。三个常见做法都做不到这一点。</p>
+<p><strong>做法一：一枚布尔开关。</strong> <code>autoApprove</code> 一开，需要审批的操作全部通过。它没有范围，也没有回收点。代价是：批准一次等于永久批准。</p>
+<p><strong>做法二：记住上次的选择。</strong> 「上次允许写这个目录」，于是这一次也允许。代价是授权悄悄变成了策略，而策略只能靠人再点一次才收得窄。</p>
+<p><strong>做法三：只问不问。</strong> 在内存里问一句，拿到一个布尔值，不落盘。代价是出事之后说不清谁批的、批的是哪一次调用。</p>
+<p>所以一套可用的审批层至少要回答四件事。</p>
+<ol>
+<li><strong>标识</strong>：这次问的是哪一次操作？答案要能回到它身上。</li>
+<li><strong>范围</strong>：授权覆盖什么？是这一次，还是这一类？</li>
+<li><strong>结果</strong>：结果集是闭合的吗？没有人应答时怎么办？</li>
+<li><strong>审计</strong>：谁在什么时候批了什么，能不能事后重建。</li>
+</ol>
+<p>这四条正好对应上游 <code>packages/interaction/</code> 下几个包的分工。这一篇按这个顺序拆，不按包名拆。</p>
+
+<h2 id="dsh-09-2-五个包-五种-人参与">二、五个包，五种「人参与」</h2>
+
+<p>上游把「人要参与」拆成了好几件事。它们的发起方、答案的去处、能不能迟到都不一样。</p>
+<table>
+  <thead>
+    <tr><th scope="col">包</th><th scope="col">服务</th><th scope="col">谁发起</th><th scope="col">答案回哪</th><th scope="col">进模型 transcript</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>user-approval</code></td><td><code>ctx.approval</code></td><td>工具管线或插件</td><td>调用方拿到一个闭合结果</td><td>否</td></tr>
+      <tr><td><code>user-questions</code></td><td><code>ctx.userQuestions</code></td><td>工具或插件</td><td>工具结果，或一条 steer 进来的用户消息</td><td>是</td></tr>
+      <tr><td><code>tool-ask-user</code></td><td>模型可见工具</td><td>模型</td><td>走 <code>ctx.userQuestions</code></td><td>是</td></tr>
+      <tr><td><code>permission-presets</code></td><td><code>ctx.permissionPresets</code></td><td>用户</td><td>两个旋钮各自的 setter</td><td>否</td></tr>
+      <tr><td><code>action-cards</code></td><td><code>ctx.actionCards</code></td><td>模型写卡片，人点按钮</td><td>卡片决策事件</td><td>是</td></tr>
+  </tbody>
+</table>
+<p><code>user-approval</code> 回答的是「这个操作能不能继续」。调用方拿到 <code>allowed-once</code>、<code>rejected</code>、<code>cancelled</code>、<code>unavailable</code> 四个值之一（<code>packages/interaction/user-approval/src/types.ts:32</code>）。<strong>除 `allowed-once` 外一律按拒绝处理</strong>，所以这套接口的失败方向是闭的。</p>
+<p><code>user-questions</code> 回答的是「我需要一个信息」。它的答案是结构化的：每个问题一个稳定 id，用户选中的标签原样回给模型（<code>packages/interaction/user-questions/src/types.ts:73</code>）。中间没有翻译层，所以标签写得含糊，模型收到的也含糊。</p>
+<p><code>tool-ask-user</code> 是模型看得见的那一个（<code>packages/interaction/tool-ask-user/src/index.ts:100</code>）。模型调用它，剩下的都是 <code>ctx.userQuestions</code> 的事。</p>
+<p><code>permission-presets</code> 不参与一次一回合，它是<strong>面向界面的组合器</strong>：把沙箱模式和审批策略两个旋钮捆成一个名字，让用户点一下（<code>packages/interaction/permission-presets/src/index.ts:66</code>）。</p>
+<p><code>action-cards</code> 是另一种形态：模型在回答里写一段 <code>action-card</code> 围栏代码块，宿主把它读成卡片，人点按钮，决策落进会话日志（<code>packages/interaction/action-cards/src/fence.ts:5</code>）。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>这五样里只有前两样是「一次交互回合」。第三样是前两样的消费者，第四样是旋钮的组合面，第五样是另一种「人操作」的载体。<strong>把它们统统叫「审批」，是大多数实现里错误的起点</strong>——它们的失败语义完全不同：审批的结果是四元组，提问的结果是结构化答案，卡片的结果又是另一套。</p>
+</aside>
+
+<h2 id="dsh-09-3-一次审批的完整生命周期">三、一次审批的完整生命周期</h2>
+
+<h3 id="dsh-09-3-1-请求长什么样">3.1 请求长什么样</h3>
+
+<p><code>ApprovalRequest</code>（<code>packages/interaction/user-approval/src/index.ts:129</code>）刻意<strong>不带工具参数</strong>。它带的是：替谁问（<code>agent</code>）、问哪个工具（<code>toolName</code>）、哪一次调用（<code>callId</code>，可选）、为什么问（<code>reason</code>），以及这次等待的生命周期（<code>signal</code>）。</p>
+<p><strong>不带参数是设计，不是省略。</strong> 应答者拿 <code>callId</code> 就能把提示挂到已经流式输出给用户的那次工具调用上；如果另带一份参数副本，两份可能漂移，界面上就会出现「问的是 A，执行的是 B」。</p>
+<p><code>displayReason</code> 是另一个方向上的例外：它只给界面看，<strong>永远不进审计事件</strong>（<code>packages/interaction/user-approval/src/types.ts:73</code>）。审计文本和本地化展示被分开了，因为它们会漂移得不一样快。</p>
+
+<h3 id="dsh-09-3-2-标识-每次请求一个全新的-id">3.2 标识：每次请求一个全新的 id</h3>
+
+<p><code>ctx.approval.request()</code> 每次调用生成一个全新的 <code>ApprovalRequestId</code>（<code>packages/interaction/user-approval/src/index.ts:252</code>）。这个 id 是<strong>品牌类型</strong>（<code>packages/interaction/user-approval/src/types.ts:17</code>），它唯一的职责是把 <code>approval/asked</code> 与 <code>approval/decided</code> 配成一对。</p>
+<p><strong>它不和工具调用 id、agent id、会话 id 混用。</strong> 品牌类型在这里买到的正是这个：类型层就不可能把审批 id 当成工具调用 id 传下去。代价是多了一层导入，以及读代码时要认出那个品牌函数背后的意图。</p>
+
+<h3 id="dsh-09-3-3-结果-四个值-失败即拒绝">3.3 结果：四个值，失败即拒绝</h3>
+
+<p><code>ApprovalOutcome</code> 是闭合的四元组：<code>allowed-once</code>、<code>rejected</code>、<code>cancelled</code>、<code>unavailable</code>（<code>packages/interaction/user-approval/src/types.ts:32</code>）。</p>
+<p><code>allowed-once</code> 的字面意思就是字面意思：<strong>只授权被问的那一个操作</strong>。这一层没有「永久允许」这一档。需要长期授权的地方走 <code>permission-presets</code> 那一层，而不是把审批的结果放宽。</p>
+<p><code>unavailable</code> 是这套设计里最要紧的一个值。它的含义是「没有人能回答这个问题」：应答者不存在、不负责这个 agent、抛了异常，或者返回了一个词汇表外的值（<code>packages/interaction/user-approval/src/index.ts:315</code>）。<strong>这四种情况一律归一到 `unavailable`，而调用方对 `unavailable` 一律按拒绝处理。</strong></p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>最容易踩的坑是把「没有人应答」当成「没有人反对」。这两个在语义上完全相反：前者是<strong>没人被问到</strong>，后者是<strong>有人说了不行</strong>。把前者当放行，等于把「界面没接上」变成「默认全部批准」。这是 fail-closed 唯一真正吃劲的地方，也是这一层最容易写出 bug 的地方。</p>
+</aside>
+<p>四个结果的落定方式各不相同，而且只有一种会往下走：</p>
+<table>
+  <thead>
+    <tr><th scope="col">结果</th><th scope="col">谁定的</th><th scope="col">之后发生什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>allowed-once</code></td><td>应答者</td><td>调用方继续这一次操作，没有第二次机会</td></tr>
+      <tr><td><code>rejected</code></td><td>应答者，或 <code>never</code> 策略</td><td>调用方拒绝，模型拿到一条失败结果</td></tr>
+      <tr><td><code>cancelled</code></td><td>请求的 <code>signal</code></td><td>这次问句作废，迟到的应答按构造被丢弃</td></tr>
+      <tr><td><code>unavailable</code></td><td>无人应答或应答者出错</td><td>调用方按拒绝处理，模型拿到的仍然是拒绝</td></tr>
+  </tbody>
+</table>
+<p>注意 <code>rejected</code> 与 <code>unavailable</code> 在<strong>模型看到的东西上完全一样</strong>：都是一条失败的工具结果。差别只存在于审计事件里——<code>approval/decided</code> 记的是 <code>rejected</code> 还是 <code>unavailable</code>（<code>packages/interaction/user-approval/src/types.ts:55</code>）。</p>
+<p>这是有意的：<strong>模型不需要知道「刚才没人能批」和「有人明确拒绝」的区别</strong>，但排障的人需要。</p>
+
+<h3 id="dsh-09-3-4-顺序-先记再问">3.4 顺序：先记再问</h3>
+
+<p>审计是<strong>两条事件</strong>：<code>approval/asked</code> 和 <code>approval/decided</code>，用同一个 id 配对（<code>packages/interaction/user-approval/src/types.ts:44</code>）。</p>
+<p>这两条事件<strong>只进日志，不进模型 transcript</strong>。模型看不见「我问过人」这件事，它看到的是调用方派生出来的工具结果。这条分界很重要：如果审批事件进 transcript，模型会学到「我可以触发审批」，于是策略就成了它的可用工具，而不是它的约束。</p>
+<p><code>request()</code> 的次序是硬的（<code>packages/interaction/user-approval/src/index.ts:243</code>）：</p>
+<ol>
+<li>检查这次请求是否在<strong>一个打开的回合里</strong>。不在，直接抛错。</li>
+<li>生成 id，追加 <code>approval/asked</code>。</li>
+<li>问应答者。</li>
+<li>追加 <code>approval/decided</code>，返回结果。</li>
+</ol>
+<p>第 1 步值得单说。审批状态是<strong>从日志折叠出来的</strong>：<code>turn/start</code> 把它打开，<code>turn/end</code> 把它关上（<code>packages/interaction/user-approval/src/index.ts:102</code>）。回合之外的 ask 抛错，理由写得很直白：审计对必须被回合包住，否则重载时它就是一条悬在回合之间的垃圾事件（<code>packages/interaction/user-approval/src/index.ts:246</code>）。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>这条约束把审批和第 04 篇的 turn 绑在了一起。<strong>一次审批必然发生在某个回合内部</strong>，因为它的产物要立刻被这个回合里的工具调用消费。回合关着的时候再问，就是问了个没有答案能落地的对象。</p>
+</aside>
+<p>第 3 步的实现里有三个细节，每一个都对应一处踩过的坑。</p>
+<p><strong>策略闸门在分发之前。</strong> <code>never</code> 策略在服务内部直接判 <code>rejected</code>，根本不进 waterfall（<code>packages/interaction/user-approval/src/index.ts:302</code>）。理由写在代码注释里：<code>prepend: true</code> 注册的监听器会排在任何 gate 监听器前面，一个「用监听器实现的 gate」保证不了 <code>never</code> 的确定性，<strong>只有服务自己的请求路径能保证</strong>。代价是策略这一刀绕过了扩展点，任何插件都插不进去。</p>
+<p><strong>异常被缝住。</strong> 应答者抛错不会让工具调用失败，而是让这次审批变成 <code>unavailable</code>（<code>packages/interaction/user-approval/src/index.ts:318</code>）。缝住的是<strong>问题</strong>，不是调用——调用方看到的仍然是 <code>unavailable</code>，然后按拒绝处理。</p>
+<p><strong>取消是一场竞速。</strong> 请求带 <code>signal</code> 时，<code>decide()</code> 用一个 Promise 包住应答链，<code>abort</code> 先到就 resolve 成 <code>cancelled</code>；应答后来才回来，那次 resolve 就是空操作（<code>packages/interaction/user-approval/src/index.ts:321</code>）。<strong>迟到的应答按构造被丢弃</strong>，不需要额外写一段判断。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-approval-lifecycle.svg" alt="一次审批的生命周期" loading="lazy"><figcaption>一次审批的生命周期</figcaption></figure>
+
+<h3 id="dsh-09-3-5-交互台-四个结果各自的落定方式">3.5 交互台：四个结果各自的落定方式</h3>
+
+<p>下面的交互台把四个结果排开——<strong>点一个结果，左边换成它是怎么落定的</strong>。</p>
+<div class="dsh-lab" id="dsh-lab-approval">
+<div class="dsh-lab-head"><b>一次审批的四种落定</b><span>点结果，左边换成它的实现</span></div>
+<div class="dsh-lab-grid">
+<div class="dsh-lab-code">
+<div class="dsh-code-panel is-on" data-code="allow">
+<div class="dsh-code-head"><span>allowed-once · 唯一的放行</span><em>user-approval/src/index.ts:243</em></div>
+<pre><code>// packages/interaction/user-approval/src/index.ts:243
+async request(req: ApprovalRequest): Promise&lt;ApprovalOutcome&gt; {
+  const session = req.agent.session
+  if (!this.approvalStateOf(session).turnOpen) {
+    throw new Error(
+      'approval.request() outside an open turn: the approval/asked'
+      + ' + approval/decided audit pair must be turn-enclosed ...')
+  }
+  const id = brandString&lt;ApprovalRequestId&gt;(randomUUID())
+  session.append('approval/asked', { id, toolName: req.toolName })
+  const outcome = await this.decide(req, session)
+  session.append('approval/decided', { id, outcome })
+  return outcome
+}</code></pre>
+<p class="dsh-code-note">审计对先记后问；只有这一档会往下走。</p>
+</div>
+<div class="dsh-code-panel" data-code="reject">
+<div class="dsh-code-head"><span>rejected · 人说不，或者策略说不</span><em>user-approval/src/index.ts:302</em></div>
+<pre><code>// packages/interaction/user-approval/src/index.ts:302
+// The 'never' policy is decided HERE, before any dispatch: a listener
+// registered with `prepend: true` after this service mounts would sit
+// ahead of any gate LISTENER ...
+if (this.effectivePolicy(session) === 'never') return 'rejected'</code></pre>
+<p class="dsh-code-note">策略这一刀在扩展点之前，插件绕不过去。</p>
+</div>
+<div class="dsh-code-panel" data-code="cancel">
+<div class="dsh-code-head"><span>cancelled · 问句被撤回</span><em>user-approval/src/index.ts:321</em></div>
+<pre><code>// packages/interaction/user-approval/src/index.ts:321
+return await new Promise&lt;ApprovalOutcome&gt;((resolve) =&gt; {
+  const onAbort = () =&gt; {
+    signal.removeEventListener('abort', onAbort)
+    resolve('cancelled')
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  void answer.then((outcome) =&gt; {
+    signal.removeEventListener('abort', onAbort)
+    // After an abort won the race this resolve is a settled-promise no-op
+    resolve(outcome)
+  })
+})</code></pre>
+<p class="dsh-code-note">abort 先到就取消，迟到的应答按构造被丢弃。</p>
+</div>
+<div class="dsh-code-panel" data-code="unavailable">
+<div class="dsh-code-head"><span>unavailable · 没人能答</span><em>user-approval/src/index.ts:307</em></div>
+<pre><code>// packages/interaction/user-approval/src/index.ts:307
+const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
+  () =&gt; this.ctx.waterfall(
+    scopeTarget(req.agent, req.agent), 'approval/request', req,
+    () =&gt; Promise.resolve&lt;ApprovalOutcome&gt;('unavailable'),
+  ),
+).then(
+  outcome =&gt; OUTCOMES.includes(outcome) ? outcome : 'unavailable',
+  () =&gt; 'unavailable',
+)</code></pre>
+<p class="dsh-code-note">异常和越界返回值都归一到 unavailable，调用方按拒绝处理。</p>
+</div>
+</div>
+<div class="dsh-lab-canvas">
+<svg class="dsh-flow-svg" viewBox="0 0 240 300" role="img" aria-label="一次审批的四种落定">
+<path class="dsh-route" id="dsh-route-dsh-lab-approval" d="M 24,26 L 24,274"/>
+<path class="dsh-route-flow" d="M 24,26 L 24,274"/>
+<circle class="dsh-runner" r="4.5"><animateMotion dur="26s" repeatCount="indefinite" rotate="auto"><mpath href="#dsh-route-dsh-lab-approval" xlink:href="#dsh-route-dsh-lab-approval"/></animateMotion></circle>
+<g class="dsh-node" data-pick="allow" tabindex="0" role="button" aria-label="allowed-once"><circle cx="24" cy="26" r="12"/><text class="dsh-num" x="24" y="30">1</text><text class="dsh-node-label" x="44" y="31">allowed-once</text></g>
+<g class="dsh-node" data-pick="reject" tabindex="0" role="button" aria-label="rejected"><circle cx="24" cy="104" r="12"/><text class="dsh-num" x="24" y="108">2</text><text class="dsh-node-label" x="44" y="109">rejected</text></g>
+<g class="dsh-node" data-pick="cancel" tabindex="0" role="button" aria-label="cancelled"><circle cx="24" cy="182" r="12"/><text class="dsh-num" x="24" y="186">3</text><text class="dsh-node-label" x="44" y="187">cancelled</text></g>
+<g class="dsh-node" data-pick="unavailable" tabindex="0" role="button" aria-label="unavailable"><circle cx="24" cy="260" r="12"/><text class="dsh-num" x="24" y="264">4</text><text class="dsh-node-label" x="44" y="265">unavailable</text></g>
+</svg>
+</div>
+</div>
+<p class="dsh-lab-note">四个结果里只有 allowed-once 会往下走，其余三个在模型看到的地方长得一模一样。</p>
+</div>
+
+<h2 id="dsh-09-4-问题回路-模型向人提问">四、问题回路：模型向人提问</h2>
+
+<p>审批问的是「能不能」，提问问的是「是什么」。两者的回路不一样。</p>
+
+<h3 id="dsh-09-4-1-提问的形状">4.1 提问的形状</h3>
+
+<p><code>ctx.userQuestions.ask()</code> 收一个请求，里面是若干个问题，每个问题有稳定 id、题干、可选的选项、可选的补充说明（<code>packages/interaction/user-questions/src/types.ts:55</code>）。<strong>id 由调用方给，且在这一批里必须唯一</strong>——唯一性在工具层校验（<code>packages/interaction/tool-ask-user/src/timed.ts:19</code>），语义上的唯一性得靠调用方自己保证。</p>
+<p>选项标签有个双重身份：给人看，也给模型看。用户选了什么，<code>selected</code> 里就回什么（<code>packages/interaction/user-questions/src/types.ts:73</code>）。中间没有翻译层。</p>
+<p><code>intent</code> 是呈现意图（<code>packages/interaction/user-questions/src/types.ts:24</code>）：<code>plan-review</code> 表示这是「批一份计划」，<code>approval</code> 表示这是「批一个权限」。意图<strong>只改呈现，不改协议</strong>——一个不认识这个标签的界面照样渲染成普通选项列表，回来的答案格式完全一样。</p>
+<p>但 <code>approval</code> 意图的校验很硬（<code>packages/interaction/user-questions/src/index.ts:346</code>）：只能一个问题、不能多选、不能带 <code>wait</code>，选项必须与 approve、reject、always 三个动作标签一一对应且互不相同。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>这些校验是为了堵一条具体的路：<strong>审批不能做成带超时的提问</strong>。一旦审批有了 pending 形态，一个只被授予「会话读权限」的旁观者就能替它回答。代码把这个风险写进了注释（<code>packages/interaction/user-questions/src/index.ts:174</code>），并用「审批问题禁止带 <code>wait</code>」这条硬规则堵上。</p>
+</aside>
+
+<h3 id="dsh-09-4-2-谁可以问">4.2 谁可以问</h3>
+
+<p><code>ask()</code> 带 agent 时，先检查这个 agent 是不是注册表里<strong>那个确切的存活实例</strong>（<code>packages/interaction/user-questions/src/index.ts:137</code>）。不是就抛 <code>CALLER_NOT_LIVE</code>。</p>
+<p>再检查它的会话是不是子智能体来源。是就抛 <code>DELEGATED_CALLER</code>：调用 agent 属于另一个存活 agent 时，人机交互不可用，未解决的问题或决定要写进子智能体的最终结果（<code>packages/interaction/user-questions/src/index.ts:144</code>）。</p>
+<p><strong>子智能体不能问人。</strong> 代价是委派链上的人机交互必须由根 agent 代劳——模型如果在一个子任务里卡住，子智能体给不出任何东西，只能失败或猜。</p>
+
+<h3 id="dsh-09-4-3-计时窗口与-pending">4.3 计时窗口与 pending</h3>
+
+<p>工具层有两种问法。默认是 <code>legacy</code>：阻塞式，不带 <code>wait</code>，用户不回答就一直等（<code>packages/interaction/tool-ask-user/src/index.ts:24</code>）。另一种是 <code>timed</code>：多一个 <code>timeout</code> 参数，前台等一个有限窗口。</p>
+<p>计时版的结果二选一（<code>packages/interaction/tool-ask-user/src/timed.ts:157</code> 声明这两种形状，<code>packages/interaction/tool-ask-user/src/timed.ts:203</code> 决定走哪一条）：窗口内答了，返回整批答案；没答，返回 <code>{ pending: true, callId }</code>。</p>
+<p><strong>`pending` 不是「用户没回答」，也不是「用户拒绝了」。</strong> 它的含义是「这个问题仍然可回答，你先去干别的」。工具的描述里为此专门写了一句（<code>packages/interaction/tool-ask-user/src/timed.ts:28</code>）：一个 <code>selected</code> 为空又没有 <code>custom</code> 的答案是<strong>跳过</strong>，而 pending 是<strong>还没到</strong>。两者必须能被模型区分开，因为把 pending 当跳过，会让模型以为「用户不想回答这个问题」，然后自作主张地往下走。</p>
+<p>计时器在宿主这一侧，而<strong>倒计时的责任在客户端</strong>：Host 只在没有客户端接手时跑定时器，客户端接手后由它自己算剩余时间（<code>packages/interaction/user-questions/src/timed-wait.ts:33</code>）。理由是倒计时要跟界面焦点走，而焦点状态是客户端独有的。代价是客户端全跑掉时，等待要等到没有接手方才超时。</p>
+
+<h3 id="dsh-09-4-4-迟到的回复算什么">4.4 迟到的回复算什么</h3>
+
+<p>窗口关掉之后，用户仍然可以回答。回复走 <code>ctx.userQuestions.answer()</code>（<code>packages/interaction/user-questions/src/index.ts:188</code>）。</p>
+<p>这条路有几个特点。</p>
+<p><strong>授权来自投影，不来自应答者。</strong> <code>answer()</code> 只接受投影里状态为 <code>continued</code> 的那次调用（<code>packages/interaction/user-questions/src/index.ts:193</code>）。<strong>只有 timed 的提问会进这个投影</strong>——判据是请求头里记录的工具 schema 有没有 <code>timeout</code> 参数（<code>packages/interaction/user-questions/src/projection.ts:127</code>）。legacy 的阻塞提问永远不在里面，所以它的答案只能当场给。</p>
+<p><strong>回复被 steer 成一条用户消息</strong>（<code>packages/interaction/user-questions/src/index.ts:212</code>），消息的 source 标着 <code>user-question-reply</code> 和对应的 <code>callId</code>。这条消息进会话、进模型上下文，正文是一个 JSON 批次。<strong>模型最终看到的是这条消息，不是一个「审批结果」。</strong></p>
+<p><strong>在消息被收下之前，问题仍然可答。</strong> 回复进的是 agent 的 inbox，而 inbox 里的消息在准入前可以作废（<code>packages/interaction/user-questions/src/index.ts:109</code>）。作废之后投影不认为这个问题被回答过。</p>
+<p><strong>重复提交会被顶回去。</strong> 同一个问题已有回复在排队时，再提交一次抛 <code>REPLY_QUEUED</code>（<code>packages/interaction/user-questions/src/index.ts:198</code>）。答案批次漏题或重题抛 <code>BAD_ANSWER</code>（<code>packages/interaction/user-questions/src/index.ts:205</code>）。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>迟到回复的处理回答了一个问题：<strong>「答案迟到」不是「没有答案」</strong>。它被记成一条正常的用户消息，模型下一轮读到的历史里就有它——只不过它的前面还留着一个 <code>pending</code> 的工具结果。这两件事并存，才是真相。</p>
+</aside>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-approval-question.svg" alt="提问回路与迟到回复" loading="lazy"><figcaption>提问回路与迟到回复</figcaption></figure>
+
+<h2 id="dsh-09-5-权限预设-两个旋钮的组合面">五、权限预设：两个旋钮的组合面</h2>
+
+<p>审批策略本身只是一个旋钮：<code>ask</code> 还是 <code>never</code>。真正决定「人批什么」的，是它和沙箱模式一起看。</p>
+
+<h3 id="dsh-09-5-1-预设表">5.1 预设表</h3>
+
+<p>一个预设是一组捆绑：<code>sandbox</code> 模式加 <code>approval</code> 策略，外加可选的展示信息（<code>packages/interaction/permission-presets/src/index.ts:66</code>）。默认表自带两条：<code>workspace-write</code>（workspace-write + ask）和 <code>danger-full-access</code>（danger-full-access + never）（<code>packages/interaction/permission-presets/src/index.ts:200</code>）。</p>
+<p><code>custom</code> 和 <code>auto</code> 是保留名，不能配（<code>packages/interaction/permission-presets/src/index.ts:233</code>）。前者是派生状态，后者是 Auto review 那条集成的专属身份。</p>
+<p>装配期还有一条硬检查：<strong>挂着的 bash 执行器必须能施加隔离</strong>，也就是得有 <code>sandboxMode</code> 这个能力事实，否则这个插件直接拒绝装配（<code>packages/interaction/permission-presets/src/index.ts:239</code>）。理由是预设捆绑的是一个沙箱模式，没有沙箱模式时这个捆绑写不进去。</p>
+
+<h3 id="dsh-09-5-2-custom-是怎么来的">5.2 `custom` 是怎么来的</h3>
+
+<p><code>current(session)</code> 不读配置，它<strong>读会话日志折叠出来的旋钮状态</strong>，再拿这些值去匹配预设表（<code>packages/interaction/permission-presets/src/index.ts:441</code>）：</p>
+<ol>
+<li>上一次记录的预设如果仍然匹配当前两个旋钮，就还是它。</li>
+<li>否则按配置表的声明顺序，第一个匹配的赢。</li>
+<li>都不匹配，返回 <code>custom</code>。</li>
+</ol>
+<p><code>custom</code> 因此<strong>不是一个可选项，是一个派生值</strong>。它不会被写进事件，不会出现在目录里，只能作为「当前值」显示（<code>packages/interaction/permission-presets/src/index.ts:477</code>）。</p>
+<p><code>auto</code> 有一条额外的匹配规则：已经记成 auto 的会话，即使审批策略被别的路径改成了 <code>never</code>，仍然匹配 auto（<code>packages/interaction/permission-presets/src/index.ts:448</code>）。因为 auto 这个身份本身携带意图：<strong>这个会话的评审否决是终局的</strong>，不能让子会话把它降级成普通的 <code>never</code>。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>这条规则解释了 <code>permission/preset</code> 事件存在的理由。两个预设可能共享同一组旋钮；只记旋钮，回放时无法区分用户选的是哪一个；只记预设，旋钮的持有者又读不到自己关心的东西。两个都记，是让每个消费者各取所需。</p>
+</aside>
+
+<h3 id="dsh-09-5-3-切预设时写了什么">5.3 切预设时写了什么</h3>
+
+<p><code>apply()</code> 的写入顺序是固定的（<code>packages/interaction/permission-presets/src/index.ts:496</code>）：</p>
+<ol>
+<li>解析预设。未知名字直接抛。</li>
+<li>如果是 auto，先跑它的同步准入检查。</li>
+<li><strong>如果目标预设不是当前预设，追加一条 `permission/preset` 事件</strong>。</li>
+<li><strong>逐个旋钮写</strong>：沙箱变了就调 <code>setSandboxMode</code>，审批变了就调 <code>setApprovalPolicy</code>。<strong>没变的旋钮不写。</strong></li>
+</ol>
+<p>所以一次切换最多产生三条事件，顺序固定：先「选了哪个预设」，再「哪个旋钮变了」。</p>
+<p><code>permission/preset</code> 是<strong>只记日志的用户意图</strong>，不进模型 transcript（<code>packages/interaction/permission-presets/src/index.ts:61</code>）。模型看到的是旋钮事件各自的后果。</p>
+
+<h3 id="dsh-09-5-4-写入路径有三条-模型可见性不一样">5.4 写入路径有三条，模型可见性不一样</h3>
+
+<ul>
+<li><code>/permission</code> 命令（<code>packages/interaction/permission-presets/src/index.ts:278</code>），走 <code>setPolicy</code>，会额外给模型发一条切换通知。</li>
+<li><code>permissionPresets.set</code> 这个 Remote（<code>packages/interaction/permission-presets/src/index.ts:348</code>），走 <code>setApprovalPolicy</code>，直接写旋钮。</li>
+<li>装配时的初始化（<code>packages/interaction/permission-presets/src/index.ts:522</code>）。</li>
+</ul>
+<p>前两条的区别不只是写法。命令那条会调 <code>ctx.approval.setPolicy()</code>，它<strong>给模型发一条用户消息</strong>，告诉它策略变了（<code>packages/interaction/user-approval/src/index.ts:216</code>）。Remote 那条不会，因为 Remote 的参数里带不了 Agent。</p>
+<p><strong>代价是：同一个语义的动作，走两条路对模型的影响不一样。</strong> 走命令的会话，模型下一轮会看到「用户把审批策略从 X 改成 Y」；走 Remote 的不会。模型不知道有人改过策略，它只能从策略自己的行为里猜。</p>
+<p>命令本身有中英文两个拼法，<code>permission</code> 和「权限」（<code>packages/interaction/commands/src/builtin.ts:18</code>），并且命令的执行也会落一对 <code>command/run</code> 与 <code>command/done</code> 事件（<code>packages/interaction/commands/src/types.ts:105</code>）。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-approval-policy.svg" alt="权限预设与两个旋钮" loading="lazy"><figcaption>权限预设与两个旋钮</figcaption></figure>
+
+<h2 id="dsh-09-6-这一层和工具管线的六个关口怎么分工">六、这一层和工具管线的六个关口怎么分工</h2>
+
+<p>第 05 篇讲过工具管线的六个关口。这一篇不重复那六个关口，只说<strong>边界在哪</strong>。</p>
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">谁回答</th><th scope="col">出处</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>这次调用要不要走审批</td><td>工具管线的 <code>prepare</code></td><td>第 05 篇的第四关</td></tr>
+      <tr><td>这次调用能不能继续</td><td><code>ctx.approval</code></td><td>本篇第三章</td></tr>
+      <tr><td>谁来回答</td><td><code>approval/request</code> 应答者链</td><td>本篇第八章</td></tr>
+      <tr><td>这次调用怎么执行</td><td>工具管线的 <code>dispatch</code></td><td>第 05 篇</td></tr>
+      <tr><td>结果长什么样</td><td>工具管线的 <code>complete</code></td><td>第 05 篇</td></tr>
+  </tbody>
+</table>
+<p>边界可以压成一句：<strong>工具管线管「执行」，这一层管「授权」。</strong></p>
+<p>具体说四处。</p>
+<ul>
+<li>工具管线的关口关心的是<strong>调用本身</strong>：参数是不是合法 JSON、并发安不安全、要不要超时重试。这一层的关口关心的是<strong>人的决定</strong>：谁问的、问了什么、答了什么、能不能重放。</li>
+<li>工具管线里那句「审批服务缺失就拒绝」，是<strong>工具管线自己的默认值</strong>。这一层保证的是另一件事：<strong>服务在的时候，它给出的每个结果都闭合、都能落成一对审计事件。</strong></li>
+<li>「<code>ctx.approval</code> 在守卫之前解决要不要问人」——这一层不参与顺序编排。它只保证被问到时的结果可靠，不保证被问到。</li>
+<li><strong>谁有资格回答，是按 agent 归属判的</strong>，不是按谁先注册监听器。<code>ApprovalRequest.agent</code> 上的注释写得很直白：UI 应答者只回答它拥有的 agent（<code>packages/interaction/user-approval/src/index.ts:137</code>）。所以「这次审批归谁」和「这次调用挂在谁的会话上」是同一个答案。</li>
+</ul>
+<p><strong>这一层不增加任何新的拒绝能力，它增加的是「问出来的东西可信」。</strong> 代价是多一层包：调用方拿到的不是布尔值，而是一个四元组，调用方必须自己记得「除 <code>allowed-once</code> 外都是拒绝」。</p>
+<aside class="dsh-callout dsh-callout--tip"><p class="dsh-callout-label">提示</p>
+<p>自己接这套接口时，把这条规则写进你的调用方：<strong>`outcome === 'allowed-once'` 才继续，其余全部拒绝</strong>。不要写成 <code>outcome !== 'rejected'</code> 就继续——<code>cancelled</code> 和 <code>unavailable</code> 会被你放过。</p>
+</aside>
+
+<h2 id="dsh-09-7-与第一辑的接口">七、与第一辑的接口</h2>
+
+<p>第一辑六篇里，审批一共出现过三次，每次都只有一个面。</p>
+<ul>
+<li>第 04 篇的循环里，<code>pre-execute</code> 裁决四种结果，其中一种是「需要审批」。</li>
+<li>第 05 篇的六个关口里，审批是第四关，结论是「拿不到审批服务就拒绝」。</li>
+<li>第 06 篇的第 7 步导览里，它是「能力缺失即拒绝」的一个例子。</li>
+</ul>
+<p><strong>三处说的都是同一件事：缺能力就拒。</strong> 审批作为一个「问人」的过程，在第一辑里没有展开过。</p>
+<p>这一篇补上的正是那块。展开之后多出来的东西有四样。</p>
+<ol>
+<li><strong>标识</strong>：一次请求一个全新的品牌 id，把两条审计事件配起来。</li>
+<li><strong>审计</strong>：一对成对写入、模型看不见的事件。</li>
+<li><strong>回合封闭</strong>：审批必须在打开的回合里发生，回合由日志折叠出来。</li>
+<li><strong>两个提问回路</strong>：一种是审批，结果是四元组；一种是提问，结果是结构化答案，而且还能迟到。</li>
+</ol>
+<p>第 03 篇讲过会话日志的域与事件，审批事件属于「只记日志」的那一类；第 04 篇讲过 turn 与 step，审批挂在 turn 的开合上；第 05 篇讲过工具管线，审批是它的一关。三条旧线在这里合成一个形状：<strong>回合给出边界，日志给出记忆，工具管线给出触发点。</strong></p>
+<p>第二辑的下一篇讲外部能力怎么接进来。那一篇的问题和这里相邻：<strong>MCP 服务器、技能、外部命令进来之后，凭什么能被当成「可信能力」，而不是一段模型可以随便调用的代码。</strong> 沙箱（第 08 篇）管的是「在哪里执行」，权限这一层管的是「谁点头」，外部能力那一层管的是「入口是谁」。三篇合起来才是完整的信任模型。</p>
+
+<h2 id="dsh-09-8-扩展面-谁可以当应答者">八、扩展面：谁可以当应答者</h2>
+
+<h3 id="dsh-09-8-1-应答者的来源">8.1 应答者的来源</h3>
+
+<p>审批的应答者是 <code>approval/request</code> waterfall 上的监听器（<code>packages/interaction/user-approval/src/types.ts:87</code>）。任何人都可以挂一个。</p>
+<p>上游文档点名的有两类：<strong>UI 通道</strong>，人在界面上点；<strong>ACP 桥接层</strong>，机器替它拥有的 agent 做一次性决定。除此之外没有别的登记处——waterfall 上挂什么，完全由装配决定。</p>
+<p>这个扩展点有一个后果：<strong>同一个会话里，问句和答者可以完全不在一个进程里。</strong> waterfall 是进程内事件，答者必须能通过某种传输把问题送到人面前。代价是问题必须是<strong>只读的、结构化的、可序列化的</strong>——<code>ApprovalRequestEvent</code> 里连 <code>AbortSignal</code> 都是可选的（<code>packages/interaction/user-approval/src/types.ts:63</code>）。</p>
+
+<h3 id="dsh-09-8-2-挂上去的应答者没有豁免权">8.2 挂上去的应答者没有豁免权</h3>
+
+<p><code>never</code> 策略在服务内部生效，早于任何分发。所以<strong>加一个应答者不能把 `never` 变成 `ask`</strong>。这是有意的：一个「永不询问」的会话，如果某个插件挂了个应答者就变成了「会去问」，那这个策略就只靠约定维持。</p>
+<p>代价是<strong>应急通道不存在</strong>。CI 里跑了 <code>never</code>，想临时问一句，只能切策略，而切策略本身要走命令或 Remote。</p>
+
+<h3 id="dsh-09-8-3-另一种形态-动作卡">8.3 另一种形态：动作卡</h3>
+
+<p><code>action-cards</code> 提供的是另一条「人操作」的通道：模型在回答里写一段围栏代码块，宿主把它解析成卡片，人点按钮。</p>
+<p>围栏的语言是 <code>action-card</code>（<code>packages/interaction/action-cards/src/fence.ts:5</code>），解析规则与 Markdown 代码块一致，容错很实在：模型写坏 JSON 就不产生卡片，而不是让会话失败（<code>packages/interaction/action-cards/src/projection.ts:69</code>）。</p>
+<p>卡片动作的结果有四档（<code>packages/interaction/action-cards/src/types.ts:52</code>）：<code>accepted</code>、<code>settled</code>、<code>refused</code>、<code>unconfirmed</code>。最后一档有意思——<strong>动作的结果丢给了一个正在卸载的持有者</strong>，会话重开时由它自己补记。</p>
+<p>卡片也走 fail-closed：只读沙箱下要求写入的动作直接被拒（<code>packages/interaction/action-cards/src/index.ts:349</code>）。同一张卡上的并发动作共用一个操作（<code>packages/interaction/action-cards/src/index.ts:300</code>），不会各写一份决策。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-approval-layers.svg" alt="这一层与工具管线的分工" loading="lazy"><figcaption>这一层与工具管线的分工</figcaption></figure>
+
+<h2 id="dsh-09-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>结果是四元组不是布尔</td><td>调用方漏判 <code>cancelled</code> 与 <code>unavailable</code></td><td>第一次接 <code>ctx.approval</code></td></tr>
+      <tr><td>审计对必须成对</td><td>日志 append 失败，整个请求失败</td><td>第一次遇到日志写不进去</td></tr>
+      <tr><td>回合封闭</td><td>回合外 ask 直接抛错</td><td>第一次在异步回调里发起审批</td></tr>
+      <tr><td><code>custom</code> 不可选</td><td>界面上的当前值点不动</td><td>第一次手工改过旋钮</td></tr>
+      <tr><td>预设切换两条路径</td><td>走命令的会话模型看得见，走 Remote 的看不见</td><td>第一次用 Remote 切预设</td></tr>
+      <tr><td>审批不能计时</td><td>审批一旦 pending，旁观者就能代答</td><td>第一次想给审批加超时</td></tr>
+      <tr><td>子智能体不能问人</td><td>委派链上的人机交互要根 agent 代劳</td><td>第一次在子 agent 里卡住</td></tr>
+  </tbody>
+</table>
+<p><strong>四元组的代价落在调用方身上。</strong> 「除 <code>allowed-once</code> 外都是拒绝」这条规则不在类型里，系统也不阻止你写 <code>outcome !== 'rejected'</code>。它写在文档里、写在注释里，但挡不住手滑。</p>
+<p><strong>审计对让「日志写不进去」变成硬失败。</strong> 决策必须有一条配对的记录才能返回，所以 <code>approval/decided</code> 的 append 失败时整个请求失败，而不是返回一个没人记得的放行。代价是日志盘满了会连带审批不可用。</p>
+<p><strong>回合封闭和异步回调天然冲突。</strong> 一个在工具回调里发起的审批，如果那个回调跑在回合之外，就会抛错。这条约束是对的，但它把「什么时候算回合内」这件事从运行期挪到了日志上——排障时得回放日志才知道。</p>
+<p><strong>`custom` 的代价是界面上有一个点不动的当前值。</strong> 用户手工改过一个旋钮，当前值就变成 <code>custom</code>，而它不是可选项。界面上要么显示成不可选的只读项，要么悄悄把它映射到某个最接近的预设——后者会撒谎。</p>
+<p><strong>预设切换的模型可见性不一致。</strong> 走命令的会话告诉模型策略变了，走 Remote 的不告诉。同一个用户在不同入口做了同一个动作，模型的行为会不一样。</p>
+<p><strong>审批不能计时，是一条安全约束而不是省事。</strong> 它意味着审批没有「等不及就自己往下走」的选项：要么有人回答，要么这一轮就停在那儿。</p>
+<p><strong>子智能体不能问人。</strong> 委派链上，人机交互是根 agent 的特权。模型在一个子任务里卡住时，子智能体给不出任何东西，只能失败或猜——而它的失败会一路冒回根。</p>
+
+<h2 id="dsh-09-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>回合外审批被拒</td><td>在 turn 之外调 <code>ctx.approval.request()</code></td><td>抛错，且日志里没有 <code>approval/asked</code></td></tr>
+      <tr><td>缺应答者即拒绝</td><td>摘掉所有 <code>approval/request</code> 监听器</td><td>结果是 <code>unavailable</code>，调用方按拒绝处理</td></tr>
+      <tr><td>应答者抛错不外泄</td><td>让应答者 throw</td><td>结果是 <code>unavailable</code>，工具侧拿到的是拒绝不是异常</td></tr>
+      <tr><td>越权应答不被采纳</td><td>让一个不拥有该 agent 的 UI 应答器回答</td><td>它拿不到请求，这次审计里没有它的痕迹</td></tr>
+      <tr><td>审计对成对</td><td>让 <code>approval/decided</code> 的 append 失败</td><td>整个请求失败，不返回一条没人记得的放行</td></tr>
+      <tr><td><code>never</code> 绕不过去</td><td>在 <code>never</code> 会话上注册一个 <code>prepend</code> 应答者</td><td>结果仍是 <code>rejected</code></td></tr>
+      <tr><td>切预设只写变化的旋钮</td><td>从 workspace-write 切到 danger-full-access</td><td>日志里有 <code>permission/preset</code>，加两条旋钮事件</td></tr>
+      <tr><td><code>custom</code> 只作当前值</td><td>手工写一个不匹配的旋钮值</td><td>当前值显示 <code>custom</code>，目录里没有这一项</td></tr>
+      <tr><td>迟到回复仍被接受</td><td>让计时窗口过期之后再回复</td><td>一条 <code>user-question-reply</code> 消息进 inbox，问题从 <code>continued</code> 变 <code>settled</code></td></tr>
+      <tr><td>审批不进模型 transcript</td><td>检查模型可见的消息</td><td>看不到 <code>approval/asked</code> 与 <code>approval/decided</code></td></tr>
+      <tr><td>提问进模型 transcript</td><td>检查模型可见的消息</td><td>能看到那条 <code>user-question-reply</code></td></tr>
+  </tbody>
+</table>
+<p>这几行里最值得先做的是「回合外审批被拒」和「缺应答者即拒绝」：它们是这一层最核心的两条不变量，而且<strong>注入成本极低</strong>——一个在 turn 之外调 <code>request()</code> 的脚本，一个摘掉监听器的配置改动。</p>
+<p>「审批不进模型 transcript」这条容易被忽略，但它是「审批是约束而不是工具」这条设计的唯一证据。检查方法也简单：把模型可见的那几段消息拉出来，找不到 <code>approval</code> 相关的条目，就算通过。</p>
+<p>最后两行的对照更有意思。同一条回复，在提问这一侧是<strong>模型看得见的</strong>（<code>user-question-reply</code> 是一条用户消息），在审批这一侧是<strong>模型看不见的</strong>（审计事件只进日志）。这两种安排不是随意的：<strong>提问的答案需要模型接着用，审批的结论不需要模型知道过程。</strong></p>
+
+<h2 id="dsh-09-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的审批结果是一个闭合的枚举吗？除了「放行」，其余全部落到拒绝上了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你有没有把「没有人应答」当成「没有人反对」？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一次审批有唯一的标识吗？出事后能定位到是哪一次调用、哪一次决策吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>审批事件进模型 transcript 了吗？如果进了，模型是不是学会了怎么触发审批？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>审批必须在某个明确的边界内发生吗？这个边界是运行期判定的，还是从日志折叠出来的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>审计事件成对写入吗？写不进去的时候，系统是失败还是放行？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的权限预设和 <code>custom</code> 是什么关系？<code>custom</code> 能不能被当成一个可选项？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>切换预设时，你写了几条事件？顺序固定吗？没变的旋钮会不会也被写一遍？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>同一个人机交互，如果答案迟到，它算答案还是不算？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的提问回路和审批回路，失败语义是不是同一个？迟到和拒绝，模型分得清吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>有人能不能在你没打算让他回答的时候，替你回答？</li>
+</ul>
+
+<h2 id="dsh-09-12-小结">小结</h2>
+
+<p>这一篇把「审批」拆成了四层：<strong>标识、结果、审计、回合</strong>。四层各有一个落点——品牌 id、闭合的四元组、只进日志的事件对、从日志折叠出来的 turn 开合。</p>
+<p>最值得学的地方是<strong>结果集闭合、失败即拒绝</strong>这一条取向，以及它带来的配套决定：策略闸门放在分发之前，异常被缝住，迟到应答按构造丢弃，审计写不进去就整体失败。这些决定的共同点是<strong>把「问不出来」和「问出来了但不行」都算成不行</strong>。</p>
+<p>最贵的地方也很清楚：<strong>规则落在调用方身上</strong>。四元组不是布尔值，类型系统不阻止你写错；审计对让日志故障连带审批不可用；回合封闭和异步回调天然冲突；<code>custom</code> 是派生值，界面上点不动；预设切换的两条路径对模型的影响不一致。这一层的复杂度不在算法，在<strong>约定</strong>。</p>
+<p>如果要动手，先抄两件事：<strong>结果集闭合、失败即拒绝</strong>的判定规则，以及<strong>审计事件成对写入、只进日志不进 transcript</strong>的分界。这两条与插件化无关，独立可用，而且直接消灭一整类「说不清当时谁批了什么」和「没人应答却放行了」的故障。至于权限预设那一层，它要等你的系统真的有了两个以上可切换的策略组合再上。</p>
+<p>下一篇讲外部能力怎么接进来。权限这一层管的是「谁点头」，沙箱那一层管的是「在哪里执行」，外部能力那一层管的是「入口是谁」——三篇合起来，才是一套完整的信任模型。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-09-1-人批一次操作-难在哪">一、人批一次操作，难在哪</a><a class="reading-toc-link level-2" href="#dsh-09-2-五个包-五种-人参与">二、五个包，五种「人参与」</a><a class="reading-toc-link level-2" href="#dsh-09-3-一次审批的完整生命周期">三、一次审批的完整生命周期</a><a class="reading-toc-link level-3" href="#dsh-09-3-1-请求长什么样">3.1 请求长什么样</a><a class="reading-toc-link level-3" href="#dsh-09-3-2-标识-每次请求一个全新的-id">3.2 标识：每次请求一个全新的 id</a><a class="reading-toc-link level-3" href="#dsh-09-3-3-结果-四个值-失败即拒绝">3.3 结果：四个值，失败即拒绝</a><a class="reading-toc-link level-3" href="#dsh-09-3-4-顺序-先记再问">3.4 顺序：先记再问</a><a class="reading-toc-link level-3" href="#dsh-09-3-5-交互台-四个结果各自的落定方式">3.5 交互台：四个结果各自的落定方式</a><a class="reading-toc-link level-2" href="#dsh-09-4-问题回路-模型向人提问">四、问题回路：模型向人提问</a><a class="reading-toc-link level-3" href="#dsh-09-4-1-提问的形状">4.1 提问的形状</a><a class="reading-toc-link level-3" href="#dsh-09-4-2-谁可以问">4.2 谁可以问</a><a class="reading-toc-link level-3" href="#dsh-09-4-3-计时窗口与-pending">4.3 计时窗口与 pending</a><a class="reading-toc-link level-3" href="#dsh-09-4-4-迟到的回复算什么">4.4 迟到的回复算什么</a><a class="reading-toc-link level-2" href="#dsh-09-5-权限预设-两个旋钮的组合面">五、权限预设：两个旋钮的组合面</a><a class="reading-toc-link level-3" href="#dsh-09-5-1-预设表">5.1 预设表</a><a class="reading-toc-link level-3" href="#dsh-09-5-2-custom-是怎么来的">5.2 `custom` 是怎么来的</a><a class="reading-toc-link level-3" href="#dsh-09-5-3-切预设时写了什么">5.3 切预设时写了什么</a><a class="reading-toc-link level-3" href="#dsh-09-5-4-写入路径有三条-模型可见性不一样">5.4 写入路径有三条，模型可见性不一样</a><a class="reading-toc-link level-2" href="#dsh-09-6-这一层和工具管线的六个关口怎么分工">六、这一层和工具管线的六个关口怎么分工</a><a class="reading-toc-link level-2" href="#dsh-09-7-与第一辑的接口">七、与第一辑的接口</a><a class="reading-toc-link level-2" href="#dsh-09-8-扩展面-谁可以当应答者">八、扩展面：谁可以当应答者</a><a class="reading-toc-link level-3" href="#dsh-09-8-1-应答者的来源">8.1 应答者的来源</a><a class="reading-toc-link level-3" href="#dsh-09-8-2-挂上去的应答者没有豁免权">8.2 挂上去的应答者没有豁免权</a><a class="reading-toc-link level-3" href="#dsh-09-8-3-另一种形态-动作卡">8.3 另一种形态：动作卡</a><a class="reading-toc-link level-2" href="#dsh-09-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-09-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-09-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-09-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/17/deepseek-harness-08-sandbox/"><small>← 上一篇</small><span>沙箱与执行边界</span></a></div><div><a href="/2026/12/19/deepseek-harness-10-capability-inbound/"><small>下一篇 →</small><span>外部能力怎么接进来</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
