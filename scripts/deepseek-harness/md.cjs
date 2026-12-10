@@ -1,5 +1,5 @@
 'use strict';
-/* Markdown → HTML（「DeepSeek Harness 源码剖析」专题）。
+/* Markdown → HTML（「DeepSeek Harness 源码手记」专题）。
  *
  * 源稿是干净的 Markdown：段落、表格、代码块、引用、列表、粗体、行内代码，
  * 外加两种自造块：

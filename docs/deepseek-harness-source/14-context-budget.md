@@ -1,8 +1,8 @@
 ---
-title: 上下文预算：注入、计量与压缩
-desc: DeepSeek Harness 源码剖析第二辑第八篇：上下文从哪来、token 怎么量、压缩为什么不是删除而是替换，以及选段与摘要背后的两条硬约束。
+title: 上下文预算与压缩
+desc: DeepSeek Harness 源码手记第 14 篇：上下文从哪来、token 怎么量、压缩为什么不是删除而是替换，以及选段与摘要背后的两条硬约束。
 date: 2026-12-23
-section: 源码剖析
+section: 源码手记
 slug: context-budget
 ---
 

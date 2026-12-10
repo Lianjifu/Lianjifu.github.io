@@ -1,5 +1,5 @@
 'use strict';
-/* 把「架构基础」笔记站源码剖析组的六篇源稿，冻结成本专题的源稿。
+/* 把「架构基础」笔记站源码手记组的六篇源稿，冻结成本专题的源稿。
  *
  * 用法：
  *   node scripts/deepseek-harness/import-source.cjs /path/to/arch-basics-blog
@@ -34,7 +34,7 @@ const FILES = [
   ['06', '06-dsh-runtime-walkthrough.md', 'runtime-walkthrough', '2026-12-15'],
 ];
 
-const SECTION = '源码剖析';
+const SECTION = '源码手记';
 
 /* 措辞替换：[源文件, 原文, 改后] —— 原文匹配不到就报错 */
 const REPLACEMENTS = [

@@ -1,8 +1,8 @@
 ---
 title: 配置装配与运行时拓扑
-desc: DeepSeek Harness 源码剖析第二篇：profile、bundle、patch 三层词汇，行模型与补丁结算规则，启动时序、错误归因与热重载回滚。
+desc: DeepSeek Harness 源码手记第 02 篇：profile、bundle、patch 三层词汇，行模型与补丁结算规则，启动时序、错误归因与热重载回滚。
 date: 2026-12-11
-section: 源码剖析
+section: 源码手记
 slug: boot-composition
 ---
 
@@ -12,7 +12,7 @@ slug: boot-composition
 
 ## 一、运行时拓扑是拼出来的，不是写死的
 
-源码剖析系列的第二篇。上一篇讲的是内核怎么提供「注册可回滚、实现可替换、依赖可推导」这三件事；这一篇讲这些机制落到一台具体机器上是什么样子。
+源码手记系列的第二篇。上一篇讲的是内核怎么提供「注册可回滚、实现可替换、依赖可推导」这三件事；这一篇讲这些机制落到一台具体机器上是什么样子。
 
 `dsh` 的命令行只接受一个名字：`dsh --profile web`、`dsh headless`、`dsh sdk`。名字背后是一整套组合——哪些插件、哪些配置、哪些行级覆盖——运行时拓扑全靠启动时算出来。
 

@@ -1,8 +1,8 @@
 ---
-title: 前端、网关与信任边界
-desc: DeepSeek Harness 源码剖析第二辑第十一篇：浏览器与运行时之间的双通道怎么切，为什么 Host 头是唯一伪造不掉的凭据，以及网关如何把一次请求变成一次服务调用。
+title: 前端网关与信任边界
+desc: DeepSeek Harness 源码手记第 17 篇：浏览器与运行时之间的双通道怎么切，为什么 Host 头是唯一伪造不掉的凭据，以及网关如何把一次请求变成一次服务调用。
 date: 2026-12-26
-section: 源码剖析
+section: 源码手记
 slug: frontend-gateway
 ---
 

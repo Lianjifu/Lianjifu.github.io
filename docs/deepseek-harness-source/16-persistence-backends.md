@@ -1,8 +1,8 @@
 ---
-title: 持久化的另一半：存储与后端
-desc: DeepSeek Harness 源码剖析第二辑第十篇：会话日志之外的持久化怎么组织——枢纽只管名字、数据形式只管语义、后端只管介质，以及句柄、租约与冷归档各自解决什么。
+title: 存储与后端
+desc: DeepSeek Harness 源码手记第 16 篇：会话日志之外的持久化怎么组织——枢纽只管名字、数据形式只管语义、后端只管介质，以及句柄、租约与冷归档各自解决什么。
 date: 2026-12-25
-section: 源码剖析
+section: 源码手记
 slug: persistence-backends
 ---
 

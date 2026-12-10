@@ -1,5 +1,5 @@
 'use strict';
-/* 从冻结的源稿生成「DeepSeek Harness 源码剖析」专题的文章页。
+/* 从冻结的源稿生成「DeepSeek Harness 源码手记」专题的文章页。
  *
  * 用法：
  *   node scripts/deepseek-harness/build.cjs        全部六篇
@@ -158,7 +158,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
     '</div><a class="article-series-return" href="/categories/' + series.CAT + '/">返回' + series.SERIES + ' ↗</a></nav>';
 
   const url = 'https://www.lianjifu.cn' + series.urlOf(chapter.no);
-  const kicker = '源码剖析 ' + chapter.no + ' ·';
+  const kicker = '源码手记 ' + chapter.no + ' ·';
   const pageTitle = kicker + ' ' + chapter.title;
 
   return `<!DOCTYPE html>

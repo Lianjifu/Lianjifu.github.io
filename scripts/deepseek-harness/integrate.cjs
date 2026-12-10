@@ -1,5 +1,5 @@
 'use strict';
-/* 把「DeepSeek Harness 源码剖析」专题接进全站。
+/* 把「DeepSeek Harness 源码手记」专题接进全站。
  *
  * 用法：node scripts/deepseek-harness/integrate.cjs
  *
@@ -23,11 +23,11 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
 const HERO = {
-  eyebrow: 'DeepSeek Harness 源码剖析',
+  eyebrow: 'DeepSeek Harness 源码手记',
   title1: '2929 行内核，',
   title2: '十八篇拆到底。',
   intro:
-    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分两辑十八篇：第一辑六篇讲骨架——内核、装配、状态、循环、工具，一次请求走完全程；第二辑十二篇讲能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索。',
+    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分两辑十八篇：第一辑六篇拆骨架——插件内核、配置装配、会话日志、智能体循环、工具调用，一次请求走完整条链路；第二辑十二篇铺能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索。',
   count: (n) => n,
 };
 
@@ -39,7 +39,7 @@ const GROUPS = [
     title: '骨架',
     en: 'Skeleton',
     desc:
-      '六篇一条线：先看运行时内核提供哪几件事，再看这些机制怎么被装配起来、状态存在哪、循环怎么跑、能力怎么交出去，最后一篇把前五篇合起来动态走一遍。',
+      '六篇一条线：先看插件内核提供哪几件事，再看这些机制怎么被装配起来、状态存在哪、循环怎么跑、能力怎么交出去，最后一篇把前五篇合起来动态走一遍。',
     list: series.listOf(1),
   },
   {
@@ -343,6 +343,14 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
     s = s.replace(re, (m) => m + link);
   }
+  /* 专题改名之后，归档页顶部品类链接里的名字要跟着换 */
+  {
+    const re = new RegExp(
+      '(<a href="#series-deepseek-harness" class="topic-link"\\s*><span>)[^<]*(<\/span><small>)',
+      'g'
+    );
+    s = s.replace(re, '$1' + series.SERIES + '$2');
+  }
   /* 篇数与专题数：总数 = 现有文章数 + 本专题篇数 */
   {
     const rows = JSON.parse(read('docs/article-manifest.json'));
@@ -470,12 +478,23 @@ ${cards}
   built.forEach((c) => {
     const desc = descOf(c);
     const title = series.byNo[c.no].title;
+    /* 按 URL 认领条目：改了标题之后，旧的 title 还在，得跟着一起换 */
     const re = new RegExp(
-      '(<title>' + title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title>\\n    <url>' +
-        series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</url>\\n    <content><!\\[CDATA\\[)[\\s\\S]*?(\\]\\]></content>)'
+      '  <entry>\\n    <title>[^\\n]*</title>\\n    <url>' +
+        series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+        '</url>\\n(?:    <[^\\n]*\\n)*?  </entry>'
     );
     if (re.test(s)) {
-      s = s.replace(re, (_, a, b) => a + desc + b);
+      s = s.replace(
+        re,
+        () => `  <entry>
+    <title>${title}</title>
+    <url>${series.urlOf(c.no)}</url>
+    <content><![CDATA[${desc}]]></content>
+    <categories><category>${series.SERIES}</category></categories>
+    <tags><tag>deepseek-harness</tag><tag>dsh</tag></tags>
+  </entry>`
+      );
     } else {
       const entry = `  <entry>
     <title>${title}</title>
@@ -502,12 +521,18 @@ ${cards}
   built.forEach((c) => {
     const desc = descOf(c);
     const title = series.byNo[c.no].title;
+    /* 按 URL 认领条目：改了标题之后，旧的 title 还在，得跟着一起换 */
     const re = new RegExp(
-      '(<title>' + title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title><link href="http://lianjifu\\.cn' +
-        series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"/><id>[^<]*</id><published>[^<]*</published><updated>[^<]*</updated><summary type="html">)[\\s\\S]*?(</summary>)'
+      '<entry><title>[^<]*</title><link href="http://lianjifu\\.cn' +
+        series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') +
+        '"/>[^<]*<id>[^<]*</id><published>[^<]*</published><updated>[^<]*</updated><summary type="html">[^<]*</summary><category term="[^"]*"/><category term="deepseek-harness"/></entry>\\n'
     );
     if (re.test(s)) {
-      s = s.replace(re, (_, a, b) => a + desc.replace(/&/g, '&amp;') + b);
+      s = s.replace(
+        re,
+        () => `<entry><title>${title}</title><link href="http://lianjifu.cn${series.urlOf(c.no)}"/><id>http://lianjifu.cn${series.urlOf(c.no)}</id><published>${series.dateOf(c.no)}T10:00:00.000Z</published><updated>${series.dateOf(c.no)}T12:00:00.000Z</updated><summary type="html">${desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="deepseek-harness"/></entry>
+`
+      );
     } else {
       const entry = `<entry><title>${title}</title><link href="http://lianjifu.cn${series.urlOf(c.no)}"/><id>http://lianjifu.cn${series.urlOf(c.no)}</id><published>${series.dateOf(c.no)}T10:00:00.000Z</published><updated>${series.dateOf(c.no)}T12:00:00.000Z</updated><summary type="html">${desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="deepseek-harness"/></entry>\n`;
       if (!s.includes(anchor)) throw new Error('atom.xml 找不到锚点');

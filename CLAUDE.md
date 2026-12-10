@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 302 篇文章、11 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、软件系统设计笔记（64）、系统设计实战手记（25）、DeepSeek Harness 源码剖析（18）。
+这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 302 篇文章、11 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、软件系统设计笔记（64）、系统设计实战手记（25）、DeepSeek Harness 源码手记（18）。
 
 本仓库不包含 Hexo 源文和构建配置，不要在这里运行生成命令或引入应用依赖。Markdown、模板和 `_config.yml` 位于独立的 Hexo 源仓库；这里的 HTML、CSS、JavaScript 与资源是可部署产物，并包含已同步的页面定制。
 
@@ -11,7 +11,7 @@
 - `index.html`：首页；`about/`：关于页；`archives/`：十一专题完整目录。
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`、`categories/system-design/`、`categories/system-design-practice/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
-- `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计笔记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码剖析」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
+- `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计笔记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
 - `docs/`：页面及系列维护文档、专题源稿；`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十一个专题名称与顺序的唯一事实源。
 - `search.xml`：302 条搜索索引；`atom.xml`：302 条 Atom 订阅；`CNAME`：自定义域名。
 
@@ -58,7 +58,7 @@ node scripts/system-design/lint-source.cjs # 源稿体检：front matter、标�
 node scripts/system-design/check.cjs       # 专题结构体检：锚点、链接、插图与交叉引用
 node scripts/system-design/check-svg.cjs    # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/system-design-practice/check.cjs   # 「系统设计实战手记」结构体检：锚点、§引用与交叉引用
-node scripts/deepseek-harness/check.cjs     # 「DeepSeek Harness 源码剖析」体检：目录锚点、插图与交互台
+node scripts/deepseek-harness/check.cjs     # 「DeepSeek Harness 源码手记」体检：目录锚点、插图与交互台
 node scripts/deepseek-harness/check-svg.cjs  # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/deepseek-harness/audit-prose.cjs # 正文体检：AI 味表达、同篇重复、章首同构、跨篇重复
 node scripts/deepseek-harness/check-refs.cjs # 上游源码引用体检：路径与行号是否还有效（需联网）
@@ -135,4 +135,4 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/system-design-series.md`：「软件系统设计笔记」六十四篇的分组结构、编号换算与生成流水线。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的五层结构、编号换算与生成流水线。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
-- `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码剖析」十八篇的篇目结构、交互台组件与生成流水线。
+- `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」十八篇的篇目结构、交互台组件与生成流水线。

@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>源码剖析 04 · Agent Loop 的 turn 与 step | DeepSeek Harness 源码剖析</title>
-  <meta name="description" content="DeepSeek Harness 源码剖析第四篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
+  <title>源码手记 04 · 智能体循环的回合与步骤 | DeepSeek Harness 源码手记</title>
+  <meta name="description" content="DeepSeek Harness 源码手记第 04 篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="源码剖析 04 · Agent Loop 的 turn 与 step">
+  <meta property="og:title" content="源码手记 04 · 智能体循环的回合与步骤">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/13/deepseek-harness-04-agent-loop/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="DeepSeek Harness 源码剖析第四篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 04 篇：一次模型请求的状态机——turn 与 step 的边界、收件箱是投影不是队列、冻结的历史、重试与取消、失败步骤的补偿。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-13T10:00:00.000Z">
@@ -163,8 +163,8 @@
                 <a href="/categories/deepseek-harness/"
                   ><span class="series-dot rust"></span
                   ><span
-                    ><strong>DeepSeek Harness 源码剖析</strong
-                    ><small>从插件内核到一次请求走完全程</small></span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>十八篇拆运行时骨架与能力面</small></span
                   ></a
                 >
               </div>
@@ -190,12 +190,12 @@
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
-      <span class="article-kicker">源码剖析 04 ·</span>
-      <h1 class="post-title" itemprop="name headline">Agent Loop 的 turn 与 step</h1>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码手记</a></div>
+      <span class="article-kicker">源码手记 04 ·</span>
+      <h1 class="post-title" itemprop="name headline">智能体循环的回合与步骤</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-13T10:00:00+08:00">2026-12-13</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码手记</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -207,19 +207,19 @@
 
 <h2 id="dsh-04-1-这套循环难在哪">一、这套循环难在哪</h2>
 
-<p>源码剖析系列的第四篇。上一篇讲状态存在哪；这一篇讲循环怎么在那些状态上跑。</p>
+<p>源码手记系列的第四篇。上一篇讲状态存在哪；这一篇讲循环怎么在那些状态上跑。</p>
 <p>一个最小 Agent 循环长这样：发请求 → 解析工具调用 → 执行工具 → 把结果塞回上下文 → 再发请求。难点全在这个「再」字上：</p>
 <p><strong>一次请求失败，是重试还是放弃？重试的话，用同一份装配还是重新装配？</strong> 上下文被压缩了，压缩是这一轮之前生效还是下一次？用户在你等待的时候又发了一条消息，这条消息插在哪一步？</p>
 <p><code>dsh</code> 的循环实现集中在 <code>packages/core/agent-loop</code>，整个 <code>src</code> 目录只有六个文件两千余行，核心是 <code>agent.ts</code> 里的 <code>ReactLoopAgent</code>（<code>packages/core/agent-loop/src/agent.ts:111</code>）。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-loop-files.svg" alt="循环的六个文件各管一件事" loading="lazy"><figcaption>循环的六个文件各管一件事</figcaption></figure>
 <p>六个文件分工很清楚：<code>agent.ts</code> 是驱动器本体（回合、步骤、装配、派发），<code>inbox.ts</code> 是收件箱的投影与写入，<code>assistant-stream.ts</code> 负责把一次尝试折叠成「一条紧凑流 + 一串临时帧」，<code>runtime-context.ts</code> 维护运行时的上下文变量，<code>constants.ts</code> 只有几行常量，<code>index.ts</code> 负责把驱动器注册成 <code>ctx.agentLoop</code>（<code>packages/core/agent-loop/src/index.ts:284</code>）。</p>
-<p>整个目录这么小，说明它不是靠复杂度堆出来的——<strong>复杂度被推到了别的层</strong>：状态在日志里（源码剖析第 03 篇），策略在工具管线里（源码剖析第 05 篇），这里只留「次序」。注册那一行还顺带交代了它依赖谁：</p>
+<p>整个目录这么小，说明它不是靠复杂度堆出来的——<strong>复杂度被推到了别的层</strong>：状态在日志里（源码手记第 03 篇），策略在工具管线里（源码手记第 05 篇），这里只留「次序」。注册那一行还顺带交代了它依赖谁：</p>
 <pre><code class="language-ts">// packages/core/agent-loop/src/index.ts:285
 static inject = [
   'agents', 'sessions', 'llm', 'tools',
   'systemPrompt', 'sessionProjections', 'sessionData',
 ]</code></pre>
-<p><strong>驱动器依赖会话日志、模型适配器、工具注册表、系统提示、投影注册表</strong>——它不依赖任何具体实现，只依赖服务名。这就是源码剖析第 01 篇说的「替换实现不改调用点」在循环这一层的体现。</p>
+<p><strong>驱动器依赖会话日志、模型适配器、工具注册表、系统提示、投影注册表</strong>——它不依赖任何具体实现，只依赖服务名。这就是源码手记第 01 篇说的「替换实现不改调用点」在循环这一层的体现。</p>
 
 <h2 id="dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</h2>
 
@@ -524,7 +524,7 @@ Object.freeze(boundaryMessages)</code></pre>
 
 <h2 id="dsh-04-9-这套循环的账单">九、这套循环的账单</h2>
 
-<p><strong>循环很小，边界很大。</strong> 六个文件两千行不是因为这件事简单，而是因为复杂度被推给了日志、投影与工具管线。读这套代码要先读懂源码剖析第 03 篇的日志约定，否则循环里的每个 <code>session.append</code> 都只是噪音。</p>
+<p><strong>循环很小，边界很大。</strong> 六个文件两千行不是因为这件事简单，而是因为复杂度被推给了日志、投影与工具管线。读这套代码要先读懂源码手记第 03 篇的日志约定，否则循环里的每个 <code>session.append</code> 都只是噪音。</p>
 <p><strong>重试语义要逐处读。</strong> 重试沿用旧装配、压缩推进表面替换代、工具失败补记结果——每一条都是独立的设计决定，加起来才构成「失败时系统处在什么状态」的完整答案。</p>
 <p><strong>取消是异步的。</strong> 取消信号发出后，已经在跑的请求不会立刻停；它会等到静止。这意味着取消的延迟取决于最慢的那次调用。</p>
 <p><strong>归属不等于授权。</strong> <code>AsyncLocalStorage</code> 只能告诉你「谁发起的」，不能告诉你「凭什么允许」。后者要靠策略层自己留痕。</p>
@@ -543,7 +543,7 @@ Object.freeze(boundaryMessages)</code></pre>
 
 <h3 id="dsh-04-9-1-并发模型">9.1 并发模型</h3>
 
-<p><strong>一个会话一个驱动，会话内串行。</strong> <code>ReactLoopAgent</code> 每个实例持有自己的 Phase 与 AbortController，步骤内的模型请求也是串行 <code>await</code>。工具体是唯一的并行面（源码剖析第 05 篇）。</p>
+<p><strong>一个会话一个驱动，会话内串行。</strong> <code>ReactLoopAgent</code> 每个实例持有自己的 Phase 与 AbortController，步骤内的模型请求也是串行 <code>await</code>。工具体是唯一的并行面（源码手记第 05 篇）。</p>
 <p>跨会话之间是各自独立的 Agent，同一进程、同一事件循环。跨 agent 的因果归属靠 <code>AsyncLocalStorage</code> 建立（<code>packages/core/agent/src/index.ts:297</code>），但它<strong>只是归属标注</strong>——不是活性证明，也不是授权。谁发起的调用能追到，但「这次调用为什么被允许」要靠策略快照。</p>
 <p>真正跨进程的是工具执行与子智能体：子智能体可以交给 ACP、Codex、Claude Code 等进程外后端。<strong>Agent 循环本身不使用 worker_threads 做隔离</strong>——全仓的 <code>worker_threads</code> 命中只在实验性包里（浏览器端预览与 inspector 桥接）。</p>
 <aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
@@ -593,7 +593,7 @@ Object.freeze(boundaryMessages)</code></pre>
 <p>下一篇看循环之外那条通道：模型唯一能直接改变世界的接口——工具执行管线。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-04-1-这套循环难在哪">一、这套循环难在哪</a><a class="reading-toc-link level-2" href="#dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</a><a class="reading-toc-link level-3" href="#dsh-04-2-1-状态机是显式判别联合">2.1 状态机是显式判别联合</a><a class="reading-toc-link level-2" href="#dsh-04-3-收件箱是投影-不是队列">三、收件箱是投影，不是队列</a><a class="reading-toc-link level-3" href="#dsh-04-3-1-认领与归还">3.1 认领与归还</a><a class="reading-toc-link level-2" href="#dsh-04-4-一次步骤的装配">四、一次步骤的装配</a><a class="reading-toc-link level-3" href="#dsh-04-4-1-toolstep-冻结了什么">4.1 ToolStep 冻结了什么</a><a class="reading-toc-link level-2" href="#dsh-04-5-冻结的历史">五、冻结的历史</a><a class="reading-toc-link level-2" href="#dsh-04-6-派发-重试与取消">六、派发、重试与取消</a><a class="reading-toc-link level-2" href="#dsh-04-7-失败步骤的补偿">七、失败步骤的补偿</a><a class="reading-toc-link level-2" href="#dsh-04-8-上下文吃紧时怎么办">八、上下文吃紧时怎么办</a><a class="reading-toc-link level-2" href="#dsh-04-9-这套循环的账单">九、这套循环的账单</a><a class="reading-toc-link level-3" href="#dsh-04-9-1-并发模型">9.1 并发模型</a><a class="reading-toc-link level-2" href="#dsh-04-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-04-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-04-12-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>← 上一篇</small><span>会话日志与持久化</span></a></div><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>下一篇 →</small><span>工具管线与能力缝</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>← 上一篇</small><span>会话日志与事件流</span></a></div><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>下一篇 →</small><span>工具调用与能力边界</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

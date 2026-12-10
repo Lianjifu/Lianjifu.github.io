@@ -1,8 +1,8 @@
 ---
 title: 工作区、变更与交付物
-desc: DeepSeek Harness 源码剖析第二辑第九篇：工作区为什么用规范路径上的稳定身份，会话账本由谁说了算，以及一轮跑完之后改了什么、交付了什么是怎么算出来的。
+desc: DeepSeek Harness 源码手记第 15 篇：工作区为什么用规范路径上的稳定身份，会话账本由谁说了算，以及一轮跑完之后改了什么、交付了什么是怎么算出来的。
 date: 2026-12-24
-section: 源码剖析
+section: 源码手记
 slug: workspace-deliverables
 ---
 

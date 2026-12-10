@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>源码剖析 03 · 会话日志与持久化 | DeepSeek Harness 源码剖析</title>
-  <meta name="description" content="DeepSeek Harness 源码剖析第三篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
+  <title>源码手记 03 · 会话日志与事件流 | DeepSeek Harness 源码手记</title>
+  <meta name="description" content="DeepSeek Harness 源码手记第 03 篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="源码剖析 03 · 会话日志与持久化">
+  <meta property="og:title" content="源码手记 03 · 会话日志与事件流">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/12/deepseek-harness-03-session-log/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="DeepSeek Harness 源码剖析第三篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 03 篇：唯一事实源这条不变式怎么落地——事件三域、成功与失败分开记、投影 seam、不可变代与独占发布。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-12T10:00:00.000Z">
@@ -163,8 +163,8 @@
                 <a href="/categories/deepseek-harness/"
                   ><span class="series-dot rust"></span
                   ><span
-                    ><strong>DeepSeek Harness 源码剖析</strong
-                    ><small>从插件内核到一次请求走完全程</small></span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>十八篇拆运行时骨架与能力面</small></span
                   ></a
                 >
               </div>
@@ -190,12 +190,12 @@
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码剖析</a></div>
-      <span class="article-kicker">源码剖析 03 ·</span>
-      <h1 class="post-title" itemprop="name headline">会话日志与持久化</h1>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码手记</a></div>
+      <span class="article-kicker">源码手记 03 ·</span>
+      <h1 class="post-title" itemprop="name headline">会话日志与事件流</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-12T10:00:00+08:00">2026-12-12</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码剖析</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码手记</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -207,7 +207,7 @@
 
 <h2 id="dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</h2>
 
-<p>源码剖析系列的第三篇。上一篇讲配置树怎么被算出来；这一篇讲算出来的运行时<strong>把状态存在哪</strong>。</p>
+<p>源码手记系列的第三篇。上一篇讲配置树怎么被算出来；这一篇讲算出来的运行时<strong>把状态存在哪</strong>。</p>
 <p>写 Agent 最容易出的错，不是模型答得不好，是<strong>系统自己说不清模型当时看见了什么</strong>。界面显示的对话、模型收到的历史、事后审计的记录，三者各存一份，于是必然出现「界面和实际不一致」。</p>
 <p><code>dsh</code> 对这件事的约定只有一句：<strong>模型可见即已记录</strong>（model-visible means logged）。任何一次模型请求，都必须能从持久化状态重建出来——不多，不少。</p>
 <p>这条不变式一旦成立，很多看似麻烦的问题会自己消失：崩溃恢复不用另写一套，fork 不用另写一套，转录不用另写一套，遥测不用另写一套。它们都是同一份日志的不同读法。</p>
@@ -603,7 +603,7 @@ await internals.fs.link(staged, currentPath)
 <p>下一篇转到循环：模型请求一次，运行时到底按什么次序做哪几步，以及每一步失败时退到哪里。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</a><a class="reading-toc-link level-2" href="#dsh-03-2-事件分三个域">二、事件分三个域</a><a class="reading-toc-link level-2" href="#dsh-03-3-成功的产出与失败的产出分开记">三、成功的产出与失败的产出分开记</a><a class="reading-toc-link level-2" href="#dsh-03-4-投影-同一份日志长出界面状态与模型历史">四、投影：同一份日志长出界面状态与模型历史</a><a class="reading-toc-link level-3" href="#dsh-03-4-1-两条读路径为什么必须分开">4.1 两条读路径为什么必须分开</a><a class="reading-toc-link level-3" href="#dsh-03-4-2-纯函数-fold-的三条规矩">4.2 纯函数 fold 的三条规矩</a><a class="reading-toc-link level-2" href="#dsh-03-5-物理格式-不可变代">五、物理格式：不可变代</a><a class="reading-toc-link level-2" href="#dsh-03-6-独占发布-两个进程抢同一个会话">六、独占发布：两个进程抢同一个会话</a><a class="reading-toc-link level-3" href="#dsh-03-6-1-四道校验-一道都不能省">6.1 四道校验，一道都不能省</a><a class="reading-toc-link level-2" href="#dsh-03-7-迁移链-每一步一个包">七、迁移链：每一步一个包</a><a class="reading-toc-link level-2" href="#dsh-03-8-fork-与-resume-血缘标记">八、fork 与 resume：血缘标记</a><a class="reading-toc-link level-2" href="#dsh-03-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-03-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-03-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-03-12-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>← 上一篇</small><span>配置装配与运行时拓扑</span></a></div><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>下一篇 →</small><span>Agent Loop 的 turn 与 step</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码剖析 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>← 上一篇</small><span>配置装配与运行时拓扑</span></a></div><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>下一篇 →</small><span>智能体循环的回合与步骤</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

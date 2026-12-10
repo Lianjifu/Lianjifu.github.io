@@ -1,8 +1,8 @@
 ---
-title: 一次请求走完全程
-desc: 源码剖析第 06 篇的动态导览：架构、流程、时序三个可点视图，左边是实现代码，右边是交互图，把一次请求的十个环节连起来。
+title: 一次请求的完整链路
+desc: DeepSeek Harness 源码手记第 06 篇：一次请求的动态导览：架构、流程、时序三个可点视图，左边是实现代码，右边是交互图，把一次请求的十个环节连起来。
 date: 2026-12-15
-section: 源码剖析
+section: 源码手记
 slug: runtime-walkthrough
 ---
 
@@ -28,7 +28,7 @@ slug: runtime-walkthrough
 这一篇想立的判断只有一条：**一个 Agent 运行时的真实形状，既不在它的接口清单里，也不在它的类图里，而在「一次请求依次穿过哪几层、每一步留下什么」的顺序里**。前五篇给的是每一层的内部构造，这一篇给的是层与层之间的过界——那才是「实现」最难讲清的部分。
 :::
 
-图右代码左的排布不是装饰。源码剖析这类文章最容易滑向两种失败：一种是只贴代码，读者不知道这段代码在整条路径的哪个位置；另一种是只画图，图成了插画。**把两样东西绑在一起，点哪个就换哪个**，图才变成索引而不是插图。
+图右代码左的排布不是装饰。源码手记这类文章最容易滑向两种失败：一种是只贴代码，读者不知道这段代码在整条路径的哪个位置；另一种是只画图，图成了插画。**把两样东西绑在一起，点哪个就换哪个**，图才变成索引而不是插图。
 
 这一篇不重复前五篇的机制细节。凡是能在前五篇里查到答案的，这里只给坐标；只有「跨层的过界」才展开讲。
 
@@ -112,11 +112,11 @@ async prepare(input) {
 <div class="dsh-lab-canvas">
 <div class="dsh-arch-3d">
 <div class="dsh-arch-stack">
-<button class="dsh-arch-layer" type="button" data-pick="compose" style="--z:0px"><span class="dsh-arch-name">组合层</span><span class="dsh-arch-sub">profile / bundle / patch</span><span class="dsh-arch-meta">源码剖析第 02 篇</span></button>
-<button class="dsh-arch-layer" type="button" data-pick="kernel" style="--z:-16px"><span class="dsh-arch-name">内核层</span><span class="dsh-arch-sub">ctx / effect / epoch</span><span class="dsh-arch-meta">源码剖析第 01 篇</span></button>
-<button class="dsh-arch-layer" type="button" data-pick="state" style="--z:-32px"><span class="dsh-arch-name">状态层</span><span class="dsh-arch-sub">事件日志 / 投影 / 持久化</span><span class="dsh-arch-meta">源码剖析第 03 篇</span></button>
-<button class="dsh-arch-layer" type="button" data-pick="loop" style="--z:-48px"><span class="dsh-arch-name">循环层</span><span class="dsh-arch-sub">turn / step / 冻结 / 重试</span><span class="dsh-arch-meta">源码剖析第 04 篇</span></button>
-<button class="dsh-arch-layer" type="button" data-pick="cap" style="--z:-64px"><span class="dsh-arch-name">能力层</span><span class="dsh-arch-sub">工具管线 / 能力缝</span><span class="dsh-arch-meta">源码剖析第 05 篇</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="compose" style="--z:0px"><span class="dsh-arch-name">组合层</span><span class="dsh-arch-sub">profile / bundle / patch</span><span class="dsh-arch-meta">源码手记第 02 篇</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="kernel" style="--z:-16px"><span class="dsh-arch-name">内核层</span><span class="dsh-arch-sub">ctx / effect / epoch</span><span class="dsh-arch-meta">源码手记第 01 篇</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="state" style="--z:-32px"><span class="dsh-arch-name">状态层</span><span class="dsh-arch-sub">事件日志 / 投影 / 持久化</span><span class="dsh-arch-meta">源码手记第 03 篇</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="loop" style="--z:-48px"><span class="dsh-arch-name">循环层</span><span class="dsh-arch-sub">turn / step / 冻结 / 重试</span><span class="dsh-arch-meta">源码手记第 04 篇</span></button>
+<button class="dsh-arch-layer" type="button" data-pick="cap" style="--z:-64px"><span class="dsh-arch-name">能力层</span><span class="dsh-arch-sub">工具管线 / 能力缝</span><span class="dsh-arch-meta">源码手记第 05 篇</span></button>
 </div>
 </div>
 </div>

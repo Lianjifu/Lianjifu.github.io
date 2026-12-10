@@ -1,8 +1,8 @@
 ---
 title: 子智能体与跨进程委派
-desc: DeepSeek Harness 源码剖析第十一篇：子运行时怎样被激活，进程内 spawn 与 fork 差在哪，交给 ACP、Codex、Claude Code 时边界落在哪一层，消息、中断、模型选择与持久枚举各自带走什么。
+desc: DeepSeek Harness 源码手记第 11 篇：子运行时怎样被激活，进程内 spawn 与 fork 差在哪，交给 ACP、Codex、Claude Code 时边界落在哪一层，消息、中断、模型选择与持久枚举各自带走什么。
 date: 2026-12-20
-section: 源码剖析
+section: 源码手记
 slug: subagent
 ---
 

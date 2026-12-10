@@ -1,8 +1,8 @@
 ---
-title: 外部能力怎么接进来
-desc: DeepSeek Harness 源码剖析第十篇：MCP 客户端、管理与资源三块如何分工，工具命名与按需装载背后的约定，技能的多来源发现与本地优先级，以及插件市场与动态插件怎样接进同一棵树。
+title: 外部能力接入
+desc: DeepSeek Harness 源码手记第 10 篇：MCP 客户端、管理与资源三块如何分工，工具命名与按需装载背后的约定，技能的多来源发现与本地优先级，以及插件市场与动态插件怎样接进同一棵树。
 date: 2026-12-19
-section: 源码剖析
+section: 源码手记
 slug: capability-inbound
 ---
 

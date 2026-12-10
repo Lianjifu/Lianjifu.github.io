@@ -1,5 +1,5 @@
 'use strict';
-/* 「DeepSeek Harness 源码剖析」专题体检：目录锚点、站内链接、插图与交互台。
+/* 「DeepSeek Harness 源码手记」专题体检：目录锚点、站内链接、插图与交互台。
  *
  * 用法：node scripts/deepseek-harness/check.cjs
  */
@@ -104,10 +104,10 @@ series.CHAPTERS.forEach((c) => {
 });
 
 if (failures) {
-  console.error('\nDeepSeek Harness 源码剖析：' + failures + ' 处问题');
+  console.error('\nDeepSeek Harness 源码手记：' + failures + ' 处问题');
   process.exit(1);
 }
 console.log(
-  'DeepSeek Harness 源码剖析：' + series.CHAPTERS.length + ' 篇，' +
+  'DeepSeek Harness 源码手记：' + series.CHAPTERS.length + ' 篇，' +
     headings + ' 个目录锚点，' + figures + ' 张插图，' + labs + ' 个交互台，全部通过'
 );

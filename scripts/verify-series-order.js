@@ -72,7 +72,7 @@ async (page) => {
     ['/2026/12/10/platform-01-module-map/', '企智搭 · 智能中台产品设计手记'],
     ['/2026/12/23/system-design-01-what-is-architecture/', '软件系统设计笔记'],
     ['/2026/12/27/system-design-practice-01-methodology-playbook/', '系统设计实战手记'],
-    ['/2026/12/10/deepseek-harness-01-cordis-kernel/', 'DeepSeek Harness 源码剖析'],
+    ['/2026/12/10/deepseek-harness-01-cordis-kernel/', 'DeepSeek Harness 源码手记'],
   ]) {
     await page.goto(base + url, { waitUntil: 'load' });
     const crumb = (await page.locator('.article-breadcrumb a').last().textContent()).trim();

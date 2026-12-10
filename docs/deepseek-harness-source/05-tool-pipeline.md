@@ -1,8 +1,8 @@
 ---
-title: 工具管线与能力缝
-desc: DeepSeek Harness 源码剖析第五篇：工具执行的六个关口与 fail-closed 默认值、并发屏障与结果顺序，以及能力缝怎么把一整族功能整体搬走。
+title: 工具调用与能力边界
+desc: DeepSeek Harness 源码手记第 05 篇：工具执行的六个关口与 fail-closed 默认值、并发屏障与结果顺序，以及能力缝怎么把一整族功能整体搬走。
 date: 2026-12-14
-section: 源码剖析
+section: 源码手记
 slug: tool-pipeline
 ---
 
@@ -12,7 +12,7 @@ slug: tool-pipeline
 
 ## 一、模型唯一能改变世界的接口
 
-源码剖析系列的第五篇。上一篇讲循环怎么跑；这一篇讲循环之外那条通道。
+源码手记系列的第五篇。上一篇讲循环怎么跑；这一篇讲循环之外那条通道。
 
 模型能做的事里，只有两类：**说话**和**调用工具**。说话进不了世界，工具可以。所以工具执行管线是整个运行时里安全等级最高的一段代码。
 
@@ -367,7 +367,7 @@ export type ToolExecutionResult =
 | 任务清单 | `packages/todo/tool-todo` | — | 跨轮次、跨会话存活的清单 |
 | 附件 | `packages/attachment/attachment`、`attachment-local` | `ctx.attachments` | 图片归一化；文件按引用投递，模型只拿到只读路径 |
 | 文档 | `packages/document/office-kit`、`tool-document` | `ctx.officeKit` | 渲染成图、转格式、重算公式 |
-| 压缩 | `packages/compaction/compaction-basic` | — | 上下文吃紧时的裁剪与摘要（源码剖析第 04 篇） |
+| 压缩 | `packages/compaction/compaction-basic` | — | 上下文吃紧时的裁剪与摘要（源码手记第 04 篇） |
 
 这张表最值得看的是**服务名与包名的分离**：`ctx.skills` 由 `packages/skill/skill` 提供，`ctx.skills` 的消费者可以是任何插件；服务名是契约，包名是实现。同一个服务名可以有两个包提供它——比如 `fs-local` 与 `fs-sandbox`——**选择权在配置里，不在代码里**。
 
