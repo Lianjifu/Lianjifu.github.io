@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码手记 19 · 类型系统与代码生成 | DeepSeek Harness 源码手记</title>
+  <meta name="description" content="DeepSeek Harness 源码手记第 19 篇：Typert 怎么把 TypeScript 类型编译成 wire 契约，为什么严格反射要留在编译器里，以及构建期产物与运行期注册表之间那道必须守住的闸门。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码手记 19 · 类型系统与代码生成">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/deepseek-harness-19-typert-codegen/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 19 篇：Typert 怎么把 TypeScript 类型编译成 wire 契约，为什么严格反射要留在编译器里，以及构建期产物与运行期注册表之间那道必须守住的闸门。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-28T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/28/deepseek-harness-19-typert-codegen/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>拆运行时骨架与能力面</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码手记</a></div>
+      <span class="article-kicker">源码手记 19 ·</span>
+      <h1 class="post-title" itemprop="name headline">类型系统与代码生成</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>第 17 篇讲前端与网关时说过一句：Host 方法用 <code>@Remote</code> 标记之后，客户端就能调它。那篇把整条链路从浏览器一路讲到业务方法，<strong>中间跳过了最关键的一环</strong>——<code>@Remote</code> 到底怎么变成客户端能调的东西。</p>
+  <p>这一篇补上这一环。答案是一套构建期代码生成器：它在编译之前读 TypeScript 源码，把类型抽成一个与编译器无关的模型，再从这个模型生成 Zod schema、调用描述符与两侧的声明文件。运行时那套 <code>@Remote</code> 标记只是这套生成物的<strong>降级兜底</strong>。</p>
+  <p>这套东西难在哪，难在它同时要满足两个互相拉扯的要求：<strong>结构要精确到字段级</strong>，而<strong>结构又必须在运行时仍然成立</strong>。前者要求类型被完整保留，后者要求类型不依赖编译器继续活着。</p>
+</blockquote>
+
+<h2 id="dsh-19-1-这套东西难在哪">一、这套东西难在哪</h2>
+
+<p>先说清问题。</p>
+<p>第 17 篇里那个 <code>@Remote</code> 方法，签名是这么写的：</p>
+<pre><code class="language-ts">@Remote
+async create(agent: Agent, request: CreateGoalRequest, signal: AbortSignal): Promise&lt;CreateGoalResult&gt;</code></pre>
+<p>浏览器要调它，就得知道三件事：<code>agent</code> 这个参数在 wire 上是什么（一个 <code>agentId</code> 字符串，还是整个 Agent 对象的 JSON？）、<code>request</code> 的字段结构是什么、返回值是什么。</p>
+<p>这三件事都不是运行时能问出来的。<code>agent: Agent</code> 是 TypeScript 的类型标注，编译之后就没了——运行时只剩一个构造函数。要在运行时问「这个参数的结构」，唯一的办法是让作者手写一份描述。那就是第 17 篇提到的 SRC 弱解析路径：<strong>它只能保证输入是 JSON 安全值，恢复不了结构类型</strong>。</p>
+<p>所以结构必须<strong>在编译期</strong>被固定下来。而固定下来之后，又带来第二个问题：</p>
+<p><strong>这份结构要活多久？</strong></p>
+<p>如果它只是编译期的一份中间产物，那运行时每次调用都要重新推导类型——那还是回到了运行时推导的老路。如果它是一份编译进包里的静态文件，那它就必须与运行时实际拿到的东西保持一致，否则就是一份谎言。</p>
+<p>于是这一层的任务可以写成一句话：<strong>在构建期把类型固化成一份可执行、可校验、可跨进程传输的契约，并且让这份契约与运行时的真实形状不可能分叉。</strong></p>
+<p>上游 <code>deepseek-harness</code> 的做法是把这个任务拆成四层：</p>
+<table>
+  <thead>
+    <tr><th scope="col">层</th><th scope="col">包</th><th scope="col">职责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>分析</td><td><code>packages/typert/generator</code></td><td>读 TS 源码，抽成与编译器无关的模型</td></tr>
+      <tr><td>契约</td><td><code>packages/typert/protocol</code></td><td>wire 契约的类型定义</td></tr>
+      <tr><td>运行时</td><td><code>packages/typert/registry</code></td><td>把生成物挂到服务上，管生命周期</td></tr>
+      <tr><td>装配</td><td><code>packages/typert/loader</code></td><td>发现包、导入产物、注册</td></tr>
+  </tbody>
+</table>
+<p>这四层里，第一层最重（<code>generator/src/</code> 有一万一千行），第四层最巧（不到六百行，却管住了「产物坏了会怎样」）。</p>
+<p>本文要回答的核心问题是：<strong>这套设计在哪些地方选择了「宁可失败也不降级」，代价是什么，以及这些代价在什么时刻开始咬人。</strong></p>
+
+<h2 id="dsh-19-2-四个概念-face-模型-codec-lookup">二、四个概念：face、模型、codec、lookup</h2>
+
+<p>Typert 的词汇不多，但每一个都承载一个明确决定。</p>
+
+<h3 id="dsh-19-2-1-face-host-与-client-是两个独立程序">2.1 face：Host 与 Client 是两个独立程序</h3>
+
+<p><code>TypertFace</code> 的取值范围是 <code>'host'</code> 与 <code>'client'</code>（<code>packages/typert/generator/src/model.ts:9</code>）。</p>
+<p>face 不是「运行时角色」，而是<strong>编译期的一道墙</strong>。Host 与 Client 各自是一个独立的 TypeScript program，有各自的聚合 tsconfig（<code>tsconfig.host.json</code> 与 <code>tsconfig.client.json</code>）。</p>
+<p>跨 face 的边只能来自<strong>显式的导入或再导出</strong>，不能靠「两边碰巧用了同一个类型名」来建立。模型里这类边被显式记成 <code>CrossFaceLink</code>（<code>packages/typert/generator/src/model.ts:177</code>），类型引用则被记成 <code>cross-face</code> 目标（<code>packages/typert/generator/src/model.ts:329</code>）：</p>
+<pre><code class="language-ts">export type TypeTargetModel =
+  | { readonly kind: 'declaration'; readonly symbol: SymbolId }
+  | { readonly kind: 'type-parameter'; readonly parameter: string }
+  | {
+    readonly kind: 'cross-face'
+    readonly face: TypertFace
+    readonly package: string
+    readonly subpath: string
+    readonly name: string
+  }
+  | {
+    readonly kind: 'external'
+    readonly module: string
+    readonly subpath: string
+    readonly name: string
+  }
+  | { readonly kind: 'standard'; readonly name: string }</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-faces.svg" alt="Host 与 Client 是两个独立的程序" loading="lazy"><figcaption>Host 与 Client 是两个独立的程序</figcaption></figure>
+<p>这个五分联合是整个模型的地基。<strong>每一条类型引用都必须能落到这五种目标之一</strong>，落不到就是分析失败。追不到显式 package import 的跨包引用会被直接拒绝：</p>
+<pre><code class="language-ts">// packages/typert/generator/src/analyzer.ts:2646
+this.fail(site, `reference to ${symbol.name} crosses a package without an explicit package import`)</code></pre>
+<p>这条规则挡住的是一类很难查的故障：两个包各自定义了同名的 <code>Agent</code>，类型检查器在某个上下文里把它们混为一谈。显式 import 要求让编译器没有发挥空间。</p>
+
+<h3 id="dsh-19-2-2-模型-与编译器无关的那张图">2.2 模型：与编译器无关的那张图</h3>
+
+<p><code>model.ts</code> 的模块头把这件事说死了：</p>
+<blockquote>
+  <p>Compiler-independent Typert analysis model. TypeScript nodes and checker objects are extraction inputs only; emitters consume this graph.</p>
+</blockquote>
+<p>模型的形状是三层：<code>WorkspaceModel</code> 装两个 face 与跨面链接；<code>FaceModel</code> 装这个 face 的包与类型图；<code>PackageModel</code> 装一个包的业务语义（服务、事件、引用对象、schema、调用）。</p>
+<p>类型图是 <code>TypeGraph = { declarations, nodes }</code>（<code>packages/typert/generator/src/model.ts:440</code>）。节点是可辨识联合 <code>TypeNodeModel</code>，覆盖二十余种 kind：keyword、literal、union、intersection、array、tuple、object、function、constructor、indexed-access、conditional、infer、mapped、template-literal、import-type、predicate……</p>
+<p>「与编译器无关」换来的是三样东西。</p>
+<p><strong>第一，emitter 不用再懂 TypeScript。</strong> <code>emitter.ts</code> 的模块头写着：</p>
+<blockquote>
+  <p>It consumes only FaceModel and TypeGraph data; TypeScript compiler nodes are not part of this boundary.</p>
+</blockquote>
+<p><strong>第二，图完整性由运行时断言保证。</strong> <code>renderer.ts</code> 把图索引成 <code>Map</code> 之后，所有渲染都只走 id；id 解析不到就抛 <code>TypeGraphRenderError</code>（<code>packages/typert/generator/src/renderer.ts:21</code>）。图的坏掉不是「渲染出一堆怪东西」，而是立刻炸掉。</p>
+<p><strong>第三，可以分批分析再合并。</strong> <code>analyzeInBatches()</code> 用多个小 program 分别分析若干包，再靠稳定 id 合并成一张图（<code>packages/typert/generator/src/analyzer.ts:432</code>）。id 是位置派生的（<code>type:&lt;file&gt;:&lt;line&gt;:&lt;col&gt;#&lt;ordinal&gt;</code>）而不是内存地址派生的，所以跨批次引用能对上。</p>
+<p>代价也是明摆着的：<strong>模型是 TypeScript 类型语义的有损投影</strong>。映射类型、条件类型在模型里被原样保留，但<strong>没有求值语义</strong>。所以 emitter 遇到投影不成 Zod 的 kind，一律失败：</p>
+<pre><code class="language-ts">// packages/typert/generator/src/emitter.ts:845
+case 'this': return this.unsupported(node)</code></pre>
+
+<h3 id="dsh-19-2-3-codec-两种校验强度">2.3 codec：两种校验强度</h3>
+
+<p><code>TypertCodec</code>（<code>packages/typert/protocol/src/types.ts:341</code>）是个两态联合：</p>
+<pre><code class="language-ts">export type TypertCodec&lt;Value = unknown&gt; =
+  | TypertRemoteValue&lt;Value&gt; &amp; {
+    readonly mode: 'strict'
+    readonly typeSymbol: string
+    readonly decode?: ((value: unknown) =&gt; unknown) | undefined
+    readonly encode?: ((value: unknown, writeBytes: (bytes: Uint8Array, path: readonly (string | number)[]) =&gt; null) =&gt; unknown) | undefined
+  }
+  | {
+    readonly mode: 'src-json'
+  }</code></pre>
+<p><code>strict</code> 携带 <code>typeSymbol</code> 与一个 <code>create()</code> 工厂——<strong>结构级校验</strong>，参数与结果逐字段验。<code>src-json</code> 只有一个 mode 字段，<strong>没有任何 schema</strong>，它只保证输入是 JSON 安全值。</p>
+<p>这里有一处容易读反的地方，值得单独说：<strong>生成器只产出 `strict`</strong>。<code>src-json</code> 是运行时兜底路径的产物——Gateway 在找不到生成的 strict descriptor 时，从 <code>@Remote</code> 装饰器写在原型上的标记里读出一份弱描述。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-codec.svg" alt="strict 与 src-json 两条通道" loading="lazy"><figcaption>strict 与 src-json 两条通道</figcaption></figure>
+<p>运行时对这两者的态度也不同。注册表校验 strict codec 时要求有 <code>typeSymbol</code> 与 <code>create()</code>：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:794
+function validateCodec(codec: InvocationDescriptor['result'], subject: string): void {
+  if (codec.mode === 'src-json') return
+  validateNonempty(`${subject} type symbol`, codec.typeSymbol)
+  if (typeof codec.create !== 'function') {
+    throw new Error(`typert: ${subject} strict codec has no create() factory`)
+  }
+}</code></pre>
+<p>而 loader 侧的 manifest 校验<strong>只接受 strict</strong>——因为 <code>./typert</code> 产物本来就必须带结构，缺结构说明产物没生成对，不该进运行时。</p>
+
+<h3 id="dsh-19-2-4-lookup-host-对象怎么变成-wire-身份">2.4 lookup：Host 对象怎么变成 wire 身份</h3>
+
+<p>业务方法可以收 Host 的活对象，比如 <code>agent: Agent</code>。但 Agent 是个 class 实例，不是 JSON。</p>
+<p>解法是一张声明合并的 map。业务包声明自己的映射：</p>
+<pre><code class="language-ts">declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface TypertLookupMap { agent: TypertLookup&lt;Agent, AgentId&gt; }
+  interface TypertContextMap { agent: TypertContext&lt;AgentId&gt; }
+}</code></pre>
+<p><code>TypertLookup&lt;Host, Wire&gt;</code> 用两个 <code>unique symbol</code> 把 Host 类型与 wire 类型在类型层绑起来（<code>packages/typert/protocol/src/types.ts:16</code>），于是方法签名里的 <code>agent: Agent</code> 被自动投影成 wire 字段 <code>agentId</code>。</p>
+<p>关键在<strong>「自动」两个字</strong>：业务方法写的是 <code>agent: Agent</code>，生成器把它换成 <code>agentId: AgentId</code>，而业务方法本身一个字都不用改。</p>
+
+<h2 id="dsh-19-3-主机制之一-分析怎么把源码变成模型">三、主机制之一：分析怎么把源码变成模型</h2>
+
+<p>分析阶段由 <code>WorkspaceAnalyzer</code> 主导（<code>packages/typert/generator/src/analyzer.ts:330</code>）。这一章讲它吃什么、怎么吃。</p>
+
+<h3 id="dsh-19-3-1-输入是两份聚合-tsconfig-不是目录">3.1 输入是两份聚合 tsconfig，不是目录</h3>
+
+<p>工作区根目录由 <code>findWorkspaceRoot</code> 定位：向上找同时含 <code>tsconfig.host.json</code> 与 <code>packages/</code> 的目录（<code>packages/typert/generator/src/workspace.ts:187</code>）。</p>
+<p>包清单来自<strong>聚合 tsconfig 的 `references`</strong>，不是扫目录（<code>packages/typert/generator/src/analyzer.ts:540</code>）。<code>vendor/</code> 下的包默认跳过。</p>
+<p>这里有个值得注意的细节：聚合 tsconfig 解析时<strong>不展开 `include`</strong>，用一个假的 <code>readDirectory: () =&gt; []</code> 顶掉（<code>packages/typert/generator/src/analyzer.ts:2871</code>）。因为聚合配置只关心 <code>options</code> 与 <code>references</code>，展开 include 只是白费力气。</p>
+
+<h3 id="dsh-19-3-2-两条提取路径并存">3.2 两条提取路径并存</h3>
+
+<p>分析器里有两条路径，这个分工是理解整套设计的关键。</p>
+<p><strong>第一条：源码形态优先。</strong> <code>convertType</code>（<code>packages/typert/generator/src/analyzer.ts:2471</code>）直接遍历作者写的 <code>ts.TypeNode</code>，把关键字、联合、交叉、数组、元组、映射类型、条件类型、infer、模板字面量类型、import type、谓词类型逐个转成模型节点。</p>
+<p>作者写的泛型参数、映射修饰符、<code>-readonly</code>、键重映射，<strong>原样保留，不求值</strong>。</p>
+<p>这一点很反直觉。类型检查器完全可以把 <code>Flags&lt;T&gt;</code> 求值成展开后的属性列表，但那样一来，生成出来的声明就与作者写的东西长得不一样了。保留源码形态，生成的 <code>.d.ts</code> 才与源文件对得上。</p>
+<p><strong>第二条：checker 解析形态。</strong> <code>resolvedRemoteCodecType</code>（<code>packages/typert/generator/src/analyzer.ts:1667</code>）只用于 <strong>Remote 边界</strong>，且只用于<strong>生成运行时 codec</strong>。</p>
+<p>所以 <code>RemoteBoundaryModel</code> 有两个类型字段（<code>packages/typert/generator/src/model.ts:104</code>）：</p>
+<pre><code class="language-ts">export interface RemoteBoundaryModel {
+  /** Authored public type retained for generated consumer declarations. */
+  readonly type: TypeNodeId
+  /** Checker-resolved projection used only to emit the runtime codec. */
+  readonly codecType: TypeNodeId
+  readonly acceptsUndefined: boolean
+  readonly typeSymbol: string
+  readonly imports: readonly RemoteTypeImportModel[]
+}</code></pre>
+<p><code>type</code> 是作者写的，喂给消费方声明；<code>codecType</code> 是 checker 求值后的，只用来生成 Zod。</p>
+<p>为什么要两个？因为声明合并的映射类型与条件类型<strong>必须经过完整 program 求值才能验证</strong>。让 emitter 学会 TypeScript 的类型求值器是不现实的；让 checker 求值一次然后把结果交给 emitter，是更省事的分工。</p>
+
+<h3 id="dsh-19-3-3-id-是位置派生的-不是内存地址">3.3 id 是位置派生的，不是内存地址</h3>
+
+<p>两个 id 体系：</p>
+<ul>
+<li><code>TypeNodeId</code> = <code>type:&lt;file&gt;:&lt;line&gt;:&lt;col&gt;#&lt;ordinal&gt;</code>，图内局部 id（<code>packages/typert/generator/src/analyzer.ts:2793</code>）</li>
+<li><code>SymbolId</code> = <code>&lt;package&gt;:&lt;file&gt;#&lt;SymbolName&gt;</code>，工作区级稳定 id（<code>packages/typert/generator/src/analyzer.ts:2767</code>）</li>
+</ul>
+<p>声明合并的符号靠 <code>checker.getMergedSymbol</code> 归一（<code>packages/typert/generator/src/analyzer.ts:2759</code>）。</p>
+<p>「位置派生」这个选择直接支撑了分批分析：id 跨批次稳定，图才能合。</p>
+
+<h3 id="dsh-19-3-4-check-模式与-write-模式">3.4 check 模式与 write 模式</h3>
+
+<p><code>AnalysisMode</code> 有两个值（<code>packages/typert/generator/src/analyzer.ts:64</code>）：</p>
+<ul>
+<li><code>'check'</code>（默认）：公开成员缺类型注解 → <strong>直接失败</strong></li>
+<li><code>'write'</code>：用 <code>checker.typeToTypeNode</code> 反推注解，把 <code>: &lt;text&gt;</code> 插进源文件，抛 <code>SourceEditQueued</code> 终止本轮</li>
+</ul>
+<p>上层捕获后写盘、失效缓存，<strong>再跑一轮</strong>（<code>packages/typert/generator/src/analyzer.ts:406</code>）。</p>
+<p>代价是：<strong>一轮只能改一处</strong>。第一个撞上的缺失注解就中止整轮。N 处缺失要 N+1 次完整分析，最后还得切回 check 模式重跑一次收尾。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-pipeline.svg" alt="分析与发射的两条路径" loading="lazy"><figcaption>分析与发射的两条路径</figcaption></figure>
+
+<h2 id="dsh-19-4-主机制之二-产物怎么写出来">四、主机制之二：产物怎么写出来</h2>
+
+<p>模型出来之后，<code>FaceModelEmitter</code>（<code>packages/typert/generator/src/emitter.ts:90</code>）把它变成三套产物。</p>
+
+<h3 id="dsh-19-4-1-每包三套文件">4.1 每包三套文件</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">导出子路径</th><th scope="col">文件</th><th scope="col">内容</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>./typert</code></td><td><code>lib/typert.host.js</code> + <code>.d.ts</code></td><td><code>TYPERT</code> 清单：服务键、事件、引用对象、schema 工厂、调用描述符</td></tr>
+      <tr><td><code>./client/typert</code></td><td><code>lib/typert.client.js</code> + <code>.d.ts</code></td><td>同上，<code>face: 'client'</code></td></tr>
+      <tr><td><code>./remote</code></td><td><code>lib/typert.remote-client.js</code> + <code>.d.ts</code> + <code>.d.ts.map</code></td><td><code>TYPERT_REMOTE</code>：消费方声明</td></tr>
+  </tbody>
+</table>
+<p><code>./remote</code> 只在 <strong>host face 且该包有 Remote 方法</strong>时才产出：</p>
+<pre><code class="language-ts">// packages/typert/generator/src/emitter.ts:125
+...(this.face.face === 'host' &amp;&amp; packageModel.invocations.length &gt; 0</code></pre>
+<p>这一点与直觉相反：<strong>`./remote` 是 Host 侧产出的，给消费方用</strong>，不是消费方自己生成的。Host 包必须在 <code>package.json</code> 里同时导出 <code>./remote</code> 并在 <code>files</code> 里列出那三个文件（<code>packages/typert/generator/src/workspace.ts:141</code>）。</p>
+<p><code>./remote</code> 的 <code>.d.ts</code> 带 sourcemap，位置回指 Host 的 <code>.ts</code>（<code>packages/typert/generator/src/emitter.ts:470</code>）。所以「从 Remote 方法跳到 Host 实现」是可导航的——生成器特意为此多产一个 <code>.map</code> 文件。</p>
+
+<h3 id="dsh-19-4-2-三种产物分工">4.2 三种产物分工</h3>
+
+<p><code>./typert</code> 与 <code>./client/typert</code> 是<strong>反射</strong>：这是 <code>ctx.typert.register()</code> 消费的东西。</p>
+<p><code>./remote</code> 是<strong>消费方声明</strong>：它通过模块增强把生成的 map 合并进协议包（<code>packages/typert/generator/src/emitter.ts:403</code>），所以消费方的 TypeScript 能直接拿到 <code>ctx.remote</code> 上每个方法的精确签名。</p>
+<p><strong>同一个 Host 方法，Host 侧看到的是 descriptor，消费方看到的是签名</strong>。前者给运行时用，后者给编译期用。</p>
+
+<h3 id="dsh-19-4-3-emitter-与-renderer-的分工">4.3 emitter 与 renderer 的分工</h3>
+
+<p><code>renderer.ts</code> 负责<strong>把模型节点渲染成 TypeScript 源码文本</strong>；<code>emitter.ts</code> 负责<strong>组装产物</strong>——决定导什么、写什么 import、把 schema 工厂拼成 Zod 表达式、把 descriptor 拼成 JS 字面量。</p>
+<p>Zod 投影逻辑集中在 <code>SchemaEmitter</code>（<code>packages/typert/generator/src/emitter.ts:704</code>），字节处理集中在 <code>ResultEncoderEmitter</code>（<code>packages/typert/generator/src/emitter.ts:592</code>）。</p>
+<p>严格 codec 的形状是固定的（<code>packages/typert/generator/src/emitter.ts:1154</code>）：</p>
+<pre><code class="language-ts">function strictCodec(boundary: RemoteBoundaryModel, schema: string, encoder?: string, projection?: string, description?: string): string {
+  return [
+    '{',
+    '  mode: \'strict\',',
+    `  typeSymbol: ${quote(boundary.typeSymbol)},`,
+    `  create: ${schema},`,
+    ...
+  ].join('\n')
+}</code></pre>
+
+<h3 id="dsh-19-4-4-字节-不是-json-的那一小块">4.4 字节：不是 JSON 的那一小块</h3>
+
+<p>二元结果的处理被单独拎出来。strict codec 可以带 <code>encode</code> 与 <code>decode</code>：</p>
+<ul>
+<li><code>encode(value, writeBytes)</code> 把含 <code>Uint8Array</code> 的子树投影成 JSON 元数据，同时把字节视图记到一条<strong>相对路径</strong>上</li>
+<li><code>decode(value)</code> 递归校验，把字节还原成原生视图</li>
+</ul>
+<p>协议侧对应 <code>RemoteDecoded</code>（<code>packages/typert/protocol/src/types.ts:336</code>）：</p>
+<pre><code class="language-ts">export type RemoteDecoded&lt;Value&gt; = Value extends Uint8Array ? Uint8Array&lt;ArrayBuffer&gt;
+  : Value extends string | number | boolean | bigint | symbol ? Value
+    : Value extends object ? { [Key in keyof Value]: RemoteDecoded&lt;Value[Key]&gt; } : Value</code></pre>
+<p>这个条件类型做的是<strong>递归收窄</strong>：字节视图的底层缓冲区被限定为 <code>ArrayBuffer</code>（而不是 <code>ArrayBufferLike</code>），其余类型逐字段往下走。</p>
+<p>纯 JSON 结果不需要字节识别，也不需要 Client 侧解码。</p>
+
+<h2 id="dsh-19-5-边界与例外-哪些地方故意不降级">五、边界与例外：哪些地方故意不降级</h2>
+
+<p>这一章是这一篇最要紧的部分。Typert 的代码里有大量「宁可失败」的判断，它们不是保守，是<strong>有具体攻击面要挡</strong>。</p>
+
+<h3 id="dsh-19-5-1-remote-边界的形状检查">5.1 Remote 边界的形状检查</h3>
+
+<p>Remote 参数与结果必须是 JSON 能表达的东西。以下都被拒绝：</p>
+<table>
+  <thead>
+    <tr><th scope="col">拒绝的东西</th><th scope="col">位置</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>any</code> / <code>unknown</code></td><td><code>packages/typert/generator/src/analyzer.ts:1875</code></td></tr>
+      <tr><td>bigint / symbol</td><td><code>packages/typert/generator/src/analyzer.ts:1878</code></td></tr>
+      <tr><td>class 实例</td><td><code>packages/typert/generator/src/analyzer.ts:1910</code></td></tr>
+      <tr><td>可调用 / 可构造值</td><td><code>packages/typert/generator/src/analyzer.ts:1913</code></td></tr>
+      <tr><td>symbol 键的属性</td><td><code>packages/typert/generator/src/analyzer.ts:1943</code></td></tr>
+      <tr><td>未解析的类型参数</td><td><code>packages/typert/generator/src/analyzer.ts:1772</code></td></tr>
+  </tbody>
+</table>
+<p>class 实例是最要紧的一条。一个 class 参数必须有对应的 lookup 条目：</p>
+<pre><code class="language-ts">// packages/typert/generator/src/analyzer.ts:1198
+this.fail(parameter, `non-JSON class parameter ${hostSymbol.name} requires a TypertLookupMap entry`)</code></pre>
+<p><strong>不自动降级成 JSON 序列化。</strong> 因为 class 实例序列化出去就丢掉了原型，客户端拿到的只是一个形状相同的普通对象——而 Host 侧会按 class 假设来用它。</p>
+
+<h3 id="dsh-19-5-2-lookup-声明为什么在卸载后仍然保留">5.2 lookup 声明为什么在卸载后仍然保留</h3>
+
+<p>这是整套设计里最值得单独讲的一条。</p>
+<p><code>LookupStore</code> 有两个 map：<code>providers</code>（活的 provider）与 <code>definitions</code>（声明）。dispose 时<strong>只删 provider，不删 definition</strong>：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:317
+return ctx.effect(function* () {
+  definitions.set(key, definition)
+  providers.set(key, entry)
+  changes.emit({ kind: 'lookup', key })
+  yield () =&gt; {
+    if (providers.get(key) !== entry) return
+    providers.delete(key)
+    changes.emit({ kind: 'lookup', key })
+  }
+}, `typert.lookups.register(${JSON.stringify(key)})`)</code></pre>
+<p>同一个 key 在注册表生命周期内改 wire 声明，会被直接拒绝：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:311
+throw new Error(`typert: lookup "${key}" changed its wire declaration during this registry lifetime`)</code></pre>
+<p>上游中文文档把理由写得很直接：</p>
+<blockquote>
+  <p>lookup 的 resolver 卸载后，注册表仍会保留其 wire 声明。因此 SRC 发现过程会继续把该参数归类为 lookup，并因不可用而失败，而不会把 wire 值当作普通业务对象接受。</p>
+</blockquote>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-lookup.svg" alt="lookup 的声明与 provider 存活期错位" loading="lazy"><figcaption>lookup 的声明与 provider 存活期错位</figcaption></figure>
+<p><strong>声明是「这个字段永远是一个 lookup identity」的持久事实，不是「现在有人能解析它」的临时状态。</strong></p>
+<p>如果卸载时把声明一并抹掉，SRC 弱解析就会把 <code>agentId: "xxx"</code> 当成一个普通字符串业务对象接受——一个静默的类型混淆，而且很可能连着一条越权路径。宁可让调用失败，也不让类型混淆悄悄发生。</p>
+<p>对照之下，<strong>Context 声明没有这层保留</strong>。<code>ContextStore</code> 没有 definitions map，Host adapter 一卸载，<code>getHost(key)</code> 直接返回 <code>undefined</code>。因为 Context 的 wire identity 由 Host adapter 自己拥有，不存在「声明存活期与 provider 存活期错位」的问题。</p>
+
+<h3 id="dsh-19-5-3-工具-schema-唯一一处诚实的降级">5.3 工具 schema：唯一一处诚实的降级</h3>
+
+<p><code>projectToolSchema</code>（<code>packages/typert/generator/src/tool-schema.ts:34</code>）投影到的是 harness 工具 schema 的<strong>子集</strong>。它有一串自己的限制：</p>
+<ul>
+<li>递归类型不支持</li>
+<li>继承不支持</li>
+<li>联合分支必须可证不相交——判据是「两侧都有一个 required 字段，且该字段在两边都是字面量且值不重叠」（<code>packages/typert/generator/src/tool-schema.ts:138</code>）</li>
+</ul>
+<p>这意味着 <code>string | number</code> 会失败（没有判别字段），<code>{kind:'a'} | {kind:'b'}</code> 才过。</p>
+<p>有意思的是<strong>唯一的降级点</strong>。工具 schema 投影失败时，emitter 捕获 <code>ToolSchemaError</code>，写出一个 <code>jsonSchemaError: "&lt;消息&gt;"</code> 字段，而不是写一个更宽松的 schema（<code>packages/typert/generator/src/emitter.ts:569</code>）。</p>
+<p>上游文档确认了这一条：</p>
+<blockquote>
+  <p>缺少文档或不支持可选的 JSON Schema 投影，不会使普通方法失效。</p>
+</blockquote>
+<p><strong>wire 层的 strict codec 一步不退，只有可选的 JSON-Schema 便利视图允许缺席。</strong> 这是「不降级」原则的一个精确边界：降级只发生在非必需的地方。</p>
+
+<h3 id="dsh-19-5-4-产物怎么进到运行时">5.4 产物怎么进到运行时</h3>
+
+<p>生成物不是自己会跑的。loader 负责发现、导入、校验、注册。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-runtime.svg" alt="产物到运行时的四步" loading="lazy"><figcaption>产物到运行时的四步</figcaption></figure>
+<p>四步里有三道闸门，每一道的失败方式都不同。</p>
+<p><strong>第一道是发现。</strong> loader 订阅 Cordis 的 <code>internal/plugin</code> 事件，把 fiber 的 entry 名标脏，微任务里 flush 增量对账（<code>packages/typert/loader/src/index.ts:476</code>）。激活阶段用当前所有 entry 填同一个脏集合。</p>
+<p><strong>第二道是 manifest 校验。</strong> <code>validateTypertManifest</code> 在产物进入类型化注册表前逐字段检查（<code>packages/typert/loader/src/index.ts:90</code>）：包名要对、face 必须是 <code>host</code>、schema 必须带 <code>create()</code> 工厂、wire 字段不能重复、lookup 参数唯一、scope 必须选中它唯一的 lookup 参数、codec 必须是 strict。</p>
+<p><strong>第三道是注册。</strong> <code>ctx.typert.register()</code> 是原子的：重复的 package-face、schema key、invocation id 或 endpoint 都会<strong>整批拒绝</strong>，此时任何状态都没有改变（<code>packages/typert/registry/src/service.ts:568</code>）。</p>
+<p>这里有一处「静默与响亮」的刻意区分：</p>
+<ul>
+<li>从 Loader entry <strong>发现</strong>的坏包 → 静默跳过。它可能根本不是 typert 贡献者，没导出 <code>./typert</code> 是正常的</li>
+<li>从 <code>config.packages</code> <strong>显式声明</strong>的坏包 → 响亮失败。你说了它有，它就必须能用</li>
+</ul>
+<p>稳态下单个坏包只记日志；<strong>激活期</strong>的失败会聚合成一个 <code>AggregateError</code> 抛出，让 loader fiber 整体 FAILED（<code>packages/typert/loader/src/index.ts:494</code>）。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>「没导出 <code>./typert</code> 的包」与「导出了但产物坏了的包」是两种完全不同的故障。</p>
+<p>前者是常态——工作区里绝大多数包跟 typert 无关——所以必须静默。后者是异常——声明了就有责任——所以必须响亮。把两者混成「一律跳过」会让产物问题永远发现不了；混成「一律失败」会让整个工作区起不来。</p>
+</aside>
+
+<h3 id="dsh-19-5-5-工具-schema-的两个静默点">5.5 工具 schema 的两个静默点</h3>
+
+<p>有两个地方是静默的，值得单独点出来。</p>
+<p><strong>symbol 计算键被静默丢弃</strong>（<code>packages/typert/generator/src/tool-schema.ts:86</code> 直接 <code>continue</code>），因为 symbol 键在 JSON 里本来就不存在。而 <strong>dynamic 计算键直接失败</strong>（<code>packages/typert/generator/src/tool-schema.ts:96</code>）。</p>
+<p><strong>`JsonValue` 会塌缩成空 schema `{}`</strong>（<code>packages/typert/generator/src/tool-schema.ts:41</code>），进而使整个联合塌缩为 <code>{}</code>——也就是完全放弃约束。这在「工具 schema 只是给模型看的提示」的前提下可接受，但要知道它存在。</p>
+
+<h2 id="dsh-19-6-与上游其它部分的关系">六、与上游其它部分的关系</h2>
+
+<p>Typert 不是孤岛。第 17 篇讲的那条链路，四层里占了三层。</p>
+
+<h3 id="dsh-19-6-1-与-gateway-的接口">6.1 与 Gateway 的接口</h3>
+
+<p><code>InvocationDescriptor</code> 是<strong>本地反射信息，不是 wire message</strong>。上游文档写得很清楚：</p>
+<blockquote>
+  <p><code>InvocationDescriptor</code> 是本地反射信息，不是 wire message。Host 与消费方构建会生成彼此对应的 descriptor；请求只发送 endpoint 与具名 <code>args</code>。</p>
+</blockquote>
+<p>所以真正的 wire 契约只有两样东西：一个 endpoint 字符串，和一个必须与 descriptor 精确同形的具名 args 对象。</p>
+<p>Gateway 拿到请求后按 descriptor 反查、校验、解析 lookup 与 Context，然后调真实服务。第 17 篇讲的「认领 endpoint」那一步，认的就是 descriptor 里的 <code>namespace</code> 与 <code>method</code>（<code>packages/typert/registry/src/service.ts:71</code>）。</p>
+
+<h3 id="dsh-19-6-2-与-cordis-的接口">6.2 与 Cordis 的接口</h3>
+
+<p>生成器通过扫描源码里的 <code>declare module '@deepseek-ai/cordis'</code> 块发现服务与事件（<code>packages/typert/generator/src/analyzer.ts:741</code>）。</p>
+<p>这是<strong>源码约定</strong>，不是目录约定。<code>package.json#exports</code> 划定所有跨包公开边界——它是公开 API 面的唯一事实源。</p>
+<p>Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typert 的注册表完全是这套机制的直接应用——每次注册都是一个 <code>ctx.effect</code>，disposer 精确撤销这一份贡献。</p>
+
+<h3 id="dsh-19-6-3-与客户端生成的关系">6.3 与客户端生成的关系</h3>
+
+<p><code>packages/typert/generator/src/cordis-catalog.ts</code> 有一千一百多行，专门做<strong>Cordis 目录投影</strong>——把仓库的 Cordis API 表面投影成一份目录。</p>
+<p>这里有一条边界写得很明确：由仓库持有的类型链接、基础类型分类与继承的 Cordis 条目<strong>仍在仓库脚本里，由调用方显式传入</strong>，生成器包只包含投影机制，不隐式复制仓库的文档分类体系。</p>
+<p><strong>生成器是一个通用工具，不绑定本仓库的 API 分类。</strong></p>
+
+<h2 id="dsh-19-7-与前十八篇的接口">七、与前十八篇的接口</h2>
+
+<p>第三辑第一篇，接的是第 17 篇那条线。</p>
+<p>第 17 篇说「<code>@Remote</code> 开放一个方法给客户端」，讲的是<strong>运行时怎么把它变成一次服务调用</strong>。这一篇讲的是<strong>编译期怎么把它变成一份可校验的契约</strong>。</p>
+<p>两篇的分工正好是 Typert 四层里的两层：</p>
+<table>
+  <thead>
+    <tr><th scope="col"></th><th scope="col">第 17 篇</th><th scope="col">这一篇</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>关注</td><td>Gateway 怎么调度</td><td>契约怎么产生</td></tr>
+      <tr><td>层</td><td><code>packages/api/gateway</code></td><td><code>packages/typert/generator</code></td></tr>
+      <tr><td>时机</td><td>运行时</td><td>构建期</td></tr>
+  </tbody>
+</table>
+<p>还有一个具体的呼应值得说：<strong>第 17 篇说 `@Remote` 是白名单</strong>，未标记的方法不会进入生成的 Client 类型。这一篇给出了这个白名单的物理形态——它就是 <code>TYPERT.invocations</code> 那个数组，生成器扫装饰器标记后写进去的东西。</p>
+<p>第 03 篇讲的「唯一事实源」这条不变式在这里有了一个新形态：<strong>类型信息的唯一事实源是 TS 源码</strong>，不是手写的 schema 文件。手写 schema 会与源码分叉，而源码是编译器已经在检查的东西。</p>
+
+<h2 id="dsh-19-8-扩展面-这条流水线能接什么">八、扩展面：这条流水线能接什么</h2>
+
+<h3 id="dsh-19-8-1-生成器不止产-remote">8.1 生成器不止产 Remote</h3>
+
+<p><code>./typert</code> 产物里除了调用描述符，还有：服务键、事件签名、引用对象（<code>@typert object</code> 标记的）、Zod schema 工厂（<code>@typert schema</code> 标记的）。</p>
+<p>所以同一套流水线能同时服务「Host 侧的运行时反射」和「跨进程的强类型调用」两种需求。</p>
+
+<h3 id="dsh-19-8-2-四种生成入口">8.2 四种生成入口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">入口</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>WorkspaceAnalyzer</code></td><td>只分析，不产出。给工具与静态检查用</td></tr>
+      <tr><td><code>WorkspaceTypertGenerator</code></td><td>工作区级生成，逐包产出</td></tr>
+      <tr><td><code>typertPlugin()</code></td><td>tsdown 打包插件，打包时生成</td></tr>
+      <tr><td><code>writeWorkspaceArtifacts()</code></td><td>不经打包器直接写盘</td></tr>
+  </tbody>
+</table>
+<p><code>analyzeInBatches()</code> 让大批量包的生成走有界的 compiler program，模型形状保持一致。</p>
+
+<h3 id="dsh-19-8-3-不经打包器的那条路">8.3 不经打包器的那条路</h3>
+
+<p>仓库自己用的就是 <code>scripts/generate-typert.ts</code>——在包编译之前生成产物，这样生成的声明可以与包编译并行。</p>
+<p>这条路与 <code>typertPlugin()</code> 产出的字节相同。</p>
+
+<h3 id="dsh-19-8-4-可选扩展点">8.4 可选扩展点</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">扩展点</th><th scope="col">接什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>@typert schema</code></td><td>把一个类型标成 Zod 校验根</td></tr>
+      <tr><td><code>@typert object</code></td><td>把一个 class 标成引用传递对象</td></tr>
+      <tr><td><code>TypertLookupMap</code></td><td>声明一种 Host 对象 ↔ wire 身份的映射</td></tr>
+      <tr><td><code>TypertContextMap</code></td><td>声明一种作用域 Context ↔ wire 身份的映射</td></tr>
+      <tr><td><code>TypertResourceMap</code></td><td>声明一种资源种类及其身份类型</td></tr>
+      <tr><td><code>ctx.typert.register()</code></td><td>手工注册贡献，给不用 <code>./typert</code> 产物的场景</td></tr>
+  </tbody>
+</table>
+<p><code>TypertResourceMap</code> 值得单说。资源种类与它的身份类型都由拥有身份类型的包声明（<code>packages/typert/protocol/src/types.ts:57</code>），第 17 篇讲的访问控制就是靠它推导出来的——「这次调用碰了哪些资源」是从声明里算出来的，不是每个方法手写一遍。</p>
+
+<h2 id="dsh-19-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>构建期生成</td><td>改一个类型要重跑构建</td><td>日常开发</td></tr>
+      <tr><td>write 模式一轮改一处</td><td>补 N 个类型标注要 N+1 轮分析</td><td>第一次写 <code>@Remote</code> 方法</td></tr>
+      <tr><td>per-face host first-call-wins</td><td>第二次分析沿用第一次的 compiler options</td><td>同一进程里换 options 分析</td></tr>
+      <tr><td>缓存不感知外部改动</td><td>分析器读到旧内容</td><td>外部改了文件但没换实例</td></tr>
+      <tr><td>产物写入非原子</td><td>写一半失败留下新旧混合的产物</td><td>构建中断</td></tr>
+      <tr><td>包退出 Typert 面后残留旧产物</td><td>磁盘上的旧 manifest 被注册</td><td>删光所有 <code>@Remote</code></td></tr>
+      <tr><td>loader 缓存永不过期</td><td>插件集合变化要重启才生效</td><td>热插拔插件</td></tr>
+      <tr><td>strict codec 体积</td><td>每个方法带一份 Zod 工厂</td><td>包体积敏感时</td></tr>
+      <tr><td>Zod 投影子集限制</td><td>递归类型、继承、非判别联合不能投影</td><td>用复杂类型做工具参数</td></tr>
+  </tbody>
+</table>
+
+<h3 id="dsh-19-9-1-缓存契约是隐含的">9.1 缓存契约是隐含的</h3>
+
+<p><code>WorkspaceCaches</code>（<code>packages/typert/generator/src/analyzer.ts:234</code>）缓存四样东西：解析过的 tsconfig、注册表清单、聚合配置、每个 face 一个的 compiler host。</p>
+<p><code>invalidate(file)</code> 只清被改过的那一个文件。但契约写得很明确：</p>
+<blockquote>
+  <p>Callers that mutate workspace files between analyses must start from a fresh instance.</p>
+</blockquote>
+<p><strong>只有 write 模式的源码编辑会自动失效。</strong> 外部改了文件却不换 <code>WorkspaceCaches</code> 实例，分析器会读到旧内容。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>这条契约是隐含的，没有任何运行时检查能发现你违反了它。</p>
+<p>分析器读到旧内容时不会报错——它会照着旧内容生成一份<strong>看起来完全正常</strong>的产物。构建不失败，测试也可能过，只是产物对应的是上一版源码。</p>
+<p>所以「改了文件就重跑一次分析」这件事，靠的是调用方自觉。<code>WorkspaceTypertGenerator</code> 内部持有一个长生命周期的 <code>caches</code>（<code>packages/typert/generator/src/workspace.ts:41</code>），长驻进程里的工具最容易踩到。</p>
+</aside>
+<p>再叠加 per-face host 的 first-call-wins：<strong>同一个 face 第二次分析会沿用第一次的 compiler options</strong>。这两条叠在一起，是这一层最容易中招的坑。</p>
+
+<h3 id="dsh-19-9-2-旧产物残留是一条真实路径">9.2 旧产物残留是一条真实路径</h3>
+
+<p>分三种情况：</p>
+<ol>
+<li><strong>方法还在，只是签名改了</strong> → 产物被覆盖，没问题</li>
+<li><strong>Host 包的所有 `@Remote` 都被删了</strong> → 主动 <code>rmSync</code> 掉三个 <code>typert.remote-client.*</code> 文件（<code>packages/typert/generator/src/artifact-files.ts:43</code>），这一条是特意做的</li>
+<li><strong>包整体不再有 Typert 面</strong> → 该包不产生任何 artifact，<strong>旧的 `lib/typert.host.js` 留在盘上</strong>，而 <code>package.json</code> 里的 <code>./typert</code> 导出还在。loader 只看 <code>exports</code> 字段决定要不要加载，<strong>不检查新鲜度</strong>——它会把一份陈旧清单注册进去</li>
+</ol>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>第三种情况是这三条里唯一<strong>不报错</strong>的。</p>
+<p>前两种要么产物被覆盖、要么远程文件被删掉，磁盘状态和源码是一致的。第三种不是：磁盘上有一份描述着旧方法集的清单，而源码里那些方法已经不存在了。</p>
+<p>注册表不会发现这件事——它只校验结构，不校验新鲜度。真正发现它的是下一次调用：客户端按新方法名发请求，网关按陈旧清单认 endpoint，认不到。</p>
+</aside>
+
+<h3 id="dsh-19-9-3-写入不是原子的">9.3 写入不是原子的</h3>
+
+<p><code>artifact-files.ts</code> 的注释明说：</p>
+<blockquote>
+  <p>Files are written one by one, so a failed write can leave this package's outputs partially replaced.</p>
+</blockquote>
+<p>没有临时文件加 rename 的保护。写一半失败，磁盘上就是一份新旧混合的产物。</p>
+
+<h2 id="dsh-19-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<p>这一层不跑在运行时，但它的失败是运行时的失败。所以验证要分成两段：构建期的行为，和产物的运行期表现。</p>
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>非 JSON 边界被拒</td><td>Remote 参数写一个 class 实例</td><td>分析失败，指向参数位置</td></tr>
+      <tr><td>class 参数无 lookup 被拒</td><td>class 参数且不声明 lookup</td><td>分析失败，报 <code>requires a TypertLookupMap entry</code></td></tr>
+      <tr><td>跨包引用必须显式</td><td>引用另一包的类型但不 import</td><td>分析失败，报 <code>crosses a package without an explicit package import</code></td></tr>
+      <tr><td>生成物只产 strict</td><td>检查生成的 codec</td><td><code>mode</code> 恒为 <code>'strict'</code></td></tr>
+      <tr><td>lookup 卸载保留声明</td><td>注册 lookup 后卸载 provider</td><td>声明还在，SRC 路径因不可用而失败</td></tr>
+      <tr><td>lookup 声明不可变</td><td>生命周期内改同一个 key 的 wire</td><td>抛 <code>changed its wire declaration</code></td></tr>
+      <tr><td>注册原子性</td><td>贡献里有一个重复 endpoint</td><td>整批拒绝，无任何状态改变</td></tr>
+      <tr><td>loader 静默与响亮之分</td><td>坏包来自 Loader entry / 来自 config.packages</td><td>前者跳过，后者失败</td></tr>
+      <tr><td>激活期聚合失败</td><td>多个坏包同时存在</td><td>聚合成一个 <code>AggregateError</code> 抛出</td></tr>
+      <tr><td>manifest 校验是闸门</td><td>手工改坏生成的 <code>TYPERT</code></td><td>注册前被拒，报字段级原因</td></tr>
+      <tr><td>产物陈旧仍会被注册</td><td>删光 <code>@Remote</code> 但保留 exports</td><td>旧 manifest 被注册，不报错</td></tr>
+      <tr><td>工具投影失败留痕</td><td>用递归类型做工具参数</td><td><code>jsonSchemaError</code> 有值，strict codec 仍在</td></tr>
+      <tr><td>字节往返</td><td>返回含 <code>Uint8Array</code> 的结果</td><td>encode 后是 JSON 元数据，decode 后字节还原</td></tr>
+  </tbody>
+</table>
+<p>验证顺序：先验<strong>构建期的拒绝路径</strong>（前六条），再验<strong>产物的运行期表现</strong>（后六条），最后验<strong>残留</strong>（第 11 条）。构建期拒绝路径坏了一定是实现 bug；运行期表现坏了一半是边界条件；残留那条最阴——它不报错，只是注册了一份陈旧的清单。</p>
+
+<h2 id="dsh-19-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的跨进程接口，类型是编译期固化的，还是运行时问出来的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>运行时推导的类型，出错时是「拒绝」还是「降级成通用 JSON」？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个 class 实例要过边界时，你给它配了显式身份，还是顺手 JSON 序列化了？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>身份解析器卸载之后，那条「这是身份不是普通值」的声明还在吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的类型描述与源码会不会分叉？谁来发现分叉？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>生成产物写盘是原子的吗？写一半失败会留下什么？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>产物过期了会被发现吗，还是照旧加载？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的校验器有多强——结构级，还是只保证 JSON 安全？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>有一个可选的便利视图投影不出来时，你是写个更宽松的版本，还是老实记下失败？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的生成流水线缓存了类型信息？外部改了文件，它知道吗？</li>
+</ul>
+
+<h2 id="dsh-19-12-小结">小结</h2>
+
+<p>这一层做的就两件事：<strong>在构建期把 TypeScript 类型固化成可执行、可校验、可跨进程传输的契约</strong>，以及<strong>在运行期守住这份契约与真实形状不分叉</strong>。</p>
+<p>最值得学的地方是<strong>「宁可失败也不降级」的精确边界</strong>。这套代码在绝大多数地方选择硬失败——非 JSON 边界拒绝、跨包引用必须显式、Zod 投影不出来就报错。但它留了一个精确的口子：工具 JSON Schema 这个<strong>可选的便利视图</strong>投影失败时，写下 <code>jsonSchemaError</code> 而不是更宽松的 schema。跨进程传的那份契约始终是 strict 的，降级轮不到它。</p>
+<p>这个原则的可迁移之处在于它给「降级」划了判据：<strong>降级只允许发生在非必需的地方，且必须留痕</strong>。降级到更弱但仍然有效的实现是一回事，降级到「看起来能用但语义变了」是另一回事——后者在这套代码里一律被当作失败。</p>
+<p>最贵的地方在<strong>构建期的增量与残留</strong>。生成器不在运行时，但它的每一次失败都在运行期兑现；缓存契约是隐含的，per-face host 是 first-call-wins，产物写入不是原子的，而一个退出 Typert 面的包会留下陈旧产物并被照旧加载。这些代价在顺利时完全看不出来，只有在一次构建中断、一次热插拔、一次删光装饰器之后才现形——而现形的时候，注册表里已经挂了一份没人认识的清单。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-19-1-这套东西难在哪">一、这套东西难在哪</a><a class="reading-toc-link level-2" href="#dsh-19-2-四个概念-face-模型-codec-lookup">二、四个概念：face、模型、codec、lookup</a><a class="reading-toc-link level-3" href="#dsh-19-2-1-face-host-与-client-是两个独立程序">2.1 face：Host 与 Client 是两个独立程序</a><a class="reading-toc-link level-3" href="#dsh-19-2-2-模型-与编译器无关的那张图">2.2 模型：与编译器无关的那张图</a><a class="reading-toc-link level-3" href="#dsh-19-2-3-codec-两种校验强度">2.3 codec：两种校验强度</a><a class="reading-toc-link level-3" href="#dsh-19-2-4-lookup-host-对象怎么变成-wire-身份">2.4 lookup：Host 对象怎么变成 wire 身份</a><a class="reading-toc-link level-2" href="#dsh-19-3-主机制之一-分析怎么把源码变成模型">三、主机制之一：分析怎么把源码变成模型</a><a class="reading-toc-link level-3" href="#dsh-19-3-1-输入是两份聚合-tsconfig-不是目录">3.1 输入是两份聚合 tsconfig，不是目录</a><a class="reading-toc-link level-3" href="#dsh-19-3-2-两条提取路径并存">3.2 两条提取路径并存</a><a class="reading-toc-link level-3" href="#dsh-19-3-3-id-是位置派生的-不是内存地址">3.3 id 是位置派生的，不是内存地址</a><a class="reading-toc-link level-3" href="#dsh-19-3-4-check-模式与-write-模式">3.4 check 模式与 write 模式</a><a class="reading-toc-link level-2" href="#dsh-19-4-主机制之二-产物怎么写出来">四、主机制之二：产物怎么写出来</a><a class="reading-toc-link level-3" href="#dsh-19-4-1-每包三套文件">4.1 每包三套文件</a><a class="reading-toc-link level-3" href="#dsh-19-4-2-三种产物分工">4.2 三种产物分工</a><a class="reading-toc-link level-3" href="#dsh-19-4-3-emitter-与-renderer-的分工">4.3 emitter 与 renderer 的分工</a><a class="reading-toc-link level-3" href="#dsh-19-4-4-字节-不是-json-的那一小块">4.4 字节：不是 JSON 的那一小块</a><a class="reading-toc-link level-2" href="#dsh-19-5-边界与例外-哪些地方故意不降级">五、边界与例外：哪些地方故意不降级</a><a class="reading-toc-link level-3" href="#dsh-19-5-1-remote-边界的形状检查">5.1 Remote 边界的形状检查</a><a class="reading-toc-link level-3" href="#dsh-19-5-2-lookup-声明为什么在卸载后仍然保留">5.2 lookup 声明为什么在卸载后仍然保留</a><a class="reading-toc-link level-3" href="#dsh-19-5-3-工具-schema-唯一一处诚实的降级">5.3 工具 schema：唯一一处诚实的降级</a><a class="reading-toc-link level-3" href="#dsh-19-5-4-产物怎么进到运行时">5.4 产物怎么进到运行时</a><a class="reading-toc-link level-3" href="#dsh-19-5-5-工具-schema-的两个静默点">5.5 工具 schema 的两个静默点</a><a class="reading-toc-link level-2" href="#dsh-19-6-与上游其它部分的关系">六、与上游其它部分的关系</a><a class="reading-toc-link level-3" href="#dsh-19-6-1-与-gateway-的接口">6.1 与 Gateway 的接口</a><a class="reading-toc-link level-3" href="#dsh-19-6-2-与-cordis-的接口">6.2 与 Cordis 的接口</a><a class="reading-toc-link level-3" href="#dsh-19-6-3-与客户端生成的关系">6.3 与客户端生成的关系</a><a class="reading-toc-link level-2" href="#dsh-19-7-与前十八篇的接口">七、与前十八篇的接口</a><a class="reading-toc-link level-2" href="#dsh-19-8-扩展面-这条流水线能接什么">八、扩展面：这条流水线能接什么</a><a class="reading-toc-link level-3" href="#dsh-19-8-1-生成器不止产-remote">8.1 生成器不止产 Remote</a><a class="reading-toc-link level-3" href="#dsh-19-8-2-四种生成入口">8.2 四种生成入口</a><a class="reading-toc-link level-3" href="#dsh-19-8-3-不经打包器的那条路">8.3 不经打包器的那条路</a><a class="reading-toc-link level-3" href="#dsh-19-8-4-可选扩展点">8.4 可选扩展点</a><a class="reading-toc-link level-2" href="#dsh-19-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-3" href="#dsh-19-9-1-缓存契约是隐含的">9.1 缓存契约是隐含的</a><a class="reading-toc-link level-3" href="#dsh-19-9-2-旧产物残留是一条真实路径">9.2 旧产物残留是一条真实路径</a><a class="reading-toc-link level-3" href="#dsh-19-9-3-写入不是原子的">9.3 写入不是原子的</a><a class="reading-toc-link level-2" href="#dsh-19-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-19-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-19-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/27/deepseek-harness-18-session-query/"><small>← 上一篇</small><span>会话检索与反馈</span></a></div><div></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

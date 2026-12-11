@@ -1,12 +1,14 @@
-# DeepSeek Harness 源码手记 · 十八篇
+# DeepSeek Harness 源码手记 · 十九篇
 
-「DeepSeek Harness 源码手记」专题分两辑十八篇，讲 DeepSeek 开源的 Agent 运行时 `dsh`（`deepseek-ai/deepseek-harness`）。对象是一个真实开源仓库，不是示意代码：每一篇的结论都指回具体的文件与行号，读者能自己去核对。
+「DeepSeek Harness 源码手记」专题分三辑十九篇，讲 DeepSeek 开源的 Agent 运行时 `dsh`（`deepseek-ai/deepseek-harness`）。对象是一个真实开源仓库，不是示意代码：每一篇的结论都指回具体的文件与行号，读者能自己去核对。
 
 ## 篇目结构
 
 **第一辑 · 骨架（01–06）** 是一条自上而下的线，前五篇各占一层，第六篇把五层合起来动态走一遍。
 
 **第二辑 · 能力面（07–18）** 把骨架之外那一圈铺开：从最上游的模型接入一路走到回看过去。
+
+**第三辑 · 类型（19）** 补上编译期那一层：TypeScript 类型怎么变成可跨进程传输的契约，以及生成物怎么保证没有过期。
 
 | 篇号 | 标题 | 讲什么 |
 | --- | --- | --- |
@@ -28,12 +30,13 @@
 | 16 | 存储与后端 | SQLite 后端的域与版本与打开语义、`ctx.storage` 为什么不碰 IO |
 | 17 | 前端网关与信任边界 | 双通道为什么这样切、浏览器侧的信任检查拦的是什么、多端怎么保持同一份状态 |
 | 18 | 会话检索与反馈 | 与提供方无关的过滤器、会话谱系、反馈的持久化与并发约定 |
+| 19 | 类型系统与代码生成 | 构建期的代码生成器、与编译器无关的模型、strict 与 src-json 两种 codec、lookup 声明的存活期 |
 
 每篇的正文骨架固定：十个编号章节（一～十）→ `## 自检清单` → `## 小结`。`###` 是章内小节，编号与所属章对齐（例如 3.1 属于第三章）。
 
 ## 写作规范
 
-[docs/deepseek-harness-writing-spec.md](./deepseek-harness-writing-spec.md) 是这个专题的写作规范：骨架职责、每章的写法、语言禁忌、Markdown 方言、插图规格、交互台规格、交稿清单。第二辑十二篇按这份规范写。
+[docs/deepseek-harness-writing-spec.md](./deepseek-harness-writing-spec.md) 是这个专题的写作规范：骨架职责、每章的写法、语言禁忌、Markdown 方言、插图规格、交互台规格、交稿清单。第二辑十二篇与第三辑按这份规范写。
 
 ## 交互台（dsh-lab）
 
@@ -97,7 +100,7 @@ docs/deepseek-harness-source/NN-<slug>.md   源稿（冻结）
 
 ## 还能写什么
 
-十八篇覆盖的是骨架加能力面。上游仓库还有 56 个 package 分组、73 篇中文子系统文档，其中一部分仍然没写。可写的候选、依据与取舍见 [扩充地图](./deepseek-harness-expansion-map.md)。
+十九篇覆盖的是骨架、能力面与类型。上游仓库还有 56 个 package 分组、74 篇中文子系统文档，其中一部分仍然没写。可写的候选、依据与取舍见 [扩充地图](./deepseek-harness-expansion-map.md)。
 
 ## 写作约束
 

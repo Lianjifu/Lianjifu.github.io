@@ -1,10 +1,11 @@
 'use strict';
 /* 「DeepSeek Harness 源码手记」专题总表：博客篇号 ↔ 标题 ↔ URL ↔ 发布日期。
  *
- * 分两辑：
+ * 分三辑：
  *   第一辑 01–06  骨架：内核、装配、状态、循环、工具，一次请求走完全程
  *   第二辑 07–18  能力面：模型、执行、人、外部、派生、编排、时间、上下文、
  *                     产物、存储、触达、回看
+ *   第三辑 19     类型：类型怎么在构建期被固化成跨进程契约
  *
  * 源稿冻结在 docs/deepseek-harness-source/，正文改动直接改那里。
  * 每篇对上游源码的引用由 scripts/deepseek-harness/check-refs.cjs 核对。
@@ -39,11 +40,17 @@ const CHAPTERS_2 = [
   { no: '18', title: '会话检索与反馈', slug: 'session-query', date: '2026-12-27', source: '18-session-query' },
 ];
 
-CHAPTERS.push(...CHAPTERS_2);
+/* 第三辑：类型 */
+const CHAPTERS_3 = [
+  { no: '19', title: '类型系统与代码生成', slug: 'typert-codegen', date: '2026-12-28', source: '19-typert-codegen' },
+];
 
-/* 两辑的分界：第一辑收在「一次请求走完全程」 */
+CHAPTERS.push(...CHAPTERS_2, ...CHAPTERS_3);
+
+/* 三辑的分界：第一辑收在「一次请求走完整条链路」，第二辑收在「会话检索与反馈」 */
 const PART_1 = ['01', '06'];
 const PART_2 = ['07', '18'];
+const PART_3 = ['19', '19'];
 const byNo = {};
 CHAPTERS.forEach((c) => {
   byNo[c.no] = c;
@@ -56,18 +63,20 @@ const urlOf = (no) => '/' + dirOf(no) + '/' + slugOf(no) + '/';
 const fileOf = (no) => dirOf(no) + '/' + slugOf(no) + '/index.html';
 const order = (no) => CHAPTERS.findIndex((c) => c.no === no) + 1;
 const listOf = (part) => {
-  const [from, to] = part === 1 ? PART_1 : PART_2;
+  const [from, to] = part === 1 ? PART_1 : part === 2 ? PART_2 : PART_3;
   return CHAPTERS.filter((c) => c.no >= from && c.no <= to);
 };
-const partOf = (no) => (Number(no) <= 6 ? 1 : 2);
+const partOf = (no) => (Number(no) <= 6 ? 1 : Number(no) <= 18 ? 2 : 3);
 
 module.exports = {
   SERIES,
   CAT,
   CHAPTERS,
   CHAPTERS_2,
+  CHAPTERS_3,
   PART_1,
   PART_2,
+  PART_3,
   byNo,
   dateOf,
   slugOf,

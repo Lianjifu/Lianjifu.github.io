@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 302 篇文章、11 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、软件系统设计笔记（64）、系统设计实战手记（25）、DeepSeek Harness 源码手记（18）。
+这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 303 篇文章、11 个专题：AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、软件系统设计笔记（64）、系统设计实战手记（25）、DeepSeek Harness 源码手记（19）。
 
 本仓库不包含 Hexo 源文和构建配置，不要在这里运行生成命令或引入应用依赖。Markdown、模板和 `_config.yml` 位于独立的 Hexo 源仓库；这里的 HTML、CSS、JavaScript 与资源是可部署产物，并包含已同步的页面定制。
 
@@ -13,7 +13,7 @@
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计笔记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
 - `docs/`：页面及系列维护文档、专题源稿；`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十一个专题名称与顺序的唯一事实源。
-- `search.xml`：302 条搜索索引；`atom.xml`：302 条 Atom 订阅；`CNAME`：自定义域名。
+- `search.xml`：303 条搜索索引；`atom.xml`：303 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
 
@@ -41,7 +41,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 
 ```bash
 # 正文基准
-node scripts/verify-articles.cjs           # 302 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 303 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
 node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
@@ -92,19 +92,19 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 
 | 脚本 | 通过标准 |
 | --- | --- |
-| `verify-articles.cjs` | 输出 `302 exact article-body hashes and modern shells verified` |
+| `verify-articles.cjs` | 输出 `303 exact article-body hashes and modern shells verified` |
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
 | `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致」：首页项目卡与「关于我」实践清单逐条对齐 |
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与交叉引用全部通过」；front matter 里 slug / section 与篇目表不一致只提醒 |
 | `system-design/check.cjs` | 输出「软件系统设计笔记：64 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与交叉引用全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
 | `system-design-practice/check.cjs` | 输出「25 篇，1201 个锚点，全部通过」：六段结构、§ 小节引用与「第 NN 篇」交叉引用全部有效 |
-| `deepseek-harness/check.cjs` | 输出「18 篇，449 个目录锚点，85 张插图，14 个交互台，全部通过」：目录锚点、站内链接、插图文件与交互台的代码面板 / 可点元素配对全部有效 |
-| `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 262 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |
+| `deepseek-harness/check.cjs` | 输出「19 篇，488 个目录锚点，90 张插图，14 个交互台，全部通过」：目录锚点、站内链接、插图文件与交互台的代码面板 / 可点元素配对全部有效 |
+| `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 272 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |
 | `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十一个专题」 |
 | `verify-series-order.js` | `passed` 61 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short` |
-| `verify-articles-browser.js` | `pages` 302，`failures` 与 `errors` 均为空 |
+| `verify-articles-browser.js` | `pages` 303，`failures` 与 `errors` 均为空 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
@@ -135,4 +135,4 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/system-design-series.md`：「软件系统设计笔记」六十四篇的分组结构、编号换算与生成流水线。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的五层结构、编号换算与生成流水线。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
-- `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」十八篇的篇目结构、交互台组件与生成流水线。
+- `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」十九篇的篇目结构、交互台组件与生成流水线。

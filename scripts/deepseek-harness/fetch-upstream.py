@@ -72,6 +72,10 @@ AREAS = {
         'docs': ['docs/subsystems/session-query.zh.md', 'docs/subsystems/feedback.zh.md',
                  'docs/subsystems/session-title.zh.md'],
     },
+    '19-typert-codegen': {
+        'pkgs': ['packages/typert/'],
+        'docs': ['docs/subsystems/typert.zh.md'],
+    },
 }
 
 

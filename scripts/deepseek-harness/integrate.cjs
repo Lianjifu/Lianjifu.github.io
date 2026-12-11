@@ -27,11 +27,11 @@ const HERO = {
   title1: '从插件内核，',
   title2: '拆到能力边界。',
   intro:
-    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分两辑十八篇：第一辑六篇拆骨架——插件内核、配置装配、会话日志、智能体循环、工具调用，一次请求走完整条链路；第二辑十二篇铺能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索。',
+    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分三辑十九篇：第一辑六篇拆骨架——插件内核、配置装配、会话日志、智能体循环、工具调用，一次请求走完整条链路；第二辑十二篇铺能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索；第三辑开类型面——类型怎么在构建期被固化成跨进程契约。',
   count: (n) => n,
 };
 
-/* 两辑：骨架与能力面 */
+/* 三辑：骨架、能力面与类型 */
 const GROUPS = [
   {
     id: 'dsh-skeleton',
@@ -50,6 +50,15 @@ const GROUPS = [
     desc:
       '十二篇铺开骨架之外的那一圈：模型怎么接、执行怎么被约束、人怎么介入、外部能力怎么进来、运行时怎么派生、多个 agent 怎么编排、时间与上下文怎么管、产物与存储怎么落、前端怎么触达、过去的事怎么回看。',
     list: series.listOf(2),
+  },
+  {
+    id: 'dsh-types',
+    no: '03',
+    title: '类型',
+    en: 'Types',
+    desc:
+      '类型怎么变成可以跨进程传输的契约：构建期的代码生成器怎么读源码、怎么把类型固化成 Zod 与调用描述符，以及运行时那几道闸门怎么保证生成物没有过期。',
+    list: series.listOf(3),
   },
 ];
 
@@ -388,7 +397,8 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
             </a>`
         )
         .join('\n');
-      return `          <div class="archive-card archive-card--part-dsh-${gi === 0 ? 'skeleton' : 'capability'}">
+      const cardKey = gi === 0 ? 'skeleton' : gi === 1 ? 'capability' : 'types';
+      return `          <div class="archive-card archive-card--part-dsh-${cardKey}">
             <div class="archive-card-header">
               <span class="archive-card-icon"></span>
               <div class="archive-card-info">
@@ -441,14 +451,12 @@ ${cards}
 {
   const p = path.join(ROOT, 'css/archives.css');
   let css = fs.readFileSync(p, 'utf8');
-  if (!css.includes('archive-card--part-dsh-skeleton')) {
+  if (!css.includes('archive-card--part-dsh-types')) {
     css +=
-      '\n.page-archives .archive-card--part-dsh-skeleton .archive-card-icon { background: #2f6f8f; }\n' +
-      '.page-archives .archive-card--part-dsh-skeleton .archive-num { background: rgba(47, 111, 143, 0.12); color: #2f6f8f; }\n' +
-      '.page-archives .archive-card--part-dsh-capability .archive-card-icon { background: #b5652f; }\n' +
-      '.page-archives .archive-card--part-dsh-capability .archive-num { background: rgba(181, 101, 47, 0.12); color: #b5652f; }\n';
+      '\n.page-archives .archive-card--part-dsh-types .archive-card-icon { background: #5c6f4f; }\n' +
+      '.page-archives .archive-card--part-dsh-types .archive-num { background: rgba(92, 111, 79, 0.12); color: #5c6f4f; }\n';
     fs.writeFileSync(p, css);
-    console.log('  css/archives.css 新增本专题的两张分辑卡配色');
+    console.log('  css/archives.css 新增本专题第三张分辑卡的配色');
   }
 }
 

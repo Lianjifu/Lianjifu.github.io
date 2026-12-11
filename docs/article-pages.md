@@ -1,6 +1,6 @@
 # 文章页维护
 
-290 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」四十一篇另加 `css/agent-platform-series.css`，「软件系统设计笔记」六十四篇另加 `css/system-design-series.css`，「DeepSeek Harness 源码手记」十八篇另加 `css/deepseek-harness-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
+290 篇文章采用首页公共导航及页脚，正文使用 `css/article.css`；OpenClaw 十篇另加 `css/openclaw.css`，AI 智能体系统设计手记十八篇另加 `css/agent-design.css`，「企智搭 · 数字伙伴产品设计手记」三十五篇另加 `css/partner-series.css`，「企智搭 · 智能中台产品设计手记」四十一篇另加 `css/agent-platform-series.css`，「软件系统设计笔记」六十四篇另加 `css/system-design-series.css`，「DeepSeek Harness 源码手记」十九篇另加 `css/deepseek-harness-series.css`，加载顺序在 `article.css` 之后。文章目录为静态 HTML，`js/article-reader.js` 增强高亮、移动展开、焦点和代码复制。图示及引导表折叠由 `js/article-diagrams.js` 保留原实现。文章页不再加载 NexT 启动脚本、旧侧栏或搜索。
 
 站点 Logo 与 favicon 统一使用 `images/jifu-mark.svg` 的六边形 JL 标记，避免继续显示 NexT 默认 N 图标。
 
@@ -67,7 +67,7 @@ node scripts/deepseek-harness/integrate.cjs
 - 「企智搭 · 智能中台产品设计手记」四十一篇：在 `css/agent-platform-series.css` 里定义；专题入口页另用 `css/agent-platform-index.css`。
 - 「软件系统设计笔记」六十四篇：在 `css/system-design-series.css` 里定义；专题入口页另用 `css/system-design-index.css`。
 - 「系统设计实战手记」二十五篇：在 `css/system-design-practice-series.css` 里定义；专题入口页另用 `css/system-design-practice-index.css`。目录只列六个大段（`data-toc-mode="h2"`），子小节带编号、正文里能扫到。
-- 「DeepSeek Harness 源码手记」十八篇：在 `css/deepseek-harness-series.css` 里定义；专题入口页另用 `css/deepseek-harness-index.css`。交互台由 `js/deepseek-harness.js` 驱动，点图上的节点左边的代码跟着换；没有脚本时所有代码块默认展开。
+- 「DeepSeek Harness 源码手记」十九篇：在 `css/deepseek-harness-series.css` 里定义；专题入口页另用 `css/deepseek-harness-index.css`。交互台由 `js/deepseek-harness.js` 驱动，点图上的节点左边的代码跟着换；没有脚本时所有代码块默认展开。
 
 展示性段落用类名排除，不参与缩进：文末的修订说明统一标记为 `note-meta`，AI 编程工程实践手记的分节摘要为 `section-summary`，OpenClaw 与 AI 智能体系统设计手记的导语、指标行、提示面板首行分别是 `oc-lead`、`oc-metric`、`oc-callout-lead`。
 
