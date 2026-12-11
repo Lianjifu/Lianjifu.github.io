@@ -51,7 +51,7 @@ node scripts/deepseek-harness/integrate.cjs
 | `agent-platform` | 企智搭 · 智能中台产品设计手记 | 十五个能力域的边界与实现 |
 | `system-design` | 软件系统设计笔记 | 架构基础、DDD、AI 时代与微服务 |
 | `system-design-practice` | 系统设计实战手记 | 二十五道系统设计题，从需求走到兜底 |
-| `deepseek-harness` | DeepSeek Harness 源码手记 | 十八篇拆运行时骨架与能力面 |
+| `deepseek-harness` | DeepSeek Harness 源码手记 | 拆运行时骨架与能力面 |
 
 这段文案最终来自 Hexo 源仓库的布局模板。重新生成 Hexo 输出前要在源仓库同步，否则会被覆盖回旧文案。
 

@@ -24,7 +24,7 @@ const SERIES = [
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
   { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构基础、DDD、AI 时代与微服务', dot: 'indigo' },
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
-  { cat: 'deepseek-harness',    name: 'DeepSeek Harness 源码手记',   short: '十八篇拆运行时骨架与能力面',  dot: 'rust' },
+  { cat: 'deepseek-harness',    name: 'DeepSeek Harness 源码手记',   short: '拆运行时骨架与能力面',  dot: 'rust' },
 ];
 
 const byCat = {};

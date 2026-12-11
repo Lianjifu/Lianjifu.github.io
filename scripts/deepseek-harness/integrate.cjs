@@ -24,8 +24,8 @@ const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
 const HERO = {
   eyebrow: 'DeepSeek Harness 源码手记',
-  title1: '2929 行内核，',
-  title2: '十八篇拆到底。',
+  title1: '从插件内核，',
+  title2: '拆到能力边界。',
   intro:
     '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分两辑十八篇：第一辑六篇拆骨架——插件内核、配置装配、会话日志、智能体循环、工具调用，一次请求走完整条链路；第二辑十二篇铺能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索。',
   count: (n) => n,
@@ -178,7 +178,7 @@ ${header}
             >
           </div>
           <p class="agent-count">
-            ${String(total).padStart(2, '0')} <span>篇文章</span><b>·</b>${String(GROUPS.length).padStart(2, '0')} <span>辑剖析</span>
+            ${String(total).padStart(2, '0')} <span>篇文章</span><b>·</b>${String(GROUPS.length).padStart(2, '0')} <span>大篇章</span>
           </p>
         </div>
       </section>
@@ -414,7 +414,7 @@ ${items}
             <div>
               <span class="section-index">${String(order).padStart(2, '0')} / READING PATH</span>
               <h2>${series.SERIES}</h2>
-              <p>2929 行内核，十八篇拆到底。</p>
+              <p>${HERO.title1}${HERO.title2}</p>
             </div>
             <a class="text-link" href="${series.urlOf(first.no)}"
               >从这里开始 <span aria-hidden="true">↗</span></a
