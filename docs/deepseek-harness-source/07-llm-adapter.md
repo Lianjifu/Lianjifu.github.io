@@ -6,11 +6,13 @@ section: 源码手记
 slug: llm-adapter
 ---
 
-> 第二辑第一篇。第一辑讲的是骨架：内核、装配、日志、循环、工具、一次请求的全程。
+> **接哪条线**：第 06 篇把第一辑六篇合成一次请求的完整链路，架构、流程、时序三个视图都画过。那条链路里有一块始终是黑盒——模型接入层。这一篇来打开这块黑盒：第一辑讲的是「运行时有哪些对象」，第二辑从「一次请求怎么走」开始，这一篇走的是最前面那一段，从组装到发出去，再从流式回应收到组装好的内容。
 >
-> 这一辑讲能力面。第一篇把第一辑里最黑的一个盒子打开：**模型接入层**。它回答三个问题：一次请求从组装到发出去经过哪几道关口；provider 的私有协议怎么变成 harness 统一的流式词汇；路由、重试、计量这三件事分别归谁管。
+> **读完能回答**：provider 抽象到底抽象了什么、没抽象什么，为什么「统一成 OpenAI 格式」会把 provider 特有的能力削平；一次请求从 `GenerateOptions` 到 HTTP 报文要过哪六道关口，每道关口会改写请求的哪一处；provider 各不相同的流式事件怎么被统一成七种分片，失败又是从哪几个口子冒出来的。
+>
+> **下一篇**：第 08 篇讲沙箱与执行边界。请求送出去之后，模型让工具做的事在哪儿执行、能碰哪些文件。这一篇管「怎么把请求送出去」，下一篇管「送出去之后执行侧的安全边界」。
 
-## 一、provider 抽象难在哪
+## 一、这一层解决什么问题：provider 抽象难在哪
 
 模型接入是所有 agent 框架里最容易写成一坨 `if` 的地方。原因很直白：每家 provider 的请求格式不同、流式事件不同、错误分类不同、计费口径不同、工具声明方式也不同。
 
@@ -26,7 +28,26 @@ slug: llm-adapter
 
 这一层的难处还有一层：**它必须是薄的那一层**。适配器一旦开始做决策（重试、降级、补字段），上层就再也管不住一次请求到底发了什么。
 
-## 二、抽象了什么，没抽象什么
+## 二、词汇：接入层的八个说法
+
+接入层要用的词列在下面；完整写法在[术语表](/categories/deepseek-harness/glossary/)里。
+
+| 词 | 一句话 |
+| --- | --- |
+| 适配器 | 把中立请求翻译成某家 provider 报文的那一层；它唯一必须实现的方法是 `stream` |
+| 中立结构 | 模型能表达什么、这次请求要什么；provider 私有的东西一律不进这里 |
+| 投影 | 把日志里的消息变成这次请求该带的消息；文件换文本、图片按模态降级都发生在这一步 |
+| 分片 | 流式过程中的一次事件，一共七种；`usage` 必须排在 `finish` 前面 |
+| 规范码 | provider 无关的错误分类；消费方按它路由，不看文案 |
+| 能力声明 | 适配器说清这条线路支持什么，比如工具能不能在会话中途下线 |
+| 降级 | 缺少某个可选能力时换一条更弱的路继续；接入层只在非必需的地方允许它 |
+| 计量 | 从 provider 报上来的用量做投影；本地估算只是兜底 |
+
+这八个词里，`投影`、`能力声明` 与 `降级` 会在后面的篇章里反复出现。
+
+## 三、它怎么工作：一次请求从组装到流式回来
+
+### 3.1 抽象了什么，没抽象什么
 
 先看抽象的正面。`LlmAdapter` 是一个抽象类（`packages/llm/llm/src/index.ts:190`），**唯一必须实现的方法是 `stream`**（`packages/llm/llm/src/index.ts:284`）。其余全是可选钩子：`providerInfo`、`providerRetryPolicy`、`listModels`、`resolveModel`、`imageRequestPricing`、`imageRequestTarget`、`prepareCall`。
 
@@ -45,7 +66,7 @@ slug: llm-adapter
 
 ![抽象边界：中立层、适配器层与 provider 报文](figs/dsh-llm-seams.svg)
 
-### 没被抽象的四样东西
+#### 没被抽象的四样东西
 
 第一，**HTTP 细节**。URL、请求头、重定向策略、SSE 分帧，全在适配器里。中立层只知道「这是一次流式调用」。
 
@@ -61,11 +82,11 @@ slug: llm-adapter
 
 代价也有：**中立层每加一个口子，就多一份所有适配器都要实现的东西**。`ToolUpdate` 是个好例子——它只有两个值，但每个适配器都得判断自己的线路属于哪一种，判断错了不会报错，只会让工具在模型眼里凭空消失。
 
-## 三、请求侧：六道关口
+### 3.2 请求侧的六道关口
 
 一次请求从 `GenerateOptions` 到 provider 收到 HTTP 报文，中间有六道关口。每一道都可能改写请求内容。
 
-### 3.1 关口一：路由与能力解析
+#### 关口一：路由与能力解析
 
 调用方给的是 provider 名和 model 名。`LlmRuntime` 先按名字找到注册（`packages/llm/llm/src/index.ts:1015`），找不到就抛 `NO_ADAPTER`——**这一步不发任何网络请求**。
 
@@ -75,7 +96,7 @@ slug: llm-adapter
 
 代价：能力解析是一次额外的异步调用，模型目录来自适配器，目录一慢每一步都慢。
 
-### 3.2 关口二：投影
+#### 关口二：投影
 
 投影层把「日志里的消息」变成「这次请求该带的消息」，三件事：
 
@@ -87,13 +108,13 @@ slug: llm-adapter
 
 投影完成后请求才真正成形（`packages/llm/llm/src/index.ts:1096`）。此时**日志里的东西和模型收到的东西已经不是一回事了**——这是设计上的选择，代价是排查时必须先想清楚「这一步会改写什么」。
 
-### 3.3 关口三：适配器侧的连接准备
+#### 关口三：适配器侧的连接准备
 
 `LlmRuntime` 把请求交给适配器之前，还要过一道适配器自己的准备。DeepSeek 适配器的 `prepareCall`（`packages/llm/llm-deepseek/src/adapter.ts:50`）取一次连接（凭据、端点、模型目录、超时），并把它**绑定到这一次调用**。绑定是为了防住一件事：配置可以在请求飞行途中改掉，如果适配器到发请求那一刻才读配置，「解析能力时的配置」和「发请求时的配置」就可能不是同一份。
 
 代价：连接准备是一次 await，请求的首字节延迟被它挡住。
 
-### 3.4 关口四：序列化
+#### 关口四：序列化
 
 适配器把中立结构翻译成 provider 报文。DeepSeek 这条线路是 Anthropic Messages 兼容格式，翻译在 `packages/llm/llm-deepseek/src/serialize.ts:58`。
 
@@ -106,13 +127,13 @@ slug: llm-adapter
 
 代价：**历史不干净时整个请求失败**，而不是降级。工具结果缺失、调用 id 重复，一个都不放过。
 
-### 3.5 关口五：扩展字段与 beta 通道
+#### 关口五：扩展字段与 beta 通道
 
 报文序列化完之后，插件还能往里加字段。`prepareRequestExtensions`（`packages/llm/llm-deepseek/src/request-extensions.ts:21`）负责合并，并守住三条：扩展字段名不能撞基础字段（`packages/llm/llm-deepseek/src/request-extensions.ts:36`）；合并后序列化失败就回退成基础请求本身（`packages/llm/llm-deepseek/src/request-extensions.ts:45`）；扩展的「接受」动作**只在 HTTP 2xx 之后才提交**（`packages/llm/llm-deepseek/src/adapter.ts:177`）。
 
 beta 通道也在这一关口决定，见第四章。
 
-### 3.6 关口六：发起 HTTP 与分帧
+#### 关口六：发起 HTTP 与分帧
 
 `fetch` 发出请求（`packages/llm/llm-deepseek/src/adapter.ts:151`），请求头里有归属头、协议版本头、可能存在的 beta 头、用户 id、会话 id。
 
@@ -234,7 +255,7 @@ const response = await fetch(messagesURL, {
 <p class="dsh-lab-note">六道关口都可能在发出请求之前改写内容。点节点换出那一关的实现。</p>
 </div>
 
-## 四、为什么动态增减工具要开一条 beta 通道
+### 3.3 动态增减工具要开一条 beta 通道
 
 这一节单拎出来，因为它是这一层最具体的一个设计决定。
 
@@ -283,7 +304,7 @@ pi-ai 那条线路还有一处额外的坑。它走的也是 Anthropic 协议，
 
 代价：**一个协议特性要同时在三个地方对齐**——中立层的能力声明、适配器的报文翻译、provider 侧的 beta 语义。少改一处，症状都是静默的。
 
-## 五、七种流式词汇
+### 3.4 七种流式词汇怎么统一
 
 provider 的流式协议各不相同。harness 把它们统一成七种分片（`packages/llm/llm/src/types.ts:496`）：
 
@@ -334,7 +355,7 @@ export type StreamChunk =
 
 代价：模型在输出上限处被截断时，它的最后一个动作会整个消失，模型只能看到自己的文本被截断，没看到自己「本来要调的那个工具」。下一轮它多半会重新调一遍。
 
-## 六、两种适配器，两种失败形状
+### 3.5 两种适配器，两种失败形状
 
 仓库里有两个适配器实现，把同一套中立结构接到两个 provider 家族上。`llm-deepseek` 直连 `fetch`：自己发请求、自己分帧、自己翻译、自己分类错误。`llm-pi-ai` 库驱动：把请求交给 pi-ai 的 provider 实现，自己只做一层事件翻译。
 
@@ -354,80 +375,24 @@ export type StreamChunk =
 
 代价：**这一层没法「一次写好，两处通用」**。两条线路的失败形状根本不同，能通用的只有 `GenerateOptions`、`StreamChunk` 和 `LlmFailure`。
 
-## 七、接上第一辑
 
-第一辑里，模型请求是「一个步骤里的一环」。第 04 篇讲 智能体循环的轮次与步骤：每一步装配一份 `GenerateOptions`，调用 `ctx.llm.stream()`，把回来的分片喂给组装器。第 05 篇讲工具管线，工具执行完的结果进上下文。第 06 篇把整条路径画成架构视图、流程视图和时序视图。
+## 四、哪些地方故意不降级：三处硬停
 
-在那些篇目里，模型接入层是**一个黑盒**：调一下、发流、组装，中间的细节看不见。
+接入层里有三处「拿不到就停住」的选择。每一处都有它要挡的具体故障——不挡的后果，是给出一个看起来能用、其实语义已经变了的结果。
 
-这一篇拆的就是这个黑盒，拆成两半：
+**路由表里查不到这个名字，就不再往下走。** 按名字找不到注册就抛 `NO_ADAPTER`（`packages/llm/llm/src/index.ts:1015`），一个网络请求都不会发出去。返回 `undefined` 会让调用方写成 `ctx.llm?.stream()`，然后在别处炸掉；抛错则把「你写错了 provider 名」摆到栈顶。
 
-- **从 `ctx.llm.stream()` 到 provider 报文**：第三、四章。六道关口、投影、序列化、beta 通道、HTTP 发起。
-- **从 provider 报文回到组装器**：第五、六章。七种流式词汇、翻译、组装、失败的两条通道。
+**模型目录里的那一份说明读不出来，就不再往下走。** 这一步的校验失败抛 `INVALID_MODEL_INFO`（`packages/llm/llm/src/index.ts:773`）。调用方给了一个这个模型不支持的推理档位，直接抛 `UNSUPPORTED_REASONING_EFFORT`（`packages/llm/llm/src/index.ts:907`），既不夹取也不认别名。夹取会让模型拿到一个它并不支持的档位，而这种错误要等到输出质量下降才看得出来。
 
-第一辑留下的三个具体问题，这一篇给了答案。
+**请求定型之后就不再改。** 这一步的配置被冻结住（`packages/llm/llm/src/index.ts:971`），真要发出去之前再核一遍指纹，对不上就抛 `INVALID_PREPARED_CALL`（`packages/llm/llm/src/index.ts:998`）。要拦的是「记下来的和发出去的用了两份配置」这种情况。循环装配的请求另有一个标记（`packages/llm/llm/src/call-config.ts:83`），接入层据此分得出「循环装配的请求」与「手工拼的一次性请求」：前者不可改，后者由调用方自己负责改到流结束。这条区分是第 14 篇「上下文预算」与第 17 篇「前端网关」的地基。
 
-第一个：**请求在派发前被改成了什么样**。三样——文件换文本、图片按模态降级、工具变更按线路能力投影。第三章关口二。
+还有几处属于同一取向。序列化那一步，工具调用与工具结果必须成对出现，配不上抛 `INVALID_REQUEST`（`packages/llm/llm-deepseek/src/serialize.ts:136`）——历史不干净就整次失败，不替模型猜哪一半是多余的。**块的位置也是硬规定。** 变更块落到别的消息类型里，序列化这一步就会抛 `UNSUPPORTED_CONTENT`（`packages/llm/llm-deepseek/src/serialize.ts:104`）。流里的字节解析不了抛 `MALFORMED_RESPONSE`，带内的 `error` 事件直接转成失败（`packages/llm/llm-deepseek/src/sse.ts:13`）。上下文溢出只有一个码，抛出来的和带内送来的都归到 `CONTEXT_WINDOW_EXCEEDED`（`packages/llm/llm/src/error.ts:144`）。
 
-第二个：**provider 的私有流怎么变成统一词汇**。每家适配器自带一个翻译函数，DeepSeek 那份在 `translate.ts`，pi-ai 那份在 `stream.ts`。第五章。
+两条容易被当成「不降级」其实不是的对照。**被截断的工具调用整个丢掉**（`packages/llm/llm/src/assembler.ts:137`）——半截的 JSON 参数不能安全执行，与其给模型看一个不完整的调用，不如不给它看。**适配器禁掉库自带的重试**（`packages/llm/llm-pi-ai/src/adapter.ts:166`），重试交给 agent 层执行，因为重试要留下持久痕迹，而库内部的重试留不下。
 
-第三个：**失败从哪几个口冒出来**。三个——适配器抛异常、适配器以带内 `finish` 收尾、分帧器在流中途抛。第六章。
+请求扩展是唯一允许降级的地方：字段的提供方一抛错，那个字段这一次就不带了，只留一条警告（`packages/llm/deepseek-llm-api-extensions/src/index.ts:139`）。被省掉的是一个可选字段，不是请求本身。
 
-还有一个第一辑没提但值得点出的连接：第 04 篇说循环装配的请求是**深冻结**的，`markAgentLoopRequest` 会给它打上标记（`packages/llm/llm/src/call-config.ts:83`）。这一层因此可以区分「循环装配的请求」和「手工拼的一次性请求」：前者不可改，后者由调用方自己负责改到流结束。这条区分是后面第 14 篇「上下文预算」和第 17 篇「前端网关」的基础。
-
-第二辑的下一篇讲沙箱与执行边界。放在这里是顺的：模型接入层解决的是「怎么把请求送出去」，接下来要解决的是「模型让工具做的事在哪儿执行」。
-
-## 八、扩展面：路由、重试、计量各归谁
-
-这三件事常被混在一起谈，但它们**分属三个不同的包，分属三个不同的层**。
-
-### 8.1 路由：注册表说了算
-
-谁服务哪个 provider，由 `LlmRuntime.registerAdapter`（`packages/llm/llm/src/index.ts:383`）决定。规则有三条：
-
-**全有或全无。** 候选路由集先整体校验，一个都不先写（`packages/llm/llm/src/index.ts:419`）。任何一个名字为空、任何一个 provider 已经有主，全部候选作废。
-
-**换路由是一个同步段。** 释放旧的、写入新的、广播 `llm/adapters-updated`，中间不留空窗（`packages/llm/llm/src/index.ts:450`）。**任何观察者都看不到「这个 provider 暂时没人服务」的状态。**
-
-**注册句柄带原子替换。** `handle.replace(providers)` 是给「路由集合由用户配置决定」的插件用的。已释放的句柄调用替换会抛 `REGISTRATION_DISPOSED`。
-
-另外还有一份**目录**：`registerConfigurableProviders`（`packages/llm/llm/src/index.ts:477`）登记那些「配置里写了但可能还没注册」的 provider 路线。目录和注册表是两份数据，前者是「可以配」，后者是「现在能服务」。
-
-广播事件本身是非否决的：某个监听器抛错，不会连带把这次注册搞失败（`packages/llm/llm/src/index.ts:349`）。
-
-### 8.2 重试：策略归 provider，执行归 agent
-
-这是这一层最容易被误解的一处分工。
-
-**策略是 provider 的。** 适配器通过 `providerRetryPolicy` 声明这条线路的重试策略（`packages/llm/llm/src/index.ts:205`），在**注册的时候**解析成不可变对象（`packages/llm/llm/src/retry-policy.ts:156`）并跟注册一起存下来。默认是普通模式：最多五次，退避 500 毫秒起步，上限 10 秒，带 10% 抖动（`packages/llm/llm/src/retry-policy.ts:15`）。可重试的码是固定的一份：空响应、非法工具参数、限流、服务端错误、超时、传输错误（`packages/llm/llm/src/retry-policy.ts:19`）。
-
-**执行是 agent 层的。** `dsh-llm-retry` 挂在 `agent/request-error` 事件上（`packages/llm/llm-retry/src/index.ts:241`）。它先看失败码在不在可重试集合里（`packages/llm/llm-retry/src/index.ts:213`），再看累计次数有没有超上限（`packages/llm/llm-retry/src/index.ts:221`），然后决定等多久。
-
-等待时长有个优先级：provider 明确要求的延迟优先，但**要求得太长就放弃**——普通模式下 provider 要等 60 秒而上限是 10 秒，这一路就不重试（`packages/llm/llm-retry/src/index.ts:228`）。always 模式改用本地退避。
-
-每一次重试都先落盘再等待：`llm/retry` 记下失败事实，延迟结束记 `llm/retry-started`（`packages/llm/llm-retry/src/index.ts:185`）。**重试是一次新的持久轮次，不是把上一次悄悄抹掉。**
-
-代价：重试延迟落在 agent 层，模型接入层完全不知道。**从 provider 的角度看，一次会话里可能连着发好几次一样的请求**，而每次请求都有独立的重试计数。
-
-### 8.3 计量：provider 说了算，启发式只兜底
-
-计量是纯投影。`tokenUsageProjectionDefinition`（`packages/llm/token-meter/src/usage-projection.ts:111`）从会话事件里读出 provider 报上来的用量，累加成分桶的总量：未缓存输入、输出、缓存读、缓存写。
-
-重试会让同一个 step 报两次用量。投影靠 `llm/retry-started` 把上一份清空再记新的（`packages/llm/token-meter/src/usage-projection.ts:117`），所以**重试后的用量顶掉重试前的，不重复累加**。
-
-本地估算（`packages/llm/token-meter/src/estimate.ts:13`）用固定密度——四个字符一个 token——加上每块的结构开销。**它只是兜底**，在 provider 还没报 usage 之前给个量级。
-
-上下文压力另有一份投影：`pressureTokens` 是提示词侧的占用，输入加缓存流量，不含输出（`packages/llm/token-meter/src/usage-projection.ts:78`）。这一份是第 14 篇「上下文预算」的地基。
-
-### 8.4 请求扩展：一条给插件的窄缝
-
-插件可以往官方请求里加顶层字段和 `x-deepseek-harness-` 请求头（`packages/llm/deepseek-llm-api-extensions/src/index.ts:83`）。约束三条：字段名不能撞基础字段；请求头名必须是小写连字符的 `x-deepseek-harness-` 前缀（`packages/llm/deepseek-llm-api-extensions/src/index.ts:39`）；不能占用适配器保留的三个头（`packages/llm/deepseek-llm-api-extensions/src/index.ts:40`）。
-
-有一个行为要留意：**某个字段的提供方抛错，这个字段在这次请求里被整个省略掉，只记一次警告**（`packages/llm/deepseek-llm-api-extensions/src/index.ts:139`），请求照发。代价是**字段的缺失是静默的**。
-
-![路由、重试与计量的归属](figs/dsh-llm-owners.svg)
-
-## 九、这套设计的账单
+## 五、代价：接入层的账单
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -453,7 +418,7 @@ export type StreamChunk =
 
 **最后是最贵的一条：这一层是薄层，所以薄层里不能藏决策。** 一旦某个适配器开始自己做重试、自己降级、自己补字段，上层就再也说不清一次请求实际发了什么。**保持薄层是有代价的——所有麻烦的策略都得放到别处去。**
 
-## 十、运行期怎么验证
+## 六、怎么验证：接入层的性质
 
 这一层的问题大多不报错，所以验证手段要选「能看见的东西」。
 
@@ -473,6 +438,59 @@ export type StreamChunk =
 这个实验能一次验证三件事：分片协议长什么样、组装器怎么折叠、以及「适配器只需要实现一个方法」是不是真的。**它不需要网络，也不需要任何 provider 凭据**，应该是接手这套接入层时跑的第一个测试。
 
 其次是把请求头打出来。beta 通道、归属头、会话 id、压缩标记这四样只在请求头里，日志里一个字都没有。**要排查「模型为什么没用这个工具」，唯一可靠的办法是看这一行。**
+
+## 七、还能接什么：路由、重试与计量各归谁
+
+### 7.1 三件事分属三个不同的包
+
+这三件事常被混在一起谈，但它们**分属三个不同的包，分属三个不同的层**。
+
+#### 路由：注册表说了算
+
+谁服务哪个 provider，由 `LlmRuntime.registerAdapter`（`packages/llm/llm/src/index.ts:383`）决定。规则有三条：
+
+**全有或全无。** 候选路由集先整体校验，一个都不先写（`packages/llm/llm/src/index.ts:419`）。任何一个名字为空、任何一个 provider 已经有主，全部候选作废。
+
+**换路由是一个同步段。** 释放旧的、写入新的、广播 `llm/adapters-updated`，中间不留空窗（`packages/llm/llm/src/index.ts:450`）。**任何观察者都看不到「这个 provider 暂时没人服务」的状态。**
+
+**注册句柄带原子替换。** `handle.replace(providers)` 是给「路由集合由用户配置决定」的插件用的。已释放的句柄调用替换会抛 `REGISTRATION_DISPOSED`。
+
+另外还有一份**目录**：`registerConfigurableProviders`（`packages/llm/llm/src/index.ts:477`）登记那些「配置里写了但可能还没注册」的 provider 路线。目录和注册表是两份数据，前者是「可以配」，后者是「现在能服务」。
+
+广播事件本身是非否决的：某个监听器抛错，不会连带把这次注册搞失败（`packages/llm/llm/src/index.ts:349`）。
+
+#### 重试：策略归 provider，执行归 agent
+
+这是这一层最容易被误解的一处分工。
+
+**策略是 provider 的。** 适配器通过 `providerRetryPolicy` 声明这条线路的重试策略（`packages/llm/llm/src/index.ts:205`），在**注册的时候**解析成不可变对象（`packages/llm/llm/src/retry-policy.ts:156`）并跟注册一起存下来。默认是普通模式：最多五次，退避 500 毫秒起步，上限 10 秒，带 10% 抖动（`packages/llm/llm/src/retry-policy.ts:15`）。可重试的码是固定的一份：空响应、非法工具参数、限流、服务端错误、超时、传输错误（`packages/llm/llm/src/retry-policy.ts:19`）。
+
+**执行是 agent 层的。** `dsh-llm-retry` 挂在 `agent/request-error` 事件上（`packages/llm/llm-retry/src/index.ts:241`）。它先看失败码在不在可重试集合里（`packages/llm/llm-retry/src/index.ts:213`），再看累计次数有没有超上限（`packages/llm/llm-retry/src/index.ts:221`），然后决定等多久。
+
+等待时长有个优先级：provider 明确要求的延迟优先，但**要求得太长就放弃**——普通模式下 provider 要等 60 秒而上限是 10 秒，这一路就不重试（`packages/llm/llm-retry/src/index.ts:228`）。always 模式改用本地退避。
+
+每一次重试都先落盘再等待：`llm/retry` 记下失败事实，延迟结束记 `llm/retry-started`（`packages/llm/llm-retry/src/index.ts:185`）。**重试是一次新的持久轮次，不是把上一次悄悄抹掉。**
+
+代价：重试延迟落在 agent 层，模型接入层完全不知道。**从 provider 的角度看，一次会话里可能连着发好几次一样的请求**，而每次请求都有独立的重试计数。
+
+#### 计量：provider 说了算，启发式只兜底
+
+计量是纯投影。`tokenUsageProjectionDefinition`（`packages/llm/token-meter/src/usage-projection.ts:111`）从会话事件里读出 provider 报上来的用量，累加成分桶的总量：未缓存输入、输出、缓存读、缓存写。
+
+重试会让同一个 step 报两次用量。投影靠 `llm/retry-started` 把上一份清空再记新的（`packages/llm/token-meter/src/usage-projection.ts:117`），所以**重试后的用量顶掉重试前的，不重复累加**。
+
+本地估算（`packages/llm/token-meter/src/estimate.ts:13`）用固定密度——四个字符一个 token——加上每块的结构开销。**它只是兜底**，在 provider 还没报 usage 之前给个量级。
+
+上下文压力另有一份投影：`pressureTokens` 是提示词侧的占用，输入加缓存流量，不含输出（`packages/llm/token-meter/src/usage-projection.ts:78`）。这一份是第 14 篇「上下文预算」的地基。
+
+#### 请求扩展：一条给插件的窄缝
+
+插件可以往官方请求里加顶层字段和 `x-deepseek-harness-` 请求头（`packages/llm/deepseek-llm-api-extensions/src/index.ts:83`）。约束三条：字段名不能撞基础字段；请求头名必须是小写连字符的 `x-deepseek-harness-` 前缀（`packages/llm/deepseek-llm-api-extensions/src/index.ts:39`）；不能占用适配器保留的三个头（`packages/llm/deepseek-llm-api-extensions/src/index.ts:40`）。
+
+有一个行为要留意：**某个字段的提供方抛错，这个字段在这次请求里被整个省略掉，只记一次警告**（`packages/llm/deepseek-llm-api-extensions/src/index.ts:139`），请求照发。代价是**字段的缺失是静默的**。
+
+![路由、重试与计量的归属](figs/dsh-llm-owners.svg)
+
 
 ## 自检清单
 

@@ -6,13 +6,13 @@ section: 源码手记
 slug: typert-loader
 ---
 
-> 上一篇讲注册表怎么保管生成物。这一篇讲**这些生成物是怎么被找到的**。
+> **接哪条线**：第 21 篇讲注册表怎么保管生成物，这一篇讲**这些生成物是怎么被找到的**。装载器在 `packages/typert/loader/`，一个源文件，五百零七行，它做的事听起来简单：扫一遍挂载的包，谁导出了 `./typert` 就把谁注册进注册表。
 >
-> 装载器在 `packages/typert/loader/`，一个源文件，五百零七行。它做的事听起来简单：扫一遍挂载的包，谁导出了 `./typert` 就把谁注册进注册表。
+> **读完能回答**：为什么「这个包没有 `./typert` 导出」必须静默，而「导出了但产物坏了」必须响亮，这个分界落在哪一行代码上；产物进注册表之前要过哪几道字段级检查；为什么有一个缓存永远不过期；导入还在飞的时候插件被卸载了会怎样。
 >
-> 但这五百行里藏着这一辑最锋利的几个判断：**什么时候该静默，什么时候必须响亮；一个产物坏在哪儿算谁的错；以及为什么有一个缓存永远不过期。**
+> **下一篇**：第 23 篇讲网关——一个类型化调用从 Client 到 Host 要过九道闸门。这一篇讲产物怎么进来，第 23 篇讲进来之后怎么被用起来。
 
-## 一、这一层难在哪
+## 一、这一层解决什么问题：产物是怎么被找到的
 
 先说清问题。
 
@@ -35,7 +35,43 @@ slug: typert-loader
 - 一律跳过 → 产物问题永远发现不了，等到某次调用参数没被校验才发现
 - 一律失败 → 整个工作区起不来，因为有几个包碰巧没导出
 
-## 二、三类参与者
+### 1.1 产物路径是怎么读出来的
+
+产物文件的位置不是猜出来的，是从包自己的 `package.json` 里读出来的。装载器认的键是固定的一个：
+
+```ts
+// packages/typert/loader/src/index.ts:40
+export const TYPERT_HOST_EXPORT = './typert'
+```
+
+这个字段有两种写法被接受：一个字符串，或者一个带字符串 `default` 的对象。`typertExportOf()` 只认这两种（`packages/typert/loader/src/index.ts:68`），第三种形状直接抛错——`exports['./typert']` 既不是字符串，也没有字符串的 `default`，装载器无从知道产物在哪。
+
+读出来的相对路径拼在包根目录下，就是产物文件的绝对位置（`packages/typert/loader/src/index.ts:403`）。
+
+注册用的名字取自 `package.json` 的 `name` 字段，取不到才退回 entry 名（`packages/typert/loader/src/index.ts:398`）。归属校验时比对的就是这个名字。
+
+包根也不一定是 `require.resolve` 出来的。装载器先问 Cordis 的 `pluginPackages` 服务要这个包的清单（`packages/typert/loader/src/index.ts:378`），拿得到就用它给的 manifest 路径，拿不到才退回自己解析 `<pkg>/package.json`（`packages/typert/loader/src/index.ts:381`）。
+
+名字本身还有一层前置判断：一个含斜杠的名字，如果不是 `@scope/name` 的形状，就是子路径写法而不是包根（`packages/typert/loader/src/index.ts:365`）。这种名字被 `config.packages` 点名过就报错，没被点名就静默判定为「不是贡献者」——`cordis:include` 这类 loader 内置项走的正是这条路。
+
+## 二、词汇：manifest、贡献与三种来源
+
+装载器碰到的词分两类——契约形状与运行时通用件；[术语表](/categories/deepseek-harness/glossary/)里有各自的条目。
+
+| 词 | 一句话 |
+| --- | --- |
+| manifest | 一个包导出的生成产物的形状；装载器在产物进入注册表之前逐字段校验它 |
+| 服务 | 可注册、可撤销的能力单元；loader 与注册表都是这样两个服务 |
+| effect | 登记在 ctx 上、随 fiber 一起撤销的一段注册 |
+| 调用描述符 | 一个方法被开放之后本地反射出来的全部信息；manifest 里装的就是它们 |
+| codec | 一个边界值怎么被校验与转换的契约；装载器只接受 `strict` |
+| 降级 | 缺少某个可选能力时换一条更弱的路继续；装载器这一层不提供降级路径 |
+
+产物是编译进包里的静态文件，运行时没有编译器。它与运行时之间只隔着一次动态 import 和一次逐字段校验——这两步分别由装载器的两个入口承担。
+
+## 三、它怎么工作：增量发现与逐字段校验
+
+### 3.1 三类参与者与各自的失败方式
 
 装载器要处理三种来源，它们对待方式不同。
 
@@ -51,7 +87,7 @@ slug: typert-loader
 
 **不是所有贡献都来自构建产物。** 手写的 wire schema、测试里的临时组合、非 loader 组合——这些直接调注册表就行。
 
-### 2.1 插件的身份从哪来
+#### 插件的身份从哪来
 
 loader 订阅 Cordis 的 `internal/plugin` 事件，从中取 fiber 的 entry 名：
 
@@ -66,7 +102,7 @@ ctx.on('internal/plugin', (fiber) => {
 
 包名就是 entry 名。这条约定让「配置里写的名字」与「npm 包名」是同一个字符串，loader 不需要额外映射。
 
-### 2.2 锚点是配置树，不是这个包
+#### 锚点是配置树，不是这个包
 
 解析包路径需要 `require.resolve`。用哪个 `require`？
 
@@ -91,9 +127,9 @@ throw new Error('typert-loader: ctx.baseUrl is unset — the loader needs the co
 
 **这是硬失败，不是降级。** 没有锚点就意味着一个包都解析不出来，如果这时候静默跳过，结果是「什么都没注册」——一个安静的空注册表。
 
-## 三、主机制之一：增量扫描
+### 3.2 增量扫描：脏标记与微任务合并
 
-### 3.1 脏标记 + 微任务
+#### 脏标记 + 微任务
 
 loader 不是定时轮询，而是**事件驱动 + 微任务合并**：
 
@@ -121,7 +157,7 @@ queueMicrotask(() => {
 
 `dirty` 是 `Set`，所以重复的名字自动去重。
 
-### 3.2 激活阶段复用同一条路径
+#### 激活阶段复用同一条路径
 
 ```ts
 // packages/typert/loader/src/index.ts:492
@@ -139,7 +175,7 @@ await Promise.all(flush((err) => { failures.push(err) }))
 
 **订阅在填充之前。** 激活过程中新到的 entry 会落进同一个脏集合，而 Set 的幂等性让重叠无害。
 
-### 3.3 对账时重新确认活性
+#### 对账时重新确认活性
 
 `processOne` 在真正注册之前会再问一次「这个 entry 还在吗」：
 
@@ -177,7 +213,7 @@ const task = loadManifest(artifact.packageName, artifact.path).then((manifest) =
 
 这个「悄悄」是对的：entry 已经卸载了，没人需要它的产物。丢掉它不是故障。
 
-### 3.4 一个微妙的点：pending 与 registered 分开
+#### 一个微妙的点：pending 与 registered 分开
 
 ```ts
 // packages/typert/loader/src/index.ts:445
@@ -188,7 +224,7 @@ if (registered.has(entryName) || pending.has(entryName)) return undefined
 
 只查 `registered` 会导致同一个包被并发导入两次——两次 import 同一个模块，虽然 Node 会缓存模块，但两次 `register()` 会触发注册表的重复检查，第二个抛错。
 
-### 3.5 两臂 settle
+#### 两臂 settle
 
 ```ts
 // packages/typert/loader/src/index.ts:452
@@ -206,9 +242,9 @@ void task.then(settle, settle)
 
 这是个小陷阱，但它在生产代码里出现过很多次。
 
-## 四、主机制之二：产物的逐字段校验
+### 3.3 逐字段校验：产物进注册表前的最后一道
 
-### 4.1 校验发生在模块边界
+#### 校验发生在模块边界
 
 `validateTypertManifest(pkgName, exported)`（`packages/typert/loader/src/index.ts:90`）是**模块与文件之间的那道边界**。源码注释说得很准：
 
@@ -226,7 +262,7 @@ loading = import(pathToFileURL(path).href).then(
 
 **校验在注册之前。** 注册表会再校验一遍自己关心的部分（重复键之类），但产物自身的形状是这里的事。
 
-### 4.2 第一条：产物必须归它自己的包
+#### 第一条：产物必须归它自己的包
 
 ```ts
 // packages/typert/loader/src/index.ts:95
@@ -243,7 +279,7 @@ if (manifest.package !== pkgName) {
 
 错误信息直接点名「产物必须归导出它的包所有」，算是把这类故障的诊断做在了入口。
 
-### 4.3 第二条：face 必须是 host
+#### 第二条：face 必须是 host
 
 ```ts
 // packages/typert/loader/src/index.ts:100
@@ -254,7 +290,7 @@ if (manifest.face !== 'host') {
 
 loader 只认 host face。Client face 的产物走的是另一条路（`./client/typert`），由 Client 自己装。
 
-### 4.4 第三条：每个 schema 必须有工厂
+#### 第三条：每个 schema 必须有工厂
 
 ```ts
 // packages/typert/loader/src/index.ts:111
@@ -266,7 +302,7 @@ if (typeof schema.create !== 'function') {
 
 `create` 是个函数——这正是第 21 篇讲的惰性物化。**产物里放的是工厂，不是 schema 实例。** 因为 schema 实例属于某个进程 realm，跨包共享实例会有 realm 问题。
 
-### 4.5 第四条：调用描述符的十五道检查
+#### 第四条：调用描述符的十五道检查
 
 `requireInvocation`（`packages/typert/loader/src/index.ts:203`）是校验里最长的部分。逐条看：
 
@@ -361,7 +397,7 @@ if (lookupCount !== 1 || parameter?.source !== 'lookup' || parameter.lookup !== 
 
 **这条校验挡住的是一类极难查的歧义**：scope 说「用这个 Context 的身份替换掉那个 lookup 参数」，但有两个 lookup 参数时，「那个」指谁？
 
-### 4.6 不触发 getter 的检查方式
+#### 不触发 getter 的检查方式
 
 有一个细节值得单独说。校验 JSON Schema 投影时，代码不用普通的属性访问：
 
@@ -386,9 +422,12 @@ for (const key of ['description', 'jsonSchemaError']) {
 
 **校验器绝不触发被校验对象的惰性逻辑。** 这既避免了在校验阶段跑投影，也避免了校验本身改变产物状态。
 
-## 五、边界与例外：五种失败
 
-### 5.1 静默跳过
+## 四、哪些地方故意不降级：五种失败与两个时刻
+
+### 4.1 五种失败方式
+
+#### 静默跳过
 
 从 Loader entry 发现、且包没有 `./typert` 导出：
 
@@ -403,7 +442,7 @@ return resolved
 
 **没有日志，没有警告。** 因为工作区里绝大多数包都这样。
 
-### 5.2 显式包解析不到
+#### 显式包解析不到
 
 ```ts
 // packages/typert/loader/src/index.ts:368
@@ -416,7 +455,7 @@ throw new Error(
 
 同样的错误在两条路径上都有——specifier 形状不对（子路径形式）走 `packages/typert/loader/src/index.ts:368`，`require.resolve` 抛错走 `packages/typert/loader/src/index.ts:386`。
 
-### 5.3 显式包没有导出
+#### 显式包没有导出
 
 ```ts
 // packages/typert/loader/src/index.ts:400
@@ -429,7 +468,7 @@ if (rel === undefined && configured.has(pkgName)) {
 
 差异就在 `configured.has(pkgName)` 这一个条件上。
 
-### 5.4 导入失败
+#### 导入失败
 
 ```ts
 // packages/typert/loader/src/index.ts:414
@@ -440,7 +479,7 @@ throw new Error(
 
 **产物文件存在但 import 失败**——语法错误、依赖缺失、顶层抛错——都走这里。错误信息里带了路径。
 
-### 5.5 激活期聚合，稳态期记录
+#### 激活期聚合，稳态期记录
 
 激活期的失败会聚合成一个 `AggregateError`：
 
@@ -477,76 +516,8 @@ for (const task of flush((err) => { ctx.logger.error(err) })) void task
 稳态期的失败是**运行期失败**——工作区已经在跑了，一个后来挂载的坏包不该让正在服务的部分全部倒下。
 :::
 
-## 六、与上游其它部分的关系
 
-### 6.1 与注册表的关系
-
-loader 只调两个注册表接口：`ctx.typert.register(manifest)` 与订阅。**它不直接碰注册表的内部结构。**
-
-### 6.2 与生成器的关系
-
-loader 消费生成器的产物形状（`TypertContribution`），但**不重新生成任何东西**。它连产物长什么样都不假设——只按 manifest 的字段逐个检查。
-
-### 6.3 与 Cordis loader 的关系
-
-`inject = ['typert', 'loader']`（`packages/typert/loader/src/index.ts:45`）。loader 需要这两个服务。
-
-它还声明了 `import type {} from '@deepseek-ai/cordis-plugin-loader'`——只是为了让 `ctx.loader` 的类型可用。
-
-### 6.4 与 boot 的关系
-
-`import type {} from '@deepseek-ai/dsh-app-boot'`。loader 用的 `ctx.baseUrl` 是 boot 提供的配置树锚点。
-
-## 七、与前二十一篇的接口
-
-这一篇是第三辑的第三篇，正好落在前两篇中间：
-
-- 第 20 篇定义词汇
-- 第 21 篇保管词汇的实例
-- **这一篇负责把词汇从磁盘搬进注册表**
-- 第 23 篇讲这些词汇怎么在一次真实调用里被用起来
-
-第 21 篇留的那个问题——「注册表里的东西怎么被用起来」——这一篇答了一半：它讲的是怎么**进来**。另一半留给网关。
-
-第 19 篇提过「产物怎么进到运行时」这四步，这一篇把那四步的前两步展开了：**发现**（增量扫描）与**校验**（逐字段）。第三步注册是第 21 篇的内容，第四步服务的可用性属于网关那篇。
-
-## 八、扩展面：这套装载能接什么
-
-### 8.1 显式声明嵌套的插件
-
-`packages` 配置项（`packages/typert/loader/src/index.ts:48`）的用途很具体：
-
-> Explicit `packages` cover plugins nested behind another Loader entry, whose Cordis fibers carry no resolvable package specifier.
-
-有些插件被嵌套在另一个 Loader 配置项下面，**它的 fiber 上没有可解析的包说明符**——增量扫描扫不到它。
-
-这时候在 `packages` 里点名：
-
-```yaml
-- name: '@deepseek-ai/dsh-typert-loader'
-  packages:
-    - '@deepseek-ai/some-nested-plugin'
-```
-
-点名的包**必须**解析得到且导出 `./typert`，否则响亮失败。
-
-### 8.2 手写贡献绕过 loader
-
-不产出 `./typert` 产物的东西，直接调 `ctx.typert.register()`。测试、非 loader 组合、手写 schema 走这条路。
-
-### 8.3 扩展 manifest 的检查项
-
-`validateTypertManifest` 是一串 `requireX` 函数的组合。加一种新的产物字段，就加一个 `requireX` 调用。
-
-**但要注意这条扩展的方向性**：检查只会变严，不会变松。加一条检查可能让已有的产物失效。
-
-### 8.4 这套装载的适用边界
-
-**它是 Node-only 的。** 浏览器里没有 `node:fs` 与 `node:module`，也没有 `require.resolve`。
-
-而且它**只处理 host face**。Client face 的产物由 Client 侧的注册表自己装。
-
-## 九、这套设计的账单
+## 五、代价：静默、聚合与永不过期的缓存
 
 | 机制 | 代价 | 什么时候开始咬人 |
 | --- | --- | --- |
@@ -597,9 +568,11 @@ loader 分不出来。**它按「不参与」处理。**
 
 如果产物有顶层副作用（比如注册全局的东西），那个副作用已经发生了。丢弃的只是「注册进注册表」这一步。
 
-## 十、运行期怎么验证
+## 六、怎么验证：装载器的八条故障注入
 
-### 10.1 验证「静默与响亮」
+### 6.1 装载器的八条注入
+
+#### 验证「静默与响亮」
 
 两组的对照实验：
 
@@ -611,47 +584,107 @@ loader 分不出来。**它按「不参与」处理。**
 // 期望：抛 "does not export \"./typert\""
 ```
 
-### 10.2 验证「产物必须归自己所有」
+#### 验证「产物必须归自己所有」
 
 手工造一个产物，把 `TYPERT.package` 改成别的包名，然后放进一个包的 `./typert` 导出里。
 
 校验失败，消息是 `the manifest must be owned by the package that exports it`。
 
-### 10.3 验证「strict codec 是硬要求」
+#### 验证「strict codec 是硬要求」
 
 造一个 `mode: 'src-json'` 的 codec 当参数 codec。
 
 校验失败，消息是 `must use a strict codec`。**不是**「这个 codec 有点问题」，而是不接受非 strict。
 
-### 10.4 验证「scope 只能选中唯一的 lookup 参数」
+#### 验证「scope 只能选中唯一的 lookup 参数」
 
 造一个有两个 lookup 参数的调用，再挂一个 scope。
 
 校验失败，消息是 `must select its only lookup parameter`。
 
-### 10.5 验证「校验不触发 getter」
+#### 验证「校验不触发 getter」
 
 在产物里放一个会打日志的 `jsonSchema` getter，然后走一遍校验。
 
 期望现象：**日志里没有那个 getter 的输出。** 校验通过，且 getter 没被调用。
 
-### 10.6 验证「缓存不过期」
+#### 验证「缓存不过期」
 
 运行期给一个已挂载的包加上 `./typert` 导出（或让它的导出从无变成有），然后再触发一次对账。
 
 期望现象：**仍然不被认出来。** 要重启进程才生效。
 
-### 10.7 验证「激活期聚合，稳态期记录」
+#### 验证「激活期聚合，稳态期记录」
 
 启动时让一个包产物坏掉——期望整个启动失败，错误是 `AggregateError`，消息里列出每个失败。
 
 然后在运行期挂载一个坏包——期望**启动不受影响**，日志里一条 error。
 
-### 10.8 验证「导入期间卸载会静默丢弃」
+#### 验证「导入期间卸载会静默丢弃」
 
 挂载一个包，在它的产物 import 还没完成时立刻卸载。
 
 期望现象：**不抛错，不注册。** 而产物模块的顶层代码已经执行过了。
+
+
+## 七、还能接什么：装载器与注册表、boot 的接口
+
+### 7.1 装载器与注册表、生成器、boot 的关系
+
+#### 与注册表的关系
+
+loader 只调两个注册表接口：`ctx.typert.register(manifest)` 与订阅。**它不直接碰注册表的内部结构。**
+
+#### 与生成器的关系
+
+loader 消费生成器的产物形状（`TypertContribution`），但**不重新生成任何东西**。它连产物长什么样都不假设——只按 manifest 的字段逐个检查。
+
+#### 与 Cordis loader 的关系
+
+`inject = ['typert', 'loader']`（`packages/typert/loader/src/index.ts:45`）。loader 需要这两个服务。
+
+它还声明了 `import type {} from '@deepseek-ai/cordis-plugin-loader'`——只是为了让 `ctx.loader` 的类型可用。
+
+#### 与 boot 的关系
+
+`import type {} from '@deepseek-ai/dsh-app-boot'`。loader 用的 `ctx.baseUrl` 是 boot 提供的配置树锚点。
+
+### 7.2 这套装载还能接什么
+
+#### 显式声明嵌套的插件
+
+`packages` 配置项（`packages/typert/loader/src/index.ts:48`）的用途很具体：
+
+> Explicit `packages` cover plugins nested behind another Loader entry, whose Cordis fibers carry no resolvable package specifier.
+
+有些插件被嵌套在另一个 Loader 配置项下面，**它的 fiber 上没有可解析的包说明符**——增量扫描扫不到它。
+
+这时候在 `packages` 里点名：
+
+```yaml
+- name: '@deepseek-ai/dsh-typert-loader'
+  packages:
+    - '@deepseek-ai/some-nested-plugin'
+```
+
+点名的包**必须**解析得到且导出 `./typert`，否则响亮失败。
+
+#### 手写贡献绕过 loader
+
+不产出 `./typert` 产物的东西，直接调 `ctx.typert.register()`。测试、非 loader 组合、手写 schema 走这条路。
+
+#### 扩展 manifest 的检查项
+
+`validateTypertManifest` 是一串 `requireX` 函数的组合。加一种新的产物字段，就加一个 `requireX` 调用。
+
+**但要注意这条扩展的方向性**：检查只会变严，不会变松。加一条检查可能让已有的产物失效。
+
+#### 这套装载的适用边界
+
+**它是 Node-only 的。** 浏览器里没有 `node:fs` 与 `node:module`，也没有 `require.resolve`。
+
+而且它**只处理 host face**。Client face 的产物由 Client 侧的注册表自己装。
+
 
 ## 自检清单
 

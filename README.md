@@ -66,7 +66,7 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | 软件系统设计笔记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
-| DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，三辑二十三篇：第一辑六篇拆骨架（插件内核、配置装配、会话日志、智能体循环、工具调用、一次请求的完整链路），第二辑十二篇铺能力面（模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端、检索），第三辑五篇走类型面（类型系统与代码生成、契约层的词汇表、注册表、装载器、一次远程调用的九道闸门） | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
+| DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，四辑二十三篇：骨架（01–06）→ 一次请求的一生（07–13）→ 请求之外（14–18）→ 类型（19–23），一条从「有哪些东西」到「一次调用怎么走」再到「类型怎么保证」的学习线 | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
 
 完整阅读入口：
 
@@ -177,6 +177,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记六十四篇的分组结构、编号换算与生成流水线 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
 | [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记二十三篇的篇目结构、交互台与生成流水线 |
+| [docs/deepseek-harness-roadmap.md](./docs/deepseek-harness-roadmap.md) | 同一专题的路线图：四辑的递进与每篇读完能回答什么 |
+| [docs/deepseek-harness-glossary.md](./docs/deepseek-harness-glossary.md) | 同一专题的术语表：跨篇反复出现的词，每个词只定义一次 |
 | [docs/deepseek-harness-expansion-map.md](./docs/deepseek-harness-expansion-map.md) | 这个专题还能写什么：上游子系统的可写性地图与加值检验 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |

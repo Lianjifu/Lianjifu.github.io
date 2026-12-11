@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>前两篇讲的是内核机制与运行时怎么装配起来。这一篇讲状态：<strong>模型看见的东西、界面看见的东西、崩溃之后要重建的东西，是不是同一份数据。</strong></p>
-  <p>DeepSeek Harness 的答案是「是」——一份只追加的日志，所有视图都从它投影出来。这一篇按「事件三域 → 结算规则 → 投影 → 物理格式 → 发布协议 → 迁移与 fork」的次序走一遍这条不变式怎么落地，以及它带来的那笔账。</p>
+  <p><strong>接哪条线</strong>：第 02 篇讲完了运行时怎么被装配起来——配置树怎么算出来、补丁怎么结算。这一篇讲状态存哪：模型看见的东西、界面看见的东西、崩溃之后要重建的东西，是不是同一份数据。</p>
+  <p><strong>读完能回答</strong>：事件为什么分三个域，判断一件事该落哪个域的标准是什么；一次失败的模型尝试为什么不能进模型历史，界面状态与模型历史为什么是两条读路径；两个进程同时写一个会话时，靠什么保证只有一个赢家。</p>
+  <p><strong>下一篇</strong>：第 04 篇讲循环。状态摆好了，接下来是模型请求一次之后，运行时按什么次序做哪几步，每一步失败时退到哪里。</p>
 </blockquote>
 
-<h2 id="dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</h2>
+<h2 id="dsh-03-1-这一层解决什么问题-模型所见必须能被重建">一、这一层解决什么问题：模型所见必须能被重建</h2>
 
 <p>源码手记系列的第三篇。上一篇讲配置树怎么被算出来；这一篇讲算出来的运行时<strong>把状态存在哪</strong>。</p>
 <p>写 Agent 最容易出的错，不是模型答得不好，是<strong>系统自己说不清模型当时看见了什么</strong>。界面显示的对话、模型收到的历史、事后审计的记录，三者各存一份，于是必然出现「界面和实际不一致」。</p>
@@ -215,7 +216,24 @@
 <p>判断的代价也是真的：<strong>有些东西明显不该进日志</strong>——流式 chunk、进度百分比、临时的 UI 状态。把它们塞进 durable 域，会让日志体积按交互频率增长；塞进 live 域，则重放时看不到。于是每个插件作者都要自己做一次这个取舍，而这正是这套架构把复杂度外推给使用者的地方。</p>
 <p>反过来说，<strong>日志里有的东西一定是能被复述的</strong>。一条 durable 事件意味着「这件事发生过了，而且发生过什么样」——如果某件事你不想让它出现在历史记录里，那它就不该是 durable。</p>
 
-<h2 id="dsh-03-2-事件分三个域">二、事件分三个域</h2>
+<h2 id="dsh-03-2-词汇-会话这一层的三个词">二、词汇：会话这一层的三个词</h2>
+
+<p>这一层有三个词贯穿始终。它们的正式定义写在<a href="/categories/deepseek-harness/glossary/">术语表</a>里，下面只留各自负责哪一段。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事件日志</td><td>模型所见的一切的唯一事实源；不是摘要，是足以重建模型所见的完整记录</td></tr>
+      <tr><td>投影</td><td>从同一份日志长出来的只读视图；界面状态与模型历史是它的两条读路径</td></tr>
+      <tr><td>不可变代</td><td>日志的物理组织单位；一代只追加不改写，迁移只前进不回退</td></tr>
+  </tbody>
+</table>
+<p>第三章按「事件三域 → 结算 → 投影 → 物理格式 → 发布 → 迁移」的顺序走一遍。</p>
+
+<h2 id="dsh-03-3-它怎么工作-事件从落盘到重放">三、它怎么工作：事件从落盘到重放</h2>
+
+<h3 id="dsh-03-3-1-事件分三个域">3.1 事件分三个域</h3>
 
 <p>事件按用途分三域，这是理解后面所有机制的前提。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-domains.svg" alt="事件分三个域，各有各的用途" loading="lazy"><figcaption>事件分三个域，各有各的用途</figcaption></figure>
@@ -236,7 +254,7 @@
 <p>durable 域向外广播的通道是 <code>session/event</code>（<code>packages/core/session/src/index.ts:75</code>），它带<strong>作用域过滤</strong>：agent 作用域下的监听器只收到从这个 agent 的上下文进入的会话的事件。这条过滤让「一个会话只通知关心它的监听器」成为默认。</p>
 <p>三域的分工可以用一句话检验：<strong>这件事需要在重启后还在吗？</strong> 需要，就进 durable；只是「现在正在发生」，就进 live；只是给某个能力加策略，就进 capability。</p>
 
-<h2 id="dsh-03-3-成功的产出与失败的产出分开记">三、成功的产出与失败的产出分开记</h2>
+<h3 id="dsh-03-3-2-成功的产出与失败的产出分开记">3.2 成功的产出与失败的产出分开记</h3>
 
 <p>模型的一次尝试有三种结局，全部落在日志里，但落在<strong>不同的事件</strong>上。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-assistant.svg" alt="一次模型尝试的四种结局" loading="lazy"><figcaption>一次模型尝试的四种结局</figcaption></figure>
@@ -269,7 +287,7 @@
 <p>会话日志里还有一件容易被忽略的事：<strong>读路径会拒绝解读不认识的事件类型</strong>。<code>KNOWN_SESSION_EVENT_TYPES</code> 是这份构建认识的全部事件名（<code>packages/core/session/src/known-event-types.ts:9</code>），读日志时遇到表外的类型就拒绝，除非该事件带 <code>ignorable</code> 标记。注释里写明了理由：这样的日志多半由更新的 harness 写入，<strong>静默跳过一个必需事件会重建出错误的会话</strong>——那比重启失败糟得多。</p>
 </aside>
 
-<h2 id="dsh-03-4-投影-同一份日志长出界面状态与模型历史">四、投影：同一份日志长出界面状态与模型历史</h2>
+<h3 id="dsh-03-3-3-投影-同一份日志长出界面状态与模型历史">3.3 投影：同一份日志长出界面状态与模型历史</h3>
 
 <p>日志是唯一事实源，但它不直接被读。有两条读路径。</p>
 <p><strong>第一条是模型历史。</strong> <code>deriveMessages()</code>（<code>packages/core/session-store/src/index.ts:558</code>）把日志投影成 <code>Message[]</code>，每次请求时调一次。模型看到的历史因此永远是从日志推出来的，不是内存里的另一份。</p>
@@ -292,14 +310,14 @@
 <p>三点值得记住：<strong>按「面」的节点增量扩展</strong>，不是每次从头重算；<strong>内容代（`contentGeneration`）变了就整体作废重来</strong>，因为那意味着面被重建过；<strong>返回的是副本</strong>，调用方改不动缓存。</p>
 <p>还有一条细节：<strong>内容为空的 `assistant/message`（比如只带 usage 的 max-tokens 结束）推导出 null，不进 transcript</strong>。空内容不进历史，但事件仍在日志里。</p>
 
-<h3 id="dsh-03-4-1-两条读路径为什么必须分开">4.1 两条读路径为什么必须分开</h3>
+<h4 id="dsh-03-3-3-1-两条读路径为什么必须分开">两条读路径为什么必须分开</h4>
 
 <p>它们服务两类完全不同的读者，诉求也不同。</p>
 <p><strong>模型历史</strong>要的是「尽可能少」：上下文有预算，多一条就是多一份 token。它关心的是语义完整的消息序列——系统段、用户消息、助手消息、工具结果，按角色排列。</p>
 <p><strong>界面状态</strong>要的是「尽可能全」：当前在等什么、上一次工具调用返回了什么、哪些行还在跑。它关心的是结构化的当前状态，而不是一段对话。</p>
 <p>如果用一份数据结构同时服务两者，要么模型上下文里塞满界面需要的细节，要么界面漏掉模型看见的东西。分成两条读路径之后，各自的裁剪互不牵连。</p>
 
-<h3 id="dsh-03-4-2-纯函数-fold-的三条规矩">4.2 纯函数 fold 的三条规矩</h3>
+<h4 id="dsh-03-3-3-2-纯函数-fold-的三条规矩">纯函数 fold 的三条规矩</h4>
 
 <p><strong>第二条是界面状态。</strong> 插件注册一个<strong>纯函数 fold</strong>，把已提交的事件折叠成自己的状态，客户端通过 <code>snapshot()</code> 读它。这条路径由 <code>packages/session/session-projection</code> 提供，契约是 <code>ProjectionDefinition</code>（<code>packages/session/session-projection/src/index.ts:84</code>）：</p>
 <pre><code class="language-ts">export interface ProjectionDefinition&lt;K extends string, S&gt; {
@@ -470,7 +488,7 @@ await internals.fs.link(staged, currentPath)
 <p class="dsh-lab-note">实线是主动发出的，虚线是回给循环的。写与读是两条路：写先进日志，读从投影或模型历史里来。</p>
 </div>
 
-<h2 id="dsh-03-5-物理格式-不可变代">五、物理格式：不可变代</h2>
+<h3 id="dsh-03-3-4-物理格式-不可变代">3.4 物理格式：不可变代</h3>
 
 <p>日志的物理格式是 JSONL，一行一个事件。文件名带版本：<strong>v0 保留原名 `session.jsonl`，之后是 `session.vN.jsonl`，压缩再加 `.zstd`</strong>（<code>packages/session/session-persistence-jsonl/src/format.ts:59</code>）。</p>
 <p>选代规则是硬的：只取<strong>同一编码下数值最大的规范名</strong>（<code>packages/session/session-persistence-jsonl/src/index.ts:253</code> 的 <code>latestGeneration</code>）。非规范名——临时名、大写、前导零、给 v0 加版本号——都不算已提交的代。</p>
@@ -485,7 +503,7 @@ await internals.fs.link(staged, currentPath)
 <p>「已提交的代永不改动」这条规矩有一个很实用的副产品：<strong>回滚变得极其简单</strong>。新版本的数据有问题，把配置退回旧版本，旧版本读到的仍然是完整的旧代，而不是一个被新版本改写过的文件。反过来，如果允许原地改写，历史版本就成了不可信的数据，只能靠备份恢复。</p>
 </aside>
 
-<h2 id="dsh-03-6-独占发布-两个进程抢同一个会话">六、独占发布：两个进程抢同一个会话</h2>
+<h3 id="dsh-03-3-5-独占发布-两个进程抢同一个会话">3.5 独占发布：两个进程抢同一个会话</h3>
 
 <p>写打开的流程是：抢占进程内唯一写者 → 取磁盘 lease → 解码源代 → 需要时先迁移 → <strong>编码、校验、独占发布后继代</strong>（<code>packages/session/session-persistence-jsonl/src/index.ts:501</code> 的 <code>open</code>）。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-session-write.svg" alt="写打开的六个步骤" loading="lazy"><figcaption>写打开的六个步骤</figcaption></figure>
@@ -493,7 +511,7 @@ await internals.fs.link(staged, currentPath)
 <p>撞到 <code>EEXIST</code> 说明<strong>别的进程赢了</strong>。这时正确的做法不是覆盖，而是<strong>校验赢家文件的字节与摘要</strong>，确认它就是我们要的内容，然后接受它。</p>
 <p>这条规则解决的是一个真实存在的竞态：两个进程同时打开同一个会话写会话，各自算出了下一代。硬链接保证只有一个能成功落位，输的那个去读赢家的文件并校验，而不是把对方的结果覆盖掉。</p>
 
-<h3 id="dsh-03-6-1-四道校验-一道都不能省">6.1 四道校验，一道都不能省</h3>
+<h4 id="dsh-03-3-5-1-四道校验-一道都不能省">四道校验，一道都不能省</h4>
 
 <p>发布流程里有四次校验，它们各自防一件不同的事：</p>
 <p><strong>一，临时文件写完后的自校验。</strong> 字节数与摘要都要对上写出来的那份——防的是磁盘写坏或编码过程出错。</p>
@@ -505,7 +523,7 @@ await internals.fs.link(staged, currentPath)
 <p>这里的失败模式很阴险：如果校验做的是「文件存在就算成功」，那么一个<strong>写了一半</strong>的赢家文件会被当成合法的下一代读进来，整个会话从这一代开始就是坏的。所以发布前后的校验是字节与摘要双保险——不是冗余，是唯一能发现「赢家写坏了」的办法。</p>
 </aside>
 
-<h2 id="dsh-03-7-迁移链-每一步一个包">七、迁移链：每一步一个包</h2>
+<h3 id="dsh-03-3-6-迁移链-每一步一个包">3.6 迁移链：每一步一个包</h3>
 
 <p>会话格式会演进，跨版本的迁移因此必须存在。<code>dsh</code> 的做法是<strong>每一个相邻版本迁移是一个独立的包</strong>：<code>session-format-v0-to-v1</code>、<code>v1-to-v2</code>、<code>v2-to-v3</code>、<code>v3-to-v4</code>。链的完整性由 <code>createSessionFormatChain</code> 校验（<code>packages/session/session-format/src/chain.ts</code>），<strong>缺一环直接报错</strong>：</p>
 <pre><code>Session migration v${version}-&gt;v${version+1} is missing</code></pre>
@@ -520,7 +538,54 @@ await internals.fs.link(staged, currentPath)
 <p>迁移是<strong>流式阶段</strong>的：每一阶段产出目标 header 与继承事件数，大日志迁移不必全量驻留内存。</p>
 <p>链上还有一层校验：<code>createSessionFormatChain</code> 检查唯一性与完整性，一个版本只能有一条对应的迁移，缺一环或有多条都在构建期就报出来。这类校验必须靠构建期做——运行时才发现，就意味着<strong>用户的历史会话恰好属于断掉的那一环时才失败</strong>。</p>
 
-<h2 id="dsh-03-8-fork-与-resume-血缘标记">八、fork 与 resume：血缘标记</h2>
+<h2 id="dsh-03-4-哪些地方故意不降级-读不出来就停下">四、哪些地方故意不降级：读不出来就停下</h2>
+
+<p>会话日志这一层有五处宁可停下也不猜的地方。它们各有各的坏数据要挡。</p>
+<p><strong>表外的事件类型不解读。</strong> 这份构建认识的事件名是一张写死的表，遇到表外的类型就拒绝读，除非它自己标了可以忽略（<code>packages/core/session/src/known-event-types.ts:9</code>）。猜着解读会重建出一段错的会话——错会话比读不出来难查得多。</p>
+<p><strong>存下来的版本比这份构建新，直接报错。</strong> 不做「尽力而为」的迁移（<code>packages/session/session-format/src/chain.ts:87</code>）。往下兼容猜出来的结果看上去能读，读出来的每一句都可能来自另一种格式。</p>
+<p><strong>迁移链缺一环，在构建期就报出来。</strong> 链的完整性由一个专门的构造函数守着，缺一环或多一环都不放行（<code>packages/session/session-format/src/chain.ts</code>）。等到运行时才发现，坏掉的是恰好属于那一环的用户的会话。</p>
+<p><strong>落盘失败时报的是「放弃」，不是「结束」。</strong> 结算的次序是先拿到持久化序号、再广播终止帧，追加抛错就走放弃那一支（<code>packages/core/agent-loop/src/assistant-stream.ts:79</code>）。把两者混同，界面上会显示一轮正常收尾，而日志里什么都没有。</p>
+<p><strong>发布时撞上已存在的代，校验赢家而不是覆盖它。</strong> 硬链接落位失败说明别的进程先赢了，这时要读赢家那份并核对字节与摘要（<code>packages/session/session-persistence-jsonl/src/generation.ts:816</code>）。覆盖过去会把别人的结果抹掉，而那份结果可能就是对的。</p>
+
+<h2 id="dsh-03-5-代价-唯一事实源带来的表面症状">五、代价：唯一事实源带来的表面症状</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>写路径变长</td><td>想让模型看见的东西必须先设计成事件</td><td>第一次写插件</td></tr>
+      <tr><td>多代并存占磁盘</td><td>旧代永不删除</td><td>迁移过几次之后</td></tr>
+      <tr><td>读路径偏保守</td><td>新版写的会话旧版打不开</td><td>版本回退时</td></tr>
+      <tr><td>迁移链是硬依赖</td><td>缺一个迁移包，所有跨版本会话都打不开</td><td>打包漏文件时</td></tr>
+      <tr><td>事件种类多</td><td>判断一个改动该落哪个域</td><td>写插件时</td></tr>
+  </tbody>
+</table>
+<p><strong>写路径变长了。</strong> 想让模型看见的东西，必须先设计成会话事件；插件作者多了一道判断题。</p>
+<p><strong>磁盘上同时存在多代文件。</strong> 旧代永不删除（它是源、是追溯依据），清理策略得另外设计。存储占用因此随迁移次数增长。</p>
+<p><strong>读路径偏保守。</strong> 遇到不认识的事件类型就拒绝解读，这是正确的默认值，但意味着<strong>新版 harness 写的会话，旧版打不开</strong>——升级必须连着数据格式一起走。</p>
+<p><strong>迁移链是硬依赖。</strong> 缺一个迁移包，整条链就断，所有跨版本的会话都打不开。这类依赖没法靠运行时降级化解，只能靠构建期检查兜住。</p>
+
+<h2 id="dsh-03-6-怎么验证-会话日志的不变量">六、怎么验证：会话日志的不变量</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>失败的尝试不进模型历史</td><td>让一次请求失败后重放</td><td>历史里没有那次的内容，只有 <code>assistant/attempt</code></td></tr>
+      <tr><td>表外事件类型拒绝解读</td><td>往日志里塞一个未知事件类型</td><td>读取失败，而不是跳过继续</td></tr>
+      <tr><td>已提交代不被改动</td><td>打开会话写一次之后</td><td>旧代文件字节与摘要不变</td></tr>
+      <tr><td>并发写只有一个赢</td><td>两个进程同时写同一个会话</td><td>一方发布成功，另一方校验赢家文件后接受</td></tr>
+      <tr><td>发布的是校验过的内容</td><td>让临时文件在校验前被改</td><td>发布失败，而不是发布出坏代</td></tr>
+      <tr><td>fork 后回合是闭合的</td><td>在 turn 中途 fork</td><td>子会话里那个回合有 <code>forked</code> 原因的收尾</td></tr>
+      <tr><td>未来格式被拒绝</td><td>用旧构建打开新版本会话</td><td>明确报错，而不是重建出错乱会话</td></tr>
+      <tr><td>空内容不进历史</td><td>让模型返回空内容</td><td>事件在日志里，transcript 里没有</td></tr>
+  </tbody>
+</table>
+<p>其中「失败的尝试不进模型历史」最值得自动化验证——它是「模型可见即已记录」这条不变式最容易破的地方，而且破的时候不会报错，只会<strong>悄悄改变模型的行为</strong>。</p>
+
+<h2 id="dsh-03-7-还能接什么-fork-与-resume-的血缘">七、还能接什么：fork 与 resume 的血缘</h2>
 
 <p>fork 的实现是「复制一段包含切点的前缀 + 打血缘标记 + 补合成收尾」（<code>packages/core/session/src/fork.ts:21</code>）：</p>
 <pre><code class="language-ts">export function buildForkSeed(
@@ -543,45 +608,7 @@ await internals.fs.link(staged, currentPath)
 <p>在共享后端上还有一条更严的：<strong>父会话的前缀必须先持久化</strong>，再创建子会话。顺序反了，子会话就可能引用一段还不存在的前缀——读的时候只能靠「猜」来补。</p>
 <p>resume 是另一条路径，它不复制前缀，而是<strong>在同一个会话上继续</strong>：读出当前代、解码、接着往下写。fork 与 resume 的差别因此是「复制一份」还是「接着写」，而这条差别只体现在继承前缀的处理上，其余机制完全共用。</p>
 
-<h2 id="dsh-03-9-这套设计的账单">九、这套设计的账单</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写路径变长</td><td>想让模型看见的东西必须先设计成事件</td><td>第一次写插件</td></tr>
-      <tr><td>多代并存占磁盘</td><td>旧代永不删除</td><td>迁移过几次之后</td></tr>
-      <tr><td>读路径偏保守</td><td>新版写的会话旧版打不开</td><td>版本回退时</td></tr>
-      <tr><td>迁移链是硬依赖</td><td>缺一个迁移包，所有跨版本会话都打不开</td><td>打包漏文件时</td></tr>
-      <tr><td>事件种类多</td><td>判断一个改动该落哪个域</td><td>写插件时</td></tr>
-  </tbody>
-</table>
-<p><strong>写路径变长了。</strong> 想让模型看见的东西，必须先设计成会话事件；插件作者多了一道判断题。</p>
-<p><strong>磁盘上同时存在多代文件。</strong> 旧代永不删除（它是源、是追溯依据），清理策略得另外设计。存储占用因此随迁移次数增长。</p>
-<p><strong>读路径偏保守。</strong> 遇到不认识的事件类型就拒绝解读，这是正确的默认值，但意味着<strong>新版 harness 写的会话，旧版打不开</strong>——升级必须连着数据格式一起走。</p>
-<p><strong>迁移链是硬依赖。</strong> 缺一个迁移包，整条链就断，所有跨版本的会话都打不开。这类依赖没法靠运行时降级化解，只能靠构建期检查兜住。</p>
-
-<h2 id="dsh-03-10-运行期怎么验证">十、运行期怎么验证</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>失败的尝试不进模型历史</td><td>让一次请求失败后重放</td><td>历史里没有那次的内容，只有 <code>assistant/attempt</code></td></tr>
-      <tr><td>表外事件类型拒绝解读</td><td>往日志里塞一个未知事件类型</td><td>读取失败，而不是跳过继续</td></tr>
-      <tr><td>已提交代不被改动</td><td>打开会话写一次之后</td><td>旧代文件字节与摘要不变</td></tr>
-      <tr><td>并发写只有一个赢</td><td>两个进程同时写同一个会话</td><td>一方发布成功，另一方校验赢家文件后接受</td></tr>
-      <tr><td>发布的是校验过的内容</td><td>让临时文件在校验前被改</td><td>发布失败，而不是发布出坏代</td></tr>
-      <tr><td>fork 后回合是闭合的</td><td>在 turn 中途 fork</td><td>子会话里那个回合有 <code>forked</code> 原因的收尾</td></tr>
-      <tr><td>未来格式被拒绝</td><td>用旧构建打开新版本会话</td><td>明确报错，而不是重建出错乱会话</td></tr>
-      <tr><td>空内容不进历史</td><td>让模型返回空内容</td><td>事件在日志里，transcript 里没有</td></tr>
-  </tbody>
-</table>
-<p>其中「失败的尝试不进模型历史」最值得自动化验证——它是「模型可见即已记录」这条不变式最容易破的地方，而且破的时候不会报错，只会<strong>悄悄改变模型的行为</strong>。</p>
-
-<h2 id="dsh-03-11-自检清单">自检清单</h2>
+<h2 id="dsh-03-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>模型请求的输入能不能<strong>只从一份持久化日志</strong>重建出来？</li>
@@ -596,14 +623,13 @@ await internals.fs.link(staged, currentPath)
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>fork 出来的子会话里，有没有哪个回合是永远开着的？</li>
 </ul>
 
-<h2 id="dsh-03-12-小结">小结</h2>
+<h2 id="dsh-03-9-小结">小结</h2>
 
 <p>这一篇的机制可以压成一句：<strong>日志是唯一事实源，所有视图都是它的投影</strong>。为了守住这一句，代码里付出了三样东西——成功与失败分开记的两种事件、纯函数 fold 的投影 seam、以及不可变代加独占发布的持久化协议。</p>
 <p>它最值得学的是<strong>把「记录」和「展示」彻底分开</strong>：界面想要什么就去注册一个 fold，模型想要什么就去读 <code>deriveMessages()</code>，谁也不欠谁。它最贵的地方是<strong>保守</strong>：表外事件拒绝解读、旧代永不删除、迁移链缺一环就断——这些限制在正常运行时毫无存在感，出问题时每一条都会变成一次「打不开」。</p>
-<p>下一篇转到循环：模型请求一次，运行时到底按什么次序做哪几步，以及每一步失败时退到哪里。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-03-1-模型看见的东西必须能被重建">一、模型看见的东西必须能被重建</a><a class="reading-toc-link level-2" href="#dsh-03-2-事件分三个域">二、事件分三个域</a><a class="reading-toc-link level-2" href="#dsh-03-3-成功的产出与失败的产出分开记">三、成功的产出与失败的产出分开记</a><a class="reading-toc-link level-2" href="#dsh-03-4-投影-同一份日志长出界面状态与模型历史">四、投影：同一份日志长出界面状态与模型历史</a><a class="reading-toc-link level-3" href="#dsh-03-4-1-两条读路径为什么必须分开">4.1 两条读路径为什么必须分开</a><a class="reading-toc-link level-3" href="#dsh-03-4-2-纯函数-fold-的三条规矩">4.2 纯函数 fold 的三条规矩</a><a class="reading-toc-link level-2" href="#dsh-03-5-物理格式-不可变代">五、物理格式：不可变代</a><a class="reading-toc-link level-2" href="#dsh-03-6-独占发布-两个进程抢同一个会话">六、独占发布：两个进程抢同一个会话</a><a class="reading-toc-link level-3" href="#dsh-03-6-1-四道校验-一道都不能省">6.1 四道校验，一道都不能省</a><a class="reading-toc-link level-2" href="#dsh-03-7-迁移链-每一步一个包">七、迁移链：每一步一个包</a><a class="reading-toc-link level-2" href="#dsh-03-8-fork-与-resume-血缘标记">八、fork 与 resume：血缘标记</a><a class="reading-toc-link level-2" href="#dsh-03-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-03-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-03-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-03-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-03-1-这一层解决什么问题-模型所见必须能被重建">一、这一层解决什么问题：模型所见必须能被重建</a><a class="reading-toc-link level-2" href="#dsh-03-2-词汇-会话这一层的三个词">二、词汇：会话这一层的三个词</a><a class="reading-toc-link level-2" href="#dsh-03-3-它怎么工作-事件从落盘到重放">三、它怎么工作：事件从落盘到重放</a><a class="reading-toc-link level-3" href="#dsh-03-3-1-事件分三个域">3.1 事件分三个域</a><a class="reading-toc-link level-3" href="#dsh-03-3-2-成功的产出与失败的产出分开记">3.2 成功的产出与失败的产出分开记</a><a class="reading-toc-link level-3" href="#dsh-03-3-3-投影-同一份日志长出界面状态与模型历史">3.3 投影：同一份日志长出界面状态与模型历史</a><a class="reading-toc-link level-4" href="#dsh-03-3-3-1-两条读路径为什么必须分开">两条读路径为什么必须分开</a><a class="reading-toc-link level-4" href="#dsh-03-3-3-2-纯函数-fold-的三条规矩">纯函数 fold 的三条规矩</a><a class="reading-toc-link level-3" href="#dsh-03-3-4-物理格式-不可变代">3.4 物理格式：不可变代</a><a class="reading-toc-link level-3" href="#dsh-03-3-5-独占发布-两个进程抢同一个会话">3.5 独占发布：两个进程抢同一个会话</a><a class="reading-toc-link level-4" href="#dsh-03-3-5-1-四道校验-一道都不能省">四道校验，一道都不能省</a><a class="reading-toc-link level-3" href="#dsh-03-3-6-迁移链-每一步一个包">3.6 迁移链：每一步一个包</a><a class="reading-toc-link level-2" href="#dsh-03-4-哪些地方故意不降级-读不出来就停下">四、哪些地方故意不降级：读不出来就停下</a><a class="reading-toc-link level-2" href="#dsh-03-5-代价-唯一事实源带来的表面症状">五、代价：唯一事实源带来的表面症状</a><a class="reading-toc-link level-2" href="#dsh-03-6-怎么验证-会话日志的不变量">六、怎么验证：会话日志的不变量</a><a class="reading-toc-link level-2" href="#dsh-03-7-还能接什么-fork-与-resume-的血缘">七、还能接什么：fork 与 resume 的血缘</a><a class="reading-toc-link level-2" href="#dsh-03-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-03-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>← 上一篇</small><span>配置装配与运行时拓扑</span></a></div><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>下一篇 →</small><span>智能体循环的回合与步骤</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>← 上一篇</small><span>配置装配与运行时拓扑</span></a></div><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>下一篇 →</small><span>智能体循环的回合与步骤</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

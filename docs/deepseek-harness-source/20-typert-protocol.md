@@ -6,13 +6,13 @@ section: 源码手记
 slug: typert-protocol
 ---
 
-> 上一篇讲代码生成器怎么把 TypeScript 类型固化成契约。这一篇往里走一层，看那份契约本身：**它由哪些词汇组成，每个词汇替谁担责。**
+> **接哪条线**：第 19 篇讲代码生成器怎么把 TypeScript 类型固化成契约。这一篇往里走一层，看那份契约本身：**它由哪些词汇组成，每个词汇替谁担责。** 这一层的代码在 `packages/typert/protocol/`，九个源文件，不注册任何服务，不跑分析，也不生成 schema——它只是一组类型。
 >
-> 这一层的代码在 `packages/typert/protocol/`，一共九个源文件，加起来不到两千行。它不注册任何 Cordis 服务，不跑 TypeScript 分析，也不生成 schema——它只是**一组类型**。
+> **读完能回答**：调用方的身份为什么只能有一个来源，wire 字段为什么设置不了它；一次调用碰到的资源怎么从参数里推出来，漏掉一个会怎样；Host 借给对端的东西为什么用所有权转移而不是引用计数；JSON 边界为什么连 `-0` 与稀疏数组都要挡；失败怎么跨过 bundle 边界被认出来。
 >
-> 但这组类型撑起了整套跨进程调用。少一个词汇，某个决定就得挪到别的层去；挪错了地方，就会在运行期变成一个说不清的故障。
+> **下一篇**：第 21 篇讲注册表——这些词汇在运行时被谁保管。这一篇定义的是词，第 21 篇讲的是这些词的实例存在哪、怎么撤销。
 
-## 一、这一层难在哪
+## 一、这一层解决什么问题：类型之外还剩三个问题
 
 先说清问题。
 
@@ -45,7 +45,19 @@ Host 侧可能给 Client 递一个带资源的 Context。这个资源用完必�
 
 这一层要回答的核心问题是：**这组词汇的边界划在哪里，为什么这么划，以及每条边界在什么时刻开始咬人。**
 
-## 二、六组词汇，各管一件事
+## 二、词汇：Principal、资源、所有权与 JSON 边界
+
+身份、资源、所有权、JSON 边界、错误、远端信息，六组词汇各管一件事；完整定义见[术语表](/categories/deepseek-harness/glossary/)。
+
+| 词 | 一句话 |
+| --- | --- |
+| Principal | 调用方的身份；由连接层在 Peer 创建时固定，任何 wire 字段都设置不了它 |
+| 资源 | 一次调用碰到的、可以被授权的东西；内置一个无身份的 `global`，领域自己声明有身份的种类 |
+| Remote | 一个 Host 方法向 Client 开放；`@Remote` 标记的方法才进入跨进程调用面 |
+| 调用描述符 | 一个方法被开放之后本地反射出来的全部信息；wire 上只有 endpoint 与具名 args |
+| 降级 | 缺少某个可选能力时换一条更弱的路继续；协议层只允许 JSON Schema 投影缺席 |
+
+身份只有一个来源，资源从参数里推出来，所有权随调用转移，边界由 JSON 能力决定，失败靠结构标记过界，元数据永远不触网。
 
 ### 2.1 Principal：身份只有一个来源
 
@@ -342,9 +354,11 @@ export interface TypertRemoteInputOptions {
 
 它的意义在于：Client 端可以放心地把整个 Remote 描述符树加载进来，只在真正调用某个方法时才建立连接。
 
-## 三、主机制之一：声明合并这套模式
+## 三、它怎么工作：声明合并与调用描述符
 
-### 3.1 四个空接口
+### 3.1 四个空接口：声明合并这套扩展点
+
+#### 四个空接口
 
 协议层最独特的手法是**用空接口 + 声明合并**做扩展点。一共四个：
 
@@ -405,7 +419,7 @@ export type RemoteWireValue<Value> = Value extends TypertLookupHost<TypertLookup
 
 参数类型逐个套上去，就得到 wire 参数的类型。
 
-### 3.2 为什么要用四个独立的 map
+#### 为什么要用四个独立的 map
 
 四个 map 看起来可以合成一个。合成之后会出两个问题。
 
@@ -421,9 +435,9 @@ export type RemoteWireValue<Value> = Value extends TypertLookupHost<TypertLookup
 
 而 `TypertClientContextAdapter` 需要**双向**映射（`packages/typert/protocol/src/types.ts:709`）：作用域调用从 Client Context 发起，而转发的 Host 事件要在 Client 侧解析它的显式 wire 身份。这解释了为什么 Context 声明不需要保留层——它的 wire identity 由适配器自己拥有，适配器卸载了，声明也就不存在了。
 
-## 四、主机制之二：descriptor 里放了什么，不放什么
+### 3.2 调用描述符里放了什么，不放什么
 
-### 4.1 descriptor 是本地反射，不是 wire message
+#### descriptor 是本地反射，不是 wire message
 
 上一篇提过一句，这里值得展开：`InvocationDescriptor`（`packages/typert/protocol/src/types.ts:389`）是**本地反射信息，不是 wire message**。
 
@@ -445,7 +459,7 @@ export type RemoteWireValue<Value> = Value extends TypertLookupHost<TypertLookup
 
 descriptor 之所以要这么厚，是因为它是**网关派发时的依据**。网关读它来知道：这个端点归谁、参数怎么解析、结果怎么校验、取消信号注入到哪个参数。
 
-### 4.2 接收者有两种模式
+#### 接收者有两种模式
 
 `invocation` 字段是二选一：
 
@@ -464,7 +478,7 @@ readonly invocation:
 
 `context` 模式带自己的 codec，因为那个 wire 身份本身也要过边界校验。
 
-### 4.3 取消与上行：两样不进 args 的东西
+#### 取消与上行：两样不进 args 的东西
 
 `cancellation` 字段只记一个保留参数名：
 
@@ -481,7 +495,7 @@ readonly cancellation?: {
 
 这两样东西的共同点：**它们是「这次调用的过程」，不是「这次调用的数据」。** 所以它们不占用 wire 字段，也不出现在 `args` 里。
 
-### 4.4 scope：一个可选的投影
+#### scope：一个可选的投影
 
 `scope` 字段（`packages/typert/protocol/src/types.ts:414`）是 direct 方法上的一个可选投影：
 
@@ -494,9 +508,12 @@ readonly scope?: {
 
 意思是「这个 direct 方法的某个 lookup 参数，其实由某个 Client Context 提供身份」。字段 `wire` 指出被替换掉的那个 lookup 参数的 wire 名。
 
-## 五、边界与例外：哪些地方故意不降级
 
-### 5.1 「严格」这个词在这套代码里有两个意思
+## 四、哪些地方故意不降级：strict 的两个含义与缺席的投影
+
+### 4.1 五处刻意的收窄
+
+#### 「严格」这个词在这套代码里有两个意思
 
 这是最容易踩的一个坑。
 
@@ -508,7 +525,7 @@ readonly scope?: {
 
 判断一个方法是不是「类型安全的」，要看三个东西：codec 的 mode、输入视图的 strict、以及**参数有没有对应 lookup 条目**。只看一个会看错。
 
-### 5.2 `acceptsUndefined` 只在显式声明时成立
+#### `acceptsUndefined` 只在显式声明时成立
 
 参数描述里有个字段：
 
@@ -521,7 +538,7 @@ readonly acceptsUndefined?: true
 
 这条防止的是一类很难查的故障：Host 侧拿到一个 `undefined`，往 `.someField` 上访问就炸了，而错误信息指向的是业务代码，不是参数校验。
 
-### 5.3 唯一允许缺席的是 JSON Schema 投影
+#### 唯一允许缺席的是 JSON Schema 投影
 
 `TypertRemoteValue`（`packages/typert/protocol/src/types.ts:535`）有三个字段：
 
@@ -549,7 +566,7 @@ export interface TypertSchema<Output = unknown> {
 
 这意味着：`create()` 返回的东西可以 `parse`，但别指望它有 `.optional()`、`.extend()` 这类 Zod 专属方法。**协议层承诺的是解析，不是 Zod。**
 
-### 5.4 `isTypertRemoteMethod` 收窄到什么程度
+#### `isTypertRemoteMethod` 收窄到什么程度
 
 Registry 的查询方拿到的是基础 descriptor。要用它直接调用，需要 `isTypertRemoteMethod(descriptor)` 收窄。
 
@@ -561,85 +578,12 @@ Registry 的查询方拿到的是基础 descriptor。要用它直接调用，需
 
 这是一条设计取舍：运行时注册表是**动态**的，它按 endpoint 字符串索引，编译期不可能知道某个字符串对应哪个泛型。要精确类型，只能回到生成产物那个静态索引。
 
-### 5.5 描述符的 id 与历史
+#### 描述符的 id 与历史
 
 `id` 是「全局稳定的生成身份」（`packages/typert/protocol/src/types.ts:391`）。它跟 endpoint 是两回事：endpoint 是 `namespace/method`，用来派发；id 是生成期算出来的身份，用来防重复。
 
-## 六、与上游其它部分的关系
 
-### 6.1 与生成器的关系
-
-协议层是生成器的**输入也是输出**：生成器读协议层的类型定义来生成产物，生成的产物再实现协议层的契约。
-
-`TypertRemoteSpec`（`packages/typert/protocol/src/types.ts:612`）是生成器产出物的形状，`TypertRemoteMethodSpec`（`packages/typert/protocol/src/types.ts:604`）是它的方法条目。
-
-生成器产出的 `./remote` 里，`TYPERT_REMOTE` 就是 `createTypertRemoteInfo(spec, z)` 的结果。
-
-### 6.2 与注册表的关系
-
-注册表（`packages/typert/registry`）保存的是协议层类型定义的**实例**。它不定义任何类型，只持有它们。
-
-`TypertContribution`（`packages/typert/registry/src/types.ts:82`）里装的是 `InvocationDescriptor` 数组——协议层那个类型。
-
-### 6.3 与网关的关系
-
-网关（`packages/api/gateway`）消费 `InvocationDescriptor`，但**只用到其中一部分**：`namespace`、`method`、`parameters`、`result`、`invocation`、`cancellation`、`uplink`。
-
-`id`、`sourceLocation`、`description` 这些它用不上——那些是给诊断和注册表用的。
-
-### 6.4 与访问控制的关系
-
-访问控制在 `packages/api/remote-access`，它读协议层定义的 `RemoteAccessResource`，用 `Principal` 判定。
-
-**协议层只定义词汇，不做判定。** 这是这一层边界的总原则。
-
-## 七、与前十九篇的接口
-
-第 19 篇讲的是「类型怎么被固化成契约」，这一篇讲「契约由什么词汇组成」。两篇的接缝在**协议层这个包**上：第 19 篇从生成器往协议层看，这一篇从协议层往运行时看。
-
-上一篇留下的几个问题，这一篇答了两个：
-
-- 「lookup 声明为什么在卸载后仍然保留」——因为 `TypertLookupDefinition` 是持久声明，`TypertLookupProvider` 是活适配器，两者分开
-- 「strict 与 src-json 两种 codec」——`TypertCodec` 是两态联合，`mode` 字段区分
-
-还有两个问题留到后面：
-
-- **产物怎么进到运行时**（第 22 篇）：loader 发现、校验、注册
-- **一个类型化调用怎么真的走完**（第 23 篇）：网关的闸门
-
-## 八、扩展面：这套词汇能接什么
-
-### 8.1 加一个新的 principal
-
-声明合并，往 `PrincipalMap` 里加一条：
-
-```ts
-declare module '@deepseek-ai/dsh-typert-protocol' {
-  interface PrincipalMap {
-    serviceAccount: { readonly kind: 'service-account'; readonly tenant: string }
-  }
-}
-```
-
-`Principal` 类型自动跟着长，访问控制的 policy 读到新的 `kind` 就有了新分支。不需要改协议层任何一行。
-
-### 8.2 加一种资源
-
-同样声明合并。拥有身份类型的领域声明 `TypertResource<Id>`，然后在 `ctx.typert.resources` 登记默认提取规则。
-
-**注意登记 `global` 会抛错**——内置的无身份资源不是领域能拥有的东西。
-
-### 8.3 加一条错误码
-
-往 `RemoteErrorDetailsMap` 里并一条，码的名字带上命名空间前缀（`gateway/bad-request` 就是这么写的）。抛错的地方与码的定义在同一个包里。
-
-### 8.4 这套词汇的适用边界
-
-这六组词汇是为**同步、单请求、可取消**的 RPC 设计的。流式调用靠 `uplink` 补，但也只补了一项能力。
-
-如果要做的是**事件流**、**双向同步**、**批量提交**，这套词汇不够用——它没有为「服务端主动推送」设计任何东西。上游的 Remote 事件走的是另一条路（`TypertForwardableEvent`，`packages/typert/protocol/src/types.ts:222`），不在这六个词汇的范围里。
-
-## 九、这套设计的账单
+## 五、代价：六组词汇各自的边界
 
 | 机制 | 代价 | 什么时候开始咬人 |
 | --- | --- | --- |
@@ -667,11 +611,13 @@ principal 不含凭据，是为了能安全地持久化。但这也意味着**�
 
 这意味着「这个凭据本身有效吗」的问题，被推给了连接层——Peer 是怎么被接纳的。协议层不回答。
 
-## 十、运行期怎么验证
+## 六、怎么验证：协议层的七条故障注入
+
+### 6.1 协议层的七条注入
 
 这一层的验证全是**注入故障、观察现象**，因为协议层几乎没有运行时逻辑。
 
-### 10.1 验证「wire 字段设置不了身份」
+#### 验证「wire 字段设置不了身份」
 
 在 Client 侧往 args 里塞一个伪造的 principal 字段：
 
@@ -681,7 +627,7 @@ await remote.goal.create({ objective: 'x', principal: { kind: 'owner' } })
 
 期望现象：调用要么失败（多余参数被拒），要么 `principal` 字段被当作未声明字段剥离，**Host 侧 `principalOf()` 仍然返回真实的调用方身份**。任何一种结果都说明 wire 字段没进到身份判定里。
 
-### 10.2 验证「资源遗漏不会静默放行」
+#### 验证「资源遗漏不会静默放行」
 
 给一个方法加一个新参数，但**故意不给它配 `resources` 读取函数**：
 
@@ -692,7 +638,7 @@ async read(sessionId: string, extra: string) { ... }
 
 期望现象：这次调用只判定 `session` 资源，判定依据是 `extra` 参数之前的部分。**关键是确认 `extra` 没有让判定范围变宽**——如果判定结果与配了 `extra` 的资源读取函数时相同，说明遗漏资源确实不受检查。
 
-### 10.3 验证「卸载之后声明还在」
+#### 验证「卸载之后声明还在」
 
 挂载一个带 lookup 声明的 provider，然后卸载它，再发一次调用：
 
@@ -706,7 +652,7 @@ async read(sessionId: string, extra: string) { ... }
 
 对照实验：卸载一个 Context adapter 之后再调用，期望是 `undefined`（Context 侧没有保留层）。
 
-### 10.4 验证「所有权只释放一次」
+#### 验证「所有权只释放一次」
 
 用一个会记调用次数的 `release`：
 
@@ -719,7 +665,7 @@ const owned = typertOwnedValue(ctx, () => { released += 1 })
 
 期望现象：`released` 是 1，不是 2。幂等性成立。
 
-### 10.5 验证「JSON 边界拒绝嵌套 undefined」
+#### 验证「JSON 边界拒绝嵌套 undefined」
 
 ```ts
 isRemoteJsonValue({ a: undefined })   // false
@@ -729,17 +675,81 @@ isRemoteUplinkItem(undefined)         // true
 
 期望现象：前两个 `false`，第三个 `true`。再试 `isRemoteJsonValue([1, , 3])`（稀疏数组）——期望 `false`。
 
-### 10.6 验证「错误靠 code 判别，不靠 instanceof」
+#### 验证「错误靠 code 判别，不靠 instanceof」
 
 在 Client 侧故意构造一个跨 realm 的错误，或者直接把 `RemoteError` 的结构标记去掉再抛。
 
 期望现象：**判定走 `remoteErrorOf()` 仍然能识别**，而 `instanceof RemoteError` 失败。这正是「判别永远靠 code」的实践意义。
 
-### 10.7 验证「读元数据不触网」
+#### 验证「读元数据不触网」
 
 在没有任何连接的情况下，读取 `TYPERT_REMOTE.descriptors`、访问 `methods[endpoint].input().create()`。
 
 期望现象：全部成功返回，**没有建立任何网络连接**。这一条是 Client 端「可以放心预加载整棵描述符树」的前提。
+
+
+## 七、还能接什么：协议层与运行时两侧的接口
+
+### 7.1 协议层与生成器、注册表、网关的关系
+
+#### 与生成器的关系
+
+协议层是生成器的**输入也是输出**：生成器读协议层的类型定义来生成产物，生成的产物再实现协议层的契约。
+
+`TypertRemoteSpec`（`packages/typert/protocol/src/types.ts:612`）是生成器产出物的形状，`TypertRemoteMethodSpec`（`packages/typert/protocol/src/types.ts:604`）是它的方法条目。
+
+生成器产出的 `./remote` 里，`TYPERT_REMOTE` 就是 `createTypertRemoteInfo(spec, z)` 的结果。
+
+#### 与注册表的关系
+
+注册表（`packages/typert/registry`）保存的是协议层类型定义的**实例**。它不定义任何类型，只持有它们。
+
+`TypertContribution`（`packages/typert/registry/src/types.ts:82`）里装的是 `InvocationDescriptor` 数组——协议层那个类型。
+
+#### 与网关的关系
+
+网关（`packages/api/gateway`）消费 `InvocationDescriptor`，但**只用到其中一部分**：`namespace`、`method`、`parameters`、`result`、`invocation`、`cancellation`、`uplink`。
+
+`id`、`sourceLocation`、`description` 这些它用不上——那些是给诊断和注册表用的。
+
+#### 与访问控制的关系
+
+访问控制在 `packages/api/remote-access`，它读协议层定义的 `RemoteAccessResource`，用 `Principal` 判定。
+
+**协议层只定义词汇，不做判定。** 这是这一层边界的总原则。
+
+### 7.2 这套词汇还能接什么
+
+#### 加一个新的 principal
+
+声明合并，往 `PrincipalMap` 里加一条：
+
+```ts
+declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    serviceAccount: { readonly kind: 'service-account'; readonly tenant: string }
+  }
+}
+```
+
+`Principal` 类型自动跟着长，访问控制的 policy 读到新的 `kind` 就有了新分支。不需要改协议层任何一行。
+
+#### 加一种资源
+
+同样靠声明合并：拥有身份类型的领域往 `TypertResourceMap` 里并一条 `TypertResource<Id>`。并完之后怎么把它登记到运行时，第 21 篇讲那一步。
+
+**`global` 这个名字是保留的**——内置的无身份资源不是领域能拥有的东西。
+
+#### 加一条错误码
+
+往 `RemoteErrorDetailsMap` 里并一条，码的名字带上命名空间前缀（`gateway/bad-request` 就是这么写的）。抛错的地方与码的定义在同一个包里。
+
+#### 这套词汇的适用边界
+
+这六组词汇是为**同步、单请求、可取消**的 RPC 设计的。流式调用靠 `uplink` 补，但也只补了一项能力。
+
+如果要做的是**事件流**、**双向同步**、**批量提交**，这套词汇不够用——它没有为「服务端主动推送」设计任何东西。上游的 Remote 事件走的是另一条路（`TypertForwardableEvent`，`packages/typert/protocol/src/types.ts:222`），不在这六个词汇的范围里。
+
 
 ## 自检清单
 

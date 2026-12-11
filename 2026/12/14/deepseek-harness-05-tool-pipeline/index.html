@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>前四篇讲完了内核、装配、日志与循环。最后一篇讲两件事：<strong>模型唯一能直接改变世界的那条通道</strong>，以及这套设计最终兑现收益的地方——换一个实现，搬走一整族功能。</p>
-  <p>这一篇也是全系列的收口：工具管线的每个默认值都往「拒绝」的方向倒，而能力缝决定了这些默认值能不能被安全地替换掉。</p>
+  <p><strong>接哪条线</strong>：第 04 篇讲完了循环怎么跑——模型说话、工具动手、轮次收尾。这一篇讲循环之外那条通道：模型能做的两类事里，说话进不了世界，工具可以。这一层是模型与世界之间唯一的接口，权限最高，错了就是错在真实世界上。</p>
+  <p><strong>读完能回答</strong>：一次工具调用要过哪几道关口，每道关口能拦下什么；拿不到审批服务时系统是拒绝还是放行，为什么默认值要倒向拒绝；换一个执行世界的时候，为什么不需要为远程场景单独写一份工具实现。</p>
+  <p><strong>下一篇</strong>：第 06 篇把前五篇合起来走一遍——一次请求依次穿过哪几层、每层做了什么。第一辑到这里结束。</p>
 </blockquote>
 
-<h2 id="dsh-05-1-模型唯一能改变世界的接口">一、模型唯一能改变世界的接口</h2>
+<h2 id="dsh-05-1-这一层解决什么问题-模型唯一能改变世界的接口">一、这一层解决什么问题：模型唯一能改变世界的接口</h2>
 
 <p>源码手记系列的第五篇。上一篇讲循环怎么跑；这一篇讲循环之外那条通道。</p>
 <p>模型能做的事里，只有两类：<strong>说话</strong>和<strong>调用工具</strong>。说话进不了世界，工具可以。所以工具执行管线是整个运行时里安全等级最高的一段代码。</p>
@@ -225,7 +226,25 @@
 <p><code>prepare</code> 决定「能不能跑、要不要人批」，<code>dispatch</code> 负责「怎么跑」，<code>complete</code> 负责「结果长什么样」。三段之间不传策略，只传执行上下文——<strong>策略全在事件里</strong>。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-tool-pipeline.svg" alt="工具执行的六个关口" loading="lazy"><figcaption>工具执行的六个关口</figcaption></figure>
 
-<h2 id="dsh-05-2-工具定义-一个-schema-一个纯函数-一份输出契约">二、工具定义：一个 schema、一个纯函数、一份输出契约</h2>
+<h2 id="dsh-05-2-词汇-工具这一层的四个词">二、词汇：工具这一层的四个词</h2>
+
+<p>这一层有四个词反复出现。工具与能力清单在<a href="/categories/deepseek-harness/glossary/">术语表</a>里各有一条；输出契约与守卫是这一层自己的说法，下面各留一句。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>工具</td><td>模型唯一能改变世界的接口；一个 schema、一个纯函数、一份输出契约</td></tr>
+      <tr><td>能力清单</td><td>运行时能对外提供的全部能力的目录；装了什么就有什么</td></tr>
+      <tr><td>输出契约</td><td>成功结果该长什么样；校验与渲染都归它管，与执行体分开</td></tr>
+      <tr><td>守卫</td><td>挂在关口上的硬性检查；第一个给出拒绝的短路，后面的不再参与</td></tr>
+  </tbody>
+</table>
+<p>第三章按「定义 → 关口 → 并发 → 结果」的顺序走一遍。</p>
+
+<h2 id="dsh-05-3-它怎么工作-一次调用怎么走完六道关口">三、它怎么工作：一次调用怎么走完六道关口</h2>
+
+<h3 id="dsh-05-3-1-工具定义-一个-schema-一个纯函数-一份输出契约">3.1 工具定义：一个 schema、一个纯函数、一份输出契约</h3>
 
 <p>工具定义（<code>ToolDefinition</code>，<code>packages/core/tools/src/contracts.ts:57</code>）继承工具 schema（名字、描述、参数 schema），再加三组职责。</p>
 <p><strong>执行体是纯函数。</strong> <code>execute(args, exec)</code> 拿到的参数是<strong>无损 JSON 快照且已冻结</strong>，<code>exec</code> 携带信号、延迟上下文、结束回合的能力。执行体只返回 canonical 的 JSON 值。</p>
@@ -248,18 +267,18 @@
 <p><code>setRoot(registry)</code> 为某个作用域<strong>选择根注册表</strong>，一个作用域只能装一个根。根注册表自己不能反向读 <code>ctx.tools</code>，否则抛 <code>ToolCompositionError</code>——它只能通过 <code>setRoot()</code> 拿到各作用域可见的那些注册。</p>
 <p>这套规则解决的是一个具体问题：<strong>同一个工具名可以在不同会话里有不同的实现，而模型永远只看见本会话该看见的那一份</strong>。</p>
 
-<h2 id="dsh-05-3-六个关口">三、六个关口</h2>
+<h3 id="dsh-05-3-2-六个关口">3.2 六个关口</h3>
 
 <p>一次调用依次经过六个关口，每个关口都有明确的否决权。</p>
 
-<h3 id="dsh-05-3-1-三个-waterfall-的分工">3.1 三个 waterfall 的分工</h3>
+<h4 id="dsh-05-3-2-1-三个-waterfall-的分工">三个 waterfall 的分工</h4>
 
 <p><strong>`tools/pre-execute`</strong> 裁决四种结果：放行、拒绝、取消、<strong>需要审批</strong>。它是最外层，也是唯一一个能改写调用参数的地方。</p>
 <p><strong>`tools/execute`</strong> 是环绕层——超时、重试、埋点、限流都挂在这里，最内层才是工具体的 <code>execute</code>。它<strong>只能替换执行信号，不能改调用身份</strong>：换个工具名、改个参数，那是 <code>pre-execute</code> 的事。</p>
 <p><strong>`tools/post-execute`</strong> 处理结果：接受、替换内容、或把它转成一条纠正性的错误。</p>
 <p>三者的顺序是硬的。文档里有一句总结很到位：<strong>`ctx.approval` 在守卫之前解决「要不要问人」，而必须不被重排的策略注册成守卫</strong>——守卫求值按「全局层 → 作用域链」的顺序，第一个给出拒绝的短路，后面的守卫不再参与（<code>packages/core/tools/src/index.ts:592</code>）。</p>
 
-<h3 id="dsh-05-3-2-审批-服务缺失即拒绝">3.2 审批：服务缺失即拒绝</h3>
+<h4 id="dsh-05-3-2-2-审批-服务缺失即拒绝">审批：服务缺失即拒绝</h4>
 
 <p>审批由 <code>ctx.approval</code> 提供，结局有三种：放行一次、拒绝、取消（<code>packages/core/tools/src/error-codes.ts</code>）。但<strong>拿不到审批服务时的行为</strong>才是这条管线最该盯的地方（<code>packages/core/tools/src/pipeline.ts:568</code>）：</p>
 <pre><code class="language-ts">if (approval === undefined) {
@@ -412,7 +431,7 @@ async complete(exec, outcome) {
 <p class="dsh-lab-note">六道关口默认值全朝拒绝。点节点换出那一关的实现。</p>
 </div>
 
-<h2 id="dsh-05-4-并发-严格-true-才并行">四、并发：严格 true 才并行</h2>
+<h3 id="dsh-05-3-3-并发-严格-true-才并行">3.3 并发：严格 true 才并行</h3>
 
 <p>并发判定在 <code>packages/core/tools/src/pipeline.ts:170</code>：</p>
 <pre><code class="language-ts">executionMode(exec: ToolExecutionInput): ToolExecutionMode {
@@ -436,7 +455,7 @@ async complete(exec, outcome) {
 <p>「按模型顺序提交」这条经常被当成一种性能妥协，其实它首先是<strong>正确性要求</strong>：模型下一轮读到的历史里，工具结果如果顺序变了，它对「哪个结果对应哪个调用」的判断就可能出错——尤其当两个工具返回相似内容时。执行可以乱，落盘不能乱。</p>
 </aside>
 
-<h2 id="dsh-05-5-结果形状与取消">五、结果形状与取消</h2>
+<h3 id="dsh-05-3-4-结果形状与取消">3.4 结果形状与取消</h3>
 
 <p>结果是成功或失败两种（<code>packages/core/tools/src/contracts.ts:470</code>）：</p>
 <pre><code class="language-ts">export type ToolExecutionResult =
@@ -447,7 +466,9 @@ async complete(exec, outcome) {
 <p>取消时的两类结局必须分清：<strong>已经启动</strong>的调用不会被丢下，会等到静止才结算成 <code>ABORTED</code>；<strong>尚未启动</strong>的记成 <code>ABORTED_BEFORE_DISPATCH</code>。调用方信号与包装器替换后的信号是「融合」而不是嵌套 <code>AbortSignal.any</code>（<code>packages/core/tools/src/pipeline.ts:858</code>），避免包装器把调用方的取消摘掉。</p>
 <p>日志侧的次序也很重要：<code>tool/call</code> 在调用<strong>开始</strong>时记，<code>tool/result</code> 在<strong>提交</strong>时记，并用来源序号指回那次调用。所以从日志看，调用与结果永远配对；取消时尚未启动的调用会补一条合成的结果。</p>
 
-<h2 id="dsh-05-6-能力缝-三角色与搬迁">六、能力缝：三角色与搬迁</h2>
+<h2 id="dsh-05-4-哪些地方故意不降级-能力缝缺一个角色就退化">四、哪些地方故意不降级：能力缝缺一个角色就退化</h2>
+
+<h3 id="dsh-05-4-1-能力缝-三角色与搬迁">4.1 能力缝：三角色与搬迁</h3>
 
 <p>工具管线是「怎么执行」的答案，「能不能换一个执行世界」是另一个问题。后者由<strong>能力缝</strong>回答。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-seam.svg" alt="能力缝的三角色：缺一个就退化成 fork" loading="lazy"><figcaption>能力缝的三角色：缺一个就退化成 fork</figcaption></figure>
@@ -470,18 +491,58 @@ async complete(exec, outcome) {
 <p>前提是<strong>工具声明自己能跑在哪种世界里</strong>（<code>bound</code>、<code>explicit</code>、<code>independent</code>，<code>packages/core/tools/src/contracts.ts:96</code>）。声明了，执行器才知道该把它交给哪个 provider；没声明的工具在换世界之后只能留在原地——所以新写工具时顺手写上这一行，是为将来省事。</p>
 <p>另一个常被忽略的前提：<strong>沙箱不是「更严的本地」</strong>。沙箱提供方自己的注释写得很直白——这是同世界约束，共享宿主内核与文件系统；真正的隔离必须换容器、microVM 或远程执行器。所以「启用沙箱」和「隔离充分」不是同一句话。</p>
 
-<h3 id="dsh-05-6-1-子智能体">6.1 子智能体</h3>
+<h4 id="dsh-05-4-1-1-子智能体">子智能体</h4>
 
 <p><strong>子智能体</strong> provider 的谱系跨度很大（<code>packages/subagent/subagent/src/types.ts:331</code> 的 <code>SubagentProvider</code>）：进程内派生、进程内 fork、ACP 委派、Codex 委派、Claude Code 委派、Harness SDK 委派。每个 provider 声明自己支持什么能力、是否继承父上下文。</p>
 <p>管理器的策略是「宁可拒绝也不死锁」：默认最多 8 个活跃子体，满了<strong>直接拒绝而不是排队</strong>——等待中的父进程本身占着槽位，排队会死锁；默认只允许直接子级（<code>packages/subagent/subagent/src/index.ts:200</code>）。命名规则是父内唯一的 <code>agent-N</code>，根恒为 <code>lead</code>，完整名是斜杠路径。</p>
 
-<h3 id="dsh-05-6-2-模型适配器">6.2 模型适配器</h3>
+<h4 id="dsh-05-4-1-2-模型适配器">模型适配器</h4>
 
 <p><strong>模型适配器</strong>的接口小得出奇（<code>packages/llm/llm/src/index.ts</code>）：<strong>唯一必须实现的方法是 `stream(options)`</strong>，其余全是可选钩子——列模型、解析模型、算价格、算重试策略。</p>
 <p>适配器注册进 <code>LlmRuntime</code>（<code>packages/llm/llm/src/index.ts:336</code>），路由提交是<strong>全有或全无</strong>：先全量校验，再在一个同步段里完成「释放旧路由 + 写入新路由 + 广播」，任何观察者都看不到中间空窗。</p>
 <p><code>llm-deepseek</code> 这个适配器打的是 <strong>Anthropic Messages 兼容线路</strong>（请求头带 <code>anthropic-version</code>，<code>packages/llm/llm-deepseek/src/adapter.ts:156</code>），所以动态增减工具需要专门的 beta 通道。适配器只暴露七种流式词汇（<code>packages/llm/llm/src/types.ts:496</code>），provider 的私有报文由适配器自己翻译。</p>
 
-<h2 id="dsh-05-7-扩展面-运行时还能挂什么">七、扩展面：运行时还能挂什么</h2>
+<h2 id="dsh-05-5-代价-策略密度高的账单">五、代价：策略密度高的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>策略密度高</td><td>插错一层顺序就改变语义</td><td>第一次装自定义守卫</td></tr>
+      <tr><td>fail-closed 表现钝</td><td>配置没写对只看到「工具被拒绝」</td><td>第一次配错</td></tr>
+      <tr><td>并发默认保守</td><td>没声明的工具全部串行，批量调用变慢</td><td>第一次批量调工具</td></tr>
+      <tr><td>缝的成本在接口先行</td><td>缝退化成「再加一个 if 分支」</td><td>第一次加能力</td></tr>
+      <tr><td>三角色跨团队</td><td>缝变成某一家私有的小工具</td><td>第一次多方协作</td></tr>
+  </tbody>
+</table>
+<p><strong>策略密度高，改动要谨慎。</strong> 六道关口、三种 waterfall、守卫与审批两套机制，插错一层顺序就会改变语义——比如把审批放进守卫之后，本该问人的操作会被静默拒掉。</p>
+<p><strong>fail-closed 的代价是钝。</strong> 配置没写对的表现是「工具被拒绝」而不是「启动报错」，排查时容易先怀疑工具本身。</p>
+<p><strong>并发默认保守。</strong> 没声明的工具全部串行，模型一次给五个调用时会明显变慢——这是刻意的保守，但确实是性能成本。</p>
+<p><strong>缝的成本在接口先行。</strong> 每加一条缝就要设计定义、提供者、消费者三件；接口没想清楚就动手，最后往往会退化成「再加一个 if 分支」。三个角色还常常分属三个团队：<strong>谁先动、接口归谁管</strong>，不先说清楚，缝就会退化成某一家私有的小工具。</p>
+
+<h2 id="dsh-05-6-怎么验证-工具层的故障注入">六、怎么验证：工具层的故障注入</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>缺审批服务即拒绝</td><td>摘掉审批服务</td><td>调用被拒，且原因指向能力缺失</td></tr>
+      <tr><td>未声明并发即独占</td><td>工具不声明 <code>isConcurrencySafe</code></td><td>该调用不与其他调用重叠</td></tr>
+      <tr><td>结果按模型顺序落盘</td><td>让两个工具反序返回</td><td>日志里结果仍是模型给的顺序</td></tr>
+      <tr><td>工具描述不含宿主策略</td><td>检查投影后的 schema</td><td>只有名字、描述、参数、延迟加载</td></tr>
+      <tr><td>换 provider 不改调用点</td><td>把 fs provider 换成沙箱版</td><td>工具代码不变，写操作落到沙箱</td></tr>
+      <tr><td>取消后调用结果仍配对</td><td>执行中取消</td><td>未启动的调用补一条合成结果</td></tr>
+      <tr><td>拒绝的调用不留悬空</td><td>让守卫拒绝一次调用</td><td>日志里有结果，日志里没有裸调用</td></tr>
+      <tr><td>沙箱不可用即失败</td><td>摘掉沙箱 provider</td><td>报 <code>SANDBOX_UNAVAILABLE</code>，不退回本机执行</td></tr>
+  </tbody>
+</table>
+<p>最后一条最容易被忽略：<strong>被拒绝的调用也必须留下结果</strong>。拒绝发生在执行之前，如果只记 <code>tool/call</code> 不记结果，重放时就会看到一条永远悬空的调用——模型下一轮收到的是残缺的历史。</p>
+
+<h2 id="dsh-05-7-还能接什么-挂上去的能力与两个外壳">七、还能接什么：挂上去的能力与两个外壳</h2>
+
+<h3 id="dsh-05-7-1-运行时还能挂什么">7.1 运行时还能挂什么</h3>
 
 <p>到这一篇为止讲的都是「骨架」。真正的产品形态来自骨架上挂的那些插件——它们全部以同样的方式组合进同一个上下文。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-extensions.svg" alt="扩展面：能力以插件形式挂进同一个上下文" loading="lazy"><figcaption>扩展面：能力以插件形式挂进同一个上下文</figcaption></figure>
@@ -510,7 +571,7 @@ async complete(exec, outcome) {
 <p>这张表最值得看的是<strong>服务名与包名的分离</strong>：<code>ctx.skills</code> 由 <code>packages/skill/skill</code> 提供，<code>ctx.skills</code> 的消费者可以是任何插件；服务名是契约，包名是实现。同一个服务名可以有两个包提供它——比如 <code>fs-local</code> 与 <code>fs-sandbox</code>——<strong>选择权在配置里，不在代码里</strong>。</p>
 <p>沙箱那条尤其值得单说：<strong>无法强制时失败（`SANDBOX_UNAVAILABLE`），绝不降级裸跑</strong>。一个「装不上沙箱就照常在本机跑」的策略，等于把沙箱变成一个可选项——而沙箱的全部意义就在于是不是可选项。</p>
 
-<h2 id="dsh-05-8-前端与桌面外壳">八、前端与桌面外壳</h2>
+<h3 id="dsh-05-7-2-前端与桌面外壳">7.2 前端与桌面外壳</h3>
 
 <p>Web 前端与运行时之间是双通道：<strong>一元调用走 HTTP POST，流走 WebSocket</strong>（<code>/api/remote.mux</code>，<code>packages/api/gateway/src/stream-protocol.ts:8</code>）。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-web-rpc.svg" alt="浏览器与运行时之间的两条通道" loading="lazy"><figcaption>浏览器与运行时之间的两条通道</figcaption></figure>
@@ -519,45 +580,7 @@ async complete(exec, outcome) {
 <p>这三条合起来说明一件事：<strong>界面与运行时之间只有一条窄接口</strong>，界面不持有运行时状态，所有状态都从日志投影来。所以同一个会话可以在 Web 里开一半、在桌面里开另一半。</p>
 <p>还有一层值得单独提：<strong>存储是一个中枢，不是一个实现</strong>。<code>packages/storage</code> 只做两件事——把「名字」映射到后端，把「表单」映射到设施；它自己不碰 IO。JSON 与 SQLite 两个后端共用同一份契约测试套件，会话持久化（JSONL）又是另一条线。好处是换存储后端不动调用方，坏处是多了一层间接——排障时先要确认「这次读的是哪个后端」。</p>
 
-<h2 id="dsh-05-9-这套设计的账单">九、这套设计的账单</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>策略密度高</td><td>插错一层顺序就改变语义</td><td>第一次装自定义守卫</td></tr>
-      <tr><td>fail-closed 表现钝</td><td>配置没写对只看到「工具被拒绝」</td><td>第一次配错</td></tr>
-      <tr><td>并发默认保守</td><td>没声明的工具全部串行，批量调用变慢</td><td>第一次批量调工具</td></tr>
-      <tr><td>缝的成本在接口先行</td><td>缝退化成「再加一个 if 分支」</td><td>第一次加能力</td></tr>
-      <tr><td>三角色跨团队</td><td>缝变成某一家私有的小工具</td><td>第一次多方协作</td></tr>
-  </tbody>
-</table>
-<p><strong>策略密度高，改动要谨慎。</strong> 六道关口、三种 waterfall、守卫与审批两套机制，插错一层顺序就会改变语义——比如把审批放进守卫之后，本该问人的操作会被静默拒掉。</p>
-<p><strong>fail-closed 的代价是钝。</strong> 配置没写对的表现是「工具被拒绝」而不是「启动报错」，排查时容易先怀疑工具本身。</p>
-<p><strong>并发默认保守。</strong> 没声明的工具全部串行，模型一次给五个调用时会明显变慢——这是刻意的保守，但确实是性能成本。</p>
-<p><strong>缝的成本在接口先行。</strong> 每加一条缝就要设计定义、提供者、消费者三件；接口没想清楚就动手，最后往往会退化成「再加一个 if 分支」。三个角色还常常分属三个团队：<strong>谁先动、接口归谁管</strong>，不先说清楚，缝就会退化成某一家私有的小工具。</p>
-
-<h2 id="dsh-05-10-运行期怎么验证">十、运行期怎么验证</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>缺审批服务即拒绝</td><td>摘掉审批服务</td><td>调用被拒，且原因指向能力缺失</td></tr>
-      <tr><td>未声明并发即独占</td><td>工具不声明 <code>isConcurrencySafe</code></td><td>该调用不与其他调用重叠</td></tr>
-      <tr><td>结果按模型顺序落盘</td><td>让两个工具反序返回</td><td>日志里结果仍是模型给的顺序</td></tr>
-      <tr><td>工具描述不含宿主策略</td><td>检查投影后的 schema</td><td>只有名字、描述、参数、延迟加载</td></tr>
-      <tr><td>换 provider 不改调用点</td><td>把 fs provider 换成沙箱版</td><td>工具代码不变，写操作落到沙箱</td></tr>
-      <tr><td>取消后调用结果仍配对</td><td>执行中取消</td><td>未启动的调用补一条合成结果</td></tr>
-      <tr><td>拒绝的调用不留悬空</td><td>让守卫拒绝一次调用</td><td>日志里有结果，日志里没有裸调用</td></tr>
-      <tr><td>沙箱不可用即失败</td><td>摘掉沙箱 provider</td><td>报 <code>SANDBOX_UNAVAILABLE</code>，不退回本机执行</td></tr>
-  </tbody>
-</table>
-<p>最后一条最容易被忽略：<strong>被拒绝的调用也必须留下结果</strong>。拒绝发生在执行之前，如果只记 <code>tool/call</code> 不记结果，重放时就会看到一条永远悬空的调用——模型下一轮收到的是残缺的历史。</p>
-
-<h2 id="dsh-05-11-自检清单">自检清单</h2>
+<h2 id="dsh-05-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的工具执行体是纯函数吗？它返回的是 canonical 值还是已经渲染好的内容？</li>
@@ -572,15 +595,15 @@ async complete(exec, outcome) {
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>沙箱不可用的时候，系统是失败还是悄悄退回本机执行？</li>
 </ul>
 
-<h2 id="dsh-05-12-小结">小结</h2>
+<h2 id="dsh-05-9-小结">小结</h2>
 
 <p>这一篇把两条线收在一起：<strong>工具管线是模型与世界的边界，所以它的每个默认值都倒向拒绝</strong>；<strong>能力缝是这套架构最终兑现收益的地方，所以它把「换一个实现」变成「搬走一整族功能」</strong>。</p>
 <p>前五篇连起来是一条自上而下的线：内核提供机制（01），装配把机制变成运行时（02），日志给运行时一个唯一事实源（03），循环在事实源之上跑模型（04），工具与缝把能力交出去（05）。每一层都只依赖服务名，不依赖具体实现——这是「一切皆插件」在这套代码里唯一兑现的方式，也是它最值得抄的部分。</p>
 <p>代价同样贯穿全系列：依赖顺序要推导、配置层没有编译期检查、日志写入路径变长、失败分支要逐个处理、缝的成本在接口先行。<strong>这套设计适合形态多、替换频繁的系统</strong>；形态单一、追求稳定的小系统，照抄会背上一堆用不上的复杂度。</p>
 <p>最后留一句给要动手的人：先抄<strong>唯一事实源的日志</strong>和<strong>fail-closed 的默认值</strong>这两条——它们与插件化无关，独立可用，而且直接消灭一整类「说不清模型当时看见了什么」和「配错了却安静放行」的故障。至于「一切皆插件」，等你的系统真的有了第二个形态再说。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-05-1-模型唯一能改变世界的接口">一、模型唯一能改变世界的接口</a><a class="reading-toc-link level-2" href="#dsh-05-2-工具定义-一个-schema-一个纯函数-一份输出契约">二、工具定义：一个 schema、一个纯函数、一份输出契约</a><a class="reading-toc-link level-2" href="#dsh-05-3-六个关口">三、六个关口</a><a class="reading-toc-link level-3" href="#dsh-05-3-1-三个-waterfall-的分工">3.1 三个 waterfall 的分工</a><a class="reading-toc-link level-3" href="#dsh-05-3-2-审批-服务缺失即拒绝">3.2 审批：服务缺失即拒绝</a><a class="reading-toc-link level-2" href="#dsh-05-4-并发-严格-true-才并行">四、并发：严格 true 才并行</a><a class="reading-toc-link level-2" href="#dsh-05-5-结果形状与取消">五、结果形状与取消</a><a class="reading-toc-link level-2" href="#dsh-05-6-能力缝-三角色与搬迁">六、能力缝：三角色与搬迁</a><a class="reading-toc-link level-3" href="#dsh-05-6-1-子智能体">6.1 子智能体</a><a class="reading-toc-link level-3" href="#dsh-05-6-2-模型适配器">6.2 模型适配器</a><a class="reading-toc-link level-2" href="#dsh-05-7-扩展面-运行时还能挂什么">七、扩展面：运行时还能挂什么</a><a class="reading-toc-link level-2" href="#dsh-05-8-前端与桌面外壳">八、前端与桌面外壳</a><a class="reading-toc-link level-2" href="#dsh-05-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-05-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-05-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-05-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-05-1-这一层解决什么问题-模型唯一能改变世界的接口">一、这一层解决什么问题：模型唯一能改变世界的接口</a><a class="reading-toc-link level-2" href="#dsh-05-2-词汇-工具这一层的四个词">二、词汇：工具这一层的四个词</a><a class="reading-toc-link level-2" href="#dsh-05-3-它怎么工作-一次调用怎么走完六道关口">三、它怎么工作：一次调用怎么走完六道关口</a><a class="reading-toc-link level-3" href="#dsh-05-3-1-工具定义-一个-schema-一个纯函数-一份输出契约">3.1 工具定义：一个 schema、一个纯函数、一份输出契约</a><a class="reading-toc-link level-3" href="#dsh-05-3-2-六个关口">3.2 六个关口</a><a class="reading-toc-link level-4" href="#dsh-05-3-2-1-三个-waterfall-的分工">三个 waterfall 的分工</a><a class="reading-toc-link level-4" href="#dsh-05-3-2-2-审批-服务缺失即拒绝">审批：服务缺失即拒绝</a><a class="reading-toc-link level-3" href="#dsh-05-3-3-并发-严格-true-才并行">3.3 并发：严格 true 才并行</a><a class="reading-toc-link level-3" href="#dsh-05-3-4-结果形状与取消">3.4 结果形状与取消</a><a class="reading-toc-link level-2" href="#dsh-05-4-哪些地方故意不降级-能力缝缺一个角色就退化">四、哪些地方故意不降级：能力缝缺一个角色就退化</a><a class="reading-toc-link level-3" href="#dsh-05-4-1-能力缝-三角色与搬迁">4.1 能力缝：三角色与搬迁</a><a class="reading-toc-link level-4" href="#dsh-05-4-1-1-子智能体">子智能体</a><a class="reading-toc-link level-4" href="#dsh-05-4-1-2-模型适配器">模型适配器</a><a class="reading-toc-link level-2" href="#dsh-05-5-代价-策略密度高的账单">五、代价：策略密度高的账单</a><a class="reading-toc-link level-2" href="#dsh-05-6-怎么验证-工具层的故障注入">六、怎么验证：工具层的故障注入</a><a class="reading-toc-link level-2" href="#dsh-05-7-还能接什么-挂上去的能力与两个外壳">七、还能接什么：挂上去的能力与两个外壳</a><a class="reading-toc-link level-3" href="#dsh-05-7-1-运行时还能挂什么">7.1 运行时还能挂什么</a><a class="reading-toc-link level-3" href="#dsh-05-7-2-前端与桌面外壳">7.2 前端与桌面外壳</a><a class="reading-toc-link level-2" href="#dsh-05-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-05-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>← 上一篇</small><span>智能体循环的回合与步骤</span></a></div><div><a href="/2026/12/15/deepseek-harness-06-runtime-walkthrough/"><small>下一篇 →</small><span>一次请求的完整链路</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/13/deepseek-harness-04-agent-loop/"><small>← 上一篇</small><span>智能体循环的回合与步骤</span></a></div><div><a href="/2026/12/15/deepseek-harness-06-runtime-walkthrough/"><small>下一篇 →</small><span>一次请求的完整链路</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

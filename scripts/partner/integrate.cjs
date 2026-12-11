@@ -131,7 +131,7 @@ ${items}
   <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/digital-partner/">
-  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/partner-index.css?v=1">
@@ -391,7 +391,7 @@ ${cards}
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=16');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=17');
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;

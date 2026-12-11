@@ -6,11 +6,13 @@ section: 源码手记
 slug: orchestration
 ---
 
-> 第 05 篇的扩展面表里，「编排」只占一行：`packages/workflow/workflow` 提供 `ctx.workflowEngine`，一句话概括是「纯脚本编排：`agent()`、`parallel()`、`pipeline()`、`phase()`」。
+> **接哪条线**：第 11 篇讲的是一次委派怎么成：谁 provider、谁派生、谁回收。这一篇讲多个子级怎么被组合成一条流程。不用编排的时候，调度这件事由模型自己在回合里做：活有几份，就有几个回合，每一回合都要把上下文重新读一遍，再判断一次还剩什么没干。脚本化把这件事反过来：模型写一份程序交出去，程序决定谁做什么。
 >
-> 这一篇把那一行拆开。要回答的问题有五个：四种原语各自解决什么、`WorkflowMeta` 与 `WorkflowResult` 为什么必须存在、`fatal` 这个标记到底在拦什么、`packages/ptc-runtime` 的绑定模型怎么工作，以及编排和子智能体（第 11 篇）的边界画在哪。
+> **读完能回答**：四种编排原语各自画出什么形状，`parallel()` 的栅栏与 `pipeline()` 的无栅栏差在哪；宿主函数怎么变成程序里的全局变量，绑定模型有哪些硬规则；致命错误与可降级错误之间的那条线画在哪，为什么一个拼错的选项名要让整批结果归零，而一个失败的子智能体只该让那一格变成 `null`。
+>
+> **下一篇**：第 13 篇讲长任务、调度与目标。编排脚本跑完之后，那条工作流还在后台继续跑的时候，谁盯着它、谁来停它、它算完成的标准是什么。
 
-## 一、编排的难处：把「谁做什么」从模型的回合里搬出去
+## 一、这一层解决什么问题：把「谁做什么」从模型的回合里搬出去
 
 编排要处理的是一个具体的活：任务能切成 N 份互不相干的活，每份要一个子智能体跑完。
 
@@ -32,7 +34,26 @@ slug: orchestration
 
 代价：模型写一份脚本的时间比写一次工具调用长。脚本里的语义错误要等 fan-out 跑起来才暴露，比一次拼错的工具参数更慢被发现。
 
-## 二、四个原语与它们画出的形状
+## 二、词汇：四个原语与两种并发语义
+
+编排脚本能用的东西不多，一只手能数完。下面四个词——原语、身份块、终态、fatal——按它们在一次编排里的出场顺序各给一句话；更完整的解释在[术语表](/categories/deepseek-harness/glossary/)。
+
+| 词 | 一句话 |
+| --- | --- |
+| `agent()` | 起一个子智能体并等它跑完；它失败了给 `null`，不抛 |
+| `parallel()` | 并发跑一批零参数函数，等齐了才往下走 |
+| `pipeline()` | 让每个 item 独立穿过若干阶段，阶段之间不互相等 |
+| `phase()` | 记下当前阶段标题，只给观察者分组，不改调度 |
+| 栅栏 | 后面一步必须等前面全部结束；`parallel()` 有，`pipeline()` 没有 |
+| meta | 这次编排的身份，一份数据，走请求字段而不是写在脚本里 |
+| 终态 | 编排跑完之后的封闭结果，只有三种停止原因 |
+| fatal | 一条错误要不要让整个脚本停下来；判据是宿主 realm 的类型 |
+
+宿主在 VM 上只装了 `agent`、`parallel`、`pipeline`、`phase` 四个原语，加上 `log` 与原样透传的 `args`（`packages/workflow/workflow-ptc/src/runtime.ts:77`）。除此之外什么都不给脚本，这一层怎么展开，是第三章的事。
+
+## 三、它怎么工作：四个原语、身份块与终态
+
+### 3.1 四种原语画出的形状
 
 脚本能用的东西不多。宿主在 VM 上装了一组全局变量：`agent`、`parallel`、`pipeline`、`phase`、`log`，加上工具调用原样透传的 `args`（`packages/workflow/workflow-ptc/src/runtime.ts:77`）。没有定时器，没有文件系统，没有 Node API。脚本能做的事只有调度。
 
@@ -170,7 +191,7 @@ private phase(title: unknown): void {
 
 代价：`pipeline()` 的无栅栏是它比 `parallel()` 快的唯一原因，也是它最容易写错的地方。阶段 B 想看到阶段 A 的全部结果，就做不到——那不是 pipeline 的形状，只能用 `parallel()` 包一层，而那会把栅栏加回来。
 
-## 三、WorkflowMeta：身份是一份数据
+### 3.2 WorkflowMeta：身份是一份数据
 
 meta 随启动请求一起来，是普通 JSON（`packages/workflow/workflow/src/runtime-types.ts:19`）。引擎在脚本开始之前校验它，通过之后才发一条 `workflow/start`（`packages/workflow/workflow-ptc/src/index.ts:137`）。
 
@@ -190,7 +211,7 @@ meta 不能写在脚本里。脚本报 `export const meta = {...}` 会被引擎�
 
 代价：身份和脚本是两份东西，模型分别写。引擎不检查两者是否一致——`meta.name` 叫 `audit`，脚本干的却是别的事，没有任何机制拦得住。meta 校验的是形状，不是内容。
 
-## 四、WorkflowResult：终态是一个封闭的结果
+### 3.3 WorkflowResult：终态是一个封闭的结果
 
 `WorkflowRun.result` 是一个 Promise，它**永不拒绝**（`packages/workflow/workflow/src/runtime-types.ts:44`）。脚本失败以 `stopReason: 'error'` 兑现，取消以 `'cancelled'` 兑现。
 
@@ -208,31 +229,7 @@ meta 不能写在脚本里。脚本报 `export const meta = {...}` 会被引擎�
 
 代价：结果类型里没有「部分成功」。十个子任务成功三个，脚本要么自己过滤掉 `null`（工具描述里教模型用 `.filter(Boolean)`，`packages/workflow/tool-workflow/src/index.ts:163`），要么整体失败。工具看不出「七成完成」这种状态。
 
-## 五、失败纪律：fatal 拦的是什么
-
-`WorkflowError` 有两个字段：`code` 与 `fatal`（`packages/workflow/workflow/src/index.ts:137`）。这个标志的出厂取值是 `true`（`packages/workflow/workflow/src/index.ts:143`）。
-
-码有十二个（`packages/workflow/workflow/src/index.ts:111`）：`SCRIPT_PARSE`、`META_INVALID`、`INVALID_ARGUMENT`、`UNSUPPORTED_OPTION`、`UNSUPPORTED_SCHEMA`、`AGENT_CAP`、`ITEM_CAP`、`AGENT_START`、`AGENT_RESULT`、`RESULT_UNSERIALIZABLE`、`CANCELLED`、`RUN_FAILED`。
-
-**该 fatal 的**是脚本作者用错了钩子。选项名拼错、参数类型不对、`schema` 超出支持的子集、`parallel()` 收到非函数、脚本返回值不是 JSON——这些是脚本自己的错，不是执行环境的意外。
-
-**不该 fatal 的**是子智能体自己失败。它跑完了，失败了，原因在它那边；这一项变 `null`，其余项照常（`packages/workflow/workflow-ptc/src/runtime.ts:220`）。阶段里的普通脚本错误同理：这一项变 `null`，后面的阶段跳过（`packages/workflow/workflow-ptc/src/runtime.ts:335`）。
-
-组合器因此有一条纪律：`parallel()` 和 `pipeline()` 遇到 fatal 错误直接重新抛出，不把它映射成 `null`（`packages/workflow/workflow-ptc/src/runtime.ts:302`）。一个拼错的选项名必须让整个脚本停下来，不能消融成「看起来像某个子智能体失败了」。
-
-fatal 的判定用的是宿主 realm 的 `instanceof`（`packages/workflow/workflow/src/index.ts:152`）。脚本 realm 里造不出一个真的 `WorkflowError`，所以致命性既不能被伪造，也不会被意外溶解。
-
-两个跟子智能体有关的码要分清。`AGENT_START` 是子智能体压根没起来，提供方在启动阶段抛错（`packages/workflow/workflow-ptc/src/runtime.ts:188`）。`AGENT_RESULT` 是它起来了、跑了，宿主转达结果的时候被拒绝（`packages/workflow/workflow-ptc/src/runtime.ts:203`）。前者是编排没派出去，后者是派出去了收不到回音。
-
-有一处例外值得单独记：宿主转达的子智能体结果如果被拒绝，那不是「子智能体失败」，是提供方坏了。这种情况按 `AGENT_RESULT` 当 fatal 处理（`packages/workflow/workflow-ptc/src/runtime.ts:203`）——一个坏掉的提供方不能读成一次普通的任务失败。
-
-fatal 的执行点在组合器的 catch 里，不在语言里。脚本自己 `try/catch` 住这个错误再原样抛出，组合器照样认出它；脚本改抛一个普通对象，fatal 就被降级成了 `null`。所以 `fatal` 约束的是**组合器的行为**，不是脚本的语法。
-
-![失败分流：致命错误与可降级错误走两条路](figs/dsh-orchestration-fatal.svg)
-
-代价：fatal 是全有全无。十个任务里因为第九个的选项名写错，前八个的结果全丢。补救只能靠脚本自己 try/catch 再决定怎么办，而模型通常不会这么写。
-
-## 六、PTC 运行时：宿主函数怎么变成程序里的全局变量
+### 3.4 PTC 运行时：宿主函数怎么变成程序里的全局变量
 
 编排脚本跑在 PTC 运行时里。`ctx.ptcRuntime` 是一条 seam，两个方法：`resolve` 补齐目录、截止时间与文件策略，`run` 执行（`packages/ptc-runtime/ptc-runtime/src/index.ts:174`）。
 
@@ -260,7 +257,7 @@ Node 提供方的实现值得看一眼。命名空间对象是 `Object.create(nu
 
 代价：编排丢掉了 PTC 的失败分类。脚本崩了和沙箱没装上是同一种 `error`。要区分只能去翻底层运行时自己的日志。
 
-## 七、与第一辑和第 11 篇的接口
+### 3.5 编排与子智能体：谁决定，谁管生命周期
 
 第一辑里编排只有一行。第 05 篇的扩展面表里它是这么写的：`packages/workflow/workflow` 提供 `ctx.workflowEngine`，解决的是「纯脚本编排」。那一行的服务名与包名分离规则和别的行一样——换引擎不改调用点。
 
@@ -285,29 +282,35 @@ Node 提供方的实现值得看一眼。命名空间对象是 `Object.create(nu
 
 代价：想让某个阶段的策略和别的阶段不一样，只能靠 `agent()` 的 `provider`、`model` 选项逐个改，没有「按阶段批量换策略」的写法。
 
-## 八、扩展面：前后台两种跑法、事件与记录
 
-前台与后台是两条路。
+## 四、哪些地方故意不降级：致命与可降级之间的那条线
 
-前台调用直接 `await run.result`，拿到结果就返回（`packages/workflow/tool-workflow/src/index.ts:460`）。后台调用带 `run_in_background: true`，把这次运行注册成 `ctx.jobs` 里的一个作业，立刻返回作业 id，运行值随作业完成通知一起到（`packages/workflow/tool-workflow/src/index.ts:265`）。作业归调用它的 agent 所有，杀作业就是取消这次运行（`packages/workflow/tool-workflow/src/index.ts:312`）。
+### 4.1 失败纪律：fatal 拦的是什么
 
-后台跑的进度会流进作业的输出环。`phase`、`log`、每个成员的开始与结束都转成 `log` 通道的文本（`packages/workflow/tool-workflow/src/record.ts:40`）。这些文本是给人看的，`job_output` 不渲染它们。
+`WorkflowError` 有两个字段：`code` 与 `fatal`（`packages/workflow/workflow/src/index.ts:137`）。这个标志的出厂取值是 `true`（`packages/workflow/workflow/src/index.ts:143`）。
 
-顶层运行还会写一条持久记录：一次运行一条 `tool-workflow/run-start`，每个成员一对 `agent-start` 与 `agent-end`，最后一条 `tool-workflow/run-end`（`packages/workflow/tool-workflow/src/types.ts:14`）。第一次 append 失败就禁用这次运行的全部后续写入，日志保持为空或者一段合法的前缀，工具结果不受影响（`packages/workflow/tool-workflow/src/index.ts:112`）。
+码有十二个（`packages/workflow/workflow/src/index.ts:111`）：`SCRIPT_PARSE`、`META_INVALID`、`INVALID_ARGUMENT`、`UNSUPPORTED_OPTION`、`UNSUPPORTED_SCHEMA`、`AGENT_CAP`、`ITEM_CAP`、`AGENT_START`、`AGENT_RESULT`、`RESULT_UNSERIALIZABLE`、`CANCELLED`、`RUN_FAILED`。
 
-进度事件不是一条一条送出去的。guest 把事件排队，一批一批交给宿主（`packages/workflow/workflow-ptc/src/guest.ts:21`）；第一批保证在同步脚本抢住事件循环之前到宿主（`packages/workflow/workflow-ptc/src/guest.ts:37`）。收尾时要把在途的那批排干，否则最后一条进度会落在结果之后（`packages/workflow/workflow-ptc/src/guest.ts:68`）。
+**该 fatal 的**是脚本作者用错了钩子。选项名拼错、参数类型不对、`schema` 超出支持的子集、`parallel()` 收到非函数、脚本返回值不是 JSON——这些是脚本自己的错，不是执行环境的意外。
 
-代价：进度是近似的。脚本跑得极快时，中间的 phase 可能一批都不落。
+**不该 fatal 的**是子智能体自己失败。它跑完了，失败了，原因在它那边；这一项变 `null`，其余项照常（`packages/workflow/workflow-ptc/src/runtime.ts:220`）。阶段里的普通脚本错误同理：这一项变 `null`，后面的阶段跳过（`packages/workflow/workflow-ptc/src/runtime.ts:335`）。
 
-事件与记录是两回事。`workflow/*` 事件是仅供观察的 emit，载荷是数据快照，订阅者拿不到 `cancel`，也没有 `dispose`（`packages/workflow/workflow/src/index.ts:181`）。每个监听器收到自己的载荷副本，监听器抛错只被记进日志，不影响别的监听器，也不会让运行失败。记录是写进会话日志的，事后能查；事件只活在当下。
+组合器因此有一条纪律：`parallel()` 和 `pipeline()` 遇到 fatal 错误直接重新抛出，不把它映射成 `null`（`packages/workflow/workflow-ptc/src/runtime.ts:302`）。一个拼错的选项名必须让整个脚本停下来，不能消融成「看起来像某个子智能体失败了」。
 
-![一次运行里的事件线与记录线](figs/dsh-orchestration-run.svg)
+fatal 的判定用的是宿主 realm 的 `instanceof`（`packages/workflow/workflow/src/index.ts:152`）。脚本 realm 里造不出一个真的 `WorkflowError`，所以致命性既不能被伪造，也不会被意外溶解。
 
-最后是引擎可换。`dsh-tool-workflow` 只依赖 `ctx.workflowEngine`，模型看到的工具描述与结果形状都不随引擎变（`packages/workflow/tool-workflow/src/index.ts:43`）。
+两个跟子智能体有关的码要分清。`AGENT_START` 是子智能体压根没起来，提供方在启动阶段抛错（`packages/workflow/workflow-ptc/src/runtime.ts:188`）。`AGENT_RESULT` 是它起来了、跑了，宿主转达结果的时候被拒绝（`packages/workflow/workflow-ptc/src/runtime.ts:203`）。前者是编排没派出去，后者是派出去了收不到回音。
 
-代价：模型什么时候用这个工具，靠的是系统提示词里的一条说明——「只在用户明确要求工作流或大规模多智能体编排时用」（`packages/workflow/tool-workflow/src/index.ts:331`）。这条约束是提示，不是机制；模型判断错了，就会用编排去做本该两三次子智能体调用就完的小事。
+有一处例外值得单独记：宿主转达的子智能体结果如果被拒绝，那不是「子智能体失败」，是提供方坏了。这种情况按 `AGENT_RESULT` 当 fatal 处理（`packages/workflow/workflow-ptc/src/runtime.ts:203`）——一个坏掉的提供方不能读成一次普通的任务失败。
 
-## 九、这套设计的账单
+fatal 的执行点在组合器的 catch 里，不在语言里。脚本自己 `try/catch` 住这个错误再原样抛出，组合器照样认出它；脚本改抛一个普通对象，fatal 就被降级成了 `null`。所以 `fatal` 约束的是**组合器的行为**，不是脚本的语法。
+
+![失败分流：致命错误与可降级错误走两条路](figs/dsh-orchestration-fatal.svg)
+
+代价：fatal 是全有全无。十个任务里因为第九个的选项名写错，前八个的结果全丢。补救只能靠脚本自己 try/catch 再决定怎么办，而模型通常不会这么写。
+
+
+## 五、代价：编排的账单
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -329,7 +332,7 @@ Node 提供方的实现值得看一眼。命名空间对象是 `Object.create(nu
 
 **第四贵是编排丢掉了底层运行时的失败分类。** PTC 那八种失败类别在 `workflow-ptc` 这一层被压成一段文本（`packages/workflow/workflow-ptc/src/host.ts:318`）。脚本崩了、沙箱装不上、宿主被杀了，在结果里长得一模一样。
 
-## 十、运行期怎么验证
+## 六、怎么验证：编排的性质
 
 | 要验的不变量 | 注入方式 | 期望现象 |
 | --- | --- | --- |
@@ -357,6 +360,31 @@ Node 提供方的实现值得看一眼。命名空间对象是 `Object.create(nu
 
 验证要从终态类型下手。`WorkflowResult` 的四个字段（`packages/workflow/workflow/src/types.ts:73`）加 `errorCode` 的枚举就是全部可观察面：值、原因、失败文本、机器码、计数。日志是给人看的，这几个字段是给测试看的。
 
+## 七、还能接什么：前台、后台与可换的引擎
+
+### 7.1 前后台两种跑法、事件与记录
+
+前台与后台是两条路。
+
+前台调用直接 `await run.result`，拿到结果就返回（`packages/workflow/tool-workflow/src/index.ts:460`）。后台调用带 `run_in_background: true`，把这次运行注册成 `ctx.jobs` 里的一个作业，立刻返回作业 id，运行值随作业完成通知一起到（`packages/workflow/tool-workflow/src/index.ts:265`）。作业归调用它的 agent 所有，杀作业就是取消这次运行（`packages/workflow/tool-workflow/src/index.ts:312`）。
+
+后台跑的进度会流进作业的输出环。`phase`、`log`、每个成员的开始与结束都转成 `log` 通道的文本（`packages/workflow/tool-workflow/src/record.ts:40`）。这些文本是给人看的，`job_output` 不渲染它们。
+
+顶层运行还会写一条持久记录：一次运行一条 `tool-workflow/run-start`，每个成员一对 `agent-start` 与 `agent-end`，最后一条 `tool-workflow/run-end`（`packages/workflow/tool-workflow/src/types.ts:14`）。第一次 append 失败就禁用这次运行的全部后续写入，日志保持为空或者一段合法的前缀，工具结果不受影响（`packages/workflow/tool-workflow/src/index.ts:112`）。
+
+进度事件不是一条一条送出去的。guest 把事件排队，一批一批交给宿主（`packages/workflow/workflow-ptc/src/guest.ts:21`）；第一批保证在同步脚本抢住事件循环之前到宿主（`packages/workflow/workflow-ptc/src/guest.ts:37`）。收尾时要把在途的那批排干，否则最后一条进度会落在结果之后（`packages/workflow/workflow-ptc/src/guest.ts:68`）。
+
+代价：进度是近似的。脚本跑得极快时，中间的 phase 可能一批都不落。
+
+事件与记录是两回事。`workflow/*` 事件是仅供观察的 emit，载荷是数据快照，订阅者拿不到 `cancel`，也没有 `dispose`（`packages/workflow/workflow/src/index.ts:181`）。每个监听器收到自己的载荷副本，监听器抛错只被记进日志，不影响别的监听器，也不会让运行失败。记录是写进会话日志的，事后能查；事件只活在当下。
+
+![一次运行里的事件线与记录线](figs/dsh-orchestration-run.svg)
+
+最后是引擎可换。`dsh-tool-workflow` 只依赖 `ctx.workflowEngine`，模型看到的工具描述与结果形状都不随引擎变（`packages/workflow/tool-workflow/src/index.ts:43`）。
+
+代价：模型什么时候用这个工具，靠的是系统提示词里的一条说明——「只在用户明确要求工作流或大规模多智能体编排时用」（`packages/workflow/tool-workflow/src/index.ts:331`）。这条约束是提示，不是机制；模型判断错了，就会用编排去做本该两三次子智能体调用就完的小事。
+
+
 ## 自检清单
 
 - [ ] 你的编排脚本里，`parallel()` 和 `pipeline()` 用对了吗？后者没有栅栏，阶段之间不能互相看结果。
@@ -377,5 +405,3 @@ Node 提供方的实现值得看一眼。命名空间对象是 `Object.create(nu
 最值得学的地方是**致命与可降级之间的那条线**。它让模型写的脚本在出错时能立刻知道自己写错了，而不是拿着一堆 `null` 猜。
 
 最贵的地方是**这条线是全有全无的**。一个选项名拼错，整批结果归零；`WorkflowResult` 里也没有部分成功这一档。
-
-第二辑接下来往长任务走。第 13 篇讲长任务、调度与目标：编排脚本跑完之后，那条工作流还在后台继续跑的时候，谁盯着它、谁来停它、它算完成的标准是什么。上一篇留的接口正好在那里——编排把一批子任务铺开，铺开之后的跟踪就是下一篇的事。

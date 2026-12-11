@@ -137,7 +137,7 @@ function buildCategoryPage() {
     '  <meta property="og:description" content="' + esc(HERO.desc || HERO.intro) + '">',
     '  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">',
     '  <link rel="canonical" href="https://www.lianjifu.cn/categories/' + series.CAT + '/">',
-    '  <link rel="stylesheet" href="/css/portal.css?v=16">',
+    '  <link rel="stylesheet" href="/css/portal.css?v=17">',
     '  <link rel="stylesheet" href="/css/security-series.css?v=1">',
     '  <link rel="stylesheet" href="/css/agent-series.css?v=1">',
     '  <link rel="stylesheet" href="/css/system-design-practice-index.css?v=1">',
@@ -477,7 +477,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=16');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=17');
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;

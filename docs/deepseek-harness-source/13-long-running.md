@@ -6,11 +6,13 @@ section: 源码手记
 slug: long-running
 ---
 
-> 第 05 篇的扩展面表里，「定时任务」「后台作业」「目标」各占一行。这一篇把三行拆开：**它们是三种时间尺度上的东西，触发源、持久位置和结果回路各不相同**。
+> **接哪条线**：第 12 篇讲的是一次执行内部的编排。这一篇讲跨时间的编排——触发、等待、继续。人嘴里说的「长任务」混着三件不同的事：一件挂在日历上，一件挂在进程里，还有一件挂在同一个会话里。源码把它们分成了三个互不相干的包组。第 05 篇给这三样各留了一行，这一篇按包拆开：定时任务分成时间求值、投递运行时、持久存储与管理工具；后台作业分成抽象缝、本地实现、输出环与模型工具；目标分成目标域、轮次驱动、模型工具与人命令。三者共用第 04 篇那副骨架——目标的一轮就是一个 turn，定时任务的一次投递是一次 `followup` 消息（`packages/schedule/schedule/src/runtime.ts:389`）——一个在 turn 里面，一个在 turn 外面。
 >
-> 这块真正的难处不在「跑得久」。长任务难在它跨了边界——跨轮次、跨进程、跨时间。任何一套长任务机制都要回答同一组问题：谁在什么时候触发，结果送到哪里，宿主重启之后从哪儿接着来。
+> **读完能回答**：定时任务、后台作业、跨轮次目标这三种时间尺度各管什么，为什么持久位置不同就不能揉进一张表；七种重复规则差在哪个锚点上，漏掉的触发是怎么被追赶的；后台作业的输出环怎么让结果回到会话，长目标在跨进程重启之后靠什么记住自己已经跑了几轮。
+>
+> **下一篇**：第 14 篇讲上下文预算与压缩，第三辑的第一篇。目标每一轮都要把整个会话历史重读一遍，作业的输出环占着模型的注意力，定时任务的投递又往收件箱里塞新消息——这几样加在一起，才是 256 轮这个数字真正的含义。第二辑到这一篇结束，接下来一辑讲的是请求之外留下来的东西。
 
-## 一、三种时间尺度，不是一种「任务」
+## 一、这一层解决什么问题：三种时间尺度，不是一种「任务」
 
 人嘴里的「长任务」至少有三件事：「每天早上跑一次」「让这个命令在后台跑」「把这个目标做完」。它们在源码里分属三个包组，彼此不共享代码：`packages/schedule` 管定时，`packages/jobs` 管后台作业，`packages/goal` 管目标。
 
@@ -28,7 +30,7 @@ slug: long-running
 
 代价是：同一件「等它跑完」的事，在这里有三条不同的等待路径。模型不能用一种方式同时等这三样东西。
 
-## 二、边界：三个包组各管什么
+## 二、词汇：三个包组各管什么
 
 ### 2.1 Schedule：宿主级的，任务不属于会话
 
@@ -56,7 +58,12 @@ slug: long-running
 持久位置决定寿命：**定时任务活过进程重启，后台作业活到进程退出，目标活过会话的持久化但活不过会话本身**。要判断一个东西重启后会怎样，先看它写在哪儿。
 :::
 
-## 三、重复规则：七种输入表达的是七种锚点
+
+Schedule、Jobs、Goals 分属三层，寿命各不相同；[术语表](/categories/deepseek-harness/glossary/)给的是通用定义，这里只说它们在这个宿主里的边界。
+
+## 三、它怎么工作：锚点、追赶、输出环与轮次
+
+### 3.1 重复规则：七种输入表达的是七种锚点
 
 七种规则不是七个同义词。它们的差别在**锚点**——规则把时点钉在什么地方，这个锚点决定了漏掉触发之后会补几次。
 
@@ -217,7 +224,7 @@ export function createRRuleScheduleRecord(
 <p class="dsh-lab-note">七种规则里，模型能用的只有 rrule 一种。管理 API 才能写其余六种。</p>
 </div>
 
-### 3.1 墙钟规则与固定间隔的分野
+#### 墙钟规则与固定间隔的分野
 
 墙钟类的规则绑定在**日历**上。`daily` 与 `weekly` 的时点是本地时间加显式时区，本地日历上不存在的墙钟时刻（夏令时往前跳的那一小时）会被跳过（`packages/schedule/schedule/src/domain.ts:690`）。重叠的两个时刻取较早的那个。
 
@@ -225,7 +232,7 @@ export function createRRuleScheduleRecord(
 
 `cron` 与 `rrule` 各有各的权威来源。cron 的记录把 `expression` 与 `timeZone` 分开存在自己身上（`packages/schedule/schedule/src/types.ts:101`），不折成一段 RRULE 文本；`rrule` 的记录把整段 `DTSTART` 加 `RRULE` 存下来（`packages/schedule/schedule/src/types.ts:317`）。重启、描述性编辑、重新指定目标都只动记录里的字段，不碰表达方式。
 
-### 3.2 面向模型只暴露一种
+#### 面向模型只暴露一种
 
 模型侧的 `schedule_create` 只接受 `rrule` 一个参数（`packages/schedule/tool-schedule/src/index.ts:390`）。其余六种规则只有共享管理 API 能写（`packages/schedule/schedule/src/types.ts:335`）。
 
@@ -235,9 +242,9 @@ export function createRRuleScheduleRecord(
 
 ![七种重复规则把时点钉在不同的地方](figs/dsh-long-recurrence.svg)
 
-## 四、追赶：只追最后一次
+### 3.2 追赶：只追最后一次
 
-### 4.1 追赶的算法与边界
+#### 追赶的算法与边界
 
 每次到期决策只返回两个时点：最新的一次到期时点，和它之后的第一个未来时点（`packages/schedule/schedule/src/domain.ts:88`）。积压的中间那几次**不会被补投**。
 
@@ -249,7 +256,7 @@ export function createRRuleScheduleRecord(
 
 ![停机窗口里只追最后一次](figs/dsh-long-catchup.svg)
 
-### 4.2 投递地板
+#### 投递地板
 
 补上的那次触发不能立刻投。同一个任务两次投递之间有最小间隔，默认 60 秒（`packages/schedule/schedule/src/runtime.ts:33`）。地板的锚点算得很细：如果已存的下一次时点减去上一次到期时点已经不小于间隔，说明这次投递不会推迟下一次，于是锚点取上一次**到期**时点；否则取上次**确认**时刻（`packages/schedule/schedule/src/runtime.ts:328`）。
 
@@ -257,7 +264,7 @@ export function createRRuleScheduleRecord(
 
 `new` 目标的间隔可以调高，最长一周（`packages/schedule/schedule/src/index.ts:236`），因为它每次都新建会话，开销比复用大。
 
-### 4.3 失败路径
+#### 失败路径
 
 投递失败时，会话收件箱没有确认，这次投递不算完成。任务保留它的定时义务，日志记一条 `schedule: reminders [...] were not acknowledged`（`packages/schedule/schedule/src/runtime.ts:315`），定时器继续等下一轮（`packages/schedule/schedule/src/runtime.ts:250`）。
 
@@ -265,9 +272,9 @@ export function createRRuleScheduleRecord(
 
 重启之后，运行时还会试着把上次那投递捞回来：如果上次的消息还挂在目标会话的收件箱里，它按 messageId 找，找到就把同一条消息重新排到队尾，id 不变（`packages/schedule/schedule/src/runtime.ts:342`）。
 
-## 五、后台作业的输出环：结果怎么回到会话
+### 3.3 后台作业的输出环：结果怎么回到会话
 
-### 5.1 一个有界的字节环
+#### 一个有界的字节环
 
 每个作业有一个自己的环，chunk 带绝对字节偏移（`packages/jobs/jobs-local/src/ring.ts:55`）。偏移一旦分配就不再变，淘汰只丢头部，`earliest` 单调往前（`packages/jobs/jobs-local/src/ring.ts:92`）。
 
@@ -277,13 +284,13 @@ export function createRRuleScheduleRecord(
 
 ![输出环：模型游标与观察者偏移读同一批字节](figs/dsh-long-ring.svg)
 
-### 5.2 泵
+#### 泵
 
 拉取源不由生产方自己往环里塞。注册表按自己的节奏泵它们，默认 150 毫秒一次（`packages/jobs/jobs-local/src/index.ts:44`），并在结算封环之前再排干一次（`packages/jobs/jobs-local/src/pump.ts:103`）。这样生产方不必把残余输出折进 `done` 里。
 
 泵有一个顺序上的妥协：多个源按数组顺序排干，两个源在同一个轮询窗内写下的内容，落进环里的先后由**源的位置**决定，不由写入时刻决定（`packages/jobs/jobs-local/src/pump.ts:63`）。错位幅度被一个轮询周期框住。
 
-### 5.3 三条回来的路
+#### 三条回来的路
 
 作业跑完之后，结果有三条路回到会话。
 
@@ -293,7 +300,7 @@ export function createRRuleScheduleRecord(
 
 **第三条是已经收走就不再说一遍。** 模型自己调 `job_kill` 杀掉的那个作业，结算通知不再投，因为 kill 的结果已经告诉模型了；一个被 `wait` 释放的结算也算收走，事件里 `awaited` 为真（`packages/jobs/tool-jobs/src/index.ts:426`）。
 
-### 5.4 环的代价
+#### 环的代价
 
 模型读得比生产慢，字节就丢了。丢了不是报错，是 `lossy` 标志加一句「some output was dropped from memory; full output: …」（`packages/jobs/tool-jobs/src/render.ts:82`）。完整流如果生产方留了 spill 文件，路径会一起给出来。
 
@@ -301,9 +308,9 @@ export function createRRuleScheduleRecord(
 
 `wakeup` 这一档是一把双刃。它能把完成结果送到模型面前——否则一个空闲的会话永远不知道作业结束了；它也能自己把自己唤醒成一个环：一个回合里启动的作业，完成通知又把会话叫醒。`maxConsecutiveWakes` 就是为这条链设的上限（`packages/jobs/tool-jobs/src/index.ts:52`）。
 
-## 六、长目标：跨进程重启怎么记轮次
+### 3.4 长目标：跨进程重启怎么记轮次
 
-### 6.1 轮次不是存出来的，是推出来的
+#### 轮次不是存出来的，是推出来的
 
 目标本身不存「现在第几轮」。轮次数是从会话日志推导出来的：只有源是 goal 的 `user/message` 才推进 `roundsStarted`（`packages/goal/goal/src/fold.ts:323`）。
 
@@ -311,13 +318,13 @@ export function createRRuleScheduleRecord(
 
 好处是重启不需要恢复任何运行期状态。重放日志得到的轮次数，和重启前一样。
 
-### 6.2 谁排下一轮
+#### 谁排下一轮
 
 `goal-round-driver` 在 agent 空闲时排下一轮（`packages/goal/goal-round-driver/src/index.ts:146`）。排之前要过三道闸：目标仍然 armed（`packages/goal/goal-round-driver/src/index.ts:106`）、子智能体的活已经干完（`packages/goal/goal-round-driver/src/index.ts:179`）、轮次预算还没用完（`packages/goal/goal-round-driver/src/index.ts:182`）。
 
 排进去的消息带一个明确的归属：`source` 里有 `goalId`、`revision` 和 `round`（`packages/goal/goal-round-driver/src/index.ts:194`）。pre-step 会再校验一次这个保留是不是还成立——revision 变了、目标被人暂停了、轮次对不上，都要把这一步拒掉，把消息撤回，重新排（`packages/goal/goal-round-driver/src/index.ts:406`）。校验通过则这一步标记为 `startsRequestSeries`，接上第 04 篇讲的那个回合链（`packages/goal/goal-round-driver/src/index.ts:451`）。
 
-### 6.3 256 这个数字意味着什么
+#### 256 这个数字意味着什么
 
 轮次上限默认 256（`packages/goal/goal/src/index.ts:241`）。它是**轮次**上限，不是时间上限，也不是 token 上限。
 
@@ -327,7 +334,7 @@ export function createRRuleScheduleRecord(
 
 模型自己报告 `blocked` 有另一道闸：同一个阻塞条件至少连续出现 3 轮才允许（`packages/goal/tool-goal/src/index.ts:41`），不到轮数直接拒绝（`packages/goal/tool-goal/src/index.ts:301`）。这条规则挡的是模型一轮就撂挑子。
 
-### 6.4 失败路径
+#### 失败路径
 
 排队失败就把目标 block 掉，码 `queue-failed`（`packages/goal/goal-round-driver/src/index.ts:215`）。pre-step 被下游拒绝，码 `prompt-rejected`（`packages/goal/goal-round-driver/src/index.ts:431`）。回合因为达到 token 上限而结束时，驱动只是 disarm，不改持久阶段（`packages/goal/goal-round-driver/src/index.ts:349`）。
 
@@ -335,33 +342,28 @@ export function createRRuleScheduleRecord(
 
 ![轮次从日志推导，预算耗尽就阻塞](figs/dsh-long-rounds.svg)
 
-## 七、与第一辑的接口：那一行拆开了
 
-第 05 篇的扩展面表里，这三样各占一行。拆开看是这样：
+## 四、哪些地方故意不降级：预算耗尽就阻塞
 
-| 第 05 篇的一行 | 拆开后是几层 | 谁拥有 |
-| --- | --- | --- |
-| 定时任务 | 时间求值、投递运行时、持久存储、管理工具 | `schedule` / `tool-schedule` |
-| 后台作业 | 抽象缝、本地实现、输出环、模型工具 | `jobs` / `jobs-local` / `tool-jobs` |
-| 目标 | 目标域、轮次驱动、模型工具、人命令 | `goal` / `goal-round-driver` / `tool-goal` / `command-goal` |
+长任务这一层最容易出的错，是让一个跑不下去的东西看起来还在跑。下面几处都是「停下来并说清楚为什么」，而不是继续跑出一个看起来正常的结果。
 
-接上第 04 篇的骨架：目标的每一轮就是一个 turn，走的是同一个 turn/step 机制；定时任务的一次投递是一次 `followup` 消息（`packages/schedule/schedule/src/runtime.ts:389`），走的是同一条收件箱。第 12 篇讲的是编排——一次执行内部的脚本化、分支、并行；这一篇讲的是**跨时间的编排**：触发、等待、继续。两者共用第 04 篇那副骨架，一个在 turn 里面，一个在 turn 外面。
+**轮次预算耗尽就阻塞。** 驱动把目标置为 `blocked`，原因码 `round-limit`（`packages/goal/goal-round-driver/src/index.ts:183`），而不是让目标停在 `active` 里干等。要接着跑，`resume` 会先拦一道：预算用光时它抛 `GOAL_INVALID_TRANSITION`（`packages/goal/goal/src/index.ts:378`），让人先把上限调大。
 
-还有一条线要分清：后台作业和目标都不是「定时」。作业由生产方启动，目标是同会话内自动续跑；只有定时任务由宿主时钟驱动。三者里只有定时任务活在宿主这一侧。
+**模型不能一轮就撂挑子。** 连续三轮报同一个阻塞条件，工具才放行（`packages/goal/tool-goal/src/index.ts:41`）；轮数不够，直接拒绝。
 
-## 八、扩展面：计划模式、任务清单与三者的关系
+**排队失败就阻塞。** 排不进下一轮，目标直接落到 `blocked`，原因码 `queue-failed`（`packages/goal/goal-round-driver/src/index.ts:215`）；pre-step 那一步被下游挡下来时，换一个原因码 `prompt-rejected`（`packages/goal/goal-round-driver/src/index.ts:431`）。两种情况都不让目标停在「看起来还在跑」的状态上。
 
-计划模式回答的是「执行前要不要人点头」。它记录一个 `plan/mode` 会话事件，投影从日志折叠出来（`packages/plan/plan-mode/src/index.ts:140`），所以恢复与 fork 都能还原。
+**投递失败保留定时义务。** 会话收件箱没有确认，这次投递不算完成，任务保留它的定时义务，日志记一条 `schedule: reminders [...] were not acknowledged`（`packages/schedule/schedule/src/runtime.ts:315`）。
 
-计划先审批再执行，是通过 `exit_plan_mode` 这个工具做到的：模型交出一份以 `#` 标题开头的完整 markdown 计划（`packages/plan/plan-mode/src/index.ts:343`），工具把评审交给用户（`packages/plan/plan-mode/src/index.ts:334`）。批准之后记一条**静默**的待生效退出，由下一个被接受的轮内 pre-step 才真正落进日志（`packages/plan/plan-mode/src/index.ts:402`）。用户选「继续规划」，工具就以 `PLAN_REVISION_REQUESTED` 失败，并把反馈带回去（`packages/plan/plan-mode/src/index.ts:396`）。
+**规则耗尽就落 `ended`。** 任务留在目录里，不再排下一次（`packages/schedule/schedule/src/runtime.ts:446`），而不是安静地停在某个永远不会再到的时刻上。
 
-清单跨轮次存活，靠的是同一件事：**状态写在日志里，不写在内存里**。计划模式的状态是 `plan/mode` 事件；目标的轮次数是从 `goal/change` 与 goal 源消息推导出来的（`packages/goal/goal/src/fold.ts:315`）。两处都不需要额外的持久层。
+**墙上不存在的时刻被跳过。** 夏令时往前跳的那一小时，本地日历上根本没有这个时刻，那天没有投递，下一次落在下一个存在的本地时刻（`packages/schedule/schedule/src/domain.ts:690`）。
 
-三者的分工可以这样摆：计划模式管**一次执行前要不要人过目**；目标管**这次执行要持续多久、能续几轮**；定时任务管**这件事在不在未来的日程上**。三者可以叠在一起——一个每天早上的定时任务投递到会话，会话里有个目标在跑，模型在计划模式里先出方案。
+**丢掉的字节要明说。** 模型读得比生产慢，环上超量的字节被淘汰，读取结果带一个 `lossy` 标志和一句说明（`packages/jobs/tool-jobs/src/render.ts:82`），不会假装自己读到了完整输出。
 
-代价有几处。计划模式是**软指引**，模型可以不走 `exit_plan_mode` 就动手——它只提供一段提示词（`packages/plan/plan-mode/src/index.ts:202`）。要强制，得靠沙箱和审批（第 08、09 篇）。待生效的选择存在进程内存里（`packages/plan/plan-mode/src/index.ts:192`），进程在下一个被接受的 pre-step 之前退出，这个选择就丢了。工具的披露是渐进的：计划模式第一次生效才把 `exit_plan_mode` 加进工具表，之后即使退出计划模式，工具也留在会话里（`packages/plan/plan-mode/src/index.ts:425`）。
+有一处是明面上的重复风险，不是缺陷：**收件箱先落盘，任务回执后落盘**，两者之间崩溃，重启后这条提醒会再投一遍（`packages/schedule/schedule/src/runtime.ts:385`）。给模型看的工具描述里把这件事明写了出来：崩溃之后提醒可能重投（`packages/schedule/tool-schedule/src/index.ts:206`）。修它要跨两份存储做事务，代价远大于多收一条提醒，所以这里选择把重复写出来，而不是假装它不存在。
 
-## 九、这套设计的账单
+## 五、代价：长任务的账单
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -387,7 +389,7 @@ export function createRRuleScheduleRecord(
 
 **计划模式不设防。** 它是提示词，不是关卡。要让人点头才算数的机制，得建在工具执行路径上，而不是建在提示词上。
 
-## 十、运行期怎么验证
+## 六、怎么验证：长任务的性质
 
 | 要验的不变量 | 注入方式 | 期望现象 |
 | --- | --- | --- |
@@ -414,6 +416,21 @@ export function createRRuleScheduleRecord(
 
 **验证要看状态，不要看日志。** 定时任务有 `status`、`deliveryFloorEndsAt`、`lastDelivery` 这些可读字段；目标有 `phase`、`roundsStarted`、`activation`（`packages/goal/goal/src/types.ts:90`）；作业有 `status`、`progress`（`packages/jobs/jobs/src/view.ts:80`）与 `output.total`、`output.earliest`（`packages/jobs/jobs/src/view.ts:100`）。日志是给人读的，状态是给测试读的。
 
+## 七、还能接什么：计划模式与任务清单
+
+### 7.1 计划模式、任务清单与三者的关系
+
+计划模式回答的是「执行前要不要人点头」。它记录一个 `plan/mode` 会话事件，投影从日志折叠出来（`packages/plan/plan-mode/src/index.ts:140`），所以恢复与 fork 都能还原。
+
+计划先审批再执行，是通过 `exit_plan_mode` 这个工具做到的：模型交出一份以 `#` 标题开头的完整 markdown 计划（`packages/plan/plan-mode/src/index.ts:343`），工具把评审交给用户（`packages/plan/plan-mode/src/index.ts:334`）。批准之后记一条**静默**的待生效退出，由下一个被接受的轮内 pre-step 才真正落进日志（`packages/plan/plan-mode/src/index.ts:402`）。用户选「继续规划」，工具就以 `PLAN_REVISION_REQUESTED` 失败，并把反馈带回去（`packages/plan/plan-mode/src/index.ts:396`）。
+
+清单跨轮次存活，靠的是同一件事：**状态写在日志里，不写在内存里**。计划模式的状态是 `plan/mode` 事件；目标的轮次数是从 `goal/change` 与 goal 源消息推导出来的（`packages/goal/goal/src/fold.ts:315`）。两处都不需要额外的持久层。
+
+三者的分工可以这样摆：计划模式管**一次执行前要不要人过目**；目标管**这次执行要持续多久、能续几轮**；定时任务管**这件事在不在未来的日程上**。三者可以叠在一起——一个每天早上的定时任务投递到会话，会话里有个目标在跑，模型在计划模式里先出方案。
+
+代价有几处。计划模式是**软指引**，模型可以不走 `exit_plan_mode` 就动手——它只提供一段提示词（`packages/plan/plan-mode/src/index.ts:202`）。要强制，得靠沙箱和审批（第 08、09 篇）。待生效的选择存在进程内存里（`packages/plan/plan-mode/src/index.ts:192`），进程在下一个被接受的 pre-step 之前退出，这个选择就丢了。工具的披露是渐进的：计划模式第一次生效才把 `exit_plan_mode` 加进工具表，之后即使退出计划模式，工具也留在会话里（`packages/plan/plan-mode/src/index.ts:425`）。
+
+
 ## 自检清单
 
 - [ ] 你的长任务属于哪一类——宿主定时、后台作业、还是跨轮次目标？三者的持久位置不同，你写清楚了吗？
@@ -436,5 +453,3 @@ export function createRRuleScheduleRecord(
 最值得学的地方是**只追最后一次**。它让停机恢复的复杂度从「重放一段历史」降到「算一个下界」，代价是放弃逐次补投——而这个取舍在源码里是显式的，不是省事省出来的。
 
 最贵的地方是**持久位置与执行权分离**。目标的状态写在日志里，续跑的权力握在进程的手心，重启之后两者对不上。这条边界制造了「看起来还活着」的僵尸状态，任何人第一次用都会踩。
-
-第二辑下一篇讲上下文预算。上一篇留的接口正好在那里：目标每一轮都要把整个会话历史重读一遍，作业的输出环要占掉模型的注意力，定时任务的投递又会往收件箱里塞新消息——这些加在一起，才是 256 轮这个数字真正的含义。

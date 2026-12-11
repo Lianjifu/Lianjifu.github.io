@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>第一辑六篇讲骨架，第二辑十二篇讲骨架之外那一圈，这一篇是最后一篇。</p>
-  <p>这一篇从第 03 篇那条线的另一头接上：<strong>那一篇讲会话日志怎么写进去，这一篇讲写进去之后怎么找回来</strong>。找回来的不只是对话，还有会话之间的血缘、事件之间的引用关系，以及人留下的评价。</p>
+  <p><strong>接哪条线</strong>：第三辑五篇到这里收尾。前四篇处理的都是「跨请求存活」的东西，这一篇处理最后一件：<strong>过去发生的事怎么找回来</strong>。它从第 03 篇那条线的另一头接上——那一篇讲会话日志怎么写进去，这一篇讲写进去之后怎么找回来。找回来的不只是对话，还有会话之间的血缘、事件之间的引用关系，以及人留下的评价。</p>
+  <p><strong>读完能回答</strong>：为什么检索要在「逻辑记录」这一层做，而不是直接给数据库写查询；两个源上的同一会话不一致时该报错还是该挑一个；过滤器为什么在宿主里执行，而全文索引落在提供方；一次搜索之前为什么要先对账；谱系断链为什么是一个明确的事实而不是错误；反馈为什么只能是 log-only 的，它的权威与并发怎么定。</p>
+  <p><strong>下一篇</strong>：第 19 篇开始第四辑 · 类型。前三辑讲的是运行时里有什么、怎么走、留下什么；第四辑讲这一切的类型契约怎么在编译期固化下来——从 TypeScript 类型到 Zod，再到调用描述符。</p>
 </blockquote>
 
-<h2 id="dsh-18-1-日志写进去容易-找回来难">一、日志写进去容易，找回来难</h2>
+<h2 id="dsh-18-1-这一层解决什么问题-日志写进去容易-找回来难">一、这一层解决什么问题：日志写进去容易，找回来难</h2>
 
 <p>写日志这件事，接口窄，边界清楚：追加一条事件，拿一个序号。难的是另一头。</p>
 <p>会话日志在第 03 篇里被定成唯一事实源：模型看见的东西、界面显示的东西、崩溃后重建的东西，全是它的投影。那条不变式立住了，重放、fork、转录、遥测都省了各自的实现。但它只说了「写」这一侧怎么保证，<strong>没有回答「读」这一侧要长什么样</strong>。</p>
@@ -218,7 +219,25 @@
 <p>这套代码的解法是把读侧拆成两半：<strong>先定义一份与存储无关的「逻辑记录」，再定义一套与提供方无关的谓词</strong>。谓词在宿主里执行，存储后端只负责把已经抽好的语义文本变成可检索的东西。全文搜索是这个契约的一个具体实现，不是契约本身。</p>
 <p>代价先摆在这里：<strong>读侧不是免费的抽象，它比写侧多出两个必须回答的问题——「哪个源说了算」和「同一份日志按哪种投影读」</strong>。这两个问题没有默认值，选错了不会报错，只会返回一份看起来合理的错数据。</p>
 
-<h2 id="dsh-18-2-逻辑记录-一个会话在语料库里长什么样">二、逻辑记录：一个会话在语料库里长什么样</h2>
+<h2 id="dsh-18-2-词汇-读侧这一层反复出现的五个词">二、词汇：读侧这一层反复出现的五个词</h2>
+
+<p>读侧的五个词在这几章里反复出现：逻辑记录、语料库、语义文档、谱系、反馈——<a href="/categories/deepseek-harness/glossary/">术语表</a>里各有一条，这里按读路径的先后排。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>逻辑记录</td><td>一次会话在语料库里长成的那条记录；检索在这一层做</td></tr>
+      <tr><td>语料库</td><td>两条源合成的全体会话列表；live 覆盖 persisted</td></tr>
+      <tr><td>语义文档</td><td>从一条事件抽出来的第一方文本；过滤扫的是它，不是原始事件</td></tr>
+      <tr><td>观察</td><td>一次可释放的读租约，拿到它的那一刻被冻结</td></tr>
+      <tr><td>谱系</td><td>会话之间的父子血缘：祖先链与后代森林</td></tr>
+  </tbody>
+</table>
+
+<h2 id="dsh-18-3-它怎么工作-从逻辑记录到搜索结果页">三、它怎么工作：从逻辑记录到搜索结果页</h2>
+
+<h3 id="dsh-18-3-1-逻辑记录-一个会话在语料库里长什么样">3.1 逻辑记录：一个会话在语料库里长什么样</h3>
 
 <p><code>SessionRecord</code> 是全语料库列表返回的那一条（<code>packages/session-query/session-query/src/types.ts:42</code>）。四个字段，每个都在回答一个具体的争议。</p>
 <pre><code class="language-ts">export interface SessionRecord {
@@ -233,13 +252,13 @@
 <p>单条读取走 <code>load</code>（<code>packages/session-query/session-query/src/corpus.ts:98</code>）。这里有一条被注释写明的取舍：<strong>已知的 live 目标根本不查持久化</strong>。后端此刻坏了、列表接口超时了，都不影响内存里的会话被读出来。反过来，live 没命中的 id 才走持久化，找不到就报 <code>SESSION_QUERY_SESSION_NOT_FOUND</code>。</p>
 <p>同一 id 在两个源上出现而 header 对不上，必须报错而不是随便选一个。<code>assertSessionHeadersCompatible</code>（<code>packages/session-query/session-query/src/corpus.ts:78</code>）逐项比 id、创建时间、cwd、父会话、是否 seeded、委派深度，任何一项不同就抛 <code>SESSION_QUERY_SOURCE_CONFLICT</code>。这个错误码的意义是：<strong>「磁盘上的那份和内存里的那份不是同一个会话」这件事，调用方有权知道</strong>。</p>
 
-<h3 id="dsh-18-2-1-观察-一个可释放的一次性切片">2.1 观察：一个可释放的一次性切片</h3>
+<h4 id="dsh-18-3-1-1-观察-一个可释放的一次性切片">观察：一个可释放的一次性切片</h4>
 
 <p>精确读取还有一条更细的路：<code>observeSession</code>（<code>packages/session-query/session-query/src/observation.ts:108</code>）。它给出的不是一份数据，是一个<strong>租约</strong>——<code>SessionObservation</code> 同时实现 <code>Disposable</code>，用完要释放。</p>
 <p>租约的意义在冷读上。冷读的结果按「持久化实例身份 + stat 看到的 revision」缓存（<code>packages/session-query/session-query/src/observation.ts:214</code>），revision 没变就复用已打开的数据。缓存容量默认 5 条（<code>packages/session-query/session-query/src/config.ts:12</code>）。但被活跃租约 pin 住的条目不参与淘汰（<code>packages/session-query/session-query/src/observation.ts:243</code>）——<strong>一个租约拿到的切片，在它活着期间一直是有效的，哪怕磁盘上的会话已经被改过</strong>。</p>
 <p>这是这套设计里少见的「快照语义」：普通读取读到的是「现在」，观察读到的是「拿到租约的那一刻」。代价是租约会漏——忘记释放，条目永远不被淘汰，缓存里塞满旧切片。</p>
 
-<h3 id="dsh-18-2-2-标题-为什么它是日志里的一个事件">2.2 标题：为什么它是日志里的一个事件</h3>
+<h4 id="dsh-18-3-1-2-标题-为什么它是日志里的一个事件">标题：为什么它是日志里的一个事件</h4>
 
 <p>会话标题值得单独说。它在界面上是一行字，在存储上却是<strong>日志里的一个事件</strong>加<strong>一个投影</strong>。</p>
 <p>读标题的入口是 <code>readTitle</code>（<code>packages/session-query/session-query/src/index.ts:239</code>），它 fold 的是标题事件，返回的快照里带着这个标题是第几个事件、什么时候写的。批量读走 <code>readTitleSnapshots</code>（<code>packages/session-query/session-query/src/index.ts:270</code>），每个 id 一个结果：单个 id 的失败只影响它自己，取消则让整批拒绝。</p>
@@ -249,14 +268,14 @@
 <p>标题这件事说明了一个通用做法：<strong>凡是「人看到的名字」，权威都放在日志里，界面读的是投影。</strong> 一旦标题变成表的一列，它就有了第二份状态，于是要处理「日志说 A、表说 B」这种没有正确答案的冲突。</p>
 </aside>
 
-<h2 id="dsh-18-3-与提供方无关的过滤器与语义文档">三、与提供方无关的过滤器与语义文档</h2>
+<h3 id="dsh-18-3-2-与提供方无关的过滤器与语义文档">3.2 与提供方无关的过滤器与语义文档</h3>
 
 <p>过滤器分两级，各有自己的词汇。</p>
 <p>会话级的 <code>SessionResultFilter</code>（<code>packages/session-query/session-query/src/types.ts:220</code>）有五种子句：按 id、按工作目录、按创建时间区间、按父会话、按可用性。事件级的 <code>SessionEventResultFilter</code>（<code>packages/session-query/session-query/src/types.ts:231</code>）有五种：按 seq 区间、按时间区间、按事件类型、按 surface 分类、按文本。</p>
 <p>组合规则只有一条：<strong>数组之间是与，单个子句里的多个值是或，区间两端都含</strong>（<code>packages/session-query/session-query/src/filters.ts:228</code>）。子句里的值可以是 <code>null</code>，表示「这个字段没有值」，比如 <code>cwd</code> 为 <code>null</code> 的会话和 <code>cwd</code> 等于某个路径的会话，用同一个 <code>cwd</code> 子句一次都能选中。</p>
 <p>过滤器的值来自调用方，会在异步边界上跨越。所以每个过滤器数组在用之前都要<strong>物化</strong>一遍——复制一份并校验（<code>packages/session-query/session-query/src/filters.ts:45</code>、<code>packages/session-query/session-query/src/filters.ts:75</code>）。这不是洁癖：调用方在 <code>await</code> 期间改了数组，读到的就不是他请求的那份东西。</p>
 
-<h3 id="dsh-18-3-1-文本过滤-把用户输入当数据">3.1 文本过滤：把用户输入当数据</h3>
+<h4 id="dsh-18-3-2-1-文本过滤-把用户输入当数据">文本过滤：把用户输入当数据</h4>
 
 <p>文本子句是这套过滤器里最需要小心的一种。它的实现是编译一个正则（<code>packages/session-query/session-query/src/filters.ts:105</code>）：</p>
 <pre><code class="language-ts">const pattern = trimmed
@@ -267,7 +286,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>按空白切开，每段把正则元字符转义，再用 <code>\s+</code> 连起来，加上 <code>u</code> 与 <code>i</code> 标志。结果是：<strong>字面量匹配、不区分大小写、空白处任意长</strong>。用户搜 <code>a.b</code> 不会匹配到 <code>axb</code>。</p>
 <p>同一件事在全文搜索那一侧还有第二个实现。SQLite 提供方把整个查询包成一个 FTS5 短语，内部引号翻倍（<code>packages/session-query/session-query-sqlite/src/query.ts:223</code>）。两处实现不同，遵守的是同一条约定：<strong>查询文本是数据，永远不是可执行的查询语法</strong>。</p>
 
-<h3 id="dsh-18-3-2-语义文档-哪些事件算-有内容">3.2 语义文档：哪些事件算「有内容」</h3>
+<h4 id="dsh-18-3-2-2-语义文档-哪些事件算-有内容">语义文档：哪些事件算「有内容」</h4>
 
 <p><code>filterEvents</code> 不扫原始事件，它扫的是<strong>语义文档</strong>——每条事件抽出来的第一方文本（<code>packages/session-query/session-query/src/extraction.ts:15</code>）。</p>
 <p>抽取规则写在一个 switch 里（<code>packages/session-query/session-query/src/extraction.ts:16</code>）：</p>
@@ -291,7 +310,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><code>turn/end</code> 的抽取是分情况的（<code>packages/session-query/session-query/src/extraction.ts:46</code>）。<code>completed</code> 这种正常结束贡献空文本，<code>error</code> 贡献错误消息，<code>aborted</code>、<code>interrupted</code>、<code>max-tokens</code> 贡献各自的结局词。正常结束的回合不进索引，出错的回合进——<strong>搜「error」能搜出所有翻过车的回合</strong>。</p>
 </aside>
 
-<h3 id="dsh-18-3-3-与提供方无关-到底指什么">3.3 「与提供方无关」到底指什么</h3>
+<h4 id="dsh-18-3-2-3-与提供方无关-到底指什么">「与提供方无关」到底指什么</h4>
 
 <p>这四个字在代码里有具体所指。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-query-seam.svg" alt="读侧的分层：宿主管谓词，提供方管索引" loading="lazy"><figcaption>读侧的分层：宿主管谓词，提供方管索引</figcaption></figure>
@@ -300,19 +319,19 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><strong>提供方的元数据过滤器里没有 text。</strong> <code>SessionEventMetadataFilter</code> 就是把 <code>text</code> 那一支从事件过滤器里挖掉（<code>packages/session-query/session-query/src/types.ts:239</code>），物化的时候遇到 <code>text</code> 直接抛 <code>SESSION_QUERY_INVALID_FILTER</code>（<code>packages/session-query/session-query-sqlite/src/query.ts:346</code>）。原因写在注释里：提供方的元数据过滤器有意不包含事件文本扫描。<strong>文本扫描只有一套实现</strong>，就是宿主里那个正则。</p>
 <p>代价：全文搜索提供方不能自己定义「什么算文本」。想换一种检索方式，就得另开一个 seam，而不是给现有的加一个选项。</p>
 
-<h2 id="dsh-18-4-全文搜索结果页">四、全文搜索结果页</h2>
+<h3 id="dsh-18-3-3-全文搜索结果页">3.3 全文搜索结果页</h3>
 
 <p><code>ctx.sessionQuery</code> 是一个抽象类（<code>packages/session-query/session-query/src/index.ts:102</code>）。基类把精确读、过滤、追踪全部实现成具体行为，<strong>只有两个方法是抽象的</strong>：<code>searchSessions</code>（<code>packages/session-query/session-query/src/index.ts:172</code>）与 <code>searchEvents</code>（<code>packages/session-query/session-query/src/index.ts:183</code>）。</p>
 <p>注释写得很清楚：后端要负责全文观测、对账、排序、游标代与查询执行，而这一切都在同一个 <code>ctx.sessionQuery</code> 服务上。</p>
 <p>具体的提供方是 <code>SqliteSessionQueryEngine</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:203</code>），用 SQLite 的 FTS5 做索引。</p>
 
-<h3 id="dsh-18-4-1-派生索引-可以随时扔掉的读模型">4.1 派生索引：可以随时扔掉的读模型</h3>
+<h4 id="dsh-18-3-3-1-派生索引-可以随时扔掉的读模型">派生索引：可以随时扔掉的读模型</h4>
 
 <p>索引是一个独立的 SQLite 文件，路径由启动方给。打开时先看 <code>application_id</code>（<code>packages/session-query/session-query-sqlite/src/schema.ts:11</code>）：不是这个应用写的文件直接拒绝打开，是这个应用写的但表不认识也拒绝。schema 版本对不上就地重置（<code>packages/session-query/session-query-sqlite/src/schema.ts:66</code>）。</p>
 <p><strong>这套索引是派生数据，丢了重建就行。</strong> 它不是事实源，日志才是。这个定位决定了整套实现可以放心地做各种优化。</p>
 <p>库里有两套表。持久化的会话落在 <code>persisted_sessions</code> 与 <code>persisted_docs</code>（<code>packages/session-query/session-query-sqlite/src/schema.ts:113</code>、<code>packages/session-query/session-query-sqlite/src/schema.ts:127</code>）；live 会话落在 <code>temp.live_sessions</code> 与 <code>temp.live_docs</code>（<code>packages/session-query/session-query-sqlite/src/schema.ts:143</code>、<code>packages/session-query/session-query-sqlite/src/schema.ts:158</code>）。live 的两张表是 <strong>TEMP 表</strong>，进程退出就没了，不用维护持久化的删除逻辑。查询时把两边 UNION ALL 起来，持久化那一支排除已经有 live 的会话（<code>packages/session-query/session-query-sqlite/src/index.ts:822</code>）。这就是 live 优先在 SQL 里的形状。</p>
 
-<h3 id="dsh-18-4-2-每次搜索之前先对账">4.2 每次搜索之前先对账</h3>
+<h4 id="dsh-18-3-3-2-每次搜索之前先对账">每次搜索之前先对账</h4>
 
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-query-search.svg" alt="一次搜索要走完的五步" loading="lazy"><figcaption>一次搜索要走完的五步</figcaption></figure>
 <p><code>_reconcile</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:408</code>）在每次搜索前跑一遍：把索引里的行与当前语料库比一遍，变了就重写对应行，然后推进代号。</p>
@@ -320,7 +339,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>对账本身要求观察是<strong>稳定的</strong>。<code>_observeStable</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:496</code>）把持久化列表取两次，比 revision 与 header 是否一致（<code>packages/session-query/session-query-sqlite/src/index.ts:532</code>）；live 集合取前后两次，比 id 集合是否一致（<code>packages/session-query/session-query-sqlite/src/index.ts:556</code>）。任何一处不一致就重来一次，<strong>只给一次重试</strong>（<code>packages/session-query/session-query-sqlite/src/index.ts:86</code>）。还不稳就报 <code>SESSION_QUERY_PERSISTENCE_FAILED</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:559</code>）。</p>
 <p>语料库正在剧烈变动时，它不猜，宁可失败。代价是<strong>每次搜索都要扫一遍全量持久化列表</strong>：这不是实时索引，是每次查询时对齐一次。</p>
 
-<h3 id="dsh-18-4-3-排序与游标">4.3 排序与游标</h3>
+<h4 id="dsh-18-3-3-3-排序与游标">排序与游标</h4>
 
 <p>会话级搜索用窗口函数分组（<code>packages/session-query/session-query-sqlite/src/index.ts:672</code>）：按 session 分区，组内按命中次数降序、文档长度升序、时间降序、seq 降序排，取第一名作为这个会话的最佳命中；会话之间按同样顺序排。</p>
 <p>命中次数从 <code>highlight()</code> 的标记里算：标记文本的字节数减去去掉标记后的字节数，除以单个标记的字节数（<code>packages/session-query/session-query-sqlite/src/index.ts:849</code>）。摘要裁到指定长度（默认 240 个码点，<code>packages/session-query/session-query-sqlite/src/index.ts:83</code>），并保证命中那一段落在窗口里。</p>
@@ -328,20 +347,20 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>解码时（<code>packages/session-query/session-query-sqlite/src/index.ts:980</code>）逐一核对：实例不符、范围不符、指纹不符，一律 <code>SESSION_QUERY_INVALID_CURSOR</code>；指纹对得上但<strong>代号变了</strong>，是 <code>SESSION_QUERY_STALE_CURSOR</code>——语料库在翻页之间动过了，旧游标指向的排序不再有意义。</p>
 <p>两个错误码分开是有用的：前者是调用方的错，后者是系统的错。</p>
 
-<h3 id="dsh-18-4-4-两个硬预算">4.4 两个硬预算</h3>
+<h4 id="dsh-18-3-3-4-两个硬预算">两个硬预算</h4>
 
 <p>SQLite 有自己的限制，这套代码把限制翻译成了两个错误：</p>
 <p><strong>可移植变量上限 32766</strong>（<code>packages/session-query/session-query-sqlite/src/query.ts:27</code>）。过滤器的值都是绑定参数，一个 <code>IN</code> 列表有几百个值就可能撞上限。超了报 <code>SESSION_QUERY_INVALID_FILTER</code>（<code>packages/session-query/session-query-sqlite/src/query.ts:36</code>）。</p>
 <p><strong>FTS5 外层谓词预算 14</strong>（<code>packages/session-query/session-query-sqlite/src/query.ts:30</code>）。<code>MATCH</code> 外面挂的谓词太多会影响 SQLite 的查询计划，超了报同一个错误码（<code>packages/session-query/session-query-sqlite/src/query.ts:49</code>）。</p>
 <p>代价是过滤器不是无限的：一个「提到过某个词、类型是 tool/result、surface 是 current、时间在某区间」的请求，多加几个子句就可能报错。</p>
 
-<h3 id="dsh-18-4-5-关掉搜索">4.5 关掉搜索</h3>
+<h4 id="dsh-18-3-3-5-关掉搜索">关掉搜索</h4>
 
 <p><code>openAt</code> 有三个取值：<code>startup</code>、<code>first-search</code>、<code>never</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:89</code>）。</p>
 <p><code>never</code> 的行为值得单独记（<code>packages/session-query/session-query-sqlite/src/index.ts:339</code>）：搜索调用立刻抛 <code>SESSION_QUERY_SEARCH_DISABLED</code>，<strong>`node:sqlite` 一次都没有被 import，索引一次都没有被打开</strong>。检查发生在任何请求归一化与 SQLite 操作之前。</p>
 <p>关掉搜索之后，精确读、过滤、追踪、谱系照常可用——它们是基类的具体行为，不依赖索引。</p>
 
-<h2 id="dsh-18-5-会话谱系">五、会话谱系</h2>
+<h3 id="dsh-18-3-4-会话谱系">3.4 会话谱系</h3>
 
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-query-lineage.svg" alt="谱系：祖先链与后代森林" loading="lazy"><figcaption>谱系：祖先链与后代森林</figcaption></figure>
 <p>会话之间有父子关系：fork 出来的会话记录了源会话，子智能体子会话记录了父会话。第 11 篇讲过子智能体怎么委派，第 03 篇讲过 fork 怎么打血缘标记。这里讲的是<strong>怎么把这段血缘读出来</strong>。</p>
@@ -361,13 +380,13 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><strong>已知 root 与缺失 parent 互斥</strong>，两个字段不会同时出现。断链不是错误，是一个明确的事实：父会话可能被删了、被归档了，或者只是不在当前可见的语料库里。调用方拿到 <code>complete: false</code> 就知道<strong>这条谱系只能看这么多</strong>。</p>
 <p>代价：谱系是语料库快照的谱系。语料库多大，列举就多贵——<code>traceSession</code> 的第一步是列出整个语料库。</p>
 
-<h2 id="dsh-18-6-有界事件读取与事件关系">六、有界事件读取与事件关系</h2>
+<h3 id="dsh-18-3-5-有界事件读取与事件关系">3.5 有界事件读取与事件关系</h3>
 
 <p>界面经常要做一件事：用户点了某一条工具调用，界面要显示它前后各几条。日志可能有几万条事件，全读出来不行。</p>
 <p><code>readEvent</code>（<code>packages/session-query/session-query/src/index.ts:374</code>）的请求是「目标 seq + 前面几条 + 后面几条」。窗口有上限，默认 50（<code>packages/session-query/session-query/src/config.ts:6</code>），越界抛 <code>SESSION_QUERY_INVALID_WINDOW</code>（<code>packages/session-query/session-query/src/index.ts:415</code>）。窗口在日志两端会被裁到实际范围（<code>packages/session-query/session-query/src/index.ts:398</code>），目标不存在抛 <code>SESSION_QUERY_EVENT_NOT_FOUND</code>（<code>packages/session-query/session-query/src/index.ts:393</code>）。</p>
 <p>返回的东西里有一处不对称：<strong>`SessionEventWindow` 带的是 `SessionHeader`，不是可用性标志</strong>，而 <code>SessionRecord</code> 带的是 <code>live</code> 与 <code>persisted</code>。区别在语义：列举时调用方想知道「这个会话在哪」，读取时目标已经确定，只想拿内容——一个已知的 live 目标应该独立于持久化的健康状况被读出来。</p>
 
-<h3 id="dsh-18-6-1-事件关系-一条事件和别的事件是什么关系">6.1 事件关系：一条事件和别的事件是什么关系</h3>
+<h4 id="dsh-18-3-5-1-事件关系-一条事件和别的事件是什么关系">事件关系：一条事件和别的事件是什么关系</h4>
 
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-query-surface.svg" alt="surface 三分类与替换链" loading="lazy"><figcaption>surface 三分类与替换链</figcaption></figure>
 <p><code>traceEvent</code>（<code>packages/session-query/session-query/src/tracing.ts:72</code>）回答「这条事件在日志里的位置关系」。它先做一件事：<strong>把整份日志 fold 一次 surface</strong>（<code>packages/session-query/session-query/src/tracing.ts:182</code>），把每条事件分进三类。</p>
@@ -392,7 +411,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>除了 <code>replacementChain</code>，其他列表只含直接链接。要看全链得自己顺着走。</p>
 <p>代价：<strong>每次追踪一条事件的关系，都要把整份日志 fold 一遍</strong>，一次 O(n) 操作，没有索引。日志一千条时无所谓，五万条时点一下要等。</p>
 
-<h2 id="dsh-18-7-反馈与标题-人写的东西落在哪里">七、反馈与标题：人写的东西落在哪里</h2>
+<h3 id="dsh-18-3-6-反馈与标题-人写的东西落在哪里">3.6 反馈与标题：人写的东西落在哪里</h3>
 
 <p>第 03 篇讲的是日志怎么写，这篇讲的是怎么找回来。反馈是这条线上最特别的一种东西：<strong>它是人写的，必须能找回来，但绝不能进模型上下文</strong>。</p>
 <p>三种反馈事件，落在三个包里。</p>
@@ -400,14 +419,14 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><strong>`feedback/message-put`</strong> 与 <strong>`feedback/message-delete`</strong> 是针对单条 assistant 消息的评分（<code>packages/feedback/message-feedback/src/types.ts:56</code>、<code>packages/feedback/message-feedback/src/types.ts:58</code>）。评分是正或负，可带备注，可带分类。</p>
 <p>三个事件都由会话日志拥有，<strong>都是只写日志的事件，绝不进入模型上下文</strong>。</p>
 
-<h3 id="dsh-18-7-1-权威在-live-会话的日志里">7.1 权威在 live 会话的日志里</h3>
+<h4 id="dsh-18-3-6-1-权威在-live-会话的日志里">权威在 live 会话的日志里</h4>
 
 <p><code>MessageFeedbackService</code> 的每个操作都先把 wire 上的 <code>sessionId</code> 解析成一个活的会话（<code>packages/feedback/message-feedback/src/index.ts:207</code>）。解析有两条路：挂载着的会话直接返回；否则交给可选的 <code>sessionController</code>，把普通的存储会话恢复出来（<code>packages/feedback/message-feedback/src/index.ts:210</code>）。</p>
 <p>为什么不用 Typert 那套会话查找？注释给了答案：<strong>那个查找是 Agent 绑定的，按设计拒绝子智能体子会话</strong>。反馈只需要 id 背后的那个会话，不需要它的 Agent。所以这里自己解析，运行中或挂起但可续接的子会话照样能读能评。解析不了的 id 会让调用以会话控制器的错误码 reject，而不是返回一条业务失败结果。</p>
 <p>变更追加到 live 会话的日志上，然后等 <code>sessions.flush</code>（<code>packages/feedback/message-feedback/src/index.ts:240</code>）。<strong>没有监听器参加这次 flush，调用失败</strong>（<code>packages/feedback/message-feedback/src/index.ts:241</code>）。服务自己不打开持久化句柄，也不回读存储核对写入，所以一条「返回成功但实际没落盘」的监听器不会被察觉——持久性是 <code>session/flush</code> 监听器的契约，不是这个包保证的。</p>
 <p><code>feedback/record</code> 的约定不一样：追加是<strong>急切的但没有 flush</strong>（<code>packages/feedback/command-feedback/src/index.ts:6</code>）。<code>/feedback</code> 命令的确认文本说的是「已记录」，不是「已落盘」。</p>
 
-<h3 id="dsh-18-7-2-并发-版本即令牌">7.2 并发：版本即令牌</h3>
+<h4 id="dsh-18-3-6-2-并发-版本即令牌">并发：版本即令牌</h4>
 
 <p>乐观并发靠一个不可比较的版本令牌（<code>packages/feedback/message-feedback/src/types.ts:14</code>）。<code>put</code> 请求带上观察到的 <code>ifVersion</code>，服务端拿它跟当前版本比：</p>
 <ul>
@@ -420,7 +439,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><strong>删除一个不存在的条目也成功。</strong> 返回 <code>{ absent: true }</code> 这个稳定后置条件，重试多少次都一样（<code>packages/feedback/message-feedback/src/index.ts:190</code>）。</p>
 <p>操作在进程内按会话串行：每个会话一条队列，前一个操作完成才排下一个（<code>packages/feedback/message-feedback/src/index.ts:263</code>）。<strong>跨进程的并发不在这里解决</strong>——那由会话所有权负责。代价是多进程部署下，两个进程同时评分同一条消息，后写的覆盖先写的，而版本检查在两个进程各自的文件系统视角下都可能通过。</p>
 
-<h3 id="dsh-18-7-3-投影-只认-append-origin-的消息">7.3 投影：只认 append-origin 的消息</h3>
+<h4 id="dsh-18-3-6-3-投影-只认-append-origin-的消息">投影：只认 append-origin 的消息</h4>
 
 <p>反馈的当前状态由一个会话投影折叠出来（<code>packages/feedback/message-feedback/src/message-feedback-projection.ts:55</code>）。它同时维护两样东西：当前条目，和<strong>这条日志提供过哪些可评分的 assistant 消息</strong>（<code>packages/feedback/message-feedback/src/message-feedback-projection.ts:39</code>）。</p>
 <p>可评分目标只认 append-origin 的助手消息。替换产生的消息、只带 usage 的空记录、不是助手的消息，都不是目标（<code>packages/feedback/message-feedback/src/message-feedback-projection.ts:71</code>）。</p>
@@ -430,7 +449,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>反馈是 log-only 的，带来一个结构性的后果：<strong>它不会被模型看见，也不会被上下文压缩带走。</strong> 想用反馈改进模型行为，只能走离线流程——从导出的日志里聚合出正负样本，再喂给训练或者评测。运行时里没有任何一条路径把反馈送回模型。</p>
 </aside>
 
-<h3 id="dsh-18-7-4-导出日志里的反馈">7.4 导出日志里的反馈</h3>
+<h4 id="dsh-18-3-6-4-导出日志里的反馈">导出日志里的反馈</h4>
 
 <p><code>/export</code> 命令与两个 GET 路由把会话日志导出去（<code>packages/session-query/session-log-export/src/routes.ts:8</code>）。ZIP 里的日志是<strong>规范的 JSONL</strong>：一行 header，然后一行一个事件（<code>packages/session-query/session-log-export/src/archive.ts:110</code>）。反馈就在这些行里。</p>
 <table>
@@ -447,16 +466,18 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p>导出还能带上子智能体后代。谱系用 <code>traceSession</code> 拿（<code>packages/session-query/session-log-export/src/archive.ts:389</code>），只收 <code>origin</code> 是 <code>subagent</code> 的那些（<code>packages/session-query/session-log-export/src/archive.ts:373</code>）——普通 fork 或者保留了源 id 的旁路对话是另一场对话。</p>
 <p>从导出日志里推导反馈的规则不复杂，但有一条容易踩：<strong>被评价的那条回复，在 seeded 会话里可能位于继承前缀中</strong>。找它要按 <code>data.message.id</code> 匹配 <code>data.item.messageId</code>，而不是在自有事件里找。</p>
 
-<h2 id="dsh-18-8-扩展面-谁在消费这些能力">八、扩展面：谁在消费这些能力</h2>
+<h2 id="dsh-18-4-哪些地方故意不降级-读侧的六条硬边界">四、哪些地方故意不降级：读侧的六条硬边界</h2>
 
-<p>这套读侧能力有三个现成的消费方。</p>
-<p><strong>`tool-session-list` 把会话列表挂成模型可调的工具。</strong> 它只读 header，不打开冷日志（<code>packages/session-query/tool-session-list/src/list.ts:88</code>）——列一批会话的开销就是一次持久化列表加一次内存遍历。分页 1 到 100（<code>packages/session-query/tool-session-list/src/list.ts:41</code>）。子智能体会话被排除（<code>packages/session-query/tool-session-list/src/list.ts:109</code>）。</p>
-<p>排序按「最近一次人类提问的时间」，没有就退回创建时间（<code>packages/session-query/tool-session-list/src/list.ts:116</code>）。这个时间来自 <code>sessionListMetadata</code> 投影（<code>packages/session-query/session-query/src/index.ts:141</code>）——它只 fold 两件事：这个会话有没有 turn、最近一次人类提问是什么时候。标题从投影缓存里读（<code>packages/session-query/tool-session-list/src/list.ts:127</code>），冷会话靠 <code>sessionProjectionCache</code> 提供。</p>
-<p><strong>`session-log-export` 把会话日志导成 ZIP 或 Markdown。</strong> ZIP 是流式生成的，宿主不会把整个归档读进内存；生产端在响应队列到高水位时等消费端拉（<code>packages/session-query/session-log-export/src/archive.ts:637</code>）。附件按内容寻址去重，一张图在一个归档里只出现一次。</p>
-<p><strong>宿主内部</strong>用 <code>readSession</code>、<code>readEvent</code>、<code>traceEvent</code>、<code>traceSession</code>、<code>filterEvents</code> 拼各种界面。</p>
-<p>这里有一条值得记的边界：<strong>模型能列会话名，不能读会话内容</strong>。<code>list_session</code> 给了模型会话 id、标题、时间，但没有工具让模型把某个会话的正文拉进上下文。这个缺口是刻意的——模型自己读历史会直接烧掉上下文预算，那是第 14 篇算的账。</p>
+<p>读侧有六处宁可拒绝也不含糊。它们各挡一类具体的错数据。</p>
+<p><strong>两个源对不上就报错。</strong> 同一个 id 在内存与磁盘上的 header 不一致，抛 <code>SESSION_QUERY_SOURCE_CONFLICT</code>（<code>packages/session-query/session-query/src/corpus.ts:78</code>）。随便挑一个，会得到一份看起来合理的错数据。</p>
+<p><strong>live 命中就不查持久化。</strong> 存储后端此刻是坏的、列表接口在超时，都不碍着内存里那份会话被读出来（<code>packages/session-query/session-query/src/corpus.ts:98</code>）。</p>
+<p><strong>不认识的事件不进索引。</strong> <code>SessionEventMap</code> 可以被插件用声明合并扩展，一个新事件类型在有人给它定语义之前就是不可检索的（<code>packages/session-query/session-query/src/extraction.ts:41</code>）。</p>
+<p><strong>推理内容一律不进文本索引。</strong> 那是模型自己想的部分，不是人写的，混进去只会把检索结果搅浑（<code>packages/session-query/session-query/src/extraction.ts:74</code>）。</p>
+<p><strong>语料库正在剧烈变动时不猜。</strong> 观察不稳定就重来一次，只给一次重试；还不稳就报 <code>SESSION_QUERY_PERSISTENCE_FAILED</code>（<code>packages/session-query/session-query-sqlite/src/index.ts:559</code>）。</p>
+<p><strong>谓词有硬预算，超了宁可拒绝。</strong> 可移植变量上限 32766、FTS5 外层谓词预算 14，撞上限就报 <code>SESSION_QUERY_INVALID_FILTER</code>（<code>packages/session-query/session-query-sqlite/src/query.ts:27</code>）。复杂查询宁可被拒也不放行——放任它跑，SQLite 的计划器会被带到不可预测的状态。</p>
+<p>还有一条是给内容划的边界：<strong>反馈只写日志，绝不进模型上下文</strong>。它是人写的评价，放进上下文等于让模型读自己的评价，行为的变化对模型自己没有解释。</p>
 
-<h2 id="dsh-18-9-这套设计的账单">九、这套设计的账单</h2>
+<h2 id="dsh-18-5-代价-读侧这一层的表面症状">五、代价：读侧这一层的表面症状</h2>
 
 <table>
   <thead>
@@ -479,7 +500,7 @@ return new RegExp(pattern, 'iu')</code></pre>
 <p><strong>谓词不是无限的。</strong> 两个硬预算（32766 个绑定参数、14 个外层谓词）加上一个故意不给提供方的 text 子句，让「什么都能筛」做不到。取舍是明确的：宁可拒绝复杂查询，也不要让某个查询把 SQLite 的计划器带到不可预测的状态。</p>
 <p><strong>索引是派生的，因此要重建。</strong> 索引文件可以随便删，代价是第一次搜索要重建全部文档，重建要读全部冷日志。<strong>租约会漏。</strong> 冷读切片靠显式释放来解锁缓存淘汰，忘记释放，缓存里就永远留着没人要的旧切片。</p>
 
-<h2 id="dsh-18-10-运行期怎么验证">十、运行期怎么验证</h2>
+<h2 id="dsh-18-6-怎么验证-读侧的每条不变量都要能注入">六、怎么验证：读侧的每条不变量都要能注入</h2>
 
 <table>
   <thead>
@@ -506,7 +527,16 @@ return new RegExp(pattern, 'iu')</code></pre>
 </table>
 <p>其中三条最值得自动化。<strong>「反馈不进模型上下文」最容易悄悄破</strong>：破的时候不报错，只是模型的行为变了，而且没人知道为什么。<strong>「版本冲突带权威值」决定并发对账能不能省一次请求</strong>：冲突响应里少了当前值，前端就得再读一轮，多读一轮在多标签页场景下会形成新的竞态。<strong>「游标在语料库变化后失效」决定分页会不会给出错的结果</strong>：语料库变了却继续用旧游标，用户会看到重复或者跳过的条目，这最容易被当成「搜索不准」。</p>
 
-<h2 id="dsh-18-11-自检清单">自检清单</h2>
+<h2 id="dsh-18-7-还能接什么-谁在消费这些能力">七、还能接什么：谁在消费这些能力</h2>
+
+<p>这套读侧能力有三个现成的消费方。</p>
+<p><strong>`tool-session-list` 把会话列表挂成模型可调的工具。</strong> 它只读 header，不打开冷日志（<code>packages/session-query/tool-session-list/src/list.ts:88</code>）——列一批会话的开销就是一次持久化列表加一次内存遍历。分页 1 到 100（<code>packages/session-query/tool-session-list/src/list.ts:41</code>）。子智能体会话被排除（<code>packages/session-query/tool-session-list/src/list.ts:109</code>）。</p>
+<p>排序按「最近一次人类提问的时间」，没有就退回创建时间（<code>packages/session-query/tool-session-list/src/list.ts:116</code>）。这个时间来自 <code>sessionListMetadata</code> 投影（<code>packages/session-query/session-query/src/index.ts:141</code>）——它只 fold 两件事：这个会话有没有 turn、最近一次人类提问是什么时候。标题从投影缓存里读（<code>packages/session-query/tool-session-list/src/list.ts:127</code>），冷会话靠 <code>sessionProjectionCache</code> 提供。</p>
+<p><strong>`session-log-export` 把会话日志导成 ZIP 或 Markdown。</strong> ZIP 是流式生成的，宿主不会把整个归档读进内存；生产端在响应队列到高水位时等消费端拉（<code>packages/session-query/session-log-export/src/archive.ts:637</code>）。附件按内容寻址去重，一张图在一个归档里只出现一次。</p>
+<p><strong>宿主内部</strong>用 <code>readSession</code>、<code>readEvent</code>、<code>traceEvent</code>、<code>traceSession</code>、<code>filterEvents</code> 拼各种界面。</p>
+<p>这里有一条值得记的边界：<strong>模型能列会话名，不能读会话内容</strong>。<code>list_session</code> 给了模型会话 id、标题、时间，但没有工具让模型把某个会话的正文拉进上下文。这个缺口是刻意的——模型自己读历史会直接烧掉上下文预算，那是第 14 篇算的账。</p>
+
+<h2 id="dsh-18-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的会话在内存和磁盘上各有一份时，<strong>读出来的是哪一份</strong>？这个决定写在代码里还是靠运气？</li>
@@ -523,18 +553,15 @@ return new RegExp(pattern, 'iu')</code></pre>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>翻页的游标在数据变化之后会失效吗？失效时给的是「请求错了」还是「数据变了」这两个不同的错误？</li>
 </ul>
 
-<h2 id="dsh-18-12-小结">小结</h2>
+<h2 id="dsh-18-9-小结">小结</h2>
 
 <p>这一篇的机制可以压成一句：<strong>读侧不是另建一套数据，而是同一份日志的第三种读法</strong>。为了守住这一句，代码里做了三件事——一份与存储无关的逻辑记录、一套在宿主里执行的谓词、一个把语义文本变成索引的派生层。</p>
 <p>它最值得学的是<strong>把「记下来」和「找得回来」当成同一件事的两半</strong>。第 03 篇定的「模型可见即已记录」只管写；这一篇补上的读侧让那份记录真的可用。反馈那块尤其值得抄：<strong>人是评价的主体，评价是 log-only 的，评价带 CAS 版本，冲突响应自带正确答案</strong>。</p>
 <p>它最贵的地方是<strong>每次查询都要对齐一次</strong>。全文搜索不是增量索引，是每次搜索前扫一遍语料库；事件关系没有索引，是一次线性扫描；谓词有硬预算。语料库一大，这些就从细节变成主要成本。</p>
-<p>十八篇到这里走完一遍。第一辑六篇给的是骨架：Cordis 内核（01）提供运行时与生命周期，配置装配（02）算出会话与插件的拓扑，会话日志（03）定下唯一事实源，Agent Loop（04）在它上面跑 turn 与 step，工具管线（05）把能力缝接进循环，一次请求的完整链路（06）把这些线接成一条。第二辑十二篇把骨架之外那一圈铺开：模型接入层（07）说请求怎么发出去，沙箱（08）与审批（09）划执行与授权的边界，外部能力（10）、子智能体（11）、编排（12）、长任务（13）扩展运行时能做的事，上下文预算（14）决定什么留什么丢，工作区（15）与持久化后端（16）决定产出落在哪，前端网关（17）决定谁能看见，这一篇（18）决定怎么找回来、评价怎么回流。</p>
-<p>把十八篇合起来看，这套设计最值得抄的三件事：<strong>事实源只有一份</strong>（日志），<strong>读侧与写侧共用它</strong>（投影，不是第二套表），<strong>人的评价不污染模型上下文但有权威与并发约定</strong>（反馈）。</p>
-<p>最贵的三件事也很清楚：<strong>保守</strong>——不认识的事件拒绝解读、旧的代永不删除、迁移链缺一环就断；<strong>每次查询都要对齐</strong>——没有增量索引；<strong>复杂度外推给插件作者</strong>——每接一个能力都要自己判断它属于落盘还是在途、归谁负责、何时死。</p>
-<p>这三贵三便宜都不是这套代码独有的选择，是把可靠性放在性能前面之后必然要付的账。抄哪一半，取决于你的系统会不会痛。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-18-1-日志写进去容易-找回来难">一、日志写进去容易，找回来难</a><a class="reading-toc-link level-2" href="#dsh-18-2-逻辑记录-一个会话在语料库里长什么样">二、逻辑记录：一个会话在语料库里长什么样</a><a class="reading-toc-link level-3" href="#dsh-18-2-1-观察-一个可释放的一次性切片">2.1 观察：一个可释放的一次性切片</a><a class="reading-toc-link level-3" href="#dsh-18-2-2-标题-为什么它是日志里的一个事件">2.2 标题：为什么它是日志里的一个事件</a><a class="reading-toc-link level-2" href="#dsh-18-3-与提供方无关的过滤器与语义文档">三、与提供方无关的过滤器与语义文档</a><a class="reading-toc-link level-3" href="#dsh-18-3-1-文本过滤-把用户输入当数据">3.1 文本过滤：把用户输入当数据</a><a class="reading-toc-link level-3" href="#dsh-18-3-2-语义文档-哪些事件算-有内容">3.2 语义文档：哪些事件算「有内容」</a><a class="reading-toc-link level-3" href="#dsh-18-3-3-与提供方无关-到底指什么">3.3 「与提供方无关」到底指什么</a><a class="reading-toc-link level-2" href="#dsh-18-4-全文搜索结果页">四、全文搜索结果页</a><a class="reading-toc-link level-3" href="#dsh-18-4-1-派生索引-可以随时扔掉的读模型">4.1 派生索引：可以随时扔掉的读模型</a><a class="reading-toc-link level-3" href="#dsh-18-4-2-每次搜索之前先对账">4.2 每次搜索之前先对账</a><a class="reading-toc-link level-3" href="#dsh-18-4-3-排序与游标">4.3 排序与游标</a><a class="reading-toc-link level-3" href="#dsh-18-4-4-两个硬预算">4.4 两个硬预算</a><a class="reading-toc-link level-3" href="#dsh-18-4-5-关掉搜索">4.5 关掉搜索</a><a class="reading-toc-link level-2" href="#dsh-18-5-会话谱系">五、会话谱系</a><a class="reading-toc-link level-2" href="#dsh-18-6-有界事件读取与事件关系">六、有界事件读取与事件关系</a><a class="reading-toc-link level-3" href="#dsh-18-6-1-事件关系-一条事件和别的事件是什么关系">6.1 事件关系：一条事件和别的事件是什么关系</a><a class="reading-toc-link level-2" href="#dsh-18-7-反馈与标题-人写的东西落在哪里">七、反馈与标题：人写的东西落在哪里</a><a class="reading-toc-link level-3" href="#dsh-18-7-1-权威在-live-会话的日志里">7.1 权威在 live 会话的日志里</a><a class="reading-toc-link level-3" href="#dsh-18-7-2-并发-版本即令牌">7.2 并发：版本即令牌</a><a class="reading-toc-link level-3" href="#dsh-18-7-3-投影-只认-append-origin-的消息">7.3 投影：只认 append-origin 的消息</a><a class="reading-toc-link level-3" href="#dsh-18-7-4-导出日志里的反馈">7.4 导出日志里的反馈</a><a class="reading-toc-link level-2" href="#dsh-18-8-扩展面-谁在消费这些能力">八、扩展面：谁在消费这些能力</a><a class="reading-toc-link level-2" href="#dsh-18-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-18-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-18-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-18-12-小结">小结</a></nav></details></aside>
+<p>第三辑到这里走完一遍：上下文预算（14）决定什么留什么丢，工作区与交付物（15）决定产出落在哪，存储与后端（16）决定落在介质上的东西怎么活过崩溃，前端网关（17）决定谁能看见，这一篇（18）决定怎么找回来、评价怎么回流。五篇处理的都是<strong>一次请求之外的东西</strong>，共同的难处是写下去容易，之后找回来或解释清楚难。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-18-1-这一层解决什么问题-日志写进去容易-找回来难">一、这一层解决什么问题：日志写进去容易，找回来难</a><a class="reading-toc-link level-2" href="#dsh-18-2-词汇-读侧这一层反复出现的五个词">二、词汇：读侧这一层反复出现的五个词</a><a class="reading-toc-link level-2" href="#dsh-18-3-它怎么工作-从逻辑记录到搜索结果页">三、它怎么工作：从逻辑记录到搜索结果页</a><a class="reading-toc-link level-3" href="#dsh-18-3-1-逻辑记录-一个会话在语料库里长什么样">3.1 逻辑记录：一个会话在语料库里长什么样</a><a class="reading-toc-link level-4" href="#dsh-18-3-1-1-观察-一个可释放的一次性切片">观察：一个可释放的一次性切片</a><a class="reading-toc-link level-4" href="#dsh-18-3-1-2-标题-为什么它是日志里的一个事件">标题：为什么它是日志里的一个事件</a><a class="reading-toc-link level-3" href="#dsh-18-3-2-与提供方无关的过滤器与语义文档">3.2 与提供方无关的过滤器与语义文档</a><a class="reading-toc-link level-4" href="#dsh-18-3-2-1-文本过滤-把用户输入当数据">文本过滤：把用户输入当数据</a><a class="reading-toc-link level-4" href="#dsh-18-3-2-2-语义文档-哪些事件算-有内容">语义文档：哪些事件算「有内容」</a><a class="reading-toc-link level-4" href="#dsh-18-3-2-3-与提供方无关-到底指什么">「与提供方无关」到底指什么</a><a class="reading-toc-link level-3" href="#dsh-18-3-3-全文搜索结果页">3.3 全文搜索结果页</a><a class="reading-toc-link level-4" href="#dsh-18-3-3-1-派生索引-可以随时扔掉的读模型">派生索引：可以随时扔掉的读模型</a><a class="reading-toc-link level-4" href="#dsh-18-3-3-2-每次搜索之前先对账">每次搜索之前先对账</a><a class="reading-toc-link level-4" href="#dsh-18-3-3-3-排序与游标">排序与游标</a><a class="reading-toc-link level-4" href="#dsh-18-3-3-4-两个硬预算">两个硬预算</a><a class="reading-toc-link level-4" href="#dsh-18-3-3-5-关掉搜索">关掉搜索</a><a class="reading-toc-link level-3" href="#dsh-18-3-4-会话谱系">3.4 会话谱系</a><a class="reading-toc-link level-3" href="#dsh-18-3-5-有界事件读取与事件关系">3.5 有界事件读取与事件关系</a><a class="reading-toc-link level-4" href="#dsh-18-3-5-1-事件关系-一条事件和别的事件是什么关系">事件关系：一条事件和别的事件是什么关系</a><a class="reading-toc-link level-3" href="#dsh-18-3-6-反馈与标题-人写的东西落在哪里">3.6 反馈与标题：人写的东西落在哪里</a><a class="reading-toc-link level-4" href="#dsh-18-3-6-1-权威在-live-会话的日志里">权威在 live 会话的日志里</a><a class="reading-toc-link level-4" href="#dsh-18-3-6-2-并发-版本即令牌">并发：版本即令牌</a><a class="reading-toc-link level-4" href="#dsh-18-3-6-3-投影-只认-append-origin-的消息">投影：只认 append-origin 的消息</a><a class="reading-toc-link level-4" href="#dsh-18-3-6-4-导出日志里的反馈">导出日志里的反馈</a><a class="reading-toc-link level-2" href="#dsh-18-4-哪些地方故意不降级-读侧的六条硬边界">四、哪些地方故意不降级：读侧的六条硬边界</a><a class="reading-toc-link level-2" href="#dsh-18-5-代价-读侧这一层的表面症状">五、代价：读侧这一层的表面症状</a><a class="reading-toc-link level-2" href="#dsh-18-6-怎么验证-读侧的每条不变量都要能注入">六、怎么验证：读侧的每条不变量都要能注入</a><a class="reading-toc-link level-2" href="#dsh-18-7-还能接什么-谁在消费这些能力">七、还能接什么：谁在消费这些能力</a><a class="reading-toc-link level-2" href="#dsh-18-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-18-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/deepseek-harness-17-frontend-gateway/"><small>← 上一篇</small><span>前端网关与信任边界</span></a></div><div><a href="/2026/12/28/deepseek-harness-19-typert-codegen/"><small>下一篇 →</small><span>类型系统与代码生成</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/deepseek-harness-17-frontend-gateway/"><small>← 上一篇</small><span>前端网关与信任边界</span></a></div><div><a href="/2026/12/28/deepseek-harness-19-typert-codegen/"><small>下一篇 →</small><span>类型系统与代码生成</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

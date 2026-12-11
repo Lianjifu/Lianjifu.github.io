@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>前五篇是把实现<strong>拆开</strong>讲：内核机制、装配、状态、循环、能力缝。这一篇把它<strong>合起来</strong>看——一次模型请求从启动装配到回合收尾，依次穿过哪几层、每层做了什么。</p>
-  <p>三个可点的视图：<strong>架构图</strong>回答「谁在哪一层」，<strong>流程图</strong>回答「按什么次序穿过去」，<strong>时序图</strong>回答「谁跟谁说话」。图上点一下，右边立刻换成那一处的实现代码。</p>
+  <p><strong>接哪条线</strong>：前五篇把运行时拆开讲过：内核机制、装配、状态、循环、能力缝。这一篇把它合起来——一次模型请求从启动装配到回合收尾，依次穿过哪几层、每层做了什么、在哪一步可以被拒绝。</p>
+  <p><strong>读完能回答</strong>：一次请求穿过哪五层，每层的边界落在「谁拥有这份状态」的哪个切换点上；十个环节分成哪四个相位，相位决定故障之后你手上还剩多少证据；界面看到过的每件事，日志里为什么一定有一条对应的事实。</p>
+  <p><strong>下一篇</strong>：第二辑从第 07 篇开始。第一辑讲的是运行时有哪些对象、怎么组成；第二辑顺着一次请求的流向走——请求怎么发出去、模型让工具做的事在哪儿执行、人怎么介入。</p>
 </blockquote>
 
-<h2 id="dsh-06-1-这一篇要做什么">一、这一篇要做什么</h2>
+<h2 id="dsh-06-1-这一层解决什么问题-把前五篇叠起来走一遍">一、这一层解决什么问题：把前五篇叠起来走一遍</h2>
 
 <p>拆开讲有个代价：每一篇都合情合理，但没有人告诉你它们<strong>怎么咬合</strong>。装配完的那棵树，跑起来的时候是一个请求在五层之间来回穿——哪一层先谁后、哪一步落盘、哪一步可以被拒绝，拆开看是看不出来的。</p>
 <p>所以这一篇换三个视图。</p>
@@ -219,7 +220,26 @@
 <p>图右代码左的排布不是装饰。源码手记这类文章最容易滑向两种失败：一种是只贴代码，读者不知道这段代码在整条路径的哪个位置；另一种是只画图，图成了插画。<strong>把两样东西绑在一起，点哪个就换哪个</strong>，图才变成索引而不是插图。</p>
 <p>这一篇不重复前五篇的机制细节。凡是能在前五篇里查到答案的，这里只给坐标；只有「跨层的过界」才展开讲。</p>
 
-<h2 id="dsh-06-2-架构视图-五层各自由谁实现">二、架构视图：五层各自由谁实现</h2>
+<h2 id="dsh-06-2-词汇-这一篇自己的坐标">二、词汇：这一篇自己的坐标</h2>
+
+<p>这篇不讲新机制，它讲的是怎么读机制。跨篇的词——<code>turn</code>、<code>step</code>、投影、工具——在<a href="/categories/deepseek-harness/glossary/">术语表</a>里有条目，这里只讲这篇自己发明的五个坐标。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>层</td><td>按依赖方向摆开的一组机制；上层的结果要靠下层的机制才生效</td></tr>
+      <tr><td>环节</td><td>一次请求上的一步；十个环节分属四个相位</td></tr>
+      <tr><td>相位</td><td>一段连续的环节；相位之间不重叠，前一个的产物是后一个的输入</td></tr>
+      <tr><td>证据</td><td>失败之后还能拿到的东西；启动期没有会话日志，交互期什么都有</td></tr>
+      <tr><td>坐标</td><td>环节在源码里的落点，一个函数名；图与源码之间唯一的连接点</td></tr>
+  </tbody>
+</table>
+<p>第三章按「架构 → 流程 → 相位 → 时序 → 对表」的顺序走一遍。</p>
+
+<h2 id="dsh-06-3-它怎么工作-一次请求的三个视图">三、它怎么工作：一次请求的三个视图</h2>
+
+<h3 id="dsh-06-3-1-架构视图-五层各自由谁实现">3.1 架构视图：五层各自由谁实现</h3>
 
 <div class="dsh-lab" id="dsh-lab-arch">
 <div class="dsh-lab-head"><b>动态架构图 · 五层与各自的实现入口</b><span>点一层，左边换成它的实现</span></div>
@@ -311,7 +331,7 @@ async prepare(input) {
 <p class="dsh-lab-note">层序自上而下是依赖方向：上层的结果要靠下层的机制才能生效。点一层会把它抬到前面（CSS 3D 的 translateZ），左边的代码同步换成该层的实现入口。</p>
 </div>
 
-<h3 id="dsh-06-2-1-五层的边界落在-谁拥有这份状态-上">2.1 五层的边界落在「谁拥有这份状态」上</h3>
+<h4 id="dsh-06-3-1-1-五层的边界落在-谁拥有这份状态-上">五层的边界落在「谁拥有这份状态」上</h4>
 
 <p>五层不是随手划的：<strong>每一层的边界都落在一个「谁拥有这份状态」的切换点上</strong>。组合层拥有配置，配置在运行时不再变；内核层拥有注册，注册随插件生死；状态层拥有事实，事实只追加；循环层拥有「现在停在哪」；能力层拥有「能不能动世界」。</p>
 <p>按这个划法，<strong>每一层只向下依赖，不向上依赖</strong>。这不是风格偏好，是可替换性的前提——否则换掉底层就得动上层。</p>
@@ -329,14 +349,14 @@ async prepare(input) {
   </tbody>
 </table>
 
-<h3 id="dsh-06-2-2-点一层时-左边换的是什么">2.2 点一层时，左边换的是什么</h3>
+<h4 id="dsh-06-3-1-2-点一层时-左边换的是什么">点一层时，左边换的是什么</h4>
 
 <p>左边换的不是「这一层的概述」，而是<strong>这一层的实现入口</strong>——一个函数、一段接口声明。点组合层给的是 <code>composeEntries</code>，它把四层补丁摊平成一次结算；点内核层给的是 <code>effect</code>，它是所有注册的可回滚包装；点状态层给的是 <code>SessionEventMap</code>，它是事件的类型全集；点循环层给的是 <code>preStep</code>，它是「认领 → 选型 → 冻结工具 → 组装提示」的入口；点能力层给的是 <code>prepare</code>，它是六个关口的第一个。</p>
 <p>这个对应关系本身就是结论：<strong>每一层对外暴露的东西都收敛到一个入口</strong>，层与层之间的过界因此是可数的。跨层调用不必去翻目录找实现——从上一层给的那个入口跳进去，边界就露出来了。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-walk-layers.svg" alt="五层的平面版：依赖方向自上而下" loading="lazy"><figcaption>五层的平面版：依赖方向自上而下</figcaption></figure>
 <p>上面那张三维架构图给的是空间感，这张平面图给的是准确关系：<strong>组合层算出的配置树要靠内核层的 epoch 才排得出顺序；内核层找到的服务要靠状态层的事件才落得了盘；状态层记下的事实要靠循环层推成请求；循环层要动的世界要靠能力层的闸门放行</strong>。反过来，下层从不反过来依赖上层——这套实现能被逐层替换，靠的就是这条方向。</p>
 
-<h2 id="dsh-06-3-流程视图-一次请求的十个环节">三、流程视图：一次请求的十个环节</h2>
+<h3 id="dsh-06-3-2-流程视图-一次请求的十个环节">3.2 流程视图：一次请求的十个环节</h3>
 
 <div class="dsh-lab" id="dsh-lab-flow">
 <div class="dsh-lab-head"><b>动态流程图 · 一次模型请求的十个环节</b><span>点节点，左边换成这一步的实现</span><button class="dsh-lab-play" type="button" data-paused="0">暂停动画</button></div>
@@ -486,7 +506,7 @@ export interface TurnEndReasonMap {
 <p class="dsh-lab-note">光点沿路径走一遍是十步；点节点换出那一步的实现。动画只用来记次序，判定依据在左边的代码里。</p>
 </div>
 
-<h2 id="dsh-06-4-十个环节的四个相位">四、十个环节的四个相位</h2>
+<h3 id="dsh-06-3-3-十个环节的四个相位">3.3 十个环节的四个相位</h3>
 
 <p>十步按职责可以分成四组：<strong>第 1 步是启动期</strong>的（此时还没有会话，只有配置树）；<strong>第 2、3 步是输入期</strong>（回合开起来，输入被认领）；<strong>第 4、5 步是准备期</strong>（把「要发什么」彻底定死）；<strong>第 6 到第 10 步是交互期</strong>（模型说话、模型动手、结果落盘、界面更新、回合关闭）。</p>
 <p>这个切法有个用处：<strong>第 1 步之前没有任何会话存在</strong>，所以第 1 步失败时，排查的对象是配置而不是日志；第 2 步之后日志才开始有内容，所以第 2 步之后的任何故障都能靠日志复原现场。<strong>哪一步在哪一期，决定了你手上有多少证据。</strong></p>
@@ -506,7 +526,7 @@ export interface TurnEndReasonMap {
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-walk-timeline.svg" alt="一次 turn 的三个相位" loading="lazy"><figcaption>一次 turn 的三个相位</figcaption></figure>
 <p>这条性质也是那张表最后一列的来源。启动期没有补偿逻辑，因为它还没有会话可补偿；准备期的失败只需要关闭那个步骤，因为它还没发过请求；只有交互期需要真正的补偿，因为那时世界已经被改动过了。</p>
 
-<h2 id="dsh-06-5-时序视图-一次-turn-里的消息次序">五、时序视图：一次 turn 里的消息次序</h2>
+<h3 id="dsh-06-3-4-时序视图-一次-turn-里的消息次序">3.4 时序视图：一次 turn 里的消息次序</h3>
 
 <div class="dsh-lab" id="dsh-lab-seq">
 <div class="dsh-lab-head"><b>动态时序图 · 谁跟谁说话</b><span>点一条消息，左边换成它的发出点</span><button class="dsh-lab-play" type="button" data-paused="0">暂停动画</button></div>
@@ -671,7 +691,7 @@ export interface TurnEndReasonMap {
 <p>这条次序里藏着一条硬规则：<strong>凡是要持久化的事实，都先写日志再告诉别人</strong>。第 8 步的落盘先于第 9 步的投影，第 6 步的结算先于界面的更新。<strong>没有任何一条消息是「界面先知道、磁盘后知道」</strong>。</p>
 <p>这条规则不是风格问题。崩溃恢复靠的是「界面看到过的每一件事，日志里都有一条对应的事实」——只要反过来，这条承诺就断了，重启之后界面与日志就对不上。</p>
 
-<h2 id="dsh-06-6-三个视图对起来看">六、三个视图对起来看</h2>
+<h3 id="dsh-06-3-5-三个视图对起来看">3.5 三个视图对起来看</h3>
 
 <p>三个视图看的是同一件事的三个切面：<strong>架构图是空间，流程图是时间轴，时序图是消息流</strong>。它们能互相对上，才说明这张导览没有画错。</p>
 <table>
@@ -692,21 +712,23 @@ export interface TurnEndReasonMap {
 <p>读法上有个省事的顺序：<strong>先在架构图上点一遍五层</strong>，确认每层对外只暴露一个入口；<strong>再在流程图上把十步走一遍</strong>，确认每一步的证据落点；<strong>最后在时序图上挑三条消息</strong>（请求、工具调用、落盘），看它们的发出点是不是真在流程图对应的那一步里。三处对不上，就说明这个导览过期了。</p>
 </aside>
 
-<h2 id="dsh-06-7-这条路径上最值得停一下的三处">七、这条路径上最值得停一下的三处</h2>
+<h2 id="dsh-06-4-哪些地方故意不降级-承重点与失败路径">四、哪些地方故意不降级：承重点与失败路径</h2>
+
+<h3 id="dsh-06-4-1-这条路径上最值得停一下的三处">4.1 这条路径上最值得停一下的三处</h3>
 
 <p>十个环节里有三处是<strong>别的环节都依赖它</strong>的。它们各占一个 <code>###</code>，因为每一处都不是「细节」，而是路径上的承重点。</p>
 
-<h3 id="dsh-06-7-1-冻结-请求一旦派发-内容就不可变">7.1 冻结：请求一旦派发，内容就不可变</h3>
+<h4 id="dsh-06-4-1-1-冻结-请求一旦派发-内容就不可变">冻结：请求一旦派发，内容就不可变</h4>
 
 <p>第 5 步冻结的不是「一个对象」，而是<strong>一次尝试的身份</strong>：模型选型、工具表、系统提示、消息历史，全部在派发前定死。第 7 步的工具批次、第 8 步的落盘，读的都是这份冻结的结果。</p>
 <p>这解释了两条看起来任性的规则：<strong>重试沿用同一份装配</strong>（否则「重试」就不是同一次尝试），以及<strong>模型响应期间新增的工具要等下一步才生效</strong>（本步的工具集在第 4 步就冻结了）。</p>
 
-<h3 id="dsh-06-7-2-能力缺失即拒绝">7.2 能力缺失即拒绝</h3>
+<h4 id="dsh-06-4-1-2-能力缺失即拒绝">能力缺失即拒绝</h4>
 
 <p>第 7 步的六个关口里，最要紧的不是顺序，是<strong>默认值方向</strong>：审批服务不存在、工具没声明并发安全、参数不是合法 JSON——全部倒向拒绝。</p>
 <p>这让「配置没写对」变成第一次就可见的失败，而不是安静地放行一次。代价是故障表现变钝：工具被拒绝时，用户看到的是「被拒绝」，不是「配置错了」。</p>
 
-<h3 id="dsh-06-7-3-落盘先于广播">7.3 落盘先于广播</h3>
+<h4 id="dsh-06-4-1-3-落盘先于广播">落盘先于广播</h4>
 
 <p>第 6、8 步都是同一个次序：<strong>先把事实写进日志，再把消息告诉界面</strong>。第 6 步落盘失败时广播的是「放弃」而不是「结束」；第 8 步取消时未启动的调用会补一条合成结果，保证日志里调用与结果仍然配对。</p>
 <p>这条次序是「崩溃后可重建」的直接来源——界面看到过的每一件事，日志里都有一条对应的事实。</p>
@@ -717,7 +739,7 @@ export interface TurnEndReasonMap {
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-walk-parallel.svg" alt="执行可以乱，落盘不能乱" loading="lazy"><figcaption>执行可以乱，落盘不能乱</figcaption></figure>
 <p>上面这条性质值得单独看一眼，因为它是第 7 步与第 8 步之间唯一真正的约束：模型一次给出五个互不相干的调用，工具体可以重叠执行，但<strong>提交必须按模型给的顺序</strong>。提交器只跨连续的槽位推进（<code>packages/core/tools/src/batch.ts:139</code>），所以一旦某个槽位还没就绪，后面的结果就得等——<strong>顺序是被保住的，代价是尾部等待</strong>。</p>
 
-<h2 id="dsh-06-8-失败长什么样-四条路径">八、失败长什么样：四条路径</h2>
+<h3 id="dsh-06-4-2-失败长什么样-四条路径">4.2 失败长什么样：四条路径</h3>
 
 <p>一条路径要能被信任，得能说出它失败时<strong>长什么样</strong>。这套实现里最常见的失败有四条，它们的现象和证据位置完全不同。</p>
 <p><strong>配置错</strong>发生在第 1 步，进程还没进入运行态。现象是启动直接失败，错误指向具体某一行补丁；证据是启动日志与退出码，<strong>没有会话日志</strong>——因为那时还没有会话。</p>
@@ -726,7 +748,17 @@ export interface TurnEndReasonMap {
 <p><strong>取消错</strong>贯穿全程。现象是回合以 <code>aborted</code> 关闭，原因带取消来源；未启动的工具调用会补一条合成结果。<strong>日志里不会出现「调用了但没结果」这种悬空状态</strong>。</p>
 <p>四条路径的共同点是：<strong>失败也必须留下痕迹</strong>。没有痕迹的失败才是最难查的那种——这条要求反过来决定了日志的写入时机（先写再广播），也决定了工具结果的补偿逻辑。</p>
 
-<h2 id="dsh-06-9-怎么验证这条路径真的通">九、怎么验证这条路径真的通</h2>
+<h2 id="dsh-06-5-代价-这份导览自己的账">五、代价：这份导览自己的账</h2>
+
+<p><strong>三维是有代价的。</strong> 纵深要靠直觉读——「哪一层压在哪一层之上」不是字面意思，需要看几眼才建立映射；而且一次只能展开一层，想看第二层得先把当前层换掉。平面图不会误解，所以<strong>分层关系的权威表述仍然是表格与文字</strong>，三维只是把「谁盖住谁」这件事显影出来。</p>
+<p><strong>动画不是论证。</strong> 光点走过十步、圆点沿消息往返，只是让人记住次序；每一步的判定依据在左边的代码里，在源码里。动画读得快也忘得快，别拿它当证据。</p>
+<p><strong>视图会漂。</strong> 组件里的坐标、层数、十步的名字，都是从源码里抄的快照——源码改了，这里不会自动跟着改。<strong>这一篇是最容易过期的一篇</strong>，复核的判据很简单：点开每个环节的源码坐标，看那段代码还在不在原地。</p>
+<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
+<p>这也是整组六篇的通病，只是这一篇最明显：前五篇按机制讲，机制比坐标活得久；这一篇按路径讲，路径一改，十个环节的名字与顺序就全要跟着改。<strong>读的时候顺手指一下坐标还在不在，比读的时候相信它更省事。</strong></p>
+</aside>
+<p>没有 JavaScript 时三个视图照样能用：所有代码块默认全部展开，图与代码靠上下顺序读；脚本只做三件事——代码块与图元的联动、被选中项的高亮、流程图动画的暂停。纯键盘也能操作：图上的节点都是可聚焦的，回车即切换。</p>
+
+<h2 id="dsh-06-6-怎么验证-十个环节逐个注入故障">六、怎么验证：十个环节逐个注入故障</h2>
 
 <p>导览与源码的关系必须先说清楚：<strong>图上画的每一步，都是源码里真实存在的一次调用或一次落盘</strong>。第 4 步的 <code>ToolStep.capture</code>、第 5 步的 <code>deriveMessages</code>、第 8 步的 <code>commitReady</code>，都是可以直接搜到的函数名，不是「示意」。所以这张图既是讲解，也是<strong>一份可执行的阅读清单</strong>——顺着它走一遍，等于把整套实现的主干函数过了一遍。</p>
 <p>它也解释了为什么每一步都要给坐标：坐标是这个图与源码之间唯一的连接点。没有坐标，图就是插图；有了坐标，图就是索引。</p>
@@ -753,17 +785,19 @@ export interface TurnEndReasonMap {
 <p>还有一层：<strong>路径上的每一步都要能单独失败</strong>。如果某一步失败后系统进入的状态无法描述（比如「不知道刚才那一步做到哪了」），那这条路径就不是可验证的——这正是第五步冻结、第七步 fail-closed、第八步补偿这三处存在的理由。</p>
 <p>这张表和前五篇各自的验证表是对齐的：<strong>同一批不变量，换成按路径排列的顺序</strong>。这正是拆开讲给不了的东西——单看一篇，你知道「日志怎么写」，但不知道「日志在整条路径的第几位」。</p>
 
-<h2 id="dsh-06-10-这套导览本身的代价">十、这套导览本身的代价</h2>
+<h2 id="dsh-06-7-还能接什么-第二辑接在哪一段">七、还能接什么：第二辑接在哪一段</h2>
 
-<p><strong>三维是有代价的。</strong> 纵深要靠直觉读——「哪一层压在哪一层之上」不是字面意思，需要看几眼才建立映射；而且一次只能展开一层，想看第二层得先把当前层换掉。平面图不会误解，所以<strong>分层关系的权威表述仍然是表格与文字</strong>，三维只是把「谁盖住谁」这件事显影出来。</p>
-<p><strong>动画不是论证。</strong> 光点走过十步、圆点沿消息往返，只是让人记住次序；每一步的判定依据在左边的代码里，在源码里。动画读得快也忘得快，别拿它当证据。</p>
-<p><strong>视图会漂。</strong> 组件里的坐标、层数、十步的名字，都是从源码里抄的快照——源码改了，这里不会自动跟着改。<strong>这一篇是最容易过期的一篇</strong>，复核的判据很简单：点开每个环节的源码坐标，看那段代码还在不在原地。</p>
-<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
-<p>这也是整组六篇的通病，只是这一篇最明显：前五篇按机制讲，机制比坐标活得久；这一篇按路径讲，路径一改，十个环节的名字与顺序就全要跟着改。<strong>读的时候顺手指一下坐标还在不在，比读的时候相信它更省事。</strong></p>
-</aside>
-<p>没有 JavaScript 时三个视图照样能用：所有代码块默认全部展开，图与代码靠上下顺序读；脚本只做三件事——代码块与图元的联动、被选中项的高亮、流程图动画的暂停。纯键盘也能操作：图上的节点都是可聚焦的，回车即切换。</p>
+<p>第一辑到这一篇结束，路径上留下十个环节。第二辑的七篇接着这条路径往下走，各接一段。</p>
+<p><strong>第 07 篇接在第 6 步上。</strong> 环节 4 装配请求与环节 6 流式返回之间那一段是黑盒：适配器把中立请求翻成各家报文，再把 provider 私有的流式事件统一成七种分片。</p>
+<p><strong>第 08 篇接在第 7 步上。</strong> 工具执行在哪儿跑、能碰哪些文件，属于执行边界。策略要落成强制，装不上强制机制就失败。</p>
+<p><strong>第 09 篇接在第 7 步前面。</strong> 守卫放行之前，人可以插一次审批，或者模型向人问一句。</p>
+<p><strong>第 10 篇接在第 1 步上。</strong> 往运行时里装外部能力：MCP 服务器、技能目录、远端脚本。</p>
+<p><strong>第 11 篇接在第 7 步后面。</strong> 模型决定把一件事交出去时，派生出来的子运行时怎么隔离、怎么回收。</p>
+<p><strong>第 12 篇接在第 6 步与第 7 步之间。</strong> 把「谁做什么」从模型的回合里搬出去，写成程序。</p>
+<p><strong>第 13 篇接在第 8 步之后。</strong> 一次请求结束之后，还有定时、后台作业与长目标三种时间尺度。</p>
+<p>这张图只画到第一辑的边界。第二辑的每一篇都从这张图上某一段接着往下走。</p>
 
-<h2 id="dsh-06-11-自检清单">自检清单</h2>
+<h2 id="dsh-06-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你能说出一次请求依次穿过哪五层、每层负责什么吗？</li>
@@ -771,20 +805,20 @@ export interface TurnEndReasonMap {
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>请求派发之后，装配结果还能变吗？如果能，重试复现的还是同一次尝试吗？</li>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>能力缺失（审批、守卫、并发声明）时，系统是拒绝还是放行？</li>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>落盘失败时，界面收到的是「结束」还是「放弃」？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工具结果落盘的顺序，与模型请求的顺序一致吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工具结果写入日志的先后，和模型发请求的先后是同一个次序吗？</li>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>回合收尾的原因可枚举吗？你能回答「这一轮为什么结束」吗？</li>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的系统里，失败会不会留下痕迹，还是只留下一个现象？</li>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>这套导览里的源码坐标还准吗？源码改动后你复核过吗？</li>
 </ul>
 
-<h2 id="dsh-06-12-小结">小结</h2>
+<h2 id="dsh-06-9-小结">小结</h2>
 
 <p>这一篇只做一件事：<strong>把前五篇叠起来，看一次请求怎么穿过它们</strong>。架构图给出「谁在哪一层」，流程图给出「按什么次序」，时序图给出「谁跟谁说话」，左边的代码给出「这一步到底调了哪个函数」。</p>
-<p>它最重要的副产品其实是第九节那张表：<strong>同一批不变量，按路径重新排一遍</strong>。拆开讲能知道每条规则是什么，只有串起来才知道每条规则在第几位、离谁最近。</p>
+<p>它最重要的副产品其实是第六章那张表：<strong>同一批不变量，按路径重新排一遍</strong>。拆开讲能知道每条规则是什么，只有串起来才知道每条规则在第几位、离谁最近。</p>
 <p>最后留一句给要动手的人：导览会把过期风险带进来——<strong>坐标、层数、十步都是快照</strong>。照着源码读，永远比照着图读准。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-06-1-这一篇要做什么">一、这一篇要做什么</a><a class="reading-toc-link level-2" href="#dsh-06-2-架构视图-五层各自由谁实现">二、架构视图：五层各自由谁实现</a><a class="reading-toc-link level-3" href="#dsh-06-2-1-五层的边界落在-谁拥有这份状态-上">2.1 五层的边界落在「谁拥有这份状态」上</a><a class="reading-toc-link level-3" href="#dsh-06-2-2-点一层时-左边换的是什么">2.2 点一层时，左边换的是什么</a><a class="reading-toc-link level-2" href="#dsh-06-3-流程视图-一次请求的十个环节">三、流程视图：一次请求的十个环节</a><a class="reading-toc-link level-2" href="#dsh-06-4-十个环节的四个相位">四、十个环节的四个相位</a><a class="reading-toc-link level-2" href="#dsh-06-5-时序视图-一次-turn-里的消息次序">五、时序视图：一次 turn 里的消息次序</a><a class="reading-toc-link level-2" href="#dsh-06-6-三个视图对起来看">六、三个视图对起来看</a><a class="reading-toc-link level-2" href="#dsh-06-7-这条路径上最值得停一下的三处">七、这条路径上最值得停一下的三处</a><a class="reading-toc-link level-3" href="#dsh-06-7-1-冻结-请求一旦派发-内容就不可变">7.1 冻结：请求一旦派发，内容就不可变</a><a class="reading-toc-link level-3" href="#dsh-06-7-2-能力缺失即拒绝">7.2 能力缺失即拒绝</a><a class="reading-toc-link level-3" href="#dsh-06-7-3-落盘先于广播">7.3 落盘先于广播</a><a class="reading-toc-link level-2" href="#dsh-06-8-失败长什么样-四条路径">八、失败长什么样：四条路径</a><a class="reading-toc-link level-2" href="#dsh-06-9-怎么验证这条路径真的通">九、怎么验证这条路径真的通</a><a class="reading-toc-link level-2" href="#dsh-06-10-这套导览本身的代价">十、这套导览本身的代价</a><a class="reading-toc-link level-2" href="#dsh-06-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-06-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-06-1-这一层解决什么问题-把前五篇叠起来走一遍">一、这一层解决什么问题：把前五篇叠起来走一遍</a><a class="reading-toc-link level-2" href="#dsh-06-2-词汇-这一篇自己的坐标">二、词汇：这一篇自己的坐标</a><a class="reading-toc-link level-2" href="#dsh-06-3-它怎么工作-一次请求的三个视图">三、它怎么工作：一次请求的三个视图</a><a class="reading-toc-link level-3" href="#dsh-06-3-1-架构视图-五层各自由谁实现">3.1 架构视图：五层各自由谁实现</a><a class="reading-toc-link level-4" href="#dsh-06-3-1-1-五层的边界落在-谁拥有这份状态-上">五层的边界落在「谁拥有这份状态」上</a><a class="reading-toc-link level-4" href="#dsh-06-3-1-2-点一层时-左边换的是什么">点一层时，左边换的是什么</a><a class="reading-toc-link level-3" href="#dsh-06-3-2-流程视图-一次请求的十个环节">3.2 流程视图：一次请求的十个环节</a><a class="reading-toc-link level-3" href="#dsh-06-3-3-十个环节的四个相位">3.3 十个环节的四个相位</a><a class="reading-toc-link level-3" href="#dsh-06-3-4-时序视图-一次-turn-里的消息次序">3.4 时序视图：一次 turn 里的消息次序</a><a class="reading-toc-link level-3" href="#dsh-06-3-5-三个视图对起来看">3.5 三个视图对起来看</a><a class="reading-toc-link level-2" href="#dsh-06-4-哪些地方故意不降级-承重点与失败路径">四、哪些地方故意不降级：承重点与失败路径</a><a class="reading-toc-link level-3" href="#dsh-06-4-1-这条路径上最值得停一下的三处">4.1 这条路径上最值得停一下的三处</a><a class="reading-toc-link level-4" href="#dsh-06-4-1-1-冻结-请求一旦派发-内容就不可变">冻结：请求一旦派发，内容就不可变</a><a class="reading-toc-link level-4" href="#dsh-06-4-1-2-能力缺失即拒绝">能力缺失即拒绝</a><a class="reading-toc-link level-4" href="#dsh-06-4-1-3-落盘先于广播">落盘先于广播</a><a class="reading-toc-link level-3" href="#dsh-06-4-2-失败长什么样-四条路径">4.2 失败长什么样：四条路径</a><a class="reading-toc-link level-2" href="#dsh-06-5-代价-这份导览自己的账">五、代价：这份导览自己的账</a><a class="reading-toc-link level-2" href="#dsh-06-6-怎么验证-十个环节逐个注入故障">六、怎么验证：十个环节逐个注入故障</a><a class="reading-toc-link level-2" href="#dsh-06-7-还能接什么-第二辑接在哪一段">七、还能接什么：第二辑接在哪一段</a><a class="reading-toc-link level-2" href="#dsh-06-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-06-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>← 上一篇</small><span>工具调用与能力边界</span></a></div><div><a href="/2026/12/16/deepseek-harness-07-llm-adapter/"><small>下一篇 →</small><span>模型接入与流式协议</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>← 上一篇</small><span>工具调用与能力边界</span></a></div><div><a href="/2026/12/16/deepseek-harness-07-llm-adapter/"><small>下一篇 →</small><span>模型接入与流式协议</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

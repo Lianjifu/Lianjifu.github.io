@@ -6,13 +6,13 @@ section: 源码手记
 slug: typert-registry
 ---
 
-> 上一篇讲协议层的词汇。这一篇讲这些词汇在运行时**被谁保管**。
+> **接哪条线**：第 20 篇讲协议层的词汇表，这一篇讲这些词汇在运行时**被谁保管**。保管它们的是一个注册表：`packages/typert/registry/`，两个源文件、不到一千行。它不定义任何类型，也不生成 schema——它只做两件事：把生成出来的产物收进运行时，以及在收的人不在了的时候把它们准确地还回去。
 >
-> 答案是一个注册表：`packages/typert/registry/`，两个源文件、不到一千行。它不定义任何类型，不跑分析，也不生成 schema——它只做一件事：**把生成出来的产物收进运行时，并且在收的人不在了的时候，把它们准确地还回去。**
+> **读完能回答**：一次注册为什么必须是原子的，半落地为什么是最糟的状态；撤销为什么靠对象身份比较而不是按 key 删；lookup 声明为什么比它的 provider 活得更久，而 Context 声明不用；`hasSeen` 这个只增不减的历史挡住了哪一次降级。
 >
-> 「准确地还回去」这四个字，是这一篇的全部难点。第 19 篇提过一句「lookup 声明在 provider 卸载后仍然保留」，那时候它像个细节；它其实是整套设计里最不显然的一处。
+> **下一篇**：第 22 篇讲装载器——产物是怎么被找到的。这一篇讲收进去之后怎么保管，第 22 篇讲怎么把产物从磁盘搬进这一层的收件箱。
 
-## 一、这一层难在哪
+## 一、这一层解决什么问题：生成物进运行时难在哪
 
 先说清问题。
 
@@ -42,7 +42,20 @@ slug: typert-registry
 
 所以注册表必须能区分两件事：**这个 provider 现在活着吗**（会变），和**这条 wire 声明是什么**（不变）。
 
-## 二、六个子注册表
+## 二、词汇：注册表的七张表
+
+服务、effect、lookup、资源各有一张表；完整版在[术语表](/categories/deepseek-harness/glossary/)。
+
+| 词 | 一句话 |
+| --- | --- |
+| 服务 | 可注册、可撤销的能力单元；`ctx.typert` 就是这样一个服务 |
+| effect | 登记在 ctx 上、随 fiber 一起撤销的一段注册；注册与撤销在同一个 effect 里成对出现 |
+| 调用描述符 | 一个方法被开放之后本地反射出来的全部信息；注册表按 endpoint 索引它们 |
+| lookup | Host 对象在 wire 上的一层身份；声明与 provider 分开存放 |
+| 资源 | 一次调用碰到的、可以被授权的东西；注册表保管它的默认提取规则 |
+| 降级 | 缺少某个可选能力时换一条更弱的路继续；见过严格定义的端点不许退回宽松路径 |
+
+这七张表分三组：装产物的（schemas、packages）、装调用的（local、remotes）、装边界的（lookups、contexts、resources）。
 
 `TypertRegistry` 是个 Cordis 服务，服务键是 `typert`（`packages/typert/registry/src/service.ts:508`）。它内部有六个存储：
 
@@ -150,9 +163,11 @@ toJSONSchema(key: string, params?: z.core.ToJSONSchemaParams): z.core.JSONSchema
 
 每次调用重新投影。为什么？JSON Schema 投影可以有参数（`params`），缓存的话就得按参数分组缓存。而它通常只在「要把这个 schema 投影给模型看」时才调用——那是一次性用途，不值得占缓存。
 
-## 三、主机制之一：原子注册
+## 三、它怎么工作：原子注册与 lookup 的两层
 
-### 3.1 先验后写
+### 3.1 原子注册：先验后写
+
+#### 先验后写
 
 `register(contribution)` 的结构是**先全验，后全写**：
 
@@ -194,7 +209,7 @@ register(contribution: TypertContribution): TypertDisposer {
 
 **报错全部发生在 owner 边界上。** 每个 store 的注册都开自己的 `ctx.effect`，重复检查在 effect 打开之前做，所以冲突是在「谁拥有这个操作」这个边界上失败的，不是在「先到先得」的手气上。
 
-### 3.2 撤销靠身份比较，不靠 key
+#### 撤销靠身份比较，不靠 key
 
 撤销的代码看着朴素，但每个 store 都有一处相同的手法：
 
@@ -224,7 +239,7 @@ if (entry?.owner !== owner) continue
 
 **重复注册被拒绝**这件事，是后面这个假设成立的前提。这也是为什么重复检查必须在 effect 打开之前做——否则两个注册者都认为自己能撤销。
 
-### 3.3 变更事件：观察者抛错不会打断广播
+#### 变更事件：观察者抛错不会打断广播
 
 每个 store 有一个 `ChangeSource`：
 
@@ -284,9 +299,9 @@ subscribe(ctx: Context, listener: TypertRegistryListener): TypertDisposer {
 
 **订阅者不需要自己退订**——它的 fiber 一卸载，effect 的 disposer 就跑，把监听器摘掉。这是第 01 篇那套「可回滚注册」的标准用法。
 
-## 四、主机制之二：lookup 与 Context 的差别
+### 3.2 lookup 与 Context 的两层寿命
 
-### 4.1 lookup 有两层，Context 只有一层
+#### lookup 有两层，Context 只有一层
 
 第 19 篇讲过同一条规则的两个方向：lookup 那边留着声明，Context 这边整条删掉。
 
@@ -348,7 +363,7 @@ Context 声明回答的是「**这个作用域身份怎么找到活的 Context**
 
 第 20 篇讲协议层时说过，Context 声明的 wire identity 由 Host adapter 自己拥有，所以不需要保留层。这里是它的代码对应。
 
-### 4.2 声明不能中途改
+#### 声明不能中途改
 
 lookup 的定义被单独存一份，是为了让「同一 key 改声明」这件事能被检测：
 
@@ -365,7 +380,7 @@ throw new Error(`typert: lookup "${key}" changed its wire declaration during thi
 
 所以注册表只能自己拒绝。
 
-### 4.3 configure 与 register 是两件事
+#### configure 与 register 是两件事
 
 `ctx.typert.lookups` 有两个写入口：
 
@@ -403,9 +418,9 @@ return {
 
 `ContextStore` 的 `configureHost` 是同一套思路。
 
-### 4.4 resource 声明是可选的
+#### resource 声明是可选的
 
-`TypertLookupProvider` 上有个 `resource` 字段（`packages/typert/protocol/src/types.ts:654`），说的是这条 wire 身份属于哪个资源种类。`TypertHostContextAdapter` 也有（`packages/typert/protocol/src/types.ts:688`）。
+`TypertLookupProvider` 上的 `resource` 字段（`packages/typert/protocol/src/types.ts:654`）回答的是另一件事：这条 wire 身份算哪一类资源。`TypertHostContextAdapter` 也有（`packages/typert/protocol/src/types.ts:688`）。
 
 **这两个字段都是可选的。** 组合时是条件展开：
 
@@ -420,9 +435,12 @@ return {
 
 **协议包自己不知道有哪些资源种类**，它只提供机制。知道种类的是业务包——它们往 `TypertResourceMap` 里合并声明。
 
-## 五、边界与例外：几处刻意的设计
 
-### 5.1 资源规则：同时给 field 和 resolve 不会报错
+## 四、哪些地方故意不降级：五处刻意的收窄
+
+### 4.1 五处不肯退让的设计
+
+#### 资源规则：同时给 field 和 resolve 不会报错
 
 资源提取规则的登记有两条路：`{ field }` 或 `{ resolve }`。
 
@@ -449,7 +467,7 @@ if (resolve !== undefined) {
 
 **一个都不给会报错。** 这一条有运行时检查，因为「什么都不给」意味着这类资源的身份永远解析不出来——那等于让所有这类调用都静默落到 `global` 上。
 
-### 5.2 资源种类叫 global 是非法的
+#### 资源种类叫 global 是非法的
 
 ```ts
 // packages/typert/registry/src/service.ts:471
@@ -462,13 +480,13 @@ if (kind === GLOBAL_RESOURCE_KIND) {
 
 而这条规则的缺失会造成什么？第 20 篇讲过：访问控制**从不检查被遗漏的资源**，遗漏的资源按 `global` 处理。如果一个领域能声明一个叫 `global` 的资源种类，那它就能「假装」自己是无身份的——policy 对它的判定会走 global 分支。
 
-### 5.3 resource 字段的 wire 名要合法
+#### resource 字段的 wire 名要合法
 
 `{ field }` 那条路上有 `validateWireName('resource field', field)`（`packages/typert/registry/src/service.ts:483`）。
 
 wire 字段名是**直接在参数表里按名字查的**——它必须是参数表里的某个 wire 名。所以它得符合 wire 名的规则（不能是保留字、不能有非法字符）。这一条挡住的是「配了一个根本不存在的字段名」这种配置错误：它会在登记时就失败，而不是等到某次调用时静默读出 `undefined`。
 
-### 5.4 同一 key 重复配置 resolver 会报错
+#### 同一 key 重复配置 resolver 会报错
 
 `configure` 有自己的重复检查：
 
@@ -481,7 +499,7 @@ if (this.resolvers.has(key)) throw new Error(`typert: lookup "${key}" resolver i
 
 **两个检查是分开的**，因为 `providers` 与 `resolvers` 是两个 Map。所以「注册了 provider 又 configure 了 resolver」是合法的——那正是 `configure` 的用途。
 
-### 5.5 Client 侧适配器不需要声明
+#### Client 侧适配器不需要声明
 
 `registerClient` 只校验 key：
 
@@ -497,100 +515,8 @@ private registerClient<Wire>(ctx: Context, key: K, adapter: TypertClientContextA
 
 Host 适配器要校验 wire 名与类型符号（`packages/typert/registry/src/service.ts:410`），因为它**参与 strict 生成**——那两样要写进生成的描述符里。
 
-## 六、与上游其它部分的关系
 
-### 6.1 与 loader 的关系
-
-loader 是注册表的主要写入方。第 22 篇会细讲。
-
-### 6.2 与生成器的关系
-
-生成器产出的 `./typert` 产物里有一个 `TYPERT` 导出，它的形状就是 `TypertContribution`（`packages/typert/registry/src/types.ts:82`）：
-
-```ts
-export interface TypertContribution {
-  readonly package: string
-  readonly face: TypertFace
-  readonly schemas: readonly TypertSchemaFactory[]
-  readonly model: TypertPackageModel
-  /** Host invocation definitions, empty when the package exports no Remote methods. */
-  readonly invocations: readonly InvocationDescriptor[]
-}
-```
-
-**注册表不定义这个形状，它消费这个形状。**
-
-### 6.3 与网关的关系
-
-网关从 `ctx.typert.local` 读调用描述符，从 `ctx.typert.lookups` 读 provider，从 `ctx.typert.contexts` 读适配器，从 `ctx.typert.resources` 读资源规则。
-
-**网关是注册表的读者，不是它的写入方。** 注册表自己不发起任何网络调用——上游 README 里那句「注册和查询都不会打开连接」是准确的。
-
-### 6.4 与 Cordis 的关系
-
-注册表是第 01 篇那套模式的标准应用：它 extends `Service`，所有写入都走 `ctx.effect`，所有撤销都由 effect 的 disposer 负责。
-
-`ctx.effect` 的第二个参数是调试用的名字：
-
-```ts
-// packages/typert/registry/src/service.ts:588
-}, 'typert.register()')
-```
-
-以及更具体的那些：
-
-```ts
-// packages/typert/registry/src/service.ts:327
-}, `typert.lookups.register(${JSON.stringify(key)})`)
-```
-
-**把 key 写进 effect 名字里**，在 Cordis 的插件树里就能直接看出是哪个 lookup 的注册。这在排查「谁注册了这个」时省事。
-
-## 七、与前二十篇的接口
-
-这一篇接在第 20 篇后面。协议层定义了词汇，注册表保管这些词汇的实例。
-
-第 20 篇问的问题，这一篇答了两个：
-
-- 「lookup 声明为什么在卸载后仍然保留」——`LookupStore` 有 `definitions` 这个第三个 Map，disposer 只删 `providers`
-- 「访问控制不检查遗漏资源」——资源规则由 `ResourceStore` 保管，缺 `field` 也缺 `resolve` 时登记就报错
-
-还留下两个：
-
-- **产物怎么被发现在**（第 22 篇）：loader 的增量扫描与永不过期的缓存
-- **注册表里的东西怎么被用起来**（第 23 篇）：网关怎么读描述符、解析 lookup、判访问控制
-
-## 八、扩展面：这套注册表能接什么
-
-### 8.1 加一个自己的子注册表
-
-写一个新的 store 类，遵循三条约定：
-
-1. 用 `ctx.effect` 包裹写入，disposer 做撤销
-2. 撤销时用身份比较而不是按 key 删
-3. 重复检查在 effect 打开之前做
-
-然后在 `TypertRegistry` 里挂一个 `view(ctx)`。
-
-### 8.2 换掉默认查找策略
-
-`configure(key, resolver)` 替换解析逻辑，声明不动。组合包可以用它覆盖某个 lookup 的默认查找方式，而业务包的类型声明一个字都不用改。
-
-### 8.3 加一种资源种类
-
-两步：业务包往 `TypertResourceMap` 合并声明 `TypertResource<Id>`；拥有该种类的领域在 `ctx.typert.resources` 登记提取规则。
-
-规则可以是 `{ field: 'sessionId' }`（按 wire 参数名取），也可以是 `{ resolve: ({ args }) => ... }`（自己从参数表里推）。
-
-### 8.4 这套注册表的适用边界
-
-注册表**不跨进程共享**。上游 README 明确说了：「注册表状态归所属 Context 与进程所有，不跨进程共享」。
-
-所以它不适合做「跨进程的服务发现」。它管的是**本进程内**「生成物 ↔ 运行时」这一层。
-
-而且它**不做 TypeScript 分析，也不生成 schema**。这两件事都在生成器那边。这里的角色只是保管。
-
-## 九、这套设计的账单
+## 五、代价：七张表的九笔账
 
 | 机制 | 代价 | 什么时候开始咬人 |
 | --- | --- | --- |
@@ -623,9 +549,11 @@ export interface TypertContribution {
 
 后果是：开发时临时挂一个带 `@Remote` 的插件、调用一次、卸载——那个端点从此不能降级了。生产环境与开发环境的这个端点行为会不同。
 
-## 十、运行期怎么验证
+## 六、怎么验证：注册表的八条故障注入
 
-### 10.1 验证「注册是原子的」
+### 6.1 注册表的八条注入
+
+#### 验证「注册是原子的」
 
 构造一个贡献，让其中一项冲突：
 
@@ -637,7 +565,7 @@ const bad = { ...good, schemas: [good.schemas[0], conflictingSchema] }
 
 关键是查「状态停在哪」——不是「报了什么错」，而是「半个东西有没有落地」。
 
-### 10.2 验证「撤销不伤别人」
+#### 验证「撤销不伤别人」
 
 ```ts
 const disposeA = ctx.typert.register(contributionA)
@@ -648,7 +576,7 @@ const disposeA = ctx.typert.register(contributionA)
 
 更直接的验证：注册 A → 卸载 A → 查 `ctx.typert.local.get(endpoint)`，期望 `undefined`；再注册 B → 卸载 B → 查，期望仍然 `undefined`。
 
-### 10.3 验证「lookup 声明活得更久」
+#### 验证「lookup 声明活得更久」
 
 ```ts
 // 1. 注册 lookup provider
@@ -662,7 +590,7 @@ ctx.typert.lookups.keys()          // 期望：空
 
 对照实验：注册一个 Host Context adapter → 卸载 → `ctx.typert.contexts.getHost(key)`，期望 `undefined`。
 
-### 10.4 验证「声明改了会被拒」
+#### 验证「声明改了会被拒」
 
 ```ts
 ctx.typert.lookups.register('agent', provider)   // wire: 'agentId'
@@ -672,13 +600,13 @@ await dispose()
 
 注册失败，错误消息是 `changed its wire declaration during this registry lifetime`。
 
-### 10.5 验证「schema 是惰性的」
+#### 验证「schema 是惰性的」
 
 注册一个贡献，**不读**它的 schema，然后检查 factory 有没有被调用过。可以在 `create()` 里放一个计数器。
 
 期望现象：计数为 0。读一次 `ctx.typert.get(key)` 之后，计数为 1；再读一次，仍为 1。
 
-### 10.6 验证「重复配置 resolver 会报错」
+#### 验证「重复配置 resolver 会报错」
 
 ```ts
 ctx.typert.lookups.configure('agent', resolverA)
@@ -687,7 +615,7 @@ ctx.typert.lookups.configure('agent', resolverB)
 
 期望现象：第二次抛 `resolver is already configured`。
 
-### 10.7 验证「global 是保留名」
+#### 验证「global 是保留名」
 
 ```ts
 ctx.typert.resources.register('global', { field: 'id' })
@@ -695,7 +623,7 @@ ctx.typert.resources.register('global', { field: 'id' })
 
 登记失败：`resource kind "global" is reserved for the built-in global resource`。
 
-### 10.8 验证「观察者抛错不打断广播」
+#### 验证「观察者抛错不打断广播」
 
 ```ts
 ctx.typert.local.subscribe(() => { throw new Error('boom') })
@@ -705,6 +633,91 @@ ctx.typert.register(contribution)
 ```
 
 期望现象：`reached` 是 `true`，而日志里有两条 warn。**注册本身不失败。**
+
+
+## 七、还能接什么：注册表与 loader、网关的关系
+
+### 7.1 注册表与 loader、生成器、网关的关系
+
+#### 与 loader 的关系
+
+loader 是注册表的主要写入方。第 22 篇会细讲。
+
+#### 与生成器的关系
+
+生成器产出的 `./typert` 产物里有一个 `TYPERT` 导出，它的形状就是 `TypertContribution`（`packages/typert/registry/src/types.ts:82`）：
+
+```ts
+export interface TypertContribution {
+  readonly package: string
+  readonly face: TypertFace
+  readonly schemas: readonly TypertSchemaFactory[]
+  readonly model: TypertPackageModel
+  /** Host invocation definitions, empty when the package exports no Remote methods. */
+  readonly invocations: readonly InvocationDescriptor[]
+}
+```
+
+**注册表不定义这个形状，它消费这个形状。**
+
+#### 与网关的关系
+
+网关从 `ctx.typert.local` 读调用描述符，从 `ctx.typert.lookups` 读 provider，从 `ctx.typert.contexts` 读适配器，从 `ctx.typert.resources` 读资源规则。
+
+**网关是注册表的读者，不是它的写入方。** 注册表自己不发起任何网络调用——上游 README 里那句「注册和查询都不会打开连接」是准确的。
+
+#### 与 Cordis 的关系
+
+注册表是第 01 篇那套模式的标准应用：它 extends `Service`，所有写入都走 `ctx.effect`，所有撤销都由 effect 的 disposer 负责。
+
+`ctx.effect` 的第二个参数是调试用的名字：
+
+```ts
+// packages/typert/registry/src/service.ts:588
+}, 'typert.register()')
+```
+
+以及更具体的那些：
+
+```ts
+// packages/typert/registry/src/service.ts:327
+}, `typert.lookups.register(${JSON.stringify(key)})`)
+```
+
+**把 key 写进 effect 名字里**，在 Cordis 的插件树里就能直接看出是哪个 lookup 的注册。这在排查「谁注册了这个」时省事。
+
+### 7.2 这套注册表还能接什么
+
+#### 加一个自己的子注册表
+
+写一个新的 store 类，遵循三条约定：
+
+1. 用 `ctx.effect` 包裹写入，disposer 做撤销
+2. 撤销时用身份比较而不是按 key 删
+3. 重复检查在 effect 打开之前做
+
+然后在 `TypertRegistry` 里挂一个 `view(ctx)`。
+
+#### 换掉默认查找策略
+
+`configure(key, resolver)` 替换解析逻辑，声明不动。组合包可以用它覆盖某个 lookup 的默认查找方式，而业务包的类型声明一个字都不用改。
+
+#### 加一种资源种类
+
+分两步。第一步在业务包那边：往 `TypertResourceMap` 合并声明 `TypertResource<Id>`（第 20 篇讲这个声明）。第二步在这里：拥有该种类的领域在 `ctx.typert.resources` 登记提取规则。
+
+规则可以是 `{ field: 'sessionId' }`（按 wire 参数名取），也可以是 `{ resolve: ({ args }) => ... }`（自己从参数表里推）。
+
+登记 `global` 会抛错——它是内置的无身份资源，领域不能占这个名。
+
+#### 这套注册表的适用边界
+
+注册表**不跨进程共享**。上游 README 明确说了：「注册表状态归所属 Context 与进程所有，不跨进程共享」。
+
+所以它不适合做「跨进程的服务发现」。它管的是**本进程内**「生成物 ↔ 运行时」这一层。
+
+而且它**不做 TypeScript 分析，也不生成 schema**。这两件事都在生成器那边。这里的角色只是保管。
+
 
 ## 自检清单
 

@@ -6,13 +6,13 @@ section: 源码手记
 slug: typert-codegen
 ---
 
-> 第 17 篇讲前端与网关时说过一句：Host 方法用 `@Remote` 标记之后，客户端就能调它。那篇把整条链路从浏览器一路讲到业务方法，**中间跳过了最关键的一环**——`@Remote` 到底怎么变成客户端能调的东西。
+> **接哪条线**：第 18 篇讲会话检索与反馈，那条线收在「一次请求之外留下什么」。到第 18 篇为止，跨进程的类型契约一直是隐含的——第 17 篇说过一句「`@Remote` 标记之后客户端就能调它」，中间那一环没有展开。第四辑从这里开始，把类型这件事摊成五篇：契约怎么生成（19）、契约由什么词汇组成（20）、产物怎么被保管（21）、产物怎么被发现（22）、一次调用怎么走完（23）。
 >
-> 这一篇补上这一环。答案是一套构建期代码生成器：它在编译之前读 TypeScript 源码，把类型抽成一个与编译器无关的模型，再从这个模型生成 Zod schema、调用描述符与两侧的声明文件。运行时那套 `@Remote` 标记只是这套生成物的**降级兜底**。
+> **读完能回答**：跨进程的类型契约为什么必须在编译期定死，运行时反推为什么走不通；分析器把 TypeScript 源码变成一张与编译器无关的图时，两条提取路径各自负责什么；生成器产出哪几套文件、分别给谁用，lookup 声明为什么在 provider 卸载之后仍然留着。
 >
-> 这套东西难在哪，难在它同时要满足两个互相拉扯的要求：**结构要精确到字段级**，而**结构又必须在运行时仍然成立**。前者要求类型被完整保留，后者要求类型不依赖编译器继续活着。
+> **下一篇**：第 20 篇讲契约层的词汇表——身份、资源、所有权、JSON 边界这四件事各自由谁定义。这一篇给的是契约的形状，第 20 篇给的是契约里那些词的边界。
 
-## 一、这套东西难在哪
+## 一、这一层解决什么问题：类型契约为什么必须在编译期定死
 
 先说清问题。
 
@@ -48,7 +48,17 @@ async create(agent: Agent, request: CreateGoalRequest, signal: AbortSignal): Pro
 
 本文要回答的核心问题是：**这套设计在哪些地方选择了「宁可失败也不降级」，代价是什么，以及这些代价在什么时刻开始咬人。**
 
-## 二、四个概念：face、模型、codec、lookup
+## 二、词汇：face、调用描述符、codec 与 lookup
+
+face、调用描述符、codec、lookup 这四个词后面五篇都会用到；[术语表](/categories/deepseek-harness/glossary/)里有各自的完整写法。
+
+| 词 | 一句话 |
+| --- | --- |
+| face | Host 与 Client 是两个独立编译的一侧；跨 face 的边只能来自显式导入 |
+| 调用描述符 | 一个方法被开放之后本地反射出来的全部信息；它留在两端本地，不过 wire |
+| codec | 一个边界值怎么被校验与转换的契约；只有 `strict` 与 `src-json` 两种形态 |
+| lookup | Host 对象在 wire 上的一层身份；class 实例不会自动降级成 JSON |
+| 降级 | 缺少某个可选能力时换一条更弱的路继续；wire 层一步不退 |
 
 Typert 的词汇不多，但每一个都承载一个明确决定。
 
@@ -173,11 +183,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 
 关键在**「自动」两个字**：业务方法写的是 `agent: Agent`，生成器把它换成 `agentId: AgentId`，而业务方法本身一个字都不用改。
 
-## 三、主机制之一：分析怎么把源码变成模型
+## 三、它怎么工作：从 TS 源码到三套产物
+
+### 3.1 分析：源码怎么变成模型
 
 分析阶段由 `WorkspaceAnalyzer` 主导（`packages/typert/generator/src/analyzer.ts:330`）。这一章讲它吃什么、怎么吃。
 
-### 3.1 输入是两份聚合 tsconfig，不是目录
+#### 输入是两份聚合 tsconfig，不是目录
 
 工作区根目录由 `findWorkspaceRoot` 定位：向上找同时含 `tsconfig.host.json` 与 `packages/` 的目录（`packages/typert/generator/src/workspace.ts:187`）。
 
@@ -185,7 +197,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
 
 这里有个值得注意的细节：聚合 tsconfig 解析时**不展开 `include`**，用一个假的 `readDirectory: () => []` 顶掉（`packages/typert/generator/src/analyzer.ts:2871`）。因为聚合配置只关心 `options` 与 `references`，展开 include 只是白费力气。
 
-### 3.2 两条提取路径并存
+#### 两条提取路径并存
 
 分析器里有两条路径，这个分工是理解整套设计的关键。
 
@@ -215,7 +227,7 @@ export interface RemoteBoundaryModel {
 
 为什么要两个？因为声明合并的映射类型与条件类型**必须经过完整 program 求值才能验证**。让 emitter 学会 TypeScript 的类型求值器是不现实的；让 checker 求值一次然后把结果交给 emitter，是更省事的分工。
 
-### 3.3 id 是位置派生的，不是内存地址
+#### id 是位置派生的，不是内存地址
 
 两个 id 体系：
 
@@ -226,7 +238,7 @@ export interface RemoteBoundaryModel {
 
 「位置派生」这个选择直接支撑了分批分析：id 跨批次稳定，图才能合。
 
-### 3.4 check 模式与 write 模式
+#### check 模式与 write 模式
 
 `AnalysisMode` 有两个值（`packages/typert/generator/src/analyzer.ts:64`）：
 
@@ -239,11 +251,11 @@ export interface RemoteBoundaryModel {
 
 ![分析与发射的两条路径](figs/dsh-typert-pipeline.svg)
 
-## 四、主机制之二：产物怎么写出来
+### 3.2 产物：模型怎么写出来
 
 模型出来之后，`FaceModelEmitter`（`packages/typert/generator/src/emitter.ts:90`）把它变成三套产物。
 
-### 4.1 每包三套文件
+#### 每包三套文件
 
 | 导出子路径 | 文件 | 内容 |
 | --- | --- | --- |
@@ -262,7 +274,7 @@ export interface RemoteBoundaryModel {
 
 `./remote` 的 `.d.ts` 带 sourcemap，位置回指 Host 的 `.ts`（`packages/typert/generator/src/emitter.ts:470`）。所以「从 Remote 方法跳到 Host 实现」是可导航的——生成器特意为此多产一个 `.map` 文件。
 
-### 4.2 三种产物分工
+#### 三种产物分工
 
 `./typert` 与 `./client/typert` 是**反射**：这是 `ctx.typert.register()` 消费的东西。
 
@@ -270,7 +282,7 @@ export interface RemoteBoundaryModel {
 
 **同一个 Host 方法，Host 侧看到的是 descriptor，消费方看到的是签名**。前者给运行时用，后者给编译期用。
 
-### 4.3 emitter 与 renderer 的分工
+#### emitter 与 renderer 的分工
 
 `renderer.ts` 负责**把模型节点渲染成 TypeScript 源码文本**；`emitter.ts` 负责**组装产物**——决定导什么、写什么 import、把 schema 工厂拼成 Zod 表达式、把 descriptor 拼成 JS 字面量。
 
@@ -290,7 +302,7 @@ function strictCodec(boundary: RemoteBoundaryModel, schema: string, encoder?: st
 }
 ```
 
-### 4.4 字节：不是 JSON 的那一小块
+#### 字节：不是 JSON 的那一小块
 
 二元结果的处理被单独拎出来。strict codec 可以带 `encode` 与 `decode`：
 
@@ -309,11 +321,14 @@ export type RemoteDecoded<Value> = Value extends Uint8Array ? Uint8Array<ArrayBu
 
 纯 JSON 结果不需要字节识别，也不需要 Client 侧解码。
 
-## 五、边界与例外：哪些地方故意不降级
+
+## 四、哪些地方故意不降级：Remote 边界、lookup 声明与产物归属
+
+### 4.1 五处不肯退让的地方
 
 这一章是这一篇最要紧的部分。Typert 的代码里有大量「宁可失败」的判断，它们不是保守，是**有具体攻击面要挡**。
 
-### 5.1 Remote 边界的形状检查
+#### Remote 边界的形状检查
 
 Remote 参数与结果必须是 JSON 能表达的东西。以下都被拒绝：
 
@@ -335,7 +350,7 @@ this.fail(parameter, `non-JSON class parameter ${hostSymbol.name} requires a Typ
 
 **不自动降级成 JSON 序列化。** 因为 class 实例序列化出去就丢掉了原型，客户端拿到的只是一个形状相同的普通对象——而 Host 侧会按 class 假设来用它。
 
-### 5.2 lookup 声明为什么在卸载后仍然保留
+#### lookup 声明为什么在卸载后仍然保留
 
 这是整套设计里最值得单独讲的一条。
 
@@ -374,7 +389,7 @@ throw new Error(`typert: lookup "${key}" changed its wire declaration during thi
 
 对照之下，**Context 声明没有这层保留**。`ContextStore` 没有 definitions map，Host adapter 一卸载，`getHost(key)` 直接返回 `undefined`。因为 Context 的 wire identity 由 Host adapter 自己拥有，不存在「声明存活期与 provider 存活期错位」的问题。
 
-### 5.3 工具 schema：唯一一处诚实的降级
+#### 工具 schema：唯一一处诚实的降级
 
 `projectToolSchema`（`packages/typert/generator/src/tool-schema.ts:34`）投影到的是 harness 工具 schema 的**子集**。它有一串自己的限制：
 
@@ -392,7 +407,7 @@ throw new Error(`typert: lookup "${key}" changed its wire declaration during thi
 
 **wire 层的 strict codec 一步不退，只有可选的 JSON-Schema 便利视图允许缺席。** 这是「不降级」原则的一个精确边界：降级只发生在非必需的地方。
 
-### 5.4 产物怎么进到运行时
+#### 产物怎么进到运行时
 
 生成物不是自己会跑的。loader 负责发现、导入、校验、注册。
 
@@ -419,7 +434,7 @@ throw new Error(`typert: lookup "${key}" changed its wire declaration during thi
 前者是常态——工作区里绝大多数包跟 typert 无关——所以必须静默。后者是异常——声明了就有责任——所以必须响亮。把两者混成「一律跳过」会让产物问题永远发现不了；混成「一律失败」会让整个工作区起不来。
 :::
 
-### 5.5 工具 schema 的两个静默点
+#### 工具 schema 的两个静默点
 
 有两个地方是静默的，值得单独点出来。
 
@@ -427,93 +442,10 @@ throw new Error(`typert: lookup "${key}" changed its wire declaration during thi
 
 **`JsonValue` 会塌缩成空 schema `{}`**（`packages/typert/generator/src/tool-schema.ts:41`），进而使整个联合塌缩为 `{}`——也就是完全放弃约束。这在「工具 schema 只是给模型看的提示」的前提下可接受，但要知道它存在。
 
-## 六、与上游其它部分的关系
 
-Typert 不是孤岛。第 17 篇讲的那条链路，四层里占了三层。
+## 五、代价：构建期的增量与残留
 
-### 6.1 与 Gateway 的接口
-
-`InvocationDescriptor` 是**本地反射信息，不是 wire message**。上游文档写得很清楚：
-
-> `InvocationDescriptor` 是本地反射信息，不是 wire message。Host 与消费方构建会生成彼此对应的 descriptor；请求只发送 endpoint 与具名 `args`。
-
-所以真正的 wire 契约只有两样东西：一个 endpoint 字符串，和一个必须与 descriptor 精确同形的具名 args 对象。
-
-Gateway 拿到请求后按 descriptor 反查、校验、解析 lookup 与 Context，然后调真实服务。第 17 篇讲的「认领 endpoint」那一步，认的就是 descriptor 里的 `namespace` 与 `method`（`packages/typert/registry/src/service.ts:71`）。
-
-### 6.2 与 Cordis 的接口
-
-生成器通过扫描源码里的 `declare module '@deepseek-ai/cordis'` 块发现服务与事件（`packages/typert/generator/src/analyzer.ts:741`）。
-
-这是**源码约定**，不是目录约定。`package.json#exports` 划定所有跨包公开边界——它是公开 API 面的唯一事实源。
-
-Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typert 的注册表完全是这套机制的直接应用——每次注册都是一个 `ctx.effect`，disposer 精确撤销这一份贡献。
-
-### 6.3 与客户端生成的关系
-
-`packages/typert/generator/src/cordis-catalog.ts` 有一千一百多行，专门做**Cordis 目录投影**——把仓库的 Cordis API 表面投影成一份目录。
-
-这里有一条边界写得很明确：由仓库持有的类型链接、基础类型分类与继承的 Cordis 条目**仍在仓库脚本里，由调用方显式传入**，生成器包只包含投影机制，不隐式复制仓库的文档分类体系。
-
-**生成器是一个通用工具，不绑定本仓库的 API 分类。**
-
-## 七、与前十八篇的接口
-
-第三辑第一篇，接的是第 17 篇那条线。
-
-第 17 篇说「`@Remote` 开放一个方法给客户端」，讲的是**运行时怎么把它变成一次服务调用**。这一篇讲的是**编译期怎么把它变成一份可校验的契约**。
-
-两篇的分工正好是 Typert 四层里的两层：
-
-| | 第 17 篇 | 这一篇 |
-| --- | --- | --- |
-| 关注 | Gateway 怎么调度 | 契约怎么产生 |
-| 层 | `packages/api/gateway` | `packages/typert/generator` |
-| 时机 | 运行时 | 构建期 |
-
-还有一个具体的呼应值得说：**第 17 篇说 `@Remote` 是白名单**，未标记的方法不会进入生成的 Client 类型。这一篇给出了这个白名单的物理形态——它就是 `TYPERT.invocations` 那个数组，生成器扫装饰器标记后写进去的东西。
-
-第 03 篇讲的「唯一事实源」这条不变式在这里有了一个新形态：**类型信息的唯一事实源是 TS 源码**，不是手写的 schema 文件。手写 schema 会与源码分叉，而源码是编译器已经在检查的东西。
-
-## 八、扩展面：这条流水线能接什么
-
-### 8.1 生成器不止产 Remote
-
-`./typert` 产物里除了调用描述符，还有：服务键、事件签名、引用对象（`@typert object` 标记的）、Zod schema 工厂（`@typert schema` 标记的）。
-
-所以同一套流水线能同时服务「Host 侧的运行时反射」和「跨进程的强类型调用」两种需求。
-
-### 8.2 四种生成入口
-
-| 入口 | 用途 |
-| --- | --- |
-| `WorkspaceAnalyzer` | 只分析，不产出。给工具与静态检查用 |
-| `WorkspaceTypertGenerator` | 工作区级生成，逐包产出 |
-| `typertPlugin()` | tsdown 打包插件，打包时生成 |
-| `writeWorkspaceArtifacts()` | 不经打包器直接写盘 |
-
-`analyzeInBatches()` 让大批量包的生成走有界的 compiler program，模型形状保持一致。
-
-### 8.3 不经打包器的那条路
-
-仓库自己用的就是 `scripts/generate-typert.ts`——在包编译之前生成产物，这样生成的声明可以与包编译并行。
-
-这条路与 `typertPlugin()` 产出的字节相同。
-
-### 8.4 可选扩展点
-
-| 扩展点 | 接什么 |
-| --- | --- |
-| `@typert schema` | 把一个类型标成 Zod 校验根 |
-| `@typert object` | 把一个 class 标成引用传递对象 |
-| `TypertLookupMap` | 声明一种 Host 对象 ↔ wire 身份的映射 |
-| `TypertContextMap` | 声明一种作用域 Context ↔ wire 身份的映射 |
-| `TypertResourceMap` | 声明一种资源种类及其身份类型 |
-| `ctx.typert.register()` | 手工注册贡献，给不用 `./typert` 产物的场景 |
-
-`TypertResourceMap` 值得单说。资源种类与它的身份类型都由拥有身份类型的包声明（`packages/typert/protocol/src/types.ts:57`），第 17 篇讲的访问控制就是靠它推导出来的——「这次调用碰了哪些资源」是从声明里算出来的，不是每个方法手写一遍。
-
-## 九、这套设计的账单
+### 5.1 九笔账
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -527,7 +459,7 @@ Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typ
 | strict codec 体积 | 每个方法带一份 Zod 工厂 | 包体积敏感时 |
 | Zod 投影子集限制 | 递归类型、继承、非判别联合不能投影 | 用复杂类型做工具参数 |
 
-### 9.1 缓存契约是隐含的
+#### 缓存契约是隐含的
 
 `WorkspaceCaches`（`packages/typert/generator/src/analyzer.ts:234`）缓存四样东西：解析过的 tsconfig、注册表清单、聚合配置、每个 face 一个的 compiler host。
 
@@ -547,7 +479,7 @@ Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typ
 
 再叠加 per-face host 的 first-call-wins：**同一个 face 第二次分析会沿用第一次的 compiler options**。这两条叠在一起，是这一层最容易中招的坑。
 
-### 9.2 旧产物残留是一条真实路径
+#### 旧产物残留是一条真实路径
 
 分三种情况：
 
@@ -563,7 +495,7 @@ Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typ
 注册表不会发现这件事——它只校验结构，不校验新鲜度。真正发现它的是下一次调用：客户端按新方法名发请求，网关按陈旧清单认 endpoint，认不到。
 :::
 
-### 9.3 写入不是原子的
+#### 写入不是原子的
 
 `artifact-files.ts` 的注释明说：
 
@@ -571,7 +503,8 @@ Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typ
 
 没有临时文件加 rename 的保护。写一半失败，磁盘上就是一份新旧混合的产物。
 
-## 十、运行期怎么验证
+
+## 六、怎么验证：构建期与运行期两段
 
 这一层不跑在运行时，但它的失败是运行时的失败。所以验证要分成两段：构建期的行为，和产物的运行期表现。
 
@@ -592,6 +525,77 @@ Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typ
 | 字节往返 | 返回含 `Uint8Array` 的结果 | encode 后是 JSON 元数据，decode 后字节还原 |
 
 验证顺序：先验**构建期的拒绝路径**（前六条），再验**产物的运行期表现**（后六条），最后验**残留**（第 11 条）。构建期拒绝路径坏了一定是实现 bug；运行期表现坏了一半是边界条件；残留那条最阴——它不报错，只是注册了一份陈旧的清单。
+
+## 七、还能接什么：Typert 与上游其它部分的关系
+
+### 7.1 Typert 在四层里的位置
+
+Typert 不是孤岛。第 17 篇讲的那条链路，四层里占了三层。
+
+#### 与 Gateway 的接口
+
+`InvocationDescriptor` 是**本地反射信息，不是 wire message**。上游文档写得很清楚：
+
+> `InvocationDescriptor` 是本地反射信息，不是 wire message。Host 与消费方构建会生成彼此对应的 descriptor；请求只发送 endpoint 与具名 `args`。
+
+所以真正的 wire 契约只有两样东西：一个 endpoint 字符串，和一个必须与 descriptor 精确同形的具名 args 对象。
+
+Gateway 拿到请求后按 descriptor 反查、校验、解析 lookup 与 Context，然后调真实服务。第 17 篇讲的「认领 endpoint」那一步，认的就是 descriptor 里的 `namespace` 与 `method`（`packages/typert/registry/src/service.ts:71`）。
+
+#### 与 Cordis 的接口
+
+生成器通过扫描源码里的 `declare module '@deepseek-ai/cordis'` 块发现服务与事件（`packages/typert/generator/src/analyzer.ts:741`）。
+
+这是**源码约定**，不是目录约定。`package.json#exports` 划定所有跨包公开边界——它是公开 API 面的唯一事实源。
+
+Cordis 侧的接口在第 01 篇讲过：服务三角色、可回滚注册。Typert 的注册表完全是这套机制的直接应用——每次注册都是一个 `ctx.effect`，disposer 精确撤销这一份贡献。
+
+#### 与客户端生成的关系
+
+`packages/typert/generator/src/cordis-catalog.ts` 有一千一百多行，专门做**Cordis 目录投影**——把仓库的 Cordis API 表面投影成一份目录。
+
+这里有一条边界写得很明确：由仓库持有的类型链接、基础类型分类与继承的 Cordis 条目**仍在仓库脚本里，由调用方显式传入**，生成器包只包含投影机制，不隐式复制仓库的文档分类体系。
+
+**生成器是一个通用工具，不绑定本仓库的 API 分类。**
+
+### 7.2 这条流水线还能接什么
+
+#### 生成器不止产 Remote
+
+`./typert` 产物里除了调用描述符，还有：服务键、事件签名、引用对象（`@typert object` 标记的）、Zod schema 工厂（`@typert schema` 标记的）。
+
+所以同一套流水线能同时服务「Host 侧的运行时反射」和「跨进程的强类型调用」两种需求。
+
+#### 四种生成入口
+
+| 入口 | 用途 |
+| --- | --- |
+| `WorkspaceAnalyzer` | 只分析，不产出。给工具与静态检查用 |
+| `WorkspaceTypertGenerator` | 工作区级生成，逐包产出 |
+| `typertPlugin()` | tsdown 打包插件，打包时生成 |
+| `writeWorkspaceArtifacts()` | 不经打包器直接写盘 |
+
+`analyzeInBatches()` 让大批量包的生成走有界的 compiler program，模型形状保持一致。
+
+#### 不经打包器的那条路
+
+仓库自己用的就是 `scripts/generate-typert.ts`——在包编译之前生成产物，这样生成的声明可以与包编译并行。
+
+这条路与 `typertPlugin()` 产出的字节相同。
+
+#### 可选扩展点
+
+| 扩展点 | 接什么 |
+| --- | --- |
+| `@typert schema` | 把一个类型标成 Zod 校验根 |
+| `@typert object` | 把一个 class 标成引用传递对象 |
+| `TypertLookupMap` | 声明一种 Host 对象 ↔ wire 身份的映射 |
+| `TypertContextMap` | 声明一种作用域 Context ↔ wire 身份的映射 |
+| `TypertResourceMap` | 声明一种资源种类及其身份类型 |
+| `ctx.typert.register()` | 手工注册贡献，给不用 `./typert` 产物的场景 |
+
+`TypertResourceMap` 值得单说。资源种类与它的身份类型都由拥有身份类型的包声明（`packages/typert/protocol/src/types.ts:57`），第 17 篇讲的访问控制就是靠它推导出来的——「这次调用碰了哪些资源」是从声明里算出来的，不是每个方法手写一遍。
+
 
 ## 自检清单
 

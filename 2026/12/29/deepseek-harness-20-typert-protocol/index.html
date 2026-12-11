@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,12 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>上一篇讲代码生成器怎么把 TypeScript 类型固化成契约。这一篇往里走一层，看那份契约本身：<strong>它由哪些词汇组成，每个词汇替谁担责。</strong></p>
-  <p>这一层的代码在 <code>packages/typert/protocol/</code>，一共九个源文件，加起来不到两千行。它不注册任何 Cordis 服务，不跑 TypeScript 分析，也不生成 schema——它只是<strong>一组类型</strong>。</p>
-  <p>但这组类型撑起了整套跨进程调用。少一个词汇，某个决定就得挪到别的层去；挪错了地方，就会在运行期变成一个说不清的故障。</p>
+  <p><strong>接哪条线</strong>：第 19 篇讲代码生成器怎么把 TypeScript 类型固化成契约。这一篇往里走一层，看那份契约本身：<strong>它由哪些词汇组成，每个词汇替谁担责。</strong> 这一层的代码在 <code>packages/typert/protocol/</code>，九个源文件，不注册任何服务，不跑分析，也不生成 schema——它只是一组类型。</p>
+  <p><strong>读完能回答</strong>：调用方的身份为什么只能有一个来源，wire 字段为什么设置不了它；一次调用碰到的资源怎么从参数里推出来，漏掉一个会怎样；Host 借给对端的东西为什么用所有权转移而不是引用计数；JSON 边界为什么连 <code>-0</code> 与稀疏数组都要挡；失败怎么跨过 bundle 边界被认出来。</p>
+  <p><strong>下一篇</strong>：第 21 篇讲注册表——这些词汇在运行时被谁保管。这一篇定义的是词，第 21 篇讲的是这些词的实例存在哪、怎么撤销。</p>
 </blockquote>
 
-<h2 id="dsh-20-1-这一层难在哪">一、这一层难在哪</h2>
+<h2 id="dsh-20-1-这一层解决什么问题-类型之外还剩三个问题">一、这一层解决什么问题：类型之外还剩三个问题</h2>
 
 <p>先说清问题。</p>
 <p>上一篇那套生成器解决的是「结构怎么固定下来」。结构固定之后，还剩三个问题，一个都不属于类型结构本身：</p>
@@ -233,7 +233,22 @@
 </table>
 <p>这一层要回答的核心问题是：<strong>这组词汇的边界划在哪里，为什么这么划，以及每条边界在什么时刻开始咬人。</strong></p>
 
-<h2 id="dsh-20-2-六组词汇-各管一件事">二、六组词汇，各管一件事</h2>
+<h2 id="dsh-20-2-词汇-principal-资源-所有权与-json-边界">二、词汇：Principal、资源、所有权与 JSON 边界</h2>
+
+<p>身份、资源、所有权、JSON 边界、错误、远端信息，六组词汇各管一件事；完整定义见<a href="/categories/deepseek-harness/glossary/">术语表</a>。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Principal</td><td>调用方的身份；由连接层在 Peer 创建时固定，任何 wire 字段都设置不了它</td></tr>
+      <tr><td>资源</td><td>一次调用碰到的、可以被授权的东西；内置一个无身份的 <code>global</code>，领域自己声明有身份的种类</td></tr>
+      <tr><td>Remote</td><td>一个 Host 方法向 Client 开放；<code>@Remote</code> 标记的方法才进入跨进程调用面</td></tr>
+      <tr><td>调用描述符</td><td>一个方法被开放之后本地反射出来的全部信息；wire 上只有 endpoint 与具名 args</td></tr>
+      <tr><td>降级</td><td>缺少某个可选能力时换一条更弱的路继续；协议层只允许 JSON Schema 投影缺席</td></tr>
+  </tbody>
+</table>
+<p>身份只有一个来源，资源从参数里推出来，所有权随调用转移，边界由 JSON 能力决定，失败靠结构标记过界，元数据永远不触网。</p>
 
 <h3 id="dsh-20-2-1-principal-身份只有一个来源">2.1 Principal：身份只有一个来源</h3>
 
@@ -441,9 +456,11 @@ export interface TypertRemoteInputOptions {
 <p>这个文件里的 import <strong>全是 `import type`</strong>（<code>packages/typert/protocol/src/remote-info.ts:3</code>）。它不持有任何传输层的引用——没有 socket、没有 client、没有任何能发请求的东西。</p>
 <p>它的意义在于：Client 端可以放心地把整个 Remote 描述符树加载进来，只在真正调用某个方法时才建立连接。</p>
 
-<h2 id="dsh-20-3-主机制之一-声明合并这套模式">三、主机制之一：声明合并这套模式</h2>
+<h2 id="dsh-20-3-它怎么工作-声明合并与调用描述符">三、它怎么工作：声明合并与调用描述符</h2>
 
-<h3 id="dsh-20-3-1-四个空接口">3.1 四个空接口</h3>
+<h3 id="dsh-20-3-1-四个空接口-声明合并这套扩展点">3.1 四个空接口：声明合并这套扩展点</h3>
+
+<h4 id="dsh-20-3-1-1-四个空接口">四个空接口</h4>
 
 <p>协议层最独特的手法是<strong>用空接口 + 声明合并</strong>做扩展点。一共四个：</p>
 <table>
@@ -487,7 +504,7 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
     : Value</code></pre>
 <p>参数类型逐个套上去，就得到 wire 参数的类型。</p>
 
-<h3 id="dsh-20-3-2-为什么要用四个独立的-map">3.2 为什么要用四个独立的 map</h3>
+<h4 id="dsh-20-3-1-2-为什么要用四个独立的-map">为什么要用四个独立的 map</h4>
 
 <p>四个 map 看起来可以合成一个。合成之后会出两个问题。</p>
 <p><strong>第一，归属不同。</strong> <code>TypertLookupMap</code> 声明的是「我这个业务包里有一个 Host 对象类型，它在 wire 上是另一个类型」。<code>TypertContextMap</code> 声明的是「我这个作用域 Context 在 wire 上有身份」。前者是<strong>类型投影</strong>，后者是<strong>运行时解析</strong>——前者参与 wire 形状，后者参与调用路由。</p>
@@ -499,9 +516,9 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 </blockquote>
 <p>而 <code>TypertClientContextAdapter</code> 需要<strong>双向</strong>映射（<code>packages/typert/protocol/src/types.ts:709</code>）：作用域调用从 Client Context 发起，而转发的 Host 事件要在 Client 侧解析它的显式 wire 身份。这解释了为什么 Context 声明不需要保留层——它的 wire identity 由适配器自己拥有，适配器卸载了，声明也就不存在了。</p>
 
-<h2 id="dsh-20-4-主机制之二-descriptor-里放了什么-不放什么">四、主机制之二：descriptor 里放了什么，不放什么</h2>
+<h3 id="dsh-20-3-2-调用描述符里放了什么-不放什么">3.2 调用描述符里放了什么，不放什么</h3>
 
-<h3 id="dsh-20-4-1-descriptor-是本地反射-不是-wire-message">4.1 descriptor 是本地反射，不是 wire message</h3>
+<h4 id="dsh-20-3-2-1-descriptor-是本地反射-不是-wire-message">descriptor 是本地反射，不是 wire message</h4>
 
 <p>上一篇提过一句，这里值得展开：<code>InvocationDescriptor</code>（<code>packages/typert/protocol/src/types.ts:389</code>）是<strong>本地反射信息，不是 wire message</strong>。</p>
 <p>它描述的东西比 wire 上的多：</p>
@@ -521,7 +538,7 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 <p>真正过 wire 的只有两样：<strong>endpoint</strong>（namespace + method）与<strong>具名 args</strong>。</p>
 <p>descriptor 之所以要这么厚，是因为它是<strong>网关派发时的依据</strong>。网关读它来知道：这个端点归谁、参数怎么解析、结果怎么校验、取消信号注入到哪个参数。</p>
 
-<h3 id="dsh-20-4-2-接收者有两种模式">4.2 接收者有两种模式</h3>
+<h4 id="dsh-20-3-2-2-接收者有两种模式">接收者有两种模式</h4>
 
 <p><code>invocation</code> 字段是二选一：</p>
 <pre><code class="language-ts">readonly invocation:
@@ -535,7 +552,7 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 <p><code>direct</code> 是普通方法，接收者是服务实例本身。<code>context</code> 是作用域方法——接收者由一个 wire 身份决定。</p>
 <p><code>context</code> 模式带自己的 codec，因为那个 wire 身份本身也要过边界校验。</p>
 
-<h3 id="dsh-20-4-3-取消与上行-两样不进-args-的东西">4.3 取消与上行：两样不进 args 的东西</h3>
+<h4 id="dsh-20-3-2-3-取消与上行-两样不进-args-的东西">取消与上行：两样不进 args 的东西</h4>
 
 <p><code>cancellation</code> 字段只记一个保留参数名：</p>
 <pre><code class="language-ts">readonly cancellation?: {
@@ -546,7 +563,7 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 <p><code>uplink</code> 字段同理——上行项不进参数列表，方法通过 <code>ctx.invocation.uplink()</code> 读它们。</p>
 <p>这两样东西的共同点：<strong>它们是「这次调用的过程」，不是「这次调用的数据」。</strong> 所以它们不占用 wire 字段，也不出现在 <code>args</code> 里。</p>
 
-<h3 id="dsh-20-4-4-scope-一个可选的投影">4.4 scope：一个可选的投影</h3>
+<h4 id="dsh-20-3-2-4-scope-一个可选的投影">scope：一个可选的投影</h4>
 
 <p><code>scope</code> 字段（<code>packages/typert/protocol/src/types.ts:414</code>）是 direct 方法上的一个可选投影：</p>
 <pre><code class="language-ts">readonly scope?: {
@@ -555,9 +572,11 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 }</code></pre>
 <p>意思是「这个 direct 方法的某个 lookup 参数，其实由某个 Client Context 提供身份」。字段 <code>wire</code> 指出被替换掉的那个 lookup 参数的 wire 名。</p>
 
-<h2 id="dsh-20-5-边界与例外-哪些地方故意不降级">五、边界与例外：哪些地方故意不降级</h2>
+<h2 id="dsh-20-4-哪些地方故意不降级-strict-的两个含义与缺席的投影">四、哪些地方故意不降级：strict 的两个含义与缺席的投影</h2>
 
-<h3 id="dsh-20-5-1-严格-这个词在这套代码里有两个意思">5.1 「严格」这个词在这套代码里有两个意思</h3>
+<h3 id="dsh-20-4-1-五处刻意的收窄">4.1 五处刻意的收窄</h3>
+
+<h4 id="dsh-20-4-1-1-严格-这个词在这套代码里有两个意思">「严格」这个词在这套代码里有两个意思</h4>
 
 <p>这是最容易踩的一个坑。</p>
 <p><strong>第一个 strict</strong>：<code>TypertCodec</code> 的 <code>mode: 'strict'</code>——生成器唯一产出的形态，携带 <code>typeSymbol</code> 与 <code>create()</code>。</p>
@@ -565,7 +584,7 @@ export type RemoteWireValue&lt;Value&gt; = Value extends TypertLookupHost&lt;Typ
 <p>两者<strong>没有关系</strong>。一个方法可以是 <code>mode: 'src-json'</code> 的 codec，同时提供 <code>strict: true</code> 的输入视图；也可以是 <code>mode: 'strict'</code> 的 codec，而输入视图是普通的。</p>
 <p>判断一个方法是不是「类型安全的」，要看三个东西：codec 的 mode、输入视图的 strict、以及<strong>参数有没有对应 lookup 条目</strong>。只看一个会看错。</p>
 
-<h3 id="dsh-20-5-2-acceptsundefined-只在显式声明时成立">5.2 `acceptsUndefined` 只在显式声明时成立</h3>
+<h4 id="dsh-20-4-1-2-acceptsundefined-只在显式声明时成立">`acceptsUndefined` 只在显式声明时成立</h4>
 
 <p>参数描述里有个字段：</p>
 <pre><code class="language-ts">/** Missing wire fields decode to `undefined` only for an explicitly declared `T | undefined`. */
@@ -573,7 +592,7 @@ readonly acceptsUndefined?: true</code></pre>
 <p><strong>缺失的 wire 字段只解成 `undefined`，而且只在参数类型显式声明成 `T | undefined` 时。</strong> 参数是 <code>T</code> 而 wire 上少传了这个字段，解码失败，不是补 <code>undefined</code>。</p>
 <p>这条防止的是一类很难查的故障：Host 侧拿到一个 <code>undefined</code>，往 <code>.someField</code> 上访问就炸了，而错误信息指向的是业务代码，不是参数校验。</p>
 
-<h3 id="dsh-20-5-3-唯一允许缺席的是-json-schema-投影">5.3 唯一允许缺席的是 JSON Schema 投影</h3>
+<h4 id="dsh-20-4-1-3-唯一允许缺席的是-json-schema-投影">唯一允许缺席的是 JSON Schema 投影</h4>
 
 <p><code>TypertRemoteValue</code>（<code>packages/typert/protocol/src/types.ts:535</code>）有三个字段：</p>
 <pre><code class="language-ts">export interface TypertRemoteValue&lt;Value = unknown&gt; {
@@ -591,7 +610,7 @@ readonly acceptsUndefined?: true</code></pre>
 <p>原始 spec 要求 Zod factory，而面向消费方的 <code>TypertSchema&lt;T&gt;</code> <strong>只保证 `parse(value: unknown): T`</strong>。上游注释把这条写明：「TypertSchema 保证解析能力，不保证任意 Zod 操作」。</p>
 <p>这意味着：<code>create()</code> 返回的东西可以 <code>parse</code>，但别指望它有 <code>.optional()</code>、<code>.extend()</code> 这类 Zod 专属方法。<strong>协议层承诺的是解析，不是 Zod。</strong></p>
 
-<h3 id="dsh-20-5-4-istypertremotemethod-收窄到什么程度">5.4 `isTypertRemoteMethod` 收窄到什么程度</h3>
+<h4 id="dsh-20-4-1-4-istypertremotemethod-收窄到什么程度">`isTypertRemoteMethod` 收窄到什么程度</h4>
 
 <p>Registry 的查询方拿到的是基础 descriptor。要用它直接调用，需要 <code>isTypertRemoteMethod(descriptor)</code> 收窄。</p>
 <p>上游说明了收窄的边界：</p>
@@ -601,74 +620,11 @@ readonly acceptsUndefined?: true</code></pre>
 <p>收窄之后你得到「能调」这个能力，但<strong>拿不回精确的泛型</strong>。精确类型只在<strong>生成产物实例内部</strong>成立——<code>TYPERT_REMOTE.methods[endpoint]</code> 那个索引才有。</p>
 <p>这是一条设计取舍：运行时注册表是<strong>动态</strong>的，它按 endpoint 字符串索引，编译期不可能知道某个字符串对应哪个泛型。要精确类型，只能回到生成产物那个静态索引。</p>
 
-<h3 id="dsh-20-5-5-描述符的-id-与历史">5.5 描述符的 id 与历史</h3>
+<h4 id="dsh-20-4-1-5-描述符的-id-与历史">描述符的 id 与历史</h4>
 
 <p><code>id</code> 是「全局稳定的生成身份」（<code>packages/typert/protocol/src/types.ts:391</code>）。它跟 endpoint 是两回事：endpoint 是 <code>namespace/method</code>，用来派发；id 是生成期算出来的身份，用来防重复。</p>
 
-<h2 id="dsh-20-6-与上游其它部分的关系">六、与上游其它部分的关系</h2>
-
-<h3 id="dsh-20-6-1-与生成器的关系">6.1 与生成器的关系</h3>
-
-<p>协议层是生成器的<strong>输入也是输出</strong>：生成器读协议层的类型定义来生成产物，生成的产物再实现协议层的契约。</p>
-<p><code>TypertRemoteSpec</code>（<code>packages/typert/protocol/src/types.ts:612</code>）是生成器产出物的形状，<code>TypertRemoteMethodSpec</code>（<code>packages/typert/protocol/src/types.ts:604</code>）是它的方法条目。</p>
-<p>生成器产出的 <code>./remote</code> 里，<code>TYPERT_REMOTE</code> 就是 <code>createTypertRemoteInfo(spec, z)</code> 的结果。</p>
-
-<h3 id="dsh-20-6-2-与注册表的关系">6.2 与注册表的关系</h3>
-
-<p>注册表（<code>packages/typert/registry</code>）保存的是协议层类型定义的<strong>实例</strong>。它不定义任何类型，只持有它们。</p>
-<p><code>TypertContribution</code>（<code>packages/typert/registry/src/types.ts:82</code>）里装的是 <code>InvocationDescriptor</code> 数组——协议层那个类型。</p>
-
-<h3 id="dsh-20-6-3-与网关的关系">6.3 与网关的关系</h3>
-
-<p>网关（<code>packages/api/gateway</code>）消费 <code>InvocationDescriptor</code>，但<strong>只用到其中一部分</strong>：<code>namespace</code>、<code>method</code>、<code>parameters</code>、<code>result</code>、<code>invocation</code>、<code>cancellation</code>、<code>uplink</code>。</p>
-<p><code>id</code>、<code>sourceLocation</code>、<code>description</code> 这些它用不上——那些是给诊断和注册表用的。</p>
-
-<h3 id="dsh-20-6-4-与访问控制的关系">6.4 与访问控制的关系</h3>
-
-<p>访问控制在 <code>packages/api/remote-access</code>，它读协议层定义的 <code>RemoteAccessResource</code>，用 <code>Principal</code> 判定。</p>
-<p><strong>协议层只定义词汇，不做判定。</strong> 这是这一层边界的总原则。</p>
-
-<h2 id="dsh-20-7-与前十九篇的接口">七、与前十九篇的接口</h2>
-
-<p>第 19 篇讲的是「类型怎么被固化成契约」，这一篇讲「契约由什么词汇组成」。两篇的接缝在<strong>协议层这个包</strong>上：第 19 篇从生成器往协议层看，这一篇从协议层往运行时看。</p>
-<p>上一篇留下的几个问题，这一篇答了两个：</p>
-<ul>
-<li>「lookup 声明为什么在卸载后仍然保留」——因为 <code>TypertLookupDefinition</code> 是持久声明，<code>TypertLookupProvider</code> 是活适配器，两者分开</li>
-<li>「strict 与 src-json 两种 codec」——<code>TypertCodec</code> 是两态联合，<code>mode</code> 字段区分</li>
-</ul>
-<p>还有两个问题留到后面：</p>
-<ul>
-<li><strong>产物怎么进到运行时</strong>（第 22 篇）：loader 发现、校验、注册</li>
-<li><strong>一个类型化调用怎么真的走完</strong>（第 23 篇）：网关的闸门</li>
-</ul>
-
-<h2 id="dsh-20-8-扩展面-这套词汇能接什么">八、扩展面：这套词汇能接什么</h2>
-
-<h3 id="dsh-20-8-1-加一个新的-principal">8.1 加一个新的 principal</h3>
-
-<p>声明合并，往 <code>PrincipalMap</code> 里加一条：</p>
-<pre><code class="language-ts">declare module '@deepseek-ai/dsh-typert-protocol' {
-  interface PrincipalMap {
-    serviceAccount: { readonly kind: 'service-account'; readonly tenant: string }
-  }
-}</code></pre>
-<p><code>Principal</code> 类型自动跟着长，访问控制的 policy 读到新的 <code>kind</code> 就有了新分支。不需要改协议层任何一行。</p>
-
-<h3 id="dsh-20-8-2-加一种资源">8.2 加一种资源</h3>
-
-<p>同样声明合并。拥有身份类型的领域声明 <code>TypertResource&lt;Id&gt;</code>，然后在 <code>ctx.typert.resources</code> 登记默认提取规则。</p>
-<p><strong>注意登记 `global` 会抛错</strong>——内置的无身份资源不是领域能拥有的东西。</p>
-
-<h3 id="dsh-20-8-3-加一条错误码">8.3 加一条错误码</h3>
-
-<p>往 <code>RemoteErrorDetailsMap</code> 里并一条，码的名字带上命名空间前缀（<code>gateway/bad-request</code> 就是这么写的）。抛错的地方与码的定义在同一个包里。</p>
-
-<h3 id="dsh-20-8-4-这套词汇的适用边界">8.4 这套词汇的适用边界</h3>
-
-<p>这六组词汇是为<strong>同步、单请求、可取消</strong>的 RPC 设计的。流式调用靠 <code>uplink</code> 补，但也只补了一项能力。</p>
-<p>如果要做的是<strong>事件流</strong>、<strong>双向同步</strong>、<strong>批量提交</strong>，这套词汇不够用——它没有为「服务端主动推送」设计任何东西。上游的 Remote 事件走的是另一条路（<code>TypertForwardableEvent</code>，<code>packages/typert/protocol/src/types.ts:222</code>），不在这六个词汇的范围里。</p>
-
-<h2 id="dsh-20-9-这套设计的账单">九、这套设计的账单</h2>
+<h2 id="dsh-20-5-代价-六组词汇各自的边界">五、代价：六组词汇各自的边界</h2>
 
 <table>
   <thead>
@@ -694,24 +650,26 @@ readonly acceptsUndefined?: true</code></pre>
 <p>principal 不含凭据，是为了能安全地持久化。但这也意味着<strong>访问控制只能判身份，不能判凭据强度</strong>。一个持有 <code>service-account</code> principal 的调用方，和一个持有 <code>owner</code> principal 的调用方，在 policy 眼里只是两个 kind。</p>
 <p>这意味着「这个凭据本身有效吗」的问题，被推给了连接层——Peer 是怎么被接纳的。协议层不回答。</p>
 
-<h2 id="dsh-20-10-运行期怎么验证">十、运行期怎么验证</h2>
+<h2 id="dsh-20-6-怎么验证-协议层的七条故障注入">六、怎么验证：协议层的七条故障注入</h2>
+
+<h3 id="dsh-20-6-1-协议层的七条注入">6.1 协议层的七条注入</h3>
 
 <p>这一层的验证全是<strong>注入故障、观察现象</strong>，因为协议层几乎没有运行时逻辑。</p>
 
-<h3 id="dsh-20-10-1-验证-wire-字段设置不了身份">10.1 验证「wire 字段设置不了身份」</h3>
+<h4 id="dsh-20-6-1-1-验证-wire-字段设置不了身份">验证「wire 字段设置不了身份」</h4>
 
 <p>在 Client 侧往 args 里塞一个伪造的 principal 字段：</p>
 <pre><code class="language-ts">await remote.goal.create({ objective: 'x', principal: { kind: 'owner' } })</code></pre>
 <p>期望现象：调用要么失败（多余参数被拒），要么 <code>principal</code> 字段被当作未声明字段剥离，<strong>Host 侧 `principalOf()` 仍然返回真实的调用方身份</strong>。任何一种结果都说明 wire 字段没进到身份判定里。</p>
 
-<h3 id="dsh-20-10-2-验证-资源遗漏不会静默放行">10.2 验证「资源遗漏不会静默放行」</h3>
+<h4 id="dsh-20-6-1-2-验证-资源遗漏不会静默放行">验证「资源遗漏不会静默放行」</h4>
 
 <p>给一个方法加一个新参数，但<strong>故意不给它配 `resources` 读取函数</strong>：</p>
 <pre><code class="language-ts">@Remote({ resources: { session: r =&gt; r.sessionId } })
 async read(sessionId: string, extra: string) { ... }</code></pre>
 <p>期望现象：这次调用只判定 <code>session</code> 资源，判定依据是 <code>extra</code> 参数之前的部分。<strong>关键是确认 `extra` 没有让判定范围变宽</strong>——如果判定结果与配了 <code>extra</code> 的资源读取函数时相同，说明遗漏资源确实不受检查。</p>
 
-<h3 id="dsh-20-10-3-验证-卸载之后声明还在">10.3 验证「卸载之后声明还在」</h3>
+<h4 id="dsh-20-6-1-3-验证-卸载之后声明还在">验证「卸载之后声明还在」</h4>
 
 <p>挂载一个带 lookup 声明的 provider，然后卸载它，再发一次调用：</p>
 <pre><code class="language-ts">// 先让 provider 挂上，调用一次成功
@@ -720,7 +678,7 @@ async read(sessionId: string, extra: string) { ... }</code></pre>
 <p>期望现象：<strong>调用失败</strong>，报「lookup 不可用」，而不是把 wire 上的字符串当成普通业务对象接受。第 19 篇讲的正是这条——声明是持久事实。</p>
 <p>对照实验：卸载一个 Context adapter 之后再调用，期望是 <code>undefined</code>（Context 侧没有保留层）。</p>
 
-<h3 id="dsh-20-10-4-验证-所有权只释放一次">10.4 验证「所有权只释放一次」</h3>
+<h4 id="dsh-20-6-1-4-验证-所有权只释放一次">验证「所有权只释放一次」</h4>
 
 <p>用一个会记调用次数的 <code>release</code>：</p>
 <pre><code class="language-ts">let released = 0
@@ -728,24 +686,75 @@ const owned = typertOwnedValue(ctx, () =&gt; { released += 1 })</code></pre>
 <p>把它交给一个 Client Context adapter，然后<strong>在调用正常结算后</strong>再手动 dispose 一次。</p>
 <p>期望现象：<code>released</code> 是 1，不是 2。幂等性成立。</p>
 
-<h3 id="dsh-20-10-5-验证-json-边界拒绝嵌套-undefined">10.5 验证「JSON 边界拒绝嵌套 undefined」</h3>
+<h4 id="dsh-20-6-1-5-验证-json-边界拒绝嵌套-undefined">验证「JSON 边界拒绝嵌套 undefined」</h4>
 
 <pre><code class="language-ts">isRemoteJsonValue({ a: undefined })   // false
 isRemoteJsonValue(undefined)          // false
 isRemoteUplinkItem(undefined)         // true</code></pre>
 <p>期望现象：前两个 <code>false</code>，第三个 <code>true</code>。再试 <code>isRemoteJsonValue([1, , 3])</code>（稀疏数组）——期望 <code>false</code>。</p>
 
-<h3 id="dsh-20-10-6-验证-错误靠-code-判别-不靠-instanceof">10.6 验证「错误靠 code 判别，不靠 instanceof」</h3>
+<h4 id="dsh-20-6-1-6-验证-错误靠-code-判别-不靠-instanceof">验证「错误靠 code 判别，不靠 instanceof」</h4>
 
 <p>在 Client 侧故意构造一个跨 realm 的错误，或者直接把 <code>RemoteError</code> 的结构标记去掉再抛。</p>
 <p>期望现象：<strong>判定走 `remoteErrorOf()` 仍然能识别</strong>，而 <code>instanceof RemoteError</code> 失败。这正是「判别永远靠 code」的实践意义。</p>
 
-<h3 id="dsh-20-10-7-验证-读元数据不触网">10.7 验证「读元数据不触网」</h3>
+<h4 id="dsh-20-6-1-7-验证-读元数据不触网">验证「读元数据不触网」</h4>
 
 <p>在没有任何连接的情况下，读取 <code>TYPERT_REMOTE.descriptors</code>、访问 <code>methods[endpoint].input().create()</code>。</p>
 <p>期望现象：全部成功返回，<strong>没有建立任何网络连接</strong>。这一条是 Client 端「可以放心预加载整棵描述符树」的前提。</p>
 
-<h2 id="dsh-20-11-自检清单">自检清单</h2>
+<h2 id="dsh-20-7-还能接什么-协议层与运行时两侧的接口">七、还能接什么：协议层与运行时两侧的接口</h2>
+
+<h3 id="dsh-20-7-1-协议层与生成器-注册表-网关的关系">7.1 协议层与生成器、注册表、网关的关系</h3>
+
+<h4 id="dsh-20-7-1-1-与生成器的关系">与生成器的关系</h4>
+
+<p>协议层是生成器的<strong>输入也是输出</strong>：生成器读协议层的类型定义来生成产物，生成的产物再实现协议层的契约。</p>
+<p><code>TypertRemoteSpec</code>（<code>packages/typert/protocol/src/types.ts:612</code>）是生成器产出物的形状，<code>TypertRemoteMethodSpec</code>（<code>packages/typert/protocol/src/types.ts:604</code>）是它的方法条目。</p>
+<p>生成器产出的 <code>./remote</code> 里，<code>TYPERT_REMOTE</code> 就是 <code>createTypertRemoteInfo(spec, z)</code> 的结果。</p>
+
+<h4 id="dsh-20-7-1-2-与注册表的关系">与注册表的关系</h4>
+
+<p>注册表（<code>packages/typert/registry</code>）保存的是协议层类型定义的<strong>实例</strong>。它不定义任何类型，只持有它们。</p>
+<p><code>TypertContribution</code>（<code>packages/typert/registry/src/types.ts:82</code>）里装的是 <code>InvocationDescriptor</code> 数组——协议层那个类型。</p>
+
+<h4 id="dsh-20-7-1-3-与网关的关系">与网关的关系</h4>
+
+<p>网关（<code>packages/api/gateway</code>）消费 <code>InvocationDescriptor</code>，但<strong>只用到其中一部分</strong>：<code>namespace</code>、<code>method</code>、<code>parameters</code>、<code>result</code>、<code>invocation</code>、<code>cancellation</code>、<code>uplink</code>。</p>
+<p><code>id</code>、<code>sourceLocation</code>、<code>description</code> 这些它用不上——那些是给诊断和注册表用的。</p>
+
+<h4 id="dsh-20-7-1-4-与访问控制的关系">与访问控制的关系</h4>
+
+<p>访问控制在 <code>packages/api/remote-access</code>，它读协议层定义的 <code>RemoteAccessResource</code>，用 <code>Principal</code> 判定。</p>
+<p><strong>协议层只定义词汇，不做判定。</strong> 这是这一层边界的总原则。</p>
+
+<h3 id="dsh-20-7-2-这套词汇还能接什么">7.2 这套词汇还能接什么</h3>
+
+<h4 id="dsh-20-7-2-1-加一个新的-principal">加一个新的 principal</h4>
+
+<p>声明合并，往 <code>PrincipalMap</code> 里加一条：</p>
+<pre><code class="language-ts">declare module '@deepseek-ai/dsh-typert-protocol' {
+  interface PrincipalMap {
+    serviceAccount: { readonly kind: 'service-account'; readonly tenant: string }
+  }
+}</code></pre>
+<p><code>Principal</code> 类型自动跟着长，访问控制的 policy 读到新的 <code>kind</code> 就有了新分支。不需要改协议层任何一行。</p>
+
+<h4 id="dsh-20-7-2-2-加一种资源">加一种资源</h4>
+
+<p>同样靠声明合并：拥有身份类型的领域往 <code>TypertResourceMap</code> 里并一条 <code>TypertResource&lt;Id&gt;</code>。并完之后怎么把它登记到运行时，第 21 篇讲那一步。</p>
+<p><strong>`global` 这个名字是保留的</strong>——内置的无身份资源不是领域能拥有的东西。</p>
+
+<h4 id="dsh-20-7-2-3-加一条错误码">加一条错误码</h4>
+
+<p>往 <code>RemoteErrorDetailsMap</code> 里并一条，码的名字带上命名空间前缀（<code>gateway/bad-request</code> 就是这么写的）。抛错的地方与码的定义在同一个包里。</p>
+
+<h4 id="dsh-20-7-2-4-这套词汇的适用边界">这套词汇的适用边界</h4>
+
+<p>这六组词汇是为<strong>同步、单请求、可取消</strong>的 RPC 设计的。流式调用靠 <code>uplink</code> 补，但也只补了一项能力。</p>
+<p>如果要做的是<strong>事件流</strong>、<strong>双向同步</strong>、<strong>批量提交</strong>，这套词汇不够用——它没有为「服务端主动推送」设计任何东西。上游的 Remote 事件走的是另一条路（<code>TypertForwardableEvent</code>，<code>packages/typert/protocol/src/types.ts:222</code>），不在这六个词汇的范围里。</p>
+
+<h2 id="dsh-20-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的跨进程接口，调用方身份是连接层给的，还是调用方自己声明的？</li>
@@ -760,16 +769,16 @@ isRemoteUplinkItem(undefined)         // true</code></pre>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>读元数据会不会触发连接？如果会，元数据就不能自由预加载。</li>
 </ul>
 
-<h2 id="dsh-20-12-小结">小结</h2>
+<h2 id="dsh-20-9-小结">小结</h2>
 
 <p>这一层做的是<strong>立词汇表</strong>：跨进程调用要用的那些词，各自由谁定义、边界划在哪里，都写死在这一个包里。</p>
 <p>底下那四件事各自有主：身份归连接层，资源归访问控制服务，所有权归 Gateway，边界归协议层自己。<strong>协议层只提供词汇，不替任何一方做判定。</strong></p>
 <p>最值得学的地方是<strong>「身份只有一个来源」这条铁律</strong>。principal 由进程内 Host 代码在 Peer 创建时固定，wire 字段设置不了它——这一条让整套访问控制可以被信任。而它能成立，靠的是 <code>PeerScope</code> 这个词把「连接层的事」和「协议层的事」分开：协议层只定义 principal 这个词汇，判定在别处。</p>
 <p>另一个值得学的是<strong>「宁可缺席也不降级」的边界划得准</strong>。JSON Schema 投影不出来时写 <code>jsonSchemaError</code> 而不是更宽松的 schema；<code>TypertSchema</code> 只保证 <code>parse</code> 不保证 Zod 操作；<code>isTypertRemoteMethod</code> 收窄到 <code>unknown</code> 而不是假装精确。每一处都在同一个位置留了个洞，但都不在「数据能不能安全过去」这条线上。</p>
 <p>最贵的地方在<strong>声明合并的静默失败</strong>，以及<strong>principal 与凭据的分离</strong>。前者让扩展点拼错名字时类型检查全过、运行时行为诡异；后者让访问控制只能判身份不能判凭据强度，把「凭据本身有效吗」这个问题推给了连接层。这两笔账在顺利时完全看不出来，只有在一个 lookup 条目拼错、或一次需要凭据强度判定的调用被拒时，才现形。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-20-1-这一层难在哪">一、这一层难在哪</a><a class="reading-toc-link level-2" href="#dsh-20-2-六组词汇-各管一件事">二、六组词汇，各管一件事</a><a class="reading-toc-link level-3" href="#dsh-20-2-1-principal-身份只有一个来源">2.1 Principal：身份只有一个来源</a><a class="reading-toc-link level-3" href="#dsh-20-2-2-resource-调用碰了谁的东西">2.2 Resource：调用碰了谁的东西</a><a class="reading-toc-link level-3" href="#dsh-20-2-3-ownedvalue-所有权的转移-不加引用计数">2.3 OwnedValue：所有权的转移，不加引用计数</a><a class="reading-toc-link level-3" href="#dsh-20-2-4-json-边界-什么叫-原样过去">2.4 JSON 边界：什么叫「原样过去」</a><a class="reading-toc-link level-3" href="#dsh-20-2-5-remoteerror-失败怎么跨过去">2.5 RemoteError：失败怎么跨过去</a><a class="reading-toc-link level-3" href="#dsh-20-2-6-remoteinfo-元数据永远不触网">2.6 RemoteInfo：元数据永远不触网</a><a class="reading-toc-link level-2" href="#dsh-20-3-主机制之一-声明合并这套模式">三、主机制之一：声明合并这套模式</a><a class="reading-toc-link level-3" href="#dsh-20-3-1-四个空接口">3.1 四个空接口</a><a class="reading-toc-link level-3" href="#dsh-20-3-2-为什么要用四个独立的-map">3.2 为什么要用四个独立的 map</a><a class="reading-toc-link level-2" href="#dsh-20-4-主机制之二-descriptor-里放了什么-不放什么">四、主机制之二：descriptor 里放了什么，不放什么</a><a class="reading-toc-link level-3" href="#dsh-20-4-1-descriptor-是本地反射-不是-wire-message">4.1 descriptor 是本地反射，不是 wire message</a><a class="reading-toc-link level-3" href="#dsh-20-4-2-接收者有两种模式">4.2 接收者有两种模式</a><a class="reading-toc-link level-3" href="#dsh-20-4-3-取消与上行-两样不进-args-的东西">4.3 取消与上行：两样不进 args 的东西</a><a class="reading-toc-link level-3" href="#dsh-20-4-4-scope-一个可选的投影">4.4 scope：一个可选的投影</a><a class="reading-toc-link level-2" href="#dsh-20-5-边界与例外-哪些地方故意不降级">五、边界与例外：哪些地方故意不降级</a><a class="reading-toc-link level-3" href="#dsh-20-5-1-严格-这个词在这套代码里有两个意思">5.1 「严格」这个词在这套代码里有两个意思</a><a class="reading-toc-link level-3" href="#dsh-20-5-2-acceptsundefined-只在显式声明时成立">5.2 `acceptsUndefined` 只在显式声明时成立</a><a class="reading-toc-link level-3" href="#dsh-20-5-3-唯一允许缺席的是-json-schema-投影">5.3 唯一允许缺席的是 JSON Schema 投影</a><a class="reading-toc-link level-3" href="#dsh-20-5-4-istypertremotemethod-收窄到什么程度">5.4 `isTypertRemoteMethod` 收窄到什么程度</a><a class="reading-toc-link level-3" href="#dsh-20-5-5-描述符的-id-与历史">5.5 描述符的 id 与历史</a><a class="reading-toc-link level-2" href="#dsh-20-6-与上游其它部分的关系">六、与上游其它部分的关系</a><a class="reading-toc-link level-3" href="#dsh-20-6-1-与生成器的关系">6.1 与生成器的关系</a><a class="reading-toc-link level-3" href="#dsh-20-6-2-与注册表的关系">6.2 与注册表的关系</a><a class="reading-toc-link level-3" href="#dsh-20-6-3-与网关的关系">6.3 与网关的关系</a><a class="reading-toc-link level-3" href="#dsh-20-6-4-与访问控制的关系">6.4 与访问控制的关系</a><a class="reading-toc-link level-2" href="#dsh-20-7-与前十九篇的接口">七、与前十九篇的接口</a><a class="reading-toc-link level-2" href="#dsh-20-8-扩展面-这套词汇能接什么">八、扩展面：这套词汇能接什么</a><a class="reading-toc-link level-3" href="#dsh-20-8-1-加一个新的-principal">8.1 加一个新的 principal</a><a class="reading-toc-link level-3" href="#dsh-20-8-2-加一种资源">8.2 加一种资源</a><a class="reading-toc-link level-3" href="#dsh-20-8-3-加一条错误码">8.3 加一条错误码</a><a class="reading-toc-link level-3" href="#dsh-20-8-4-这套词汇的适用边界">8.4 这套词汇的适用边界</a><a class="reading-toc-link level-2" href="#dsh-20-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-20-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-3" href="#dsh-20-10-1-验证-wire-字段设置不了身份">10.1 验证「wire 字段设置不了身份」</a><a class="reading-toc-link level-3" href="#dsh-20-10-2-验证-资源遗漏不会静默放行">10.2 验证「资源遗漏不会静默放行」</a><a class="reading-toc-link level-3" href="#dsh-20-10-3-验证-卸载之后声明还在">10.3 验证「卸载之后声明还在」</a><a class="reading-toc-link level-3" href="#dsh-20-10-4-验证-所有权只释放一次">10.4 验证「所有权只释放一次」</a><a class="reading-toc-link level-3" href="#dsh-20-10-5-验证-json-边界拒绝嵌套-undefined">10.5 验证「JSON 边界拒绝嵌套 undefined」</a><a class="reading-toc-link level-3" href="#dsh-20-10-6-验证-错误靠-code-判别-不靠-instanceof">10.6 验证「错误靠 code 判别，不靠 instanceof」</a><a class="reading-toc-link level-3" href="#dsh-20-10-7-验证-读元数据不触网">10.7 验证「读元数据不触网」</a><a class="reading-toc-link level-2" href="#dsh-20-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-20-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-20-1-这一层解决什么问题-类型之外还剩三个问题">一、这一层解决什么问题：类型之外还剩三个问题</a><a class="reading-toc-link level-2" href="#dsh-20-2-词汇-principal-资源-所有权与-json-边界">二、词汇：Principal、资源、所有权与 JSON 边界</a><a class="reading-toc-link level-3" href="#dsh-20-2-1-principal-身份只有一个来源">2.1 Principal：身份只有一个来源</a><a class="reading-toc-link level-3" href="#dsh-20-2-2-resource-调用碰了谁的东西">2.2 Resource：调用碰了谁的东西</a><a class="reading-toc-link level-3" href="#dsh-20-2-3-ownedvalue-所有权的转移-不加引用计数">2.3 OwnedValue：所有权的转移，不加引用计数</a><a class="reading-toc-link level-3" href="#dsh-20-2-4-json-边界-什么叫-原样过去">2.4 JSON 边界：什么叫「原样过去」</a><a class="reading-toc-link level-3" href="#dsh-20-2-5-remoteerror-失败怎么跨过去">2.5 RemoteError：失败怎么跨过去</a><a class="reading-toc-link level-3" href="#dsh-20-2-6-remoteinfo-元数据永远不触网">2.6 RemoteInfo：元数据永远不触网</a><a class="reading-toc-link level-2" href="#dsh-20-3-它怎么工作-声明合并与调用描述符">三、它怎么工作：声明合并与调用描述符</a><a class="reading-toc-link level-3" href="#dsh-20-3-1-四个空接口-声明合并这套扩展点">3.1 四个空接口：声明合并这套扩展点</a><a class="reading-toc-link level-4" href="#dsh-20-3-1-1-四个空接口">四个空接口</a><a class="reading-toc-link level-4" href="#dsh-20-3-1-2-为什么要用四个独立的-map">为什么要用四个独立的 map</a><a class="reading-toc-link level-3" href="#dsh-20-3-2-调用描述符里放了什么-不放什么">3.2 调用描述符里放了什么，不放什么</a><a class="reading-toc-link level-4" href="#dsh-20-3-2-1-descriptor-是本地反射-不是-wire-message">descriptor 是本地反射，不是 wire message</a><a class="reading-toc-link level-4" href="#dsh-20-3-2-2-接收者有两种模式">接收者有两种模式</a><a class="reading-toc-link level-4" href="#dsh-20-3-2-3-取消与上行-两样不进-args-的东西">取消与上行：两样不进 args 的东西</a><a class="reading-toc-link level-4" href="#dsh-20-3-2-4-scope-一个可选的投影">scope：一个可选的投影</a><a class="reading-toc-link level-2" href="#dsh-20-4-哪些地方故意不降级-strict-的两个含义与缺席的投影">四、哪些地方故意不降级：strict 的两个含义与缺席的投影</a><a class="reading-toc-link level-3" href="#dsh-20-4-1-五处刻意的收窄">4.1 五处刻意的收窄</a><a class="reading-toc-link level-4" href="#dsh-20-4-1-1-严格-这个词在这套代码里有两个意思">「严格」这个词在这套代码里有两个意思</a><a class="reading-toc-link level-4" href="#dsh-20-4-1-2-acceptsundefined-只在显式声明时成立">`acceptsUndefined` 只在显式声明时成立</a><a class="reading-toc-link level-4" href="#dsh-20-4-1-3-唯一允许缺席的是-json-schema-投影">唯一允许缺席的是 JSON Schema 投影</a><a class="reading-toc-link level-4" href="#dsh-20-4-1-4-istypertremotemethod-收窄到什么程度">`isTypertRemoteMethod` 收窄到什么程度</a><a class="reading-toc-link level-4" href="#dsh-20-4-1-5-描述符的-id-与历史">描述符的 id 与历史</a><a class="reading-toc-link level-2" href="#dsh-20-5-代价-六组词汇各自的边界">五、代价：六组词汇各自的边界</a><a class="reading-toc-link level-2" href="#dsh-20-6-怎么验证-协议层的七条故障注入">六、怎么验证：协议层的七条故障注入</a><a class="reading-toc-link level-3" href="#dsh-20-6-1-协议层的七条注入">6.1 协议层的七条注入</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-1-验证-wire-字段设置不了身份">验证「wire 字段设置不了身份」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-2-验证-资源遗漏不会静默放行">验证「资源遗漏不会静默放行」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-3-验证-卸载之后声明还在">验证「卸载之后声明还在」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-4-验证-所有权只释放一次">验证「所有权只释放一次」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-5-验证-json-边界拒绝嵌套-undefined">验证「JSON 边界拒绝嵌套 undefined」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-6-验证-错误靠-code-判别-不靠-instanceof">验证「错误靠 code 判别，不靠 instanceof」</a><a class="reading-toc-link level-4" href="#dsh-20-6-1-7-验证-读元数据不触网">验证「读元数据不触网」</a><a class="reading-toc-link level-2" href="#dsh-20-7-还能接什么-协议层与运行时两侧的接口">七、还能接什么：协议层与运行时两侧的接口</a><a class="reading-toc-link level-3" href="#dsh-20-7-1-协议层与生成器-注册表-网关的关系">7.1 协议层与生成器、注册表、网关的关系</a><a class="reading-toc-link level-4" href="#dsh-20-7-1-1-与生成器的关系">与生成器的关系</a><a class="reading-toc-link level-4" href="#dsh-20-7-1-2-与注册表的关系">与注册表的关系</a><a class="reading-toc-link level-4" href="#dsh-20-7-1-3-与网关的关系">与网关的关系</a><a class="reading-toc-link level-4" href="#dsh-20-7-1-4-与访问控制的关系">与访问控制的关系</a><a class="reading-toc-link level-3" href="#dsh-20-7-2-这套词汇还能接什么">7.2 这套词汇还能接什么</a><a class="reading-toc-link level-4" href="#dsh-20-7-2-1-加一个新的-principal">加一个新的 principal</a><a class="reading-toc-link level-4" href="#dsh-20-7-2-2-加一种资源">加一种资源</a><a class="reading-toc-link level-4" href="#dsh-20-7-2-3-加一条错误码">加一条错误码</a><a class="reading-toc-link level-4" href="#dsh-20-7-2-4-这套词汇的适用边界">这套词汇的适用边界</a><a class="reading-toc-link level-2" href="#dsh-20-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-20-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/deepseek-harness-19-typert-codegen/"><small>← 上一篇</small><span>类型系统与代码生成</span></a></div><div><a href="/2026/12/30/deepseek-harness-21-typert-registry/"><small>下一篇 →</small><span>注册表：生成物的运行时户口本</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/deepseek-harness-19-typert-codegen/"><small>← 上一篇</small><span>类型系统与代码生成</span></a></div><div><a href="/2026/12/30/deepseek-harness-21-typert-registry/"><small>下一篇 →</small><span>注册表：生成物的运行时户口本</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

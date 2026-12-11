@@ -6,11 +6,13 @@ section: 源码手记
 slug: context-budget
 ---
 
-> 「上下文不够了」是每个 Agent 框架都会遇到的问题。常见的处理是把最早的对话丢掉，或者把工具结果截断。这两种做法都能让请求发出去，代价是模型突然失去了它本来知道的东西，而且没人说得清它到底丢了什么。
+> **接哪条线**：第 13 篇讲长任务、调度与目标，管的是「一次请求之外的时间」；从这一篇起，第三辑换一条轴，管「一次请求之外留下的东西」。上下文是其中第一件，也是唯一一件「模型自己写的历史」——它会变短、会丢细节、还要算账，所以难处不在存，在算。常见的处理是把最早的对话丢掉，或者把工具结果截断，这两种做法都能让请求发出去，代价是模型突然失去了它本来知道的东西，而且没人说得清它到底丢了什么。第 04 篇讲 Agent Loop 时只用一句话提过压缩，这里把它展开成一件可以逐行核对的事。
 >
-> 这一篇拆 DeepSeek Harness 的这一层：上下文由哪几路注入拼成、token 怎么量、压缩的产物长什么样、选哪一段来压为什么有两条不能破的约束。第一辑第 04 篇讲 Agent Loop 时，第八章「上下文吃紧时怎么办」只用一句话提过压缩；这里把它展开成一件可以逐行核对的事。
+> **读完能回答**：上下文由哪四路注入合成，每一路的判据是什么；token 为什么不是一个数字而是三个，压缩之后该看哪一个；压缩为什么是「替换」而不是「删除」，被压掉的内容还能从哪儿找回来；选哪一段来压有哪两条不能破的约束；剪枝与图片省略各自砍掉什么。
+>
+> **下一篇**：第 15 篇讲工作区与交付物。上下文决定「带进请求的东西」，工作区决定「落在磁盘上的东西」——一轮跑完之后改了哪些文件、模型声称交付了什么，怎么由机器算出来。
 
-## 一、上下文不是一块内存，是四笔账
+## 一、这一层解决什么问题：上下文不是一块内存，是四笔账
 
 先说清这件事难在哪。一次请求的上下文不是「一段聊天记录」，而是四类东西叠在一起：
 
@@ -33,15 +35,29 @@ slug: context-budget
 
 注入有四路，计量给三个数字，压缩只做替换。三块之间的接口是 `TokenMeasurement`：计量把当前请求的体积算成一个快照，压缩拿着这个快照去决定压哪一段。
 
-## 二、上下文从哪来：四路注入
+## 二、词汇：上下文这一层反复出现的四个词
 
-### 2.1 agent 指令：一份会变价的文件
+上下文预算、表层、压缩、剪枝，各管哪一段见下；完整写法在[术语表](/categories/deepseek-harness/glossary/)。
+
+| 词 | 一句话 |
+| --- | --- |
+| 上下文预算 | 一次请求能带多少信息的账；它由四路来源合成，不是一个单独的数 |
+| 表层 | 这一轮真正带进请求的那些节点；日志是全量，表层是投影 |
+| 压缩 | 用一段摘要替换掉一段历史；被替换的那段仍留在日志里 |
+| 剪枝 | 只砍工具结果的中间一段，头尾留着 |
+
+
+## 三、它怎么工作：从四路注入到一次压缩
+
+### 3.1 四路注入：指令、会话引用、时间与文件
+
+#### agent 指令：一份会变价的文件
 
 `packages/context/agent-instructions` 把 agent 指令文件读进上下文。它的关键不是「读文件」，而是**判断这份指令变了没有**：指令内容算一个 SHA-1（`packages/context/agent-instructions/src/digest.ts:14`），哈希变了才算新指令。
 
 没有这个哈希，每一轮都要把指令文件重新读一遍、重新比一遍；有了它，判断变成一次常数比较。
 
-### 2.2 会话引用：把另一个会话的一段当上下文
+#### 会话引用：把另一个会话的一段当上下文
 
 `packages/context/session-reference` 解决的是「我要引用另一个会话里的某一段」。它不是一个插件，而是一个**远程类型**：`SessionReferenceResolver` 继承 `TypertRemoteService`（`packages/context/session-reference/src/index.ts:107`）。
 
@@ -49,27 +65,27 @@ slug: context-budget
 
 引用还有序列化与溢出两套处理（`packages/context/session-reference/src/serialization.ts`、`spill.ts`）：引用要能被写进日志，被引用的内容本身可能远超上下文预算，所以它有自己的一份落盘表示。
 
-### 2.3 时间上下文：请求带在哪一带
+#### 时间上下文：请求带在哪一带
 
 `packages/context/time-context` 往上下文里放时间。难处不在「现在几点」，在**时区**：`packages/context/time-context/src/request-zone.ts` 处理请求时区，日志里的时间戳是绝对的，但「今天」是相对的。
 
 时区错一次的代价很直接：凌晨的任务被记成前一天，跨零点的日程算错一天。
 
-### 2.4 文件引用：把文件的一段夹带进请求
+#### 文件引用：把文件的一段夹带进请求
 
 `packages/context/file-reference` 提供文件引用的语法。语法解析在 `packages/context/file-reference/src/grammar.ts`，其中 `activeAtToken`（`packages/context/file-reference/src/grammar.ts:16`）负责判断光标位置当前激活的是哪个引用。
 
 「激活」这个概念是这类语法共有的：输入框里可能同时躺着三个文件引用，光标在哪个上，决定这次请求带的是哪一段。
 
-### 2.5 四路的共同约束
+#### 四路的共同约束
 
 四路注入有一个共同点：**它们产出的都是内容块（`ContentBlock`），不是字符串**。时间、文件片段、会话片段最后都要变成模型能读的块，才能进请求。
 
 这不是风格问题。图片、工具结果、引用片段在模型侧是不同类型的东西；把它们拍平成字符串就再也分不出来了。`packages/llm/llm/src/types.ts` 里的内容块词汇是整套上层机制的地基，第 07 篇讲模型接入层时讲的「provider 中立的内容块」，就是它。
 
-## 三、token 怎么量：三个数字而不是一个
+### 3.2 计量：三个对外的数字
 
-### 3.1 一个测量快照
+#### 一个测量快照
 
 `packages/llm/token-meter` 提供计量服务。核心方法 `measure(session, requestHeader?)` 返回一个 `TokenMeasurement`（`packages/llm/token-meter/src/index.ts:150`）：
 
@@ -86,7 +102,7 @@ slug: context-budget
 
 ![三个数字：报的、推的、容量的](figs/dsh-context-meter.svg)
 
-### 3.2 节点上的两个价
+#### 节点上的两个价
 
 每个表层节点带两个价格（`packages/llm/token-meter/src/types.ts:38`）：
 
@@ -95,7 +111,7 @@ slug: context-budget
 
 两个价并存，是因为「替换」也要计价。压缩把一段历史换成一句摘要，这一句摘要要按同一个口径计价，否则投影折叠和它自己的追加对不上账。
 
-### 3.3 三个对外的数字
+#### 三个对外的数字
 
 对外暴露的是三个投影（`packages/llm/token-meter/src/projection.ts:32`）：
 
@@ -123,7 +139,7 @@ slug: context-budget
 
 ![压缩是替换不是删除](figs/dsh-context-compact.svg)
 
-### 3.4 组成不等于成本
+#### 组成不等于成本
 
 第四个投影 `ContextBreakdownProjection`（`packages/llm/token-meter/src/projection.ts:61`）把下一次请求拆成三份：`systemTokens`、`toolsTokens`、`messageTokens`。
 
@@ -148,15 +164,15 @@ export function estimateStructuralBlock(block: ContentBlock): number {
 
 固定密度这件事的代价也要说清：它把一段文本按字符数除以一个常数来算，**不区分中文与英文，不区分代码与散文**。中文在 UTF-8 里三个字节一个字符，但一个 token 装的汉字数明显少于一个 token 装的英文字母数——所以这个估算对中文系统性偏低。
 
-### 3.5 O(1) 的折叠
+#### O(1) 的折叠
 
 计量不是每次都从头扫。`advanceMeasurement(state, event)`（`packages/llm/token-meter/src/measurement-projection.ts:45`）把一个事件折叠进已有状态，代价是常数。
 
 这条约束的实际收益在长会话上体现出来：一个跑了几百轮的会话，每轮都重算全量历史是 O(n²)。折叠把每轮变成 O(1)。
 
-## 四、压缩的形状：不是删除，是替换
+### 3.3 压缩的形状：替换而不是删除
 
-### 4.1 三个事件
+#### 三个事件
 
 压缩通过 `compaction/*` 三个会话事件表达（`packages/compaction/compaction/src/types.ts`）：
 
@@ -168,13 +184,13 @@ export function estimateStructuralBlock(block: ContentBlock): number {
 
 三个事件**只写日志，不进表层**。摘要本身承载在另一条 `user/message` 上，带一个 `surfaceOp: { op: 'replace', startSeq, endSeq }`。
 
-### 4.2 锁的语义
+#### 锁的语义
 
 锁括住整个操作：先追加 `compaction/start`，然后生成摘要、写 `compaction/summary` 与那条替换消息，最后才追加 `compaction/end`。
 
 最后才释放，意味着**中途崩溃会留下一条有 `start` 没有 `end` 的遗留锁**——一个可以被检测出来的状态，而不是一条谎称「压缩已完成」的 `end`。这个次序是刻意的：崩溃要能被看见。
 
-### 4.3 替换不是删除
+#### 替换不是删除
 
 这是这一层最要紧的一条。压缩**不删日志**。日志里那几十轮历史原样保留，只是请求不再携带它们。产物 `CompactionResult`（`packages/compaction/compaction/src/types.ts:94`）里同时带着摘要、被遮蔽的范围、被遮蔽的 seq 列表和被遮蔽的 token 数。
 
@@ -188,7 +204,7 @@ export function estimateStructuralBlock(block: ContentBlock): number {
 这正是第 03 篇那条不变式在压缩这一层的具体形态：**日志是全量事实，表层是投影**。压缩改的是投影。
 :::
 
-### 4.4 一个容易读错的地方
+#### 一个容易读错的地方
 
 `shadowedRange` 是 `{ start, end }` 两个 seq，看着像一个数值区间。它不是。
 
@@ -204,9 +220,9 @@ export function estimateStructuralBlock(block: ContentBlock): number {
 任何按 `start`/`end` 的大小关系判断「被压掉的是哪一段」的代码都会在这里出错。
 :::
 
-## 五、选哪一段压：两条硬约束
+### 3.4 选段：两条不能破的约束
 
-### 5.1 保留一条最近的尾巴
+#### 保留一条最近的尾巴
 
 `selectCompactableRange(session, measurement, retainTokens)`（`packages/compaction/compaction-basic/src/region.ts:118`）是这段逻辑的核心。它从表层**末尾往前**累加节点价格，直到累计值达到 `retainTokens` 为止。
 
@@ -237,7 +253,7 @@ while (keepFromIdx > firstIdx) {
 
 注意 `accumulated` 加的是 `pricedNodes[index].tokens`——**路由价**，不是启发式价。留多少尾巴，是按这条路由的真实成本算的。
 
-### 5.2 不切开工具调用与工具结果
+#### 不切开工具调用与工具结果
 
 `toolPairingBalancedBefore(session, seq)`（`packages/compaction/compaction/src/tool-pairing.ts:112`）检查在这个位置之前，工具调用与工具结果是不是配平的。
 
@@ -245,13 +261,13 @@ while (keepFromIdx > firstIdx) {
 
 压缩的代码因此会**往前退**，退到一个配平的位置为止。
 
-### 5.3 系统消息永不进入范围
+#### 系统消息永不进入范围
 
 范围起点不是节点 0。`firstIdx` 的算法是：表层第 0 个节点是 `system/message` 的话，从 1 开始；否则从 0 开始（`packages/compaction/compaction-basic/src/region.ts:118`）。
 
 系统消息永远留在请求里。压掉它等于把系统提示词也压了，那不是压缩，是关掉 agent。
 
-### 5.4 一道自检
+#### 一道自检
 
 `selectCompactableRange` 还会核对计量给出的节点序列和会话当前的表层节点**逐个相等**（`packages/compaction/compaction-basic/src/region.ts:118`）。不一致直接抛错。
 
@@ -259,7 +275,7 @@ while (keepFromIdx > firstIdx) {
 
 ![选段的两条硬约束](figs/dsh-context-region.svg)
 
-## 六、摘要怎么生成：一次带标记的模型调用
+### 3.5 摘要生成：一次带标记的模型调用
 
 摘要由 `compaction-basic` 这个后端生成。`summarizeWithLlm`（`packages/compaction/compaction-basic/src/summarizer.ts:103`）发起一次模型调用，`frameSummary`（`packages/compaction/compaction-basic/src/summarizer.ts:165`）把返回的块整理成摘要。
 
@@ -271,23 +287,30 @@ while (keepFromIdx > firstIdx) {
 
 **它的结果不是直接进表层。** 摘要先被 `frameSummary` 整形成内容块，再作为一条 `user/message` 的 `surfaceOp` 替换进去。替换消息的来源由 `compactCheckpointSource(compactionId, sourceCommandId?)` 构造（`packages/compaction/compaction/src/checkpoint.ts:32`），这样这条替换消息在日志里有一个稳定、可回放的身份。
 
-## 七、另外两种手段：剪枝与图片省略
 
-压缩不只是「总结历史」。同一批包里有另外两个后端，它们各自砍掉一样东西。
+## 四、哪些地方故意不降级：五条硬边界与两条更弱的路
 
-### 7.1 工具结果剪枝
+压缩这一层里有五处不肯让步的地方。它们不是保守，是各有各的故障要挡。
 
-`packages/compaction/compaction-tool-result-pruner` 处理工具结果太长的情况。它不删消息，只把工具结果**中间**的一段换成占位标记：`PRUNE_MARKER` 是 `\n\n[... tool result middle pruned ...]\n\n`（`packages/compaction/compaction-tool-result-pruner/src/config.ts:7`）。
+**系统消息不进压缩范围。** 范围起点永远排在系统消息之后（`packages/compaction/compaction-basic/src/region.ts:118`）。把系统提示词一起压掉，那不是压缩，是把 agent 关掉了。
 
-保留头尾、剪掉中间，是工具结果这类内容的性质决定的：开头是参数，结尾是结论，中间常常是几万行日志。
+**工具调用与工具结果不切开。** 切点会往前退，退到配平的位置为止（`packages/compaction/compaction/src/tool-pairing.ts:112`）。切在中间，模型会看到一条没有返回结果的调用，或者一条凭空多出来的结果。
 
-### 7.2 图片省略
+**表层与计量快照对不上就抛错。** 选段前要核对计量给出的节点序列与当前表层逐个相等，不等直接抛（`packages/compaction/compaction-basic/src/region.ts:118`）。计量快照滞后于表层时，这次压缩直接作废，而不是切出一个凭空的位置。
 
-`packages/compaction/compaction-image-offload` 处理图片。`offloadOldestImages(session, sourceEventSeqs, count)`（`packages/compaction/compaction-image-offload/src/image-offload.ts:16`）按深度优先计数挑出确切要省掉的图片位置。
+**没有可压的范围就不压。** `selectCompactableRange` 退到第一个可压节点之前时返回 `null`（`packages/compaction/compaction-basic/src/region.ts:118`）。宁可不压，也不压出一段空摘要。
 
-它选的是**最老**的图片，而不是最大的图片。理由是模型对最近几张图仍然敏感，对十轮前的图早就忘了。
+**压缩只改表层，不动日志。** 被遮蔽的那几十轮仍原样留在日志里（`packages/compaction/compaction/src/types.ts:94`）。摘要是投影上的一个节点，日志里的旧事件一字未动。
 
-### 7.3 三种手段的分工
+与这五条相对的是另外两条更弱的路。它们确实在砍东西，只是砍得比摘要保守，而且每一次削减都留痕。
+
+**工具结果剪枝。** `packages/compaction/compaction-tool-result-pruner` 只把工具结果的中间一段换成占位标记 `PRUNE_MARKER`（`packages/compaction/compaction-tool-result-pruner/src/config.ts:7`）。开头是参数，结尾是结论，中间常常是几万行日志。
+
+**图片省略。** `packages/compaction/compaction-image-offload` 的 `offloadOldestImages`（`packages/compaction/compaction-image-offload/src/image-offload.ts:16`）挑的是**最老**的图片，不是最大的那一张。模型对最近几张图仍然敏感，对十轮前的图早就忘了。
+
+![三种压缩手段各自砍掉什么](figs/dsh-context-tools.svg)
+
+三种手段的分工：
 
 | 手段 | 砍掉什么 | 保留什么 | 代价 |
 | --- | --- | --- | --- |
@@ -295,23 +318,9 @@ while (keepFromIdx > firstIdx) {
 | 工具结果剪枝 | 工具结果中段 | 头与尾 | 结论在，中间过程没了 |
 | 图片省略 | 最老的图片 | 最近的图 | 老图的内容模型再也看不到 |
 
-三者的共同点是**都不删日志**。它们只在请求这一层做减法。
+三者共同的一点是**都不删日志**。它们只在请求这一层做减法。
 
-![三种压缩手段各自砍掉什么](figs/dsh-context-tools.svg)
-
-## 八、扩展面：压缩可以放在哪些位置
-
-`CompactionEngine`（`packages/compaction/compaction/src/index.ts:119`）给了三个入口。
-
-`compactIfNeeded(agent, trigger, signal)`（`packages/compaction/compaction/src/index.ts:136`）是自动策略，两个触发原因：`pressure` 与 `context-overflow`（`packages/compaction/compaction/src/types.ts`）。前者是常规压力，后者是上下文溢出——溢出时实现可以比普通压力更激进。
-
-`compactNow(agent, signal)`（`packages/compaction/compaction/src/index.ts:162`）是强制压缩，即使没到压力也给空闲会话做一次有效缩减。它作为**轮次之间**的 agent maintenance 运行；没有有效范围时返回 `null` 且不写入。
-
-`compactRegion(...)`（`packages/compaction/compaction/src/index.ts:188`）针对显式指定、两端都包含的平衡选区，不含开头的系统消息。
-
-三个入口背后是同一个实现族：基于 tokenizer 或模板的后端是兄弟包，各自实现同一接口。压缩是**一项可选能力**，不在 agent loop 主干里——这一点和第 05 篇讲的「能力缝」是同一条原则。
-
-## 九、这套设计的账单
+## 五、代价：上下文这套账的表面症状
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -332,7 +341,7 @@ while (keepFromIdx > firstIdx) {
 这个次序不能反。反过来的话，两个并发触发会同时看到「还没有锁」，各自动手，产出两条摘要事件，而表层只被替换一次——日志与投影就此分叉。
 :::
 
-## 十、运行期怎么验证
+## 六、怎么验证：每条性质都要有一条能注入的故障
 
 上下文预算的每一条性质都该有一条能注入的故障。
 
@@ -350,6 +359,18 @@ while (keepFromIdx > firstIdx) {
 | 剪枝只动中间 | 给一个超长工具结果 | 头尾保留，中间是占位标记 |
 
 验证顺序也有讲究：先验**不变量**（日志不删、系统消息不被压、配对不被切开），再验**数字**（投影、计量、估算）。前者坏了一定是实现 bug；后者坏了一半是估算口径的正常误差——先分清这两类，省掉大量白查。
+
+## 七、还能接什么：压缩挂在哪三个入口
+
+`CompactionEngine`（`packages/compaction/compaction/src/index.ts:119`）给了三个入口。
+
+`compactIfNeeded(agent, trigger, signal)`（`packages/compaction/compaction/src/index.ts:136`）是自动策略，两个触发原因：`pressure` 与 `context-overflow`（`packages/compaction/compaction/src/types.ts`）。前者是常规压力，后者是上下文溢出——溢出时实现可以比普通压力更激进。
+
+`compactNow(agent, signal)`（`packages/compaction/compaction/src/index.ts:162`）是强制压缩，即使没到压力也给空闲会话做一次有效缩减。它作为**轮次之间**的 agent maintenance 运行；没有有效范围时返回 `null` 且不写入。
+
+`compactRegion(...)`（`packages/compaction/compaction/src/index.ts:188`）针对显式指定、两端都包含的平衡选区，不含开头的系统消息。
+
+三个入口背后是同一个实现族：基于 tokenizer 或模板的后端是兄弟包，各自实现同一接口。压缩是**一项可选能力**，不在 agent loop 主干里——这一点和第 05 篇讲的「能力缝」是同一条原则。
 
 ## 自检清单
 

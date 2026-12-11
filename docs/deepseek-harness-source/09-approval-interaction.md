@@ -6,13 +6,13 @@ section: 源码手记
 slug: approval-interaction
 ---
 
-> 审批这个词在很多系统里只是一枚布尔开关：弹一个窗，点一下，继续。
+> **接哪条线**：第 08 篇把执行边界落成了强制，并且立了一条硬规矩：拿不到保证就失败。这一篇管的是另一侧的边界——谁点头。审批在第一辑里出现过三处：循环的 `pre-execute` 裁决、工具管线的第四关、一次请求导览里的「能力缺失即拒绝」。三处说的都是同一件事：缺能力就拒。至于「问人」这个动作本身，第一辑没有展开过。
 >
-> 这一篇要拆的是另一种东西：**一次审批是一次有边界、有身份、有记忆的交互回合**。它有标识、有一组闭合的结果、有一对只进日志的审计事件，还必须落在某个打开的回合里。
+> **读完能回答**：一次审批的标识、结果与审计各由什么承担，为什么「没有人应答」必须和「有人明确拒绝」分开算；审批和权限预设怎么分工，`custom` 这个预设为什么是派生值而不是一个可选项；模型向人提问的答案怎么回到会话里去，迟到的回答算不算答案。
 >
-> 拆开之后能看清三件事：这套机制靠什么保证「不可逆操作必须人批」，靠什么保证不了；权限预设和它派生的 `custom` 是什么关系；模型向人提问的答案怎么回到会话里去。
+> **下一篇**：第 10 篇讲外部能力接入。审批这一层管的是「谁点头」，外部能力那一层管的是「入口是谁」——MCP 服务器、技能、插件代码进来之后，凭什么被当成可信能力，而不是一段模型可以随便调用的代码。
 
-## 一、人批一次操作，难在哪
+## 一、这一层解决什么问题：人批一次操作，难在哪
 
 审批的难处不在「弹窗」，在**它的产物是什么**。
 
@@ -33,7 +33,7 @@ slug: approval-interaction
 
 这四条正好对应上游 `packages/interaction/` 下几个包的分工。这一篇按这个顺序拆，不按包名拆。
 
-## 二、五个包，五种「人参与」
+## 二、词汇：五种「人参与」
 
 上游把「人要参与」拆成了好几件事。它们的发起方、答案的去处、能不能迟到都不一样。
 
@@ -59,9 +59,14 @@ slug: approval-interaction
 这五样里只有前两样是「一次交互回合」。第三样是前两样的消费者，第四样是旋钮的组合面，第五样是另一种「人操作」的载体。**把它们统统叫「审批」，是大多数实现里错误的起点**——它们的失败语义完全不同：审批的结果是四元组，提问的结果是结构化答案，卡片的结果又是另一套。
 :::
 
-## 三、一次审批的完整生命周期
 
-### 3.1 请求长什么样
+这五种「人参与」的成功语义各不相同，[术语表](/categories/deepseek-harness/glossary/)里各给了一条；先把它们分开，后面才谈得上统一。
+
+## 三、它怎么工作：一次审批、一次提问、一次切预设
+
+### 3.1 一次审批的完整生命周期
+
+#### 请求长什么样
 
 `ApprovalRequest`（`packages/interaction/user-approval/src/index.ts:129`）刻意**不带工具参数**。它带的是：替谁问（`agent`）、问哪个工具（`toolName`）、哪一次调用（`callId`，可选）、为什么问（`reason`），以及这次等待的生命周期（`signal`）。
 
@@ -69,13 +74,13 @@ slug: approval-interaction
 
 `displayReason` 是另一个方向上的例外：它只给界面看，**永远不进审计事件**（`packages/interaction/user-approval/src/types.ts:73`）。审计文本和本地化展示被分开了，因为它们会漂移得不一样快。
 
-### 3.2 标识：每次请求一个全新的 id
+#### 标识：每次请求一个全新的 id
 
 `ctx.approval.request()` 每次调用生成一个全新的 `ApprovalRequestId`（`packages/interaction/user-approval/src/index.ts:252`）。这个 id 是**品牌类型**（`packages/interaction/user-approval/src/types.ts:17`），它唯一的职责是把 `approval/asked` 与 `approval/decided` 配成一对。
 
 **它不和工具调用 id、agent id、会话 id 混用。** 品牌类型在这里买到的正是这个：类型层就不可能把审批 id 当成工具调用 id 传下去。代价是多了一层导入，以及读代码时要认出那个品牌函数背后的意图。
 
-### 3.3 结果：四个值，失败即拒绝
+#### 结果：四个值，失败即拒绝
 
 `ApprovalOutcome` 是闭合的四元组：`allowed-once`、`rejected`、`cancelled`、`unavailable`（`packages/interaction/user-approval/src/types.ts:32`）。
 
@@ -100,7 +105,7 @@ slug: approval-interaction
 
 这是有意的：**模型不需要知道「刚才没人能批」和「有人明确拒绝」的区别**，但排障的人需要。
 
-### 3.4 顺序：先记再问
+#### 顺序：先记再问
 
 审计是**两条事件**：`approval/asked` 和 `approval/decided`，用同一个 id 配对（`packages/interaction/user-approval/src/types.ts:44`）。
 
@@ -129,7 +134,7 @@ slug: approval-interaction
 
 ![一次审批的生命周期](figs/dsh-approval-lifecycle.svg)
 
-### 3.5 交互台：四个结果各自的落定方式
+#### 交互台：四个结果各自的落定方式
 
 下面的交互台把四个结果排开——**点一个结果，左边换成它是怎么落定的**。
 
@@ -211,11 +216,11 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 <p class="dsh-lab-note">四个结果里只有 allowed-once 会往下走，其余三个在模型看到的地方长得一模一样。</p>
 </div>
 
-## 四、问题回路：模型向人提问
+### 3.2 问题回路：模型向人提问
 
 审批问的是「能不能」，提问问的是「是什么」。两者的回路不一样。
 
-### 4.1 提问的形状
+#### 提问的形状
 
 `ctx.userQuestions.ask()` 收一个请求，里面是若干个问题，每个问题有稳定 id、题干、可选的选项、可选的补充说明（`packages/interaction/user-questions/src/types.ts:55`）。**id 由调用方给，且在这一批里必须唯一**——唯一性在工具层校验（`packages/interaction/tool-ask-user/src/timed.ts:19`），语义上的唯一性得靠调用方自己保证。
 
@@ -229,7 +234,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 这些校验是为了堵一条具体的路：**审批不能做成带超时的提问**。一旦审批有了 pending 形态，一个只被授予「会话读权限」的旁观者就能替它回答。代码把这个风险写进了注释（`packages/interaction/user-questions/src/index.ts:174`），并用「审批问题禁止带 `wait`」这条硬规则堵上。
 :::
 
-### 4.2 谁可以问
+#### 谁可以问
 
 `ask()` 带 agent 时，先检查这个 agent 是不是注册表里**那个确切的存活实例**（`packages/interaction/user-questions/src/index.ts:137`）。不是就抛 `CALLER_NOT_LIVE`。
 
@@ -237,7 +242,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 **子智能体不能问人。** 代价是委派链上的人机交互必须由根 agent 代劳——模型如果在一个子任务里卡住，子智能体给不出任何东西，只能失败或猜。
 
-### 4.3 计时窗口与 pending
+#### 计时窗口与 pending
 
 工具层有两种问法。默认是 `legacy`：阻塞式，不带 `wait`，用户不回答就一直等（`packages/interaction/tool-ask-user/src/index.ts:24`）。另一种是 `timed`：多一个 `timeout` 参数，前台等一个有限窗口。
 
@@ -247,7 +252,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 计时器在宿主这一侧，而**倒计时的责任在客户端**：Host 只在没有客户端接手时跑定时器，客户端接手后由它自己算剩余时间（`packages/interaction/user-questions/src/timed-wait.ts:33`）。理由是倒计时要跟界面焦点走，而焦点状态是客户端独有的。代价是客户端全跑掉时，等待要等到没有接手方才超时。
 
-### 4.4 迟到的回复算什么
+#### 迟到的回复算什么
 
 窗口关掉之后，用户仍然可以回答。回复走 `ctx.userQuestions.answer()`（`packages/interaction/user-questions/src/index.ts:188`）。
 
@@ -267,11 +272,11 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 ![提问回路与迟到回复](figs/dsh-approval-question.svg)
 
-## 五、权限预设：两个旋钮的组合面
+### 3.3 权限预设：两个旋钮的组合面
 
 审批策略本身只是一个旋钮：`ask` 还是 `never`。真正决定「人批什么」的，是它和沙箱模式一起看。
 
-### 5.1 预设表
+#### 预设表
 
 一个预设是一组捆绑：`sandbox` 模式加 `approval` 策略，外加可选的展示信息（`packages/interaction/permission-presets/src/index.ts:66`）。默认表自带两条：`workspace-write`（workspace-write + ask）和 `danger-full-access`（danger-full-access + never）（`packages/interaction/permission-presets/src/index.ts:200`）。
 
@@ -279,7 +284,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 装配期还有一条硬检查：**挂着的 bash 执行器必须能施加隔离**，也就是得有 `sandboxMode` 这个能力事实，否则这个插件直接拒绝装配（`packages/interaction/permission-presets/src/index.ts:239`）。理由是预设捆绑的是一个沙箱模式，没有沙箱模式时这个捆绑写不进去。
 
-### 5.2 `custom` 是怎么来的
+#### `custom` 是怎么来的
 
 `current(session)` 不读配置，它**读会话日志折叠出来的旋钮状态**，再拿这些值去匹配预设表（`packages/interaction/permission-presets/src/index.ts:441`）：
 
@@ -295,7 +300,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 这条规则解释了 `permission/preset` 事件存在的理由。两个预设可能共享同一组旋钮；只记旋钮，回放时无法区分用户选的是哪一个；只记预设，旋钮的持有者又读不到自己关心的东西。两个都记，是让每个消费者各取所需。
 :::
 
-### 5.3 切预设时写了什么
+#### 切预设时写了什么
 
 `apply()` 的写入顺序是固定的（`packages/interaction/permission-presets/src/index.ts:496`）：
 
@@ -308,7 +313,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 `permission/preset` 是**只记日志的用户意图**，不进模型 transcript（`packages/interaction/permission-presets/src/index.ts:61`）。模型看到的是旋钮事件各自的后果。
 
-### 5.4 写入路径有三条，模型可见性不一样
+#### 写入路径有三条，模型可见性不一样
 
 - `/permission` 命令（`packages/interaction/permission-presets/src/index.ts:278`），走 `setPolicy`，会额外给模型发一条切换通知。
 - `permissionPresets.set` 这个 Remote（`packages/interaction/permission-presets/src/index.ts:348`），走 `setApprovalPolicy`，直接写旋钮。
@@ -322,7 +327,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 ![权限预设与两个旋钮](figs/dsh-approval-policy.svg)
 
-## 六、这一层和工具管线的六个关口怎么分工
+### 3.4 这一层和工具管线的六个关口怎么分工
 
 第 05 篇讲过工具管线的六个关口。这一篇不重复那六个关口，只说**边界在哪**。
 
@@ -349,56 +354,28 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 自己接这套接口时，把这条规则写进你的调用方：**`outcome === 'allowed-once'` 才继续，其余全部拒绝**。不要写成 `outcome !== 'rejected'` 就继续——`cancelled` 和 `unavailable` 会被你放过。
 :::
 
-## 七、与第一辑的接口
 
-第一辑六篇里，审批一共出现过三次，每次都只有一个面。
+## 四、哪些地方故意不降级：问不出来就是不行
 
-- 第 04 篇的循环里，`pre-execute` 裁决四种结果，其中一种是「需要审批」。
-- 第 05 篇的六个关口里，审批是第四关，结论是「拿不到审批服务就拒绝」。
-- 第 06 篇的第 7 步导览里，它是「能力缺失即拒绝」的一个例子。
+把「没人应答」当成「没人反对」，是这一层最容易出的错。一个说的是没人被问到，另一个说的是有人明确说了不行，两者的后果完全相反。下面几处选择都压在同一边。
 
-**三处说的都是同一件事：缺能力就拒。** 审批作为一个「问人」的过程，在第一辑里没有展开过。
+**应答者缺席归一到 `unavailable`，而不是放行。** 应答者不存在、不负责这个 agent、抛了异常，或者返回了词汇表外的值，四种情况一律收敛到同一个结果（`packages/interaction/user-approval/src/index.ts:315`）。拿到这个结果的调用方只能当拒绝处理。这条规则让「界面没接上」不会被读成「默认全部批准」。
 
-这一篇补上的正是那块。展开之后多出来的东西有四样。
+**策略的那一刀在扩展点之前。** `never` 走到服务内部就判 `rejected`，不会进 waterfall（`packages/interaction/user-approval/src/index.ts:302`）。靠监听器实现的 gate 保证不了这个确定性——`prepend: true` 注册的监听器会排在 gate 前面。代价是这一刀绕过了扩展点，插件插不进去。
 
-1. **标识**：一次请求一个全新的品牌 id，把两条审计事件配起来。
-2. **审计**：一对成对写入、模型看不见的事件。
-3. **回合封闭**：审批必须在打开的回合里发生，回合由日志折叠出来。
-4. **两个提问回路**：一种是审批，结果是四元组；一种是提问，结果是结构化答案，而且还能迟到。
+**审计写不进去就整体失败。** `approval/asked` 与 `approval/decided` 是一对，同一个 id 配对（`packages/interaction/user-approval/src/types.ts:44`）。结果要回去之前，得先有一条配对的记录落下来。落不下来，整个请求就作废，不会返回一个没人记得的放行。
 
-第 03 篇讲过会话日志的域与事件，审批事件属于「只记日志」的那一类；第 04 篇讲过 turn 与 step，审批挂在 turn 的开合上；第 05 篇讲过工具管线，审批是它的一关。三条旧线在这里合成一个形状：**回合给出边界，日志给出记忆，工具管线给出触发点。**
+**审批不能有 pending 的形态。** `approval` 意图的问题禁止带 `wait`，代码把这个风险写进了注释（`packages/interaction/user-questions/src/index.ts:174`）。有了 pending，就等于给了一个只拿到会话读权限的旁观者代答的机会。
 
-第二辑的下一篇讲外部能力接入。那一篇的问题和这里相邻：**MCP 服务器、技能、外部命令进来之后，凭什么能被当成「可信能力」，而不是一段模型可以随便调用的代码。** 沙箱（第 08 篇）管的是「在哪里执行」，权限这一层管的是「谁点头」，外部能力那一层管的是「入口是谁」。三篇合起来才是完整的信任模型。
+**委派链上问不了人。** 调用方是子智能体来源就抛 `DELEGATED_CALLER`（`packages/interaction/user-questions/src/index.ts:144`），这条链上的人机交互只能由根 agent 代劳。
 
-## 八、扩展面：谁可以当应答者
+**取消靠竞速决定。** `abort` 先到，这次问句就 resolve 成 `cancelled`；应答后来才回来，那次 resolve 就是空操作（`packages/interaction/user-approval/src/index.ts:321`），迟到的应答按构造被丢弃。
 
-### 8.1 应答者的来源
+**审计与对话之间有一条界。** 模型那边读到的是调用方派生出来的工具结果，审批这两条事件本身不出现（`packages/interaction/user-approval/src/types.ts:44`）。这条界挡的是另一件事：模型一旦能读到「我问过人」，就会把它当成一个可以主动触发的动作，策略于是从约束变成它手上的一张牌。
 
-审批的应答者是 `approval/request` waterfall 上的监听器（`packages/interaction/user-approval/src/types.ts:87`）。任何人都可以挂一个。
+最后一条相反的方向也要记住：**提问的答案要进模型上下文**。它被 steer 成一条用户消息（`packages/interaction/user-questions/src/index.ts:212`）。理由：提问的答案要交给模型接着使，审批的结论不必让模型知道过程。
 
-上游文档点名的有两类：**UI 通道**，人在界面上点；**ACP 桥接层**，机器替它拥有的 agent 做一次性决定。除此之外没有别的登记处——waterfall 上挂什么，完全由装配决定。
-
-这个扩展点有一个后果：**同一个会话里，问句和答者可以完全不在一个进程里。** waterfall 是进程内事件，答者必须能通过某种传输把问题送到人面前。代价是问题必须是**只读的、结构化的、可序列化的**——`ApprovalRequestEvent` 里连 `AbortSignal` 都是可选的（`packages/interaction/user-approval/src/types.ts:63`）。
-
-### 8.2 挂上去的应答者没有豁免权
-
-`never` 策略在服务内部生效，早于任何分发。所以**加一个应答者不能把 `never` 变成 `ask`**。这是有意的：一个「永不询问」的会话，如果某个插件挂了个应答者就变成了「会去问」，那这个策略就只靠约定维持。
-
-代价是**应急通道不存在**。CI 里跑了 `never`，想临时问一句，只能切策略，而切策略本身要走命令或 Remote。
-
-### 8.3 另一种形态：动作卡
-
-`action-cards` 提供的是另一条「人操作」的通道：模型在回答里写一段围栏代码块，宿主把它解析成卡片，人点按钮。
-
-围栏的语言是 `action-card`（`packages/interaction/action-cards/src/fence.ts:5`），解析规则与 Markdown 代码块一致，容错很实在：模型写坏 JSON 就不产生卡片，而不是让会话失败（`packages/interaction/action-cards/src/projection.ts:69`）。
-
-卡片动作的结果有四档（`packages/interaction/action-cards/src/types.ts:52`）：`accepted`、`settled`、`refused`、`unconfirmed`。最后一档有意思——**动作的结果丢给了一个正在卸载的持有者**，会话重开时由它自己补记。
-
-卡片也走 fail-closed：只读沙箱下要求写入的动作直接被拒（`packages/interaction/action-cards/src/index.ts:349`）。同一张卡上的并发动作共用一个操作（`packages/interaction/action-cards/src/index.ts:300`），不会各写一份决策。
-
-![这一层与工具管线的分工](figs/dsh-approval-layers.svg)
-
-## 九、这套设计的账单
+## 五、代价：审批层的账单
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -424,7 +401,7 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 
 **子智能体不能问人。** 委派链上，人机交互是根 agent 的特权。模型在一个子任务里卡住时，子智能体给不出任何东西，只能失败或猜——而它的失败会一路冒回根。
 
-## 十、运行期怎么验证
+## 六、怎么验证：审批层的性质
 
 | 要验的不变量 | 注入方式 | 期望现象 |
 | --- | --- | --- |
@@ -445,6 +422,37 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 「审批不进模型 transcript」这条容易被忽略，但它是「审批是约束而不是工具」这条设计的唯一证据。检查方法也简单：把模型可见的那几段消息拉出来，找不到 `approval` 相关的条目，就算通过。
 
 最后两行的对照更有意思。同一条回复，在提问这一侧是**模型看得见的**（`user-question-reply` 是一条用户消息），在审批这一侧是**模型看不见的**（审计事件只进日志）。这两种安排不是随意的：**提问的答案需要模型接着用，审批的结论不需要模型知道过程。**
+
+## 七、还能接什么：谁可以当应答者
+
+### 7.1 应答者的来源与另一种形态
+
+#### 应答者的来源
+
+审批的应答者是 `approval/request` waterfall 上的监听器（`packages/interaction/user-approval/src/types.ts:87`）。任何人都可以挂一个。
+
+上游文档点名的有两类：**UI 通道**，人在界面上点；**ACP 桥接层**，机器替它拥有的 agent 做一次性决定。除此之外没有别的登记处——waterfall 上挂什么，完全由装配决定。
+
+这个扩展点有一个后果：**同一个会话里，问句和答者可以完全不在一个进程里。** waterfall 是进程内事件，答者必须能通过某种传输把问题送到人面前。代价是问题必须是**只读的、结构化的、可序列化的**——`ApprovalRequestEvent` 里连 `AbortSignal` 都是可选的（`packages/interaction/user-approval/src/types.ts:63`）。
+
+#### 挂上去的应答者没有豁免权
+
+`never` 策略在服务内部生效，早于任何分发。所以**加一个应答者不能把 `never` 变成 `ask`**。这是有意的：一个「永不询问」的会话，如果某个插件挂了个应答者就变成了「会去问」，那这个策略就只靠约定维持。
+
+代价是**应急通道不存在**。CI 里跑了 `never`，想临时问一句，只能切策略，而切策略本身要走命令或 Remote。
+
+#### 另一种形态：动作卡
+
+`action-cards` 提供的是另一条「人操作」的通道：模型在回答里写一段围栏代码块，宿主把它解析成卡片，人点按钮。
+
+围栏的语言是 `action-card`（`packages/interaction/action-cards/src/fence.ts:5`），解析规则与 Markdown 代码块一致，容错很实在：模型写坏 JSON 就不产生卡片，而不是让会话失败（`packages/interaction/action-cards/src/projection.ts:69`）。
+
+卡片动作的结果有四档（`packages/interaction/action-cards/src/types.ts:52`）：`accepted`、`settled`、`refused`、`unconfirmed`。最后一档有意思——**动作的结果丢给了一个正在卸载的持有者**，会话重开时由它自己补记。
+
+卡片也走 fail-closed：只读沙箱下要求写入的动作直接被拒（`packages/interaction/action-cards/src/index.ts:349`）。同一张卡上的并发动作共用一个操作（`packages/interaction/action-cards/src/index.ts:300`），不会各写一份决策。
+
+![这一层与工具管线的分工](figs/dsh-approval-layers.svg)
+
 
 ## 自检清单
 
@@ -469,5 +477,3 @@ const answer: Promise&lt;ApprovalOutcome&gt; = Promise.resolve().then(
 最贵的地方也很清楚：**规则落在调用方身上**。四元组不是布尔值，类型系统不阻止你写错；审计对让日志故障连带审批不可用；回合封闭和异步回调天然冲突；`custom` 是派生值，界面上点不动；预设切换的两条路径对模型的影响不一致。这一层的复杂度不在算法，在**约定**。
 
 如果要动手，先抄两件事：**结果集闭合、失败即拒绝**的判定规则，以及**审计事件成对写入、只进日志不进 transcript**的分界。这两条与插件化无关，独立可用，而且直接消灭一整类「说不清当时谁批了什么」和「没人应答却放行了」的故障。至于权限预设那一层，它要等你的系统真的有了两个以上可切换的策略组合再上。
-
-下一篇讲外部能力接入。权限这一层管的是「谁点头」，沙箱那一层管的是「在哪里执行」，外部能力那一层管的是「入口是谁」——三篇合起来，才是一套完整的信任模型。

@@ -6,11 +6,13 @@ section: 源码手记
 slug: session-query
 ---
 
-> 第一辑六篇讲骨架，第二辑十二篇讲骨架之外那一圈，这一篇是最后一篇。
+> **接哪条线**：第三辑五篇到这里收尾。前四篇处理的都是「跨请求存活」的东西，这一篇处理最后一件：**过去发生的事怎么找回来**。它从第 03 篇那条线的另一头接上——那一篇讲会话日志怎么写进去，这一篇讲写进去之后怎么找回来。找回来的不只是对话，还有会话之间的血缘、事件之间的引用关系，以及人留下的评价。
 >
-> 这一篇从第 03 篇那条线的另一头接上：**那一篇讲会话日志怎么写进去，这一篇讲写进去之后怎么找回来**。找回来的不只是对话，还有会话之间的血缘、事件之间的引用关系，以及人留下的评价。
+> **读完能回答**：为什么检索要在「逻辑记录」这一层做，而不是直接给数据库写查询；两个源上的同一会话不一致时该报错还是该挑一个；过滤器为什么在宿主里执行，而全文索引落在提供方；一次搜索之前为什么要先对账；谱系断链为什么是一个明确的事实而不是错误；反馈为什么只能是 log-only 的，它的权威与并发怎么定。
+>
+> **下一篇**：第 19 篇开始第四辑 · 类型。前三辑讲的是运行时里有什么、怎么走、留下什么；第四辑讲这一切的类型契约怎么在编译期固化下来——从 TypeScript 类型到 Zod，再到调用描述符。
 
-## 一、日志写进去容易，找回来难
+## 一、这一层解决什么问题：日志写进去容易，找回来难
 
 写日志这件事，接口窄，边界清楚：追加一条事件，拿一个序号。难的是另一头。
 
@@ -32,7 +34,22 @@ slug: session-query
 
 代价先摆在这里：**读侧不是免费的抽象，它比写侧多出两个必须回答的问题——「哪个源说了算」和「同一份日志按哪种投影读」**。这两个问题没有默认值，选错了不会报错，只会返回一份看起来合理的错数据。
 
-## 二、逻辑记录：一个会话在语料库里长什么样
+## 二、词汇：读侧这一层反复出现的五个词
+
+读侧的五个词在这几章里反复出现：逻辑记录、语料库、语义文档、谱系、反馈——[术语表](/categories/deepseek-harness/glossary/)里各有一条，这里按读路径的先后排。
+
+| 词 | 一句话 |
+| --- | --- |
+| 逻辑记录 | 一次会话在语料库里长成的那条记录；检索在这一层做 |
+| 语料库 | 两条源合成的全体会话列表；live 覆盖 persisted |
+| 语义文档 | 从一条事件抽出来的第一方文本；过滤扫的是它，不是原始事件 |
+| 观察 | 一次可释放的读租约，拿到它的那一刻被冻结 |
+| 谱系 | 会话之间的父子血缘：祖先链与后代森林 |
+
+
+## 三、它怎么工作：从逻辑记录到搜索结果页
+
+### 3.1 逻辑记录：一个会话在语料库里长什么样
 
 `SessionRecord` 是全语料库列表返回的那一条（`packages/session-query/session-query/src/types.ts:42`）。四个字段，每个都在回答一个具体的争议。
 
@@ -55,7 +72,7 @@ export interface SessionRecord {
 
 同一 id 在两个源上出现而 header 对不上，必须报错而不是随便选一个。`assertSessionHeadersCompatible`（`packages/session-query/session-query/src/corpus.ts:78`）逐项比 id、创建时间、cwd、父会话、是否 seeded、委派深度，任何一项不同就抛 `SESSION_QUERY_SOURCE_CONFLICT`。这个错误码的意义是：**「磁盘上的那份和内存里的那份不是同一个会话」这件事，调用方有权知道**。
 
-### 2.1 观察：一个可释放的一次性切片
+#### 观察：一个可释放的一次性切片
 
 精确读取还有一条更细的路：`observeSession`（`packages/session-query/session-query/src/observation.ts:108`）。它给出的不是一份数据，是一个**租约**——`SessionObservation` 同时实现 `Disposable`，用完要释放。
 
@@ -63,7 +80,7 @@ export interface SessionRecord {
 
 这是这套设计里少见的「快照语义」：普通读取读到的是「现在」，观察读到的是「拿到租约的那一刻」。代价是租约会漏——忘记释放，条目永远不被淘汰，缓存里塞满旧切片。
 
-### 2.2 标题：为什么它是日志里的一个事件
+#### 标题：为什么它是日志里的一个事件
 
 会话标题值得单独说。它在界面上是一行字，在存储上却是**日志里的一个事件**加**一个投影**。
 
@@ -77,7 +94,7 @@ export interface SessionRecord {
 标题这件事说明了一个通用做法：**凡是「人看到的名字」，权威都放在日志里，界面读的是投影。** 一旦标题变成表的一列，它就有了第二份状态，于是要处理「日志说 A、表说 B」这种没有正确答案的冲突。
 :::
 
-## 三、与提供方无关的过滤器与语义文档
+### 3.2 与提供方无关的过滤器与语义文档
 
 过滤器分两级，各有自己的词汇。
 
@@ -87,7 +104,7 @@ export interface SessionRecord {
 
 过滤器的值来自调用方，会在异步边界上跨越。所以每个过滤器数组在用之前都要**物化**一遍——复制一份并校验（`packages/session-query/session-query/src/filters.ts:45`、`packages/session-query/session-query/src/filters.ts:75`）。这不是洁癖：调用方在 `await` 期间改了数组，读到的就不是他请求的那份东西。
 
-### 3.1 文本过滤：把用户输入当数据
+#### 文本过滤：把用户输入当数据
 
 文本子句是这套过滤器里最需要小心的一种。它的实现是编译一个正则（`packages/session-query/session-query/src/filters.ts:105`）：
 
@@ -103,7 +120,7 @@ return new RegExp(pattern, 'iu')
 
 同一件事在全文搜索那一侧还有第二个实现。SQLite 提供方把整个查询包成一个 FTS5 短语，内部引号翻倍（`packages/session-query/session-query-sqlite/src/query.ts:223`）。两处实现不同，遵守的是同一条约定：**查询文本是数据，永远不是可执行的查询语法**。
 
-### 3.2 语义文档：哪些事件算「有内容」
+#### 语义文档：哪些事件算「有内容」
 
 `filterEvents` 不扫原始事件，它扫的是**语义文档**——每条事件抽出来的第一方文本（`packages/session-query/session-query/src/extraction.ts:15`）。
 
@@ -127,7 +144,7 @@ return new RegExp(pattern, 'iu')
 `turn/end` 的抽取是分情况的（`packages/session-query/session-query/src/extraction.ts:46`）。`completed` 这种正常结束贡献空文本，`error` 贡献错误消息，`aborted`、`interrupted`、`max-tokens` 贡献各自的结局词。正常结束的回合不进索引，出错的回合进——**搜「error」能搜出所有翻过车的回合**。
 :::
 
-### 3.3 「与提供方无关」到底指什么
+#### 「与提供方无关」到底指什么
 
 这四个字在代码里有具体所指。
 
@@ -141,7 +158,7 @@ return new RegExp(pattern, 'iu')
 
 代价：全文搜索提供方不能自己定义「什么算文本」。想换一种检索方式，就得另开一个 seam，而不是给现有的加一个选项。
 
-## 四、全文搜索结果页
+### 3.3 全文搜索结果页
 
 `ctx.sessionQuery` 是一个抽象类（`packages/session-query/session-query/src/index.ts:102`）。基类把精确读、过滤、追踪全部实现成具体行为，**只有两个方法是抽象的**：`searchSessions`（`packages/session-query/session-query/src/index.ts:172`）与 `searchEvents`（`packages/session-query/session-query/src/index.ts:183`）。
 
@@ -149,7 +166,7 @@ return new RegExp(pattern, 'iu')
 
 具体的提供方是 `SqliteSessionQueryEngine`（`packages/session-query/session-query-sqlite/src/index.ts:203`），用 SQLite 的 FTS5 做索引。
 
-### 4.1 派生索引：可以随时扔掉的读模型
+#### 派生索引：可以随时扔掉的读模型
 
 索引是一个独立的 SQLite 文件，路径由启动方给。打开时先看 `application_id`（`packages/session-query/session-query-sqlite/src/schema.ts:11`）：不是这个应用写的文件直接拒绝打开，是这个应用写的但表不认识也拒绝。schema 版本对不上就地重置（`packages/session-query/session-query-sqlite/src/schema.ts:66`）。
 
@@ -157,7 +174,7 @@ return new RegExp(pattern, 'iu')
 
 库里有两套表。持久化的会话落在 `persisted_sessions` 与 `persisted_docs`（`packages/session-query/session-query-sqlite/src/schema.ts:113`、`packages/session-query/session-query-sqlite/src/schema.ts:127`）；live 会话落在 `temp.live_sessions` 与 `temp.live_docs`（`packages/session-query/session-query-sqlite/src/schema.ts:143`、`packages/session-query/session-query-sqlite/src/schema.ts:158`）。live 的两张表是 **TEMP 表**，进程退出就没了，不用维护持久化的删除逻辑。查询时把两边 UNION ALL 起来，持久化那一支排除已经有 live 的会话（`packages/session-query/session-query-sqlite/src/index.ts:822`）。这就是 live 优先在 SQL 里的形状。
 
-### 4.2 每次搜索之前先对账
+#### 每次搜索之前先对账
 
 ![一次搜索要走完的五步](figs/dsh-query-search.svg)
 
@@ -169,7 +186,7 @@ return new RegExp(pattern, 'iu')
 
 语料库正在剧烈变动时，它不猜，宁可失败。代价是**每次搜索都要扫一遍全量持久化列表**：这不是实时索引，是每次查询时对齐一次。
 
-### 4.3 排序与游标
+#### 排序与游标
 
 会话级搜索用窗口函数分组（`packages/session-query/session-query-sqlite/src/index.ts:672`）：按 session 分区，组内按命中次数降序、文档长度升序、时间降序、seq 降序排，取第一名作为这个会话的最佳命中；会话之间按同样顺序排。
 
@@ -181,7 +198,7 @@ return new RegExp(pattern, 'iu')
 
 两个错误码分开是有用的：前者是调用方的错，后者是系统的错。
 
-### 4.4 两个硬预算
+#### 两个硬预算
 
 SQLite 有自己的限制，这套代码把限制翻译成了两个错误：
 
@@ -191,7 +208,7 @@ SQLite 有自己的限制，这套代码把限制翻译成了两个错误：
 
 代价是过滤器不是无限的：一个「提到过某个词、类型是 tool/result、surface 是 current、时间在某区间」的请求，多加几个子句就可能报错。
 
-### 4.5 关掉搜索
+#### 关掉搜索
 
 `openAt` 有三个取值：`startup`、`first-search`、`never`（`packages/session-query/session-query-sqlite/src/index.ts:89`）。
 
@@ -199,7 +216,7 @@ SQLite 有自己的限制，这套代码把限制翻译成了两个错误：
 
 关掉搜索之后，精确读、过滤、追踪、谱系照常可用——它们是基类的具体行为，不依赖索引。
 
-## 五、会话谱系
+### 3.4 会话谱系
 
 ![谱系：祖先链与后代森林](figs/dsh-query-lineage.svg)
 
@@ -222,7 +239,7 @@ SQLite 有自己的限制，这套代码把限制翻译成了两个错误：
 
 代价：谱系是语料库快照的谱系。语料库多大，列举就多贵——`traceSession` 的第一步是列出整个语料库。
 
-## 六、有界事件读取与事件关系
+### 3.5 有界事件读取与事件关系
 
 界面经常要做一件事：用户点了某一条工具调用，界面要显示它前后各几条。日志可能有几万条事件，全读出来不行。
 
@@ -230,7 +247,7 @@ SQLite 有自己的限制，这套代码把限制翻译成了两个错误：
 
 返回的东西里有一处不对称：**`SessionEventWindow` 带的是 `SessionHeader`，不是可用性标志**，而 `SessionRecord` 带的是 `live` 与 `persisted`。区别在语义：列举时调用方想知道「这个会话在哪」，读取时目标已经确定，只想拿内容——一个已知的 live 目标应该独立于持久化的健康状况被读出来。
 
-### 6.1 事件关系：一条事件和别的事件是什么关系
+#### 事件关系：一条事件和别的事件是什么关系
 
 ![surface 三分类与替换链](figs/dsh-query-surface.svg)
 
@@ -255,7 +272,7 @@ fold 出来的替换关系给出四个列表：
 
 代价：**每次追踪一条事件的关系，都要把整份日志 fold 一遍**，一次 O(n) 操作，没有索引。日志一千条时无所谓，五万条时点一下要等。
 
-## 七、反馈与标题：人写的东西落在哪里
+### 3.6 反馈与标题：人写的东西落在哪里
 
 第 03 篇讲的是日志怎么写，这篇讲的是怎么找回来。反馈是这条线上最特别的一种东西：**它是人写的，必须能找回来，但绝不能进模型上下文**。
 
@@ -267,7 +284,7 @@ fold 出来的替换关系给出四个列表：
 
 三个事件都由会话日志拥有，**都是只写日志的事件，绝不进入模型上下文**。
 
-### 7.1 权威在 live 会话的日志里
+#### 权威在 live 会话的日志里
 
 `MessageFeedbackService` 的每个操作都先把 wire 上的 `sessionId` 解析成一个活的会话（`packages/feedback/message-feedback/src/index.ts:207`）。解析有两条路：挂载着的会话直接返回；否则交给可选的 `sessionController`，把普通的存储会话恢复出来（`packages/feedback/message-feedback/src/index.ts:210`）。
 
@@ -277,7 +294,7 @@ fold 出来的替换关系给出四个列表：
 
 `feedback/record` 的约定不一样：追加是**急切的但没有 flush**（`packages/feedback/command-feedback/src/index.ts:6`）。`/feedback` 命令的确认文本说的是「已记录」，不是「已落盘」。
 
-### 7.2 并发：版本即令牌
+#### 并发：版本即令牌
 
 乐观并发靠一个不可比较的版本令牌（`packages/feedback/message-feedback/src/types.ts:14`）。`put` 请求带上观察到的 `ifVersion`，服务端拿它跟当前版本比：
 
@@ -294,7 +311,7 @@ fold 出来的替换关系给出四个列表：
 
 操作在进程内按会话串行：每个会话一条队列，前一个操作完成才排下一个（`packages/feedback/message-feedback/src/index.ts:263`）。**跨进程的并发不在这里解决**——那由会话所有权负责。代价是多进程部署下，两个进程同时评分同一条消息，后写的覆盖先写的，而版本检查在两个进程各自的文件系统视角下都可能通过。
 
-### 7.3 投影：只认 append-origin 的消息
+#### 投影：只认 append-origin 的消息
 
 反馈的当前状态由一个会话投影折叠出来（`packages/feedback/message-feedback/src/message-feedback-projection.ts:55`）。它同时维护两样东西：当前条目，和**这条日志提供过哪些可评分的 assistant 消息**（`packages/feedback/message-feedback/src/message-feedback-projection.ts:39`）。
 
@@ -308,7 +325,7 @@ fold 出来的替换关系给出四个列表：
 反馈是 log-only 的，带来一个结构性的后果：**它不会被模型看见，也不会被上下文压缩带走。** 想用反馈改进模型行为，只能走离线流程——从导出的日志里聚合出正负样本，再喂给训练或者评测。运行时里没有任何一条路径把反馈送回模型。
 :::
 
-### 7.4 导出日志里的反馈
+#### 导出日志里的反馈
 
 `/export` 命令与两个 GET 路由把会话日志导出去（`packages/session-query/session-log-export/src/routes.ts:8`）。ZIP 里的日志是**规范的 JSONL**：一行 header，然后一行一个事件（`packages/session-query/session-log-export/src/archive.ts:110`）。反馈就在这些行里。
 
@@ -324,21 +341,26 @@ fold 出来的替换关系给出四个列表：
 
 从导出日志里推导反馈的规则不复杂，但有一条容易踩：**被评价的那条回复，在 seeded 会话里可能位于继承前缀中**。找它要按 `data.message.id` 匹配 `data.item.messageId`，而不是在自有事件里找。
 
-## 八、扩展面：谁在消费这些能力
 
-这套读侧能力有三个现成的消费方。
+## 四、哪些地方故意不降级：读侧的六条硬边界
 
-**`tool-session-list` 把会话列表挂成模型可调的工具。** 它只读 header，不打开冷日志（`packages/session-query/tool-session-list/src/list.ts:88`）——列一批会话的开销就是一次持久化列表加一次内存遍历。分页 1 到 100（`packages/session-query/tool-session-list/src/list.ts:41`）。子智能体会话被排除（`packages/session-query/tool-session-list/src/list.ts:109`）。
+读侧有六处宁可拒绝也不含糊。它们各挡一类具体的错数据。
 
-排序按「最近一次人类提问的时间」，没有就退回创建时间（`packages/session-query/tool-session-list/src/list.ts:116`）。这个时间来自 `sessionListMetadata` 投影（`packages/session-query/session-query/src/index.ts:141`）——它只 fold 两件事：这个会话有没有 turn、最近一次人类提问是什么时候。标题从投影缓存里读（`packages/session-query/tool-session-list/src/list.ts:127`），冷会话靠 `sessionProjectionCache` 提供。
+**两个源对不上就报错。** 同一个 id 在内存与磁盘上的 header 不一致，抛 `SESSION_QUERY_SOURCE_CONFLICT`（`packages/session-query/session-query/src/corpus.ts:78`）。随便挑一个，会得到一份看起来合理的错数据。
 
-**`session-log-export` 把会话日志导成 ZIP 或 Markdown。** ZIP 是流式生成的，宿主不会把整个归档读进内存；生产端在响应队列到高水位时等消费端拉（`packages/session-query/session-log-export/src/archive.ts:637`）。附件按内容寻址去重，一张图在一个归档里只出现一次。
+**live 命中就不查持久化。** 存储后端此刻是坏的、列表接口在超时，都不碍着内存里那份会话被读出来（`packages/session-query/session-query/src/corpus.ts:98`）。
 
-**宿主内部**用 `readSession`、`readEvent`、`traceEvent`、`traceSession`、`filterEvents` 拼各种界面。
+**不认识的事件不进索引。** `SessionEventMap` 可以被插件用声明合并扩展，一个新事件类型在有人给它定语义之前就是不可检索的（`packages/session-query/session-query/src/extraction.ts:41`）。
 
-这里有一条值得记的边界：**模型能列会话名，不能读会话内容**。`list_session` 给了模型会话 id、标题、时间，但没有工具让模型把某个会话的正文拉进上下文。这个缺口是刻意的——模型自己读历史会直接烧掉上下文预算，那是第 14 篇算的账。
+**推理内容一律不进文本索引。** 那是模型自己想的部分，不是人写的，混进去只会把检索结果搅浑（`packages/session-query/session-query/src/extraction.ts:74`）。
 
-## 九、这套设计的账单
+**语料库正在剧烈变动时不猜。** 观察不稳定就重来一次，只给一次重试；还不稳就报 `SESSION_QUERY_PERSISTENCE_FAILED`（`packages/session-query/session-query-sqlite/src/index.ts:559`）。
+
+**谓词有硬预算，超了宁可拒绝。** 可移植变量上限 32766、FTS5 外层谓词预算 14，撞上限就报 `SESSION_QUERY_INVALID_FILTER`（`packages/session-query/session-query-sqlite/src/query.ts:27`）。复杂查询宁可被拒也不放行——放任它跑，SQLite 的计划器会被带到不可预测的状态。
+
+还有一条是给内容划的边界：**反馈只写日志，绝不进模型上下文**。它是人写的评价，放进上下文等于让模型读自己的评价，行为的变化对模型自己没有解释。
+
+## 五、代价：读侧这一层的表面症状
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -361,7 +383,7 @@ fold 出来的替换关系给出四个列表：
 
 **索引是派生的，因此要重建。** 索引文件可以随便删，代价是第一次搜索要重建全部文档，重建要读全部冷日志。**租约会漏。** 冷读切片靠显式释放来解锁缓存淘汰，忘记释放，缓存里就永远留着没人要的旧切片。
 
-## 十、运行期怎么验证
+## 六、怎么验证：读侧的每条不变量都要能注入
 
 | 要验的不变量 | 注入方式 | 期望现象 |
 | --- | --- | --- |
@@ -383,6 +405,20 @@ fold 出来的替换关系给出四个列表：
 | 反馈随导出日志带出去 | 导出 ZIP 看 JSONL | 里有 `feedback/message-put` 行 |
 
 其中三条最值得自动化。**「反馈不进模型上下文」最容易悄悄破**：破的时候不报错，只是模型的行为变了，而且没人知道为什么。**「版本冲突带权威值」决定并发对账能不能省一次请求**：冲突响应里少了当前值，前端就得再读一轮，多读一轮在多标签页场景下会形成新的竞态。**「游标在语料库变化后失效」决定分页会不会给出错的结果**：语料库变了却继续用旧游标，用户会看到重复或者跳过的条目，这最容易被当成「搜索不准」。
+
+## 七、还能接什么：谁在消费这些能力
+
+这套读侧能力有三个现成的消费方。
+
+**`tool-session-list` 把会话列表挂成模型可调的工具。** 它只读 header，不打开冷日志（`packages/session-query/tool-session-list/src/list.ts:88`）——列一批会话的开销就是一次持久化列表加一次内存遍历。分页 1 到 100（`packages/session-query/tool-session-list/src/list.ts:41`）。子智能体会话被排除（`packages/session-query/tool-session-list/src/list.ts:109`）。
+
+排序按「最近一次人类提问的时间」，没有就退回创建时间（`packages/session-query/tool-session-list/src/list.ts:116`）。这个时间来自 `sessionListMetadata` 投影（`packages/session-query/session-query/src/index.ts:141`）——它只 fold 两件事：这个会话有没有 turn、最近一次人类提问是什么时候。标题从投影缓存里读（`packages/session-query/tool-session-list/src/list.ts:127`），冷会话靠 `sessionProjectionCache` 提供。
+
+**`session-log-export` 把会话日志导成 ZIP 或 Markdown。** ZIP 是流式生成的，宿主不会把整个归档读进内存；生产端在响应队列到高水位时等消费端拉（`packages/session-query/session-log-export/src/archive.ts:637`）。附件按内容寻址去重，一张图在一个归档里只出现一次。
+
+**宿主内部**用 `readSession`、`readEvent`、`traceEvent`、`traceSession`、`filterEvents` 拼各种界面。
+
+这里有一条值得记的边界：**模型能列会话名，不能读会话内容**。`list_session` 给了模型会话 id、标题、时间，但没有工具让模型把某个会话的正文拉进上下文。这个缺口是刻意的——模型自己读历史会直接烧掉上下文预算，那是第 14 篇算的账。
 
 ## 自检清单
 
@@ -407,10 +443,4 @@ fold 出来的替换关系给出四个列表：
 
 它最贵的地方是**每次查询都要对齐一次**。全文搜索不是增量索引，是每次搜索前扫一遍语料库；事件关系没有索引，是一次线性扫描；谓词有硬预算。语料库一大，这些就从细节变成主要成本。
 
-十八篇到这里走完一遍。第一辑六篇给的是骨架：Cordis 内核（01）提供运行时与生命周期，配置装配（02）算出会话与插件的拓扑，会话日志（03）定下唯一事实源，Agent Loop（04）在它上面跑 turn 与 step，工具管线（05）把能力缝接进循环，一次请求的完整链路（06）把这些线接成一条。第二辑十二篇把骨架之外那一圈铺开：模型接入层（07）说请求怎么发出去，沙箱（08）与审批（09）划执行与授权的边界，外部能力（10）、子智能体（11）、编排（12）、长任务（13）扩展运行时能做的事，上下文预算（14）决定什么留什么丢，工作区（15）与持久化后端（16）决定产出落在哪，前端网关（17）决定谁能看见，这一篇（18）决定怎么找回来、评价怎么回流。
-
-把十八篇合起来看，这套设计最值得抄的三件事：**事实源只有一份**（日志），**读侧与写侧共用它**（投影，不是第二套表），**人的评价不污染模型上下文但有权威与并发约定**（反馈）。
-
-最贵的三件事也很清楚：**保守**——不认识的事件拒绝解读、旧的代永不删除、迁移链缺一环就断；**每次查询都要对齐**——没有增量索引；**复杂度外推给插件作者**——每接一个能力都要自己判断它属于落盘还是在途、归谁负责、何时死。
-
-这三贵三便宜都不是这套代码独有的选择，是把可靠性放在性能前面之后必然要付的账。抄哪一半，取决于你的系统会不会痛。
+第三辑到这里走完一遍：上下文预算（14）决定什么留什么丢，工作区与交付物（15）决定产出落在哪，存储与后端（16）决定落在介质上的东西怎么活过崩溃，前端网关（17）决定谁能看见，这一篇（18）决定怎么找回来、评价怎么回流。五篇处理的都是**一次请求之外的东西**，共同的难处是写下去容易，之后找回来或解释清楚难。

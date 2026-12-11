@@ -6,11 +6,13 @@ section: 源码手记
 slug: subagent
 ---
 
-> 第 05 篇的扩展面表里，「子智能体」只占一行。这一篇把那一行摊开。
+> **接哪条线**：第 10 篇把外部能力拆成工具、指令、代码三类，说清了三者的权限边界归谁管。这一篇看第三类的一个特例：另一个运行时。子智能体不是一段代码被挂进这棵树，它是另一棵有自己会话、目录、模型选择和进程边界的运行时。父把任务交出去的那一刻，运行时里就多了一条要单独收拾的线。第 05 篇在扩展面表里给子智能体留了三句话——活跃子体有上限、默认只许直接子级、兄弟之间名字不重名——这一篇把这三句逐条落到源码上。跨进程的那部分，边界不画在循环里，画在 provider 上。
 >
-> 摊开之后看到的不是一个多出来的工具，而是一套**子运行时**。它有自己的会话、自己的目录、自己的模型选择、自己的进程边界。父把任务交出去的那一刻，运行时里就多了一条要单独收拾的线。
+> **读完能回答**：一次委派里塞着哪三份契约，它们为什么必须分开；子运行时是怎么被激活的，十一步准入顺序里哪几步会留下半个孩子；进程内的 spawn 与 fork 差在哪一处，跨进程委派时边界落在哪一层，「父的 activation」与「子进程的生命周期」这两条生死线怎么分开。
+>
+> **下一篇**：第 12 篇讲编排与脚本化。单次委派跑通之后，多个子级怎么被组合成一条流程，谁来决定它们的顺序与依赖。
 
-## 一、难在哪：一次委派里塞了三份契约
+## 一、这一层解决什么问题：一次委派里塞了三份契约
 
 一次委派请求看上去只有一个动作：让另一个 agent 去做一件事。源码里它是三份不同的契约叠在一起。
 
@@ -26,7 +28,7 @@ slug: subagent
 
 第三份关系事实落在父 Session 的日志上：父每建一个孩子，就追加一条 `subagent/catalog` 事件，记下这个孩子是谁、什么模式、叫什么名字（`packages/subagent/subagent/src/catalog.ts:149`）。树的形状因此是可持久化的，而不是内存里的一棵树。
 
-## 二、五个概念：provider、activation、树、目录、深度
+## 二、词汇：五个委派概念
 
 ### 2.1 provider：一份「我能怎么开始一个孩子」的声明
 
@@ -68,11 +70,16 @@ provider 还带四张能力牌——`agentOptions`、`agentPreset`、`outputSche
 一套委派机制要成立，运行时得同时确认三件事：**能力配不配**（provider 声明的四个布尔位）、**关系接不接得上**（根、祖先链、名字、深度）、**事实记不记得住**（父日志里的目录事件）。前两件在内存里做完，第三件必须落到父 Session 的日志上——只有第三件做对了，父进程重启之后树才还在。
 :::
 
-## 三、activation 的准入顺序
+
+五个委派概念与「三份契约」的完整写法在[术语表](/categories/deepseek-harness/glossary/)，这一篇只取它们在一次委派里各自负责的那一段。
+
+## 三、它怎么工作：准入、两种进程内模式与外部后端
+
+### 3.1 activation 的准入顺序
 
 一条委派要变成一个活着的子级，中间有十一步，顺序不能换。
 
-### 3.1 十一步
+#### 十一步
 
 | 步骤 | 做什么 | 出处 |
 | --- | --- | --- |
@@ -116,7 +123,7 @@ private startLocalNamed(spec, prepare, ancestry, reservation, path) {
 
 骨架里看出一件事：昂贵的那几步——建会话、投递消息、写目录——全在**子锁里面**，而且在拿到 seed、算完目录、验完路线之后。锁只串行化同一个孩子的操作。
 
-### 3.2 中途失败停在哪
+#### 中途失败停在哪
 
 每一步都有自己的失败码，而且失败之后**不会留下半个孩子**。
 
@@ -134,7 +141,7 @@ private startLocalNamed(spec, prepare, ancestry, reservation, path) {
 
 「没建任何东西」这句有保证。启动过程被 `trackStartup` 挂进一个 materialization 集合，失败时集合里的元素会被 abort 并等它结算（`packages/subagent/subagent/src/manager.ts:908`）；已经建出句柄但还没发布的 activation 走 `rollbackUnpublished`，释放句柄、删掉 resident 条目、退掉容量槽、reject 掉结果 promise（`packages/subagent/subagent/src/manager.ts:1153`）。
 
-### 3.3 结算的顺序
+#### 结算的顺序
 
 本地子级跑完之后不是立刻报结果。有一个 watcher 盯着它的空闲状态（`packages/subagent/subagent/src/manager.ts:1173`）：子级还有没被认领的输入，状态是 `wait`，先不结算；session 序号在观察期间变了，状态是 `retry`，重新看一遍；两边都稳了，在子锁里再确认一次序号没变，然后在 `runMaintenance` 里关闭。
 
@@ -144,35 +151,35 @@ private startLocalNamed(spec, prepare, ancestry, reservation, path) {
 
 ![一次委派的准入顺序与结算顺序](figs/dsh-subagent-activation.svg)
 
-## 四、进程内两种模式：spawn 与 fork
+### 3.2 进程内两种模式：spawn 与 fork
 
 两个本地 provider 的差别只有一句话：**要不要把父的日志前缀 seed 给孩子**。
 
-### 4.1 seed 是什么
+#### seed 是什么
 
 `prepareContinuable` 返回的 `ContinuableCreateSpec` 里只有一个字段有意义：`seed`，一段父会话日志的前缀（`packages/subagent/subagent/src/types.ts:241`）。这段前缀会成为**孩子自己日志的一部分**，从 seq 0 开始。
 
 spawn 不给 seed（`packages/subagent/subagent-spawn-in-process/src/index.ts:50`），回一个空对象：孩子从零开始，有自己的会话、自己的系统提示、零父上下文。fork 给 seed（`packages/subagent/subagent-fork-in-process/src/index.ts:71`），孩子看到父已完成的所有轮次。
 
-### 4.2 切点在哪里
+#### 切点在哪里
 
 切点固定在**父日志里最后一个 `turn/end`**（`packages/subagent/subagent-fork-in-process/src/index.ts:46`）。理由是往返配平：正在飞的那一轮，工具调用还没闭合，把它切进去会得到一个不成对的子会话日志。
 
 还没完成过一轮的父，切点不存在，fork 退化成 spawn，返回空 seed。
 
-### 4.3 fork 只切一次
+#### fork 只切一次
 
 fork 的 seed 是**创建时切一次**，然后固化在孩子的日志里（`packages/subagent/subagent-fork-in-process/src/index.ts:72`）。孩子冷恢复时重放的是自己日志里那段前缀，不是重新去切父的新历史。
 
 好的一面：孩子看到的父历史是稳定的。坏的一面：父在委派之后又聊了十轮，孩子恢复之后看到的还是委派那一刻的父。
 
-### 4.4 能力位的差别
+#### 能力位的差别
 
 fork 的 `agentPreset` 是 `false`（`packages/subagent/subagent-fork-in-process/src/index.ts:63`），spawn 是 `true`（`packages/subagent/subagent-spawn-in-process/src/index.ts:42`）。
 
 独立选 preset 的前提是「孩子不看父的对话」。fork 继承了父的对话，继承的还有父当前的组装——换 preset 会让那段 seed 和新的组装对不上。运行时因此直接拒绝：`agentPreset` 请求撞上 `inheritsParentContext` 的 provider 就抛 `UNSUPPORTED_CAPABILITY`（`packages/subagent/subagent/src/index.ts:660`）。
 
-### 4.5 各自适合什么
+#### 各自适合什么
 
 spawn 适合自包含的活：调研、一段独立的实现、一次分析。任务的全部信息都得写进 prompt——工具描述里那句话说得很直白，它不共享这段对话的上下文，所以要把需要的东西都写进去（`packages/subagent/tool-subagent/src/index.ts:134`）。
 
@@ -180,11 +187,11 @@ fork 适合接着这段对话往下做的活：一次复查、一个续写、一
 
 ![spawn 与 fork：切点在最后一个 turn/end](figs/dsh-subagent-modes.svg)
 
-## 五、外部 harness：边界落在哪一层
+### 3.3 外部 harness：边界落在哪一层
 
 交给 ACP、Codex、Claude Code、DSH SDK 这类外部后端时，边界落在**进程**上，不是工具上。
 
-### 5.1 边界上先立一块牌：能力广告
+#### 边界上先立一块牌：能力广告
 
 每个外部 provider 进门时先亮一张能力牌。Claude Code 用的是 `NO_START_CAPABILITIES`——`agentOptions`、`agentPreset`、`outputSchema`、`depthLimit` 四个位全是 `false`（`packages/subagent/subagent/src/out-of-process.ts:57`）。
 
@@ -198,7 +205,7 @@ DSH SDK 是唯一的例外：它在全 false 的基础上把 `agentOptions` 点�
 
 需要真正的「不受管」时，写法是显式的：把工具配成 `maxDepth: 'provider-managed'`，`resolveMaxDepth` 返回 `undefined`，运行时就不设上限（`packages/subagent/subagent/src/index.ts:248`）。这是明说「递归预算归子运行时自己管」，不是含糊地忽略。
 
-### 5.2 边界上的第二道校验：目录
+#### 边界上的第二道校验：目录
 
 外部 provider 的第一个动作是校验 `cwd`：必须是绝对路径，必须是一个**可以进去**的目录（`packages/subagent/subagent/src/out-of-process.ts:106`）。
 
@@ -206,7 +213,7 @@ DSH SDK 是唯一的例外：它在全 false 的基础上把 `agentOptions` 点�
 
 相对路径在这里被直接拒掉，因为它会被重新锚到服务进程的启动目录——那不是任何人以为的工作区。
 
-### 5.3 两条生死线
+#### 两条生死线
 
 本地子级和外部子级，父这边都有同一个东西：一个 `Activation`。但它们的结束方式不一样。
 
@@ -231,7 +238,7 @@ ACP 后端的拆除是三级阶梯（`packages/subagent/subagent-acp/src/run.ts:
 
 ![两条生死线：父的 activation 与子进程的生命周期](figs/dsh-subagent-boundary.svg)
 
-### 5.4 结果永不 reject
+#### 结果永不 reject
 
 外部 provider 的 `result` promise 有一个硬约定：**发布之后永不 reject**（`packages/subagent/subagent/src/out-of-process.ts:153`）。
 
@@ -241,7 +248,7 @@ ACP 后端还多做一步映射：ACP 的 `max_turn_requests` 表示孩子用完
 
 代价是这个约定让「失败」这个概念变钝了。消费方拿到 `stopReason: 'error'` 时，得再去读 `diagnostic` 才知道是传输断了、协议错了还是模型拒了。
 
-### 5.5 四个外部后端各自的形状
+#### 四个外部后端各自的形状
 
 | provider | 孩子是什么 | 边界上的一次握手 | 结束方式 |
 | --- | --- | --- | --- |
@@ -256,9 +263,9 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 跨进程委派真正的代价在这里：**审批这件事在进程内可以问人，跨过进程边界之后只能按策略自动答**。ACP 那套协议本来有完整的权限协商能力，这套实现放弃了它。
 
-## 六、消息、中断、模型选择，以及怎么找到那个子级
+### 3.4 消息、中断、模型选择，以及怎么找到那个子级
 
-### 6.1 三档投递
+#### 三档投递
 
 同一个 `deliver` 动作，投递方式有两种（`packages/subagent/subagent/src/manager.ts:824`）：`queue` 把消息放进下一轮，`steer` 让它在最近的一步被读到。
 
@@ -268,7 +275,7 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 被接受的消息不会因为取消而撤回。取消只管「还没被收进 inbox 的那部分」（`packages/subagent/subagent/src/index.ts:571`）。
 
-### 6.2 结算通知长什么样
+#### 结算通知长什么样
 
 父收到的那条通知不是孩子的原话，是运行时自己写的（`packages/subagent/subagent/src/continuation-messages.ts:141`）。开头一句是状态：完成了、被停了、token 用完了、拒了、失败了（`packages/subagent/subagent/src/continuation-messages.ts:106`）。
 
@@ -276,7 +283,7 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 这条通知的持久归属和 agent 之间的消息是**两种不同的 kind**（`packages/subagent/subagent/src/continuation-messages.ts:29`）：前者是运行时在陈述孩子怎么了，后者是发送者自己写的。混在一起，一份记录就会把孩子没说过的话算到它头上。
 
-### 6.3 中断
+#### 中断
 
 `interrupt` 是 fire-and-return：它发出取消信号就返回，目标可能还在跑（`packages/subagent/subagent/src/index.ts:410`）。
 
@@ -284,7 +291,7 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 中断的语义是保守的：还没被认领的输入保留，activation 保留，已经发布的后代保留；已经被认领的工作不重排。外部后端的中断就是停掉那一次执行（`packages/subagent/subagent/src/manager.ts:251`）。目标不存在时是「被接受的空操作」，不报错。
 
-### 6.4 模型选择
+#### 模型选择
 
 给一个子级换模型，走的是一条单独的路径 `selectModel`（`packages/subagent/subagent/src/index.ts:427`）。
 
@@ -296,7 +303,7 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 选择与图片准入共用子级的操作顺序，所以不会出现「模型还没换，图片就先按旧模型的模态进来了」这种错位。
 
-### 6.5 持久枚举：怎么找到那个子级
+#### 持久枚举：怎么找到那个子级
 
 要发消息，得先知道发给谁。模型看到的是名字，不是 session id。
 
@@ -314,27 +321,96 @@ ACP 那一侧还有一个选择值得记：子进程发权限请求时，客户�
 
 等待这一侧由另一个工具补上。`wait_agent` 让调用方在自己的下一个 step 前等输入（`packages/subagent/tool-subagent-control/src/wait-agent.ts:84`），并且做了防自旋处理：一次模型工具调用里已经报告过的待处理输入，不会让等待循环空转。
 
-## 七、与第一辑的接口：能力清单那一行
 
-第 05 篇的扩展面表把子智能体写成一行：包 `packages/subagent/subagent`，provider 是 spawn / fork / acp / codex / claude-code，消费者是 `dsh-tool-subagent`。那一篇还留了三句话：默认最多 8 个活跃子体，满了**直接拒绝而不是排队**；默认只允许直接子级；命名规则是父内唯一的 `agent-N`，根恒为 `lead`。
+## 四、哪些地方故意不降级：先拒绝，再开始
 
-这一篇把那三句逐条落到源码上：
+委派这一层的难处在于它跨了一条边界，而边界两侧的失败形状完全不同。这一层在每一处边界上都选了同一边：先说清楚不做什么。
 
-| 第 05 篇的说法 | 落在哪里 |
-| --- | --- |
-| 满了直接拒绝，不排队 | `ActivationPool.reserve` 满了就抛 `ACTIVATION_LIMIT_REACHED`（`packages/subagent/subagent/src/activation.ts:29`） |
-| 默认只允许直接子级 | `maxDepth` 默认 1（`packages/subagent/subagent/src/index.ts:200`），深度单调不降（`packages/subagent/subagent/src/depth.ts:29`） |
-| 名字父内唯一，根恒为 `lead` | `SiblingNameReservations.reserve`（`packages/subagent/subagent/src/names.ts:78`）、`ROOT_AGENT_NAME`（`packages/subagent/subagent/src/names.ts:13`） |
+**能力位逐条比对，不支持的当场拒。** 请求要的东西 provider 没有，服务在调用 `start` 之前就抛 `UNSUPPORTED_CAPABILITY`（`packages/subagent/subagent/src/index.ts:659`），provider 那一侧根本不会收到请求（`packages/subagent/subagent/src/index.ts:282`）。先接下再忽略，等于让父子两侧各算各的，递归上限在边界上被悄悄漏掉，比直接报错难查得多。
 
-不排队这个决定有具体来由。等待中的父进程自己占着槽位——父发起委派之后就在等结果，它不是一个空闲的成员。排队等于让等待者占着位等另一个等待者腾位。
+**深度超限在建会话之前就挡住。** 父的深度加一，跟 `maxDepth` 比，超了抛 `DEPTH_EXCEEDED`（`packages/subagent/subagent/src/child-agent.ts:32`），没有子会话被创建。
 
-第 04 篇讲 Agent Loop 那一节说过，循环本身不用 `worker_threads` 隔离，跨进程的是工具执行与子智能体。这一篇给那句判断补上另一半：**跨进程的那部分，边界不画在循环里，画在 provider 上**。循环完全不知道孩子是进程内还是进程外，它只知道 `startActivation` 返回了一个 `childId` 和一个名字。
+**容量满了就拒绝，不排队。** 槽位预留失败抛 `ACTIVATION_LIMIT_REACHED`（`packages/subagent/subagent/src/activation.ts:29`）。等待中的父进程自己占着槽位，排队等于让等待者占着位等另一个等待者腾位。
 
-第 10 篇把外部能力拆成工具、指令、代码三类，最后落到一句「外部能力的权限边界，取决于接进来的是工具、指令还是代码」。子智能体是第三类的一个特例：它不是一段代码被挂进这棵树，它是**另一棵运行时有自己的树**，通过一条窄接口接进来。接口窄到什么程度，可以从拒绝清单上量出来：能力不支持就拒、相对目录就拒、caller 投递的外部执行不许带名字（`packages/subagent/subagent/src/manager.ts:457`）、结果 promise 不许 reject、外部执行不许接受后续输入（`packages/subagent/subagent/src/activation.ts:131`）。
+**相对目录在边界这一侧就拒。** 传进来的 `cwd` 得是绝对路径，而且那个位置要真的能进去（`packages/subagent/subagent/src/out-of-process.ts:106`）。相对路径一旦传进来，会被挂到服务进程的启动目录上，和用户以为的那个工作区不是一回事。
 
-## 八、扩展面：team 任务板与 provider 对照
+**失败不留半个孩子。** 还没发布出去的 activation 一律撤回：句柄、驻留条目、容量槽，还有那个没兑现的结果 promise，都要还回去（`packages/subagent/subagent/src/manager.ts:1153`）。
 
-### 8.1 packages/team 站在哪一层
+**外部结果永不 reject。** 失败被压成 `stopReason: 'error'`，原因写进 `diagnostic`（`packages/subagent/subagent/src/out-of-process.ts:153`）。这条约定让「失败」这个概念变钝了，但换来的是消费方只有一种形状要处理。
+
+**窄接口本身就是一道拒绝清单。** 从清单上能量出这条接口有多窄：能力不支持就拒，相对目录就拒，caller 投递的外部执行不许带名字（`packages/subagent/subagent/src/manager.ts:457`），结果 promise 不许 reject，外部执行不许接受后续输入（`packages/subagent/subagent/src/activation.ts:131`）。
+
+**「不知道」不能被说成「没发生」。** 换模型那一步写下去之后，回读确认没成功，码是 `PERSISTENCE_UNCONFIRMED`（`packages/subagent/subagent/src/manager.ts:815`）——意思是「可能已经改了，但我没法确认」。
+
+**读不出的分支只停那一支。** 某一支的目录读不动，枚举就停在这一支，留下一条 `corrupt` 或 `unavailable` 的诊断，别处的分支照常列出来（`packages/subagent/subagent/src/list-children.ts:106`）。
+
+有一处是刻意的例外：真要放行不受管的委派，写法是 `maxDepth: 'provider-managed'`，运行时便不再设上限（`packages/subagent/subagent/src/index.ts:248`）。这句话的意思是：预算由子运行时自己看着办。
+
+## 五、代价：委派的账单
+
+| 代价 | 表面症状 | 触发的时刻 |
+| --- | --- | --- |
+| 关系事实要落盘 | 父日志里多出一串 `subagent/catalog` 事件 | 每创建一个子级 |
+| fork 复制历史 | 孩子的日志里躺着父的旧轮次 | 选 fork provider |
+| 名字被占用 | 兄弟重名直接抛 `DUPLICATE_AGENT_NAME` | 两个孩子想用同一个名字 |
+| 深度单调不降 | 冷恢复的子级比想象中深一层 | 恢复一个曾被委派过的会话 |
+| 容量满即拒绝 | `ACTIVATION_LIMIT_REACHED`，不是排队 | 活跃子级超过上限 |
+| 外部后端不能续轮 | 子级跑完就结束，问不了第二句 | 用 acp / codex / claude-code |
+| 跨进程不能审批 | 权限请求被策略自动回答 | 外部后端申请写文件 |
+| 外部结果不 reject | 失败被压成 `stopReason: 'error'` | 外部后端传输断了 |
+| 拆除有阶梯 | EOF 6 秒、信号 3 秒 | 关闭外部子级 |
+| 目录只记成员 | `list_agents` 的状态来自实时注册表 | 想知道孩子是不是还活着 |
+| 树外不可见 | 会话 fork 及其子树枚举不到 | 用普通 fork 当子智能体 |
+| team 依赖根 | 后代改不了模式，报 `TEAM_LEAD_REQUIRED` | 在子级里想开 team |
+
+**关系事实要落盘的代价，是父日志会变长。** 每个子级一条目录事件，长任务跑下来父日志里全是这些。父日志本身要持久化、要重放，第 16 篇会讲那另一半。
+
+**深度单调不降的代价，是恢复出来的子级比它看起来更深。** 一个被委派过两层的会话，单独打开时仍带着 depth 2，于是它再也不能往下委派。这个设计挡住了「冷恢复绕过递归预算」，代价是一个孤零零恢复出来的子级可能什么也做不了。
+
+**跨进程不能续轮，是这一篇最贵的一条。** 进程内的孩子跑完了还能问「再帮我改一处」；外部后端的孩子跑完了就结束，只能重新起一个。外部后端的一次执行是一次性的（`packages/subagent/subagent/src/types.ts:315` 一带的 `SubagentRun` 契约），这不是实现偷懒，是协议决定的——子进程的会话在宿主这边没有投影。跨进程不能审批是它的直接后果：进程内可以停下来问人，跨过进程边界就只能按策略自动答。这条账记在部署方头上。
+
+**拆除阶梯的代价，是关闭外部子级要等。** 最坏情况是 EOF 宽限 6 秒加信号升级 3 秒，再加上进程真正退出的时间。**名字被占用的代价，是模型会撞名。** 名字是模型自己起的，它不知道哪个名字已经被占了；运行时给的报错是「这个名字你已经用过了，换一个」（`packages/subagent/subagent/src/names.ts:95`），代价是模型要重新想一个名字再试一次。
+
+## 六、怎么验证：委派的性质
+
+这一套机制的可观察面很宽。真正有用的验证不看日志，看下面这些状态与事件。
+
+| 要验的不变量 | 注入方式 | 期望现象 |
+| --- | --- | --- |
+| 能力不支持时先拒绝 | 给 acp provider 的委派带上 `agentPreset` | 抛 `UNSUPPORTED_CAPABILITY`，子进程根本没有被 spawn |
+| 深度超限被挡 | 把 `maxDepth` 设成 0，再让模型委派 | 抛 `DEPTH_EXCEEDED`，没有子会话被创建 |
+| 容量满即拒绝 | 把 `maxActiveSubagents` 设成 1，连续起两个子级 | 第二个抛 `ACTIVATION_LIMIT_REACHED`，不是排队等 |
+| 目录先于结果落地 | 父投递一个本地子级，等 `subagent/start` 事件 | 父 Session 日志里已有一条 `subagent/catalog` |
+| 结算顺序不乱 | 监听 `subagent/end` 并同时 await 结果 promise | `end` 事件先到，此时结果 promise 仍未 resolve |
+| 通知与结果不混淆 | 让子级最后一句话是发给父的消息 | 结算通知里说「省略了收尾内容」，没有重复正文 |
+| 兄弟名唯一 | 两个子级请求同一个名字 | 第二个抛 `DUPLICATE_AGENT_NAME`，名字在失败后归还 |
+| 冷恢复仍能枚举 | 重启宿主后对根 session 调 `listDescendants` | 目录里的子级仍在，深度与创建时的路径一致 |
+| 外部条目是叶子 | 用 acp 起一个子级，再枚举 | 那一行是叶子，没有后代，`mode` 是 external |
+| 读不出的分支只停一支 | 让一个子 session 的日志损坏，再枚举 | 那一支出 `corrupt` 诊断，兄弟分支照常列出 |
+| 树外不可见 | 对一个普通会话 fork 调 `listDescendants` | 空列表 |
+| 冷子级换模型不占位 | 对一个已结束的子级调 `selectModel` | 选择被记录并持久化，容量计数不增加，也不发生命周期事件 |
+| 持久化不确定不谎报 | 让子级的持久化后端在确认那一步失败 | 抛 `PERSISTENCE_UNCONFIRMED`，不是「未修改」 |
+| 外部失败压成 error | 让 acp 子进程在 `session/prompt` 中途退出 | 结果 promise resolve 出 `stopReason: 'error'`，不是 reject |
+| 拆除走完阶梯 | 关闭一个挂着外部后端的父 | 先 stdin EOF，等宽限，再信号升级，最后范围为空 |
+| 跨进程权限自动答 | 让 acp 子进程请求一次写文件 | 按固定策略回答，诊断里只有策略与请求种类 |
+| team 模式只在根 | 在子级里调 `setEnabled` | 抛 `TEAM_LEAD_REQUIRED` |
+| team 任务不驱动通信 | 在任务板上改一个任务的状态 | 没有 inbox 消息被投递给负责人 |
+
+最后四条最值得单独记。
+
+**`subagent/end` 与结果 promise 的先后，是一条可以测的时序。** 监听器里立刻 `await` 结果 promise 会挂住——因为源码里事件先发，promise 后 resolve。这条顺序不是实现细节，它是文档化的契约（`packages/subagent/subagent/src/manager.ts:1309`）。
+
+**`PERSISTENCE_UNCONFIRMED` 不能被吞成「没改」。** 验证它要制造一次持久化确认失败，然后看错误码。这个错误码的价值全在于它没有把「不知道」说成「没有」。
+
+**外部后端的拆除要看得见三段。** 只测「子进程最后没了」会通过，但那只证明最终状态对。要看的是中间顺序：stdin 先关、宽限期内进程自己退、还是撑到信号升级。前者说明子进程能自己收尾，后者说明它卡住了。**team 任务不驱动通信**，则要在任务板上把任务从 `pending` 改成 `in_progress`，然后盯着负责人的 inbox——空的。这是故意的，要让 agent 干活得显式发消息。
+
+验证的可观察面有三个：`subagent/start` 与 `subagent/end` 这一对事件、`ctx.subagents.capacityOf(caller)` 返回的占用与上限（`packages/subagent/subagent/src/manager.ts:977`）、以及 `listDescendants` 返回的行。
+
+## 七、还能接什么：树之上的任务板
+
+### 7.1 team 任务板与 provider 对照
+
+#### packages/team 站在哪一层
 
 `packages/team` 不是另一套多 agent 系统，它是**子智能体树之上的一块共享任务板**。
 
@@ -352,7 +428,7 @@ Team 自己的东西只剩三样：
 
 所以 `packages/team` 与子智能体的关系是：**子智能体提供人和进程，team 提供共享状态**。反过来 team 也不完整——它没有成员管理、没有消息投递、没有生命周期，它全靠 subagent 那套。
 
-### 8.2 六个 provider 的能力对照
+#### 六个 provider 的能力对照
 
 下面这个交互台可以逐个点开看每个 provider 的能力位。点一个节点，左边换成那个 provider 的声明。
 
@@ -452,69 +528,10 @@ class SdkSubagentProvider implements SubagentProvider {
 
 模型面前的措辞也按这张表分两套。`providerWording` 读 provider 的 `inheritsParentContext`，给它不同的工具描述（`packages/subagent/tool-subagent/src/index.ts:120`）。这是这套设计里少见的**模型可见文案由代码事实推导**的地方：不是维护两套文案，而是让描述跟着能力位走。
 
-### 8.3 树之外
+#### 树之外
 
 有一类东西容易被误认成子智能体：普通的会话 fork。它同样是从一段历史分叉出来的，同样有自己的 session，但**不属于任何一棵子智能体树**——`rootOf` 会把它当成自己的根（`packages/subagent/subagent/src/manager.ts:530`），`listDescendants` 的可达性里也看不到它及其底下的东西。
 
-## 九、这套设计的账单
-
-| 代价 | 表面症状 | 触发的时刻 |
-| --- | --- | --- |
-| 关系事实要落盘 | 父日志里多出一串 `subagent/catalog` 事件 | 每创建一个子级 |
-| fork 复制历史 | 孩子的日志里躺着父的旧轮次 | 选 fork provider |
-| 名字被占用 | 兄弟重名直接抛 `DUPLICATE_AGENT_NAME` | 两个孩子想用同一个名字 |
-| 深度单调不降 | 冷恢复的子级比想象中深一层 | 恢复一个曾被委派过的会话 |
-| 容量满即拒绝 | `ACTIVATION_LIMIT_REACHED`，不是排队 | 活跃子级超过上限 |
-| 外部后端不能续轮 | 子级跑完就结束，问不了第二句 | 用 acp / codex / claude-code |
-| 跨进程不能审批 | 权限请求被策略自动回答 | 外部后端申请写文件 |
-| 外部结果不 reject | 失败被压成 `stopReason: 'error'` | 外部后端传输断了 |
-| 拆除有阶梯 | EOF 6 秒、信号 3 秒 | 关闭外部子级 |
-| 目录只记成员 | `list_agents` 的状态来自实时注册表 | 想知道孩子是不是还活着 |
-| 树外不可见 | 会话 fork 及其子树枚举不到 | 用普通 fork 当子智能体 |
-| team 依赖根 | 后代改不了模式，报 `TEAM_LEAD_REQUIRED` | 在子级里想开 team |
-
-**关系事实要落盘的代价，是父日志会变长。** 每个子级一条目录事件，长任务跑下来父日志里全是这些。父日志本身要持久化、要重放，第 16 篇会讲那另一半。
-
-**深度单调不降的代价，是恢复出来的子级比它看起来更深。** 一个被委派过两层的会话，单独打开时仍带着 depth 2，于是它再也不能往下委派。这个设计挡住了「冷恢复绕过递归预算」，代价是一个孤零零恢复出来的子级可能什么也做不了。
-
-**跨进程不能续轮，是这一篇最贵的一条。** 进程内的孩子跑完了还能问「再帮我改一处」；外部后端的孩子跑完了就结束，只能重新起一个。外部后端的一次执行是一次性的（`packages/subagent/subagent/src/types.ts:315` 一带的 `SubagentRun` 契约），这不是实现偷懒，是协议决定的——子进程的会话在宿主这边没有投影。跨进程不能审批是它的直接后果：进程内可以停下来问人，跨过进程边界就只能按策略自动答。这条账记在部署方头上。
-
-**拆除阶梯的代价，是关闭外部子级要等。** 最坏情况是 EOF 宽限 6 秒加信号升级 3 秒，再加上进程真正退出的时间。**名字被占用的代价，是模型会撞名。** 名字是模型自己起的，它不知道哪个名字已经被占了；运行时给的报错是「这个名字你已经用过了，换一个」（`packages/subagent/subagent/src/names.ts:95`），代价是模型要重新想一个名字再试一次。
-
-## 十、运行期怎么验证
-
-这一套机制的可观察面很宽。真正有用的验证不看日志，看下面这些状态与事件。
-
-| 要验的不变量 | 注入方式 | 期望现象 |
-| --- | --- | --- |
-| 能力不支持时先拒绝 | 给 acp provider 的委派带上 `agentPreset` | 抛 `UNSUPPORTED_CAPABILITY`，子进程根本没有被 spawn |
-| 深度超限被挡 | 把 `maxDepth` 设成 0，再让模型委派 | 抛 `DEPTH_EXCEEDED`，没有子会话被创建 |
-| 容量满即拒绝 | 把 `maxActiveSubagents` 设成 1，连续起两个子级 | 第二个抛 `ACTIVATION_LIMIT_REACHED`，不是排队等 |
-| 目录先于结果落地 | 父投递一个本地子级，等 `subagent/start` 事件 | 父 Session 日志里已有一条 `subagent/catalog` |
-| 结算顺序不乱 | 监听 `subagent/end` 并同时 await 结果 promise | `end` 事件先到，此时结果 promise 仍未 resolve |
-| 通知与结果不混淆 | 让子级最后一句话是发给父的消息 | 结算通知里说「省略了收尾内容」，没有重复正文 |
-| 兄弟名唯一 | 两个子级请求同一个名字 | 第二个抛 `DUPLICATE_AGENT_NAME`，名字在失败后归还 |
-| 冷恢复仍能枚举 | 重启宿主后对根 session 调 `listDescendants` | 目录里的子级仍在，深度与创建时的路径一致 |
-| 外部条目是叶子 | 用 acp 起一个子级，再枚举 | 那一行是叶子，没有后代，`mode` 是 external |
-| 读不出的分支只停一支 | 让一个子 session 的日志损坏，再枚举 | 那一支出 `corrupt` 诊断，兄弟分支照常列出 |
-| 树外不可见 | 对一个普通会话 fork 调 `listDescendants` | 空列表 |
-| 冷子级换模型不占位 | 对一个已结束的子级调 `selectModel` | 选择被记录并持久化，容量计数不增加，也不发生命周期事件 |
-| 持久化不确定不谎报 | 让子级的持久化后端在确认那一步失败 | 抛 `PERSISTENCE_UNCONFIRMED`，不是「未修改」 |
-| 外部失败压成 error | 让 acp 子进程在 `session/prompt` 中途退出 | 结果 promise resolve 出 `stopReason: 'error'`，不是 reject |
-| 拆除走完阶梯 | 关闭一个挂着外部后端的父 | 先 stdin EOF，等宽限，再信号升级，最后范围为空 |
-| 跨进程权限自动答 | 让 acp 子进程请求一次写文件 | 按固定策略回答，诊断里只有策略与请求种类 |
-| team 模式只在根 | 在子级里调 `setEnabled` | 抛 `TEAM_LEAD_REQUIRED` |
-| team 任务不驱动通信 | 在任务板上改一个任务的状态 | 没有 inbox 消息被投递给负责人 |
-
-最后四条最值得单独记。
-
-**`subagent/end` 与结果 promise 的先后，是一条可以测的时序。** 监听器里立刻 `await` 结果 promise 会挂住——因为源码里事件先发，promise 后 resolve。这条顺序不是实现细节，它是文档化的契约（`packages/subagent/subagent/src/manager.ts:1309`）。
-
-**`PERSISTENCE_UNCONFIRMED` 不能被吞成「没改」。** 验证它要制造一次持久化确认失败，然后看错误码。这个错误码的价值全在于它没有把「不知道」说成「没有」。
-
-**外部后端的拆除要看得见三段。** 只测「子进程最后没了」会通过，但那只证明最终状态对。要看的是中间顺序：stdin 先关、宽限期内进程自己退、还是撑到信号升级。前者说明子进程能自己收尾，后者说明它卡住了。**team 任务不驱动通信**，则要在任务板上把任务从 `pending` 改成 `in_progress`，然后盯着负责人的 inbox——空的。这是故意的，要让 agent 干活得显式发消息。
-
-验证的可观察面有三个：`subagent/start` 与 `subagent/end` 这一对事件、`ctx.subagents.capacityOf(caller)` 返回的占用与上限（`packages/subagent/subagent/src/manager.ts:977`）、以及 `listDescendants` 返回的行。
 
 ## 自检清单
 
@@ -536,5 +553,3 @@ class SdkSubagentProvider implements SubagentProvider {
 最值得学的地方是**先拒绝，再开始**。能力位在 `start` 之前逐条比对，目录必须在结果之前落地，目录读不出来只停那一支——这套代码在每一处边界上都选了「先说清楚不做什么」。跨进程委派尤其如此：它宁可让 `maxDepth` 配成显式的 `provider-managed`，也不肯默默放过一个递归预算。
 
 最贵的地方是**跨进程之后只剩一次执行**。进程内的孩子可以接着聊，外部后端的孩子跑完就结束；进程内可以停下来问人，外部后端的权限请求只能按策略自动答。这两条不是实现取巧，是进程边界的直接后果，补不回来。
-
-第二辑接下来转到编排。第 12 篇讲编排与脚本化：单次委派跑通之后，多个子级怎么被组合成一条流程，谁来决定它们的顺序与依赖。

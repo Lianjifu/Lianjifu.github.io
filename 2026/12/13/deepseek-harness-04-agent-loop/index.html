@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>前三篇讲的是地基：内核机制、装配、状态。这一篇讲<strong>跑起来的那台机器</strong>——模型请求一次，运行时到底按什么次序做哪几步，以及每一步失败时退到哪里。</p>
-  <p>这一篇的核心结论是：这套循环的复杂度不在「ReAct 循环」，而在于<strong>每一刻都能说清模型看见了什么、循环现在停在哪、欠着谁</strong>。</p>
+  <p><strong>接哪条线</strong>：第 03 篇把状态定下来了——模型看见的东西只有一份，日志说了算。这一篇讲跑起来的那台机器：模型请求一次，运行时按什么次序做哪几步，每一步失败时退到哪里。</p>
+  <p><strong>读完能回答</strong>：turn 与 step 的边界为什么是「turn 拥有 step、step 拥有请求」；收件箱为什么是日志的投影而不是一个队列，重启之后靠什么把它找回来；请求派发前为什么要把历史和工具表都冻结住，工具执行到一半失败时谁把日志补齐。</p>
+  <p><strong>下一篇</strong>：第 05 篇讲工具执行管线。模型说话留在循环里，能改到世界上的那条通道归下一篇。</p>
 </blockquote>
 
-<h2 id="dsh-04-1-这套循环难在哪">一、这套循环难在哪</h2>
+<h2 id="dsh-04-1-这一层解决什么问题-循环难在那个-再-字上">一、这一层解决什么问题：循环难在那个「再」字上</h2>
 
 <p>源码手记系列的第四篇。上一篇讲状态存在哪；这一篇讲循环怎么在那些状态上跑。</p>
 <p>一个最小 Agent 循环长这样：发请求 → 解析工具调用 → 执行工具 → 把结果塞回上下文 → 再发请求。难点全在这个「再」字上：</p>
@@ -221,7 +222,26 @@ static inject = [
 ]</code></pre>
 <p><strong>驱动器依赖会话日志、模型适配器、工具注册表、系统提示、投影注册表</strong>——它不依赖任何具体实现，只依赖服务名。这就是源码手记第 01 篇说的「替换实现不改调用点」在循环这一层的体现。</p>
 
-<h2 id="dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</h2>
+<h2 id="dsh-04-2-词汇-回合-步骤与收件箱">二、词汇：回合、步骤与收件箱</h2>
+
+<p>这一层有五个词反复出现。<code>turn</code> 与 <code>step</code> 在<a href="/categories/deepseek-harness/glossary/">术语表</a>里有条目；下面这三个是这一层自己造的说法。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>turn</td><td>模型与工具交互的一轮；认领第一条输入之前开启，不欠任何东西之后关闭</td></tr>
+      <tr><td>step</td><td>一轮里的一次具体动作：一次模型调用，或一次工具执行</td></tr>
+      <tr><td>收件箱</td><td>待处理的输入；它是会话日志的投影，不是一个内存队列</td></tr>
+      <tr><td>认领</td><td>一次取走整个 next-step 批次，并发一条事件告诉界面这批归这轮了</td></tr>
+      <tr><td>冻结</td><td>派发前把历史、工具表与模型选型定死，之后不再变</td></tr>
+  </tbody>
+</table>
+<p>第三章按「层级 → 收件箱 → 装配 → 冻结 → 派发 → 补偿」的顺序走一遍。</p>
+
+<h2 id="dsh-04-3-它怎么工作-一次步骤从认领走到落盘">三、它怎么工作：一次步骤从认领走到落盘</h2>
+
+<h3 id="dsh-04-3-1-turn-与-step-的边界">3.1 turn 与 step 的边界</h3>
 
 <p>两个词必须分清，因为它们的生命周期不同。</p>
 <p><strong>step 是一次模型请求加上它调的工具。</strong> 它有明确的开始（<code>step/start</code>）与结束（<code>step/end</code>）。</p>
@@ -261,7 +281,7 @@ static inject = [
 <p><code>turn()</code> 返回布尔，表示「还有没有下一个回合」。于是整个循环是 <code>while (await this.turn()) {}</code>——一个回合跑完，如果收件箱里还有东西，就地再开一个回合。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-loop-phase.svg" alt="turn 与 step 的嵌套：回合里可以有多个步骤" loading="lazy"><figcaption>turn 与 step 的嵌套：回合里可以有多个步骤</figcaption></figure>
 
-<h3 id="dsh-04-2-1-状态机是显式判别联合">2.1 状态机是显式判别联合</h3>
+<h4 id="dsh-04-3-1-1-状态机是显式判别联合">状态机是显式判别联合</h4>
 
 <p>驱动器当前的处境是一个显式的类型（<code>packages/core/agent-loop/src/agent.ts:52</code>）：</p>
 <pre><code class="language-ts">type Phase =
@@ -391,7 +411,7 @@ machine.cancel(
 <p class="dsh-lab-note">八个相位串起一次 turn。点节点换出那一步的实现；取消可以从任何一步切出去。</p>
 </div>
 
-<h2 id="dsh-04-3-收件箱是投影-不是队列">三、收件箱是投影，不是队列</h2>
+<h3 id="dsh-04-3-2-收件箱是投影-不是队列">3.2 收件箱是投影，不是队列</h3>
 
 <p>待处理的输入——用户的补充消息、注入的上下文、排队中的提示——放在哪儿？这是循环里最容易出错的地方。</p>
 <p><code>dsh</code> 的答案是：<strong>收件箱不是队列，是会话日志的投影</strong>（<code>packages/core/agent-loop/src/inbox.ts:94</code> 的 <code>inboxProjectionDefinition</code>）。它的折叠规则只有四条：</p>
@@ -413,7 +433,7 @@ machine.cancel(
 <p><strong>`turn/end` 把没开启步骤的认领转成中断态</strong>——回合关了但还有没被消费的认领，说明它被中断了。</p>
 <p><strong>`session/end-seed` 只继承父队列，不继承父的认领</strong>——fork 出来的新会话继承父会话排着的消息，但不继承父会话那个回合里已经认领却没开启步骤的东西。继承「已认领未消费」会导致子会话凭空多出一段输入。</p>
 
-<h3 id="dsh-04-3-1-认领与归还">3.1 认领与归还</h3>
+<h4 id="dsh-04-3-2-1-认领与归还">认领与归还</h4>
 
 <p>认领的语义在 <code>claim()</code>（<code>packages/core/agent-loop/src/inbox.ts:201</code>）里：<strong>一次取走整个 next-step 批次</strong>，如果目标是回合边界，再追加一条排队的消息；每条认领都发一个 <code>agent/inbox/claimed</code> 事件，告诉界面「这条归这一轮了」。</p>
 <pre><code class="language-ts">claim(target: InboxTarget, turn: number): UserMessage[] {
@@ -435,7 +455,7 @@ machine.cancel(
 <p>「队列是投影」这个选择换来一条很硬的能力：<strong>收件箱的状态永远能由日志重建</strong>。进程重启、fork、换台机器继续跑，收件箱都能从日志恢复出来，而不需要额外的持久化。如果收件箱是一个真正的内存队列，重启就得单独处理「这一批输入丢了没有」。</p>
 </aside>
 
-<h2 id="dsh-04-4-一次步骤的装配">四、一次步骤的装配</h2>
+<h3 id="dsh-04-3-3-一次步骤的装配">3.3 一次步骤的装配</h3>
 
 <p>认领到输入之后，驱动器做四件事，顺序固定（<code>packages/core/agent-loop/src/agent.ts:286</code> 的 <code>preStep</code>）：</p>
 <p><strong>一，认领输入。</strong> <code>claim(target, position.turn)</code> 取走整个 next-step 批次。</p>
@@ -447,7 +467,7 @@ machine.cancel(
 <p>这个决定的形状是显式的（<code>packages/core/agent-loop/src/agent.ts:60</code>）：<code>{ kind: 'reject' }</code> 或者 <code>{ kind: 'enter', messages, startsRequestSeries?, assembly }</code>。<strong>`reject` 那一支不带任何消息</strong>——被拒绝的消息不会进入历史，也不会被装配引用。想表达「这条不要，但其余要」，就得在 <code>enter</code> 里改写消息列表，而不是拒绝。</p>
 <p>装配本身还决定<strong>系统提示怎么写</strong>：<code>PromptAssembly.systemUpdates(retry)</code> 区分首次与重试——首次追加全部段落，重试时只写压缩所要求的重建，且只有需要重建时才写。</p>
 
-<h3 id="dsh-04-4-1-toolstep-冻结了什么">4.1 ToolStep 冻结了什么</h3>
+<h4 id="dsh-04-3-3-1-toolstep-冻结了什么">ToolStep 冻结了什么</h4>
 
 <p><code>ToolStep</code> 这条机制值得单说（<code>packages/core/tools/src/step.ts</code>）：它冻结的是「本步骤声明了哪些工具」，本步之后的调用只允许执行这些条目；<strong>模型响应期间新增或替换的工具，下一步才生效</strong>。被撤销的工具会让本步尚未启动的调用以 <code>UNKNOWN_TOOL</code> 失败——而不是让模型调用一个它没被声明的工具。</p>
 <p>这条规则解决的是一个真实事故：模型在流式响应中途，系统换掉了某个工具的实现，如果模型随后按新工具的语义发起调用，而执行体却按旧语义跑，结果就不可预测。<strong>冻结把「这一步的世界」定死在一个时刻</strong>，代价是工具变更有一拍的延迟。</p>
@@ -455,7 +475,7 @@ machine.cancel(
 <p>「重试沿用同一份装配」这条有个副作用值得记住：<strong>工具表也沿用</strong>。如果模型第一次响应后系统换了工具，重试用的仍然是旧的那份装配——新工具要等下一次装配才生效。这不是 bug，是冻结的代价：重试必须复现第一次尝试的环境，否则「重试」就不是同一次尝试。</p>
 </aside>
 
-<h2 id="dsh-04-5-冻结的历史">五、冻结的历史</h2>
+<h3 id="dsh-04-3-4-冻结的历史">3.4 冻结的历史</h3>
 
 <p>请求在派发前被冻结，这是整套循环里最容易被忽略、也最关键的一步（<code>packages/core/agent-loop/src/agent.ts:710</code>）：</p>
 <pre><code class="language-ts">deepFreeze(header)
@@ -494,7 +514,7 @@ Object.freeze(boundaryMessages)</code></pre>
 <p>注意这条比文档描述的更硬——想换模型，必须走 <code>agent.model.select()</code>，而且要在步骤准备之前。</p>
 <p>派发用的 prepared call 是一次性句柄：同一个 prepared call 只能派发一次，且<strong>派发前配置发生变化会被拒绝</strong>（<code>packages/llm/llm/src/index.ts:975</code>）。这解决的是热重载场景下的竞态：适配器换了，能力结果配到了另一个适配器上。</p>
 
-<h2 id="dsh-04-6-派发-重试与取消">六、派发、重试与取消</h2>
+<h3 id="dsh-04-3-5-派发-重试与取消">3.5 派发、重试与取消</h3>
 
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-turn-step.svg" alt="一次 turn 内的 step：请求、流式、工具与落盘" loading="lazy"><figcaption>一次 turn 内的 step：请求、流式、工具与落盘</figcaption></figure>
 <p><strong>重试</strong>由 <code>agent/request-error</code> waterfall 决定：只有它明确返回「重试」，本步才重来，否则原样抛出。</p>
@@ -505,7 +525,7 @@ Object.freeze(boundaryMessages)</code></pre>
 <p>取消时<strong>已经启动的步骤不立即丢弃</strong>，而是等到静止再结算；未被开启的步骤不消耗任何资源。关停顺序被写死为逆序：停机 → 释放作用域 → 排空并关闭会话写路径 → 离开注册表 → 释放簿记，所有失败收集后以 <code>AggregateError</code> 抛出，不被吞掉。</p>
 <p>关停时还有一条容易被忽略的分支：<strong>初始化失败时保留收件箱</strong>。Agent 还没 ready 就被 dispose，说明它还没消费任何输入——这时候把待处理输入一起丢掉，用户的消息就无声无息地没了。实现上用 <code>dispose({ keepInbox: !ready })</code> 区分（<code>packages/core/agent-loop/src/index.ts:508</code>）。</p>
 
-<h2 id="dsh-04-7-失败步骤的补偿">七、失败步骤的补偿</h2>
+<h3 id="dsh-04-3-6-失败步骤的补偿">3.6 失败步骤的补偿</h3>
 
 <p>步骤失败时，日志里可能留下一条「记了开始、但没有结果」的工具调用。这条悬空的调用会让重放卡住。</p>
 <p>修复逻辑监听 <code>session/event</code>，收集这些悬空调用，在异常路径上补记一条 <code>tool/result</code>（<code>packages/core/session/src/repair.ts:105</code> 的 <code>ToolCallRecovery</code>）。<strong>补记本身也失败，就抛 `AggregateError` 把两个原因都留着</strong>——不吞掉任何一边。</p>
@@ -515,14 +535,18 @@ Object.freeze(boundaryMessages)</code></pre>
 <p>补偿逻辑本身也要能被验证：最省事的验证方式是<strong>在工具执行体里主动抛错</strong>，然后检查日志里工具调用与结果是否仍然配对。正常路径测不出来的东西，往往要靠故意制造失败才能看见。</p>
 </aside>
 
-<h2 id="dsh-04-8-上下文吃紧时怎么办">八、上下文吃紧时怎么办</h2>
+<h2 id="dsh-04-4-哪些地方故意不降级-宁可停住-不猜">四、哪些地方故意不降级：宁可停住，不猜</h2>
 
-<p>上下文超限是绕不开的。压缩插件挂在 <code>agent/pre-step</code> 上——<strong>在请求推导之前</strong>判断压力；<code>agent/request-error</code> 只处理真正的上下文溢出。两者都命中后：先做可选的工具结果裁剪，再选摘要。</p>
-<p>两条触发路径的分工值得说清楚：<code>pre-step</code> 那条是<strong>预防</strong>——上下文还没超，只是快满了，先裁一点；<code>request-error</code> 那条是<strong>补救</strong>——真的被拒绝了，才不得不处理。前者可以随时发生，后者只在特定错误码下触发。</p>
-<p>恢复动作<strong>在已开启的步骤内完成</strong>，而且只有当裁剪或摘要推进了「表面替换代」时才重试；否则<strong>原始错误保持权威</strong>——不因为「顺手裁了点东西」就把一个真实的错误变成另一个。</p>
-<p>被裁剪或摘要过的内容，要按普通事件写回去：首次尝试之后的那次（哪怕是重试）会清掉之前累积的系统补充，把初始系统节点换成捕获下来的指令。</p>
+<p>循环里有五处不肯让步的地方。它们不是硬气，是各有各的故障要挡。</p>
+<p><strong>模型选型缺失时不挑一个默认的。</strong> 装配阶段读不到当前的 provider 与 model，直接抛错（<code>packages/core/agent-loop/src/agent.ts:286</code>）。随便补一个默认模型跑下去，故障会漂到回答质量上——那时候没人看得出是选型没配。</p>
+<p><strong>步骤被否决时不消耗一次模型调用。</strong> <code>agent/pre-step</code> 说不要，这轮就以没有步骤收尾（<code>packages/core/agent-loop/src/agent.ts:336</code>）。先把请求发出去再退回，等于为一个已经被否定的动作付了钱。</p>
+<p><strong>装配之后不许改模型与 provider。</strong> 这两项在步骤准备阶段定死，<code>agent/request</code> 事件再提就抛（<code>packages/core/agent-loop/src/agent.ts:617</code>）。改得动的话，一次请求的前后半截可能出自两个模型，而日志只看得出最后一段。</p>
+<p><strong>派发之前配置变了，就不让它发。</strong> prepared call 是一次性句柄，配置对不上直接拒绝（<code>packages/llm/llm/src/index.ts:975</code>）。发出去的是一份配置、记进日志的是另一份，这笔账后面算不清。</p>
+<p><strong>Agent 还没 ready 就被释放时，输入要留着。</strong> 这时候它没消费任何输入，待处理的那批也一并丢掉，用户的消息会无声无息地没了（<code>packages/core/agent-loop/src/index.ts:508</code>）。</p>
 
-<h2 id="dsh-04-9-这套循环的账单">九、这套循环的账单</h2>
+<h2 id="dsh-04-5-代价-循环与并发的账单">五、代价：循环与并发的账单</h2>
+
+<h3 id="dsh-04-5-1-循环的代价与并发模型">5.1 循环的代价与并发模型</h3>
 
 <p><strong>循环很小，边界很大。</strong> 六个文件两千行不是因为这件事简单，而是因为复杂度被推给了日志、投影与工具管线。读这套代码要先读懂源码手记第 03 篇的日志约定，否则循环里的每个 <code>session.append</code> 都只是噪音。</p>
 <p><strong>重试语义要逐处读。</strong> 重试沿用旧装配、压缩推进表面替换代、工具失败补记结果——每一条都是独立的设计决定，加起来才构成「失败时系统处在什么状态」的完整答案。</p>
@@ -541,7 +565,7 @@ Object.freeze(boundaryMessages)</code></pre>
   </tbody>
 </table>
 
-<h3 id="dsh-04-9-1-并发模型">9.1 并发模型</h3>
+<h4 id="dsh-04-5-1-1-并发模型">并发模型</h4>
 
 <p><strong>一个会话一个驱动，会话内串行。</strong> <code>ReactLoopAgent</code> 每个实例持有自己的 Phase 与 AbortController，步骤内的模型请求也是串行 <code>await</code>。工具体是唯一的并行面（源码手记第 05 篇）。</p>
 <p>跨会话之间是各自独立的 Agent，同一进程、同一事件循环。跨 agent 的因果归属靠 <code>AsyncLocalStorage</code> 建立（<code>packages/core/agent/src/index.ts:297</code>），但它<strong>只是归属标注</strong>——不是活性证明，也不是授权。谁发起的调用能追到，但「这次调用为什么被允许」要靠策略快照。</p>
@@ -550,7 +574,7 @@ Object.freeze(boundaryMessages)</code></pre>
 <p>「一个会话一个驱动、会话内串行」这个选择，代价是<strong>同一会话内无法并行跑两个步骤</strong>。对多数场景这是对的：模型请求本来就贵，并行两个步骤只会让上下文更乱。但如果你的场景是「一次会话里同时推进多条独立任务」，那要么开多个会话（各自驱动），要么把并行放在工具层——后者更常见，也更安全。</p>
 </aside>
 
-<h2 id="dsh-04-10-运行期怎么验证">十、运行期怎么验证</h2>
+<h2 id="dsh-04-6-怎么验证-循环层能注入的故障">六、怎么验证：循环层能注入的故障</h2>
 
 <table>
   <thead>
@@ -570,7 +594,14 @@ Object.freeze(boundaryMessages)</code></pre>
 </table>
 <p>其中「重试不重复准入用户消息」和「工具表按步骤冻结」最容易被忽略：它们坏掉的时候不会报错，只会<strong>悄悄改变模型看到的历史</strong>，进而让整个行为变得无法解释。</p>
 
-<h2 id="dsh-04-11-自检清单">自检清单</h2>
+<h2 id="dsh-04-7-还能接什么-上下文吃紧时的接法">七、还能接什么：上下文吃紧时的接法</h2>
+
+<p>上下文超限是绕不开的。压缩插件挂在 <code>agent/pre-step</code> 上——<strong>在请求推导之前</strong>判断压力；<code>agent/request-error</code> 只处理真正的上下文溢出。两者都命中后：先做可选的工具结果裁剪，再选摘要。</p>
+<p>两条触发路径的分工值得说清楚：<code>pre-step</code> 那条是<strong>预防</strong>——上下文还没超，只是快满了，先裁一点；<code>request-error</code> 那条是<strong>补救</strong>——真的被拒绝了，才不得不处理。前者可以随时发生，后者只在特定错误码下触发。</p>
+<p>恢复动作<strong>在已开启的步骤内完成</strong>，而且只有当裁剪或摘要推进了「表面替换代」时才重试；否则<strong>原始错误保持权威</strong>——不因为「顺手裁了点东西」就把一个真实的错误变成另一个。</p>
+<p>被裁剪或摘要过的内容，要按普通事件写回去：首次尝试之后的那次（哪怕是重试）会清掉之前累积的系统补充，把初始系统节点换成捕获下来的指令。</p>
+
+<h2 id="dsh-04-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你能说清一次请求的完整次序吗：从认领输入到落盘，每一步做了什么？</li>
@@ -586,14 +617,13 @@ Object.freeze(boundaryMessages)</code></pre>
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>fork 出来的子会话里，会不会凭空多出一段输入？</li>
 </ul>
 
-<h2 id="dsh-04-12-小结">小结</h2>
+<h2 id="dsh-04-9-小结">小结</h2>
 
 <p>这一篇的循环可以压成三句：<strong>turn 拥有 step，step 拥有请求</strong>；<strong>收件箱是日志的投影，不是队列</strong>；<strong>每一步的装配与历史都在派发前冻结</strong>。前两句划清了生命周期，第三句保证了一致性。</p>
 <p>它最值得学的地方是<strong>把「进行中」和「已发生」彻底分开</strong>：在途的东西进 live 事件，发生过的东西进日志，于是重启、fork、审计全都只是同一份数据的读法。它最贵的地方是<strong>每个失败分支都要单独处理</strong>——重试、取消、压缩、补偿四条路径各有各的语义，加起来才是完整的失败模型。</p>
-<p>下一篇看循环之外那条通道：模型唯一能直接改变世界的接口——工具执行管线。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-04-1-这套循环难在哪">一、这套循环难在哪</a><a class="reading-toc-link level-2" href="#dsh-04-2-turn-与-step-的边界">二、turn 与 step 的边界</a><a class="reading-toc-link level-3" href="#dsh-04-2-1-状态机是显式判别联合">2.1 状态机是显式判别联合</a><a class="reading-toc-link level-2" href="#dsh-04-3-收件箱是投影-不是队列">三、收件箱是投影，不是队列</a><a class="reading-toc-link level-3" href="#dsh-04-3-1-认领与归还">3.1 认领与归还</a><a class="reading-toc-link level-2" href="#dsh-04-4-一次步骤的装配">四、一次步骤的装配</a><a class="reading-toc-link level-3" href="#dsh-04-4-1-toolstep-冻结了什么">4.1 ToolStep 冻结了什么</a><a class="reading-toc-link level-2" href="#dsh-04-5-冻结的历史">五、冻结的历史</a><a class="reading-toc-link level-2" href="#dsh-04-6-派发-重试与取消">六、派发、重试与取消</a><a class="reading-toc-link level-2" href="#dsh-04-7-失败步骤的补偿">七、失败步骤的补偿</a><a class="reading-toc-link level-2" href="#dsh-04-8-上下文吃紧时怎么办">八、上下文吃紧时怎么办</a><a class="reading-toc-link level-2" href="#dsh-04-9-这套循环的账单">九、这套循环的账单</a><a class="reading-toc-link level-3" href="#dsh-04-9-1-并发模型">9.1 并发模型</a><a class="reading-toc-link level-2" href="#dsh-04-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-2" href="#dsh-04-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-04-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-04-1-这一层解决什么问题-循环难在那个-再-字上">一、这一层解决什么问题：循环难在那个「再」字上</a><a class="reading-toc-link level-2" href="#dsh-04-2-词汇-回合-步骤与收件箱">二、词汇：回合、步骤与收件箱</a><a class="reading-toc-link level-2" href="#dsh-04-3-它怎么工作-一次步骤从认领走到落盘">三、它怎么工作：一次步骤从认领走到落盘</a><a class="reading-toc-link level-3" href="#dsh-04-3-1-turn-与-step-的边界">3.1 turn 与 step 的边界</a><a class="reading-toc-link level-4" href="#dsh-04-3-1-1-状态机是显式判别联合">状态机是显式判别联合</a><a class="reading-toc-link level-3" href="#dsh-04-3-2-收件箱是投影-不是队列">3.2 收件箱是投影，不是队列</a><a class="reading-toc-link level-4" href="#dsh-04-3-2-1-认领与归还">认领与归还</a><a class="reading-toc-link level-3" href="#dsh-04-3-3-一次步骤的装配">3.3 一次步骤的装配</a><a class="reading-toc-link level-4" href="#dsh-04-3-3-1-toolstep-冻结了什么">ToolStep 冻结了什么</a><a class="reading-toc-link level-3" href="#dsh-04-3-4-冻结的历史">3.4 冻结的历史</a><a class="reading-toc-link level-3" href="#dsh-04-3-5-派发-重试与取消">3.5 派发、重试与取消</a><a class="reading-toc-link level-3" href="#dsh-04-3-6-失败步骤的补偿">3.6 失败步骤的补偿</a><a class="reading-toc-link level-2" href="#dsh-04-4-哪些地方故意不降级-宁可停住-不猜">四、哪些地方故意不降级：宁可停住，不猜</a><a class="reading-toc-link level-2" href="#dsh-04-5-代价-循环与并发的账单">五、代价：循环与并发的账单</a><a class="reading-toc-link level-3" href="#dsh-04-5-1-循环的代价与并发模型">5.1 循环的代价与并发模型</a><a class="reading-toc-link level-4" href="#dsh-04-5-1-1-并发模型">并发模型</a><a class="reading-toc-link level-2" href="#dsh-04-6-怎么验证-循环层能注入的故障">六、怎么验证：循环层能注入的故障</a><a class="reading-toc-link level-2" href="#dsh-04-7-还能接什么-上下文吃紧时的接法">七、还能接什么：上下文吃紧时的接法</a><a class="reading-toc-link level-2" href="#dsh-04-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-04-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>← 上一篇</small><span>会话日志与事件流</span></a></div><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>下一篇 →</small><span>工具调用与能力边界</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>← 上一篇</small><span>会话日志与事件流</span></a></div><div><a href="/2026/12/14/deepseek-harness-05-tool-pipeline/"><small>下一篇 →</small><span>工具调用与能力边界</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

@@ -45,6 +45,8 @@ function parseSource(text) {
   let lead = [];
   let cur = null;
   let sec = null;
+  /* 当前正文该推进哪���数组：h3 的 body，或当前 h4 的 body */
+  let target = null;
 
   const flushSec = () => {
     if (cur && sec) cur.sections.push(sec);
@@ -54,6 +56,7 @@ function parseSource(text) {
     flushSec();
     if (cur) chapters.push(cur);
     cur = null;
+    target = null;
   };
 
   for (const l of lines) {
@@ -61,6 +64,7 @@ function parseSource(text) {
     if (h2) {
       flushChapter();
       cur = { title: h2[1], id: '', pre: [], sections: [] };
+      target = null;
       continue;
     }
     const h3 = l.match(/^###\s+(.+?)\s*$/);
@@ -69,11 +73,18 @@ function parseSource(text) {
       if (!cur) throw new Error('h3 出现在 h2 之前：' + l);
       const title = h3[1];
       const num = title.match(/^(\d+)\.(\d+)/);
-      sec = { no: num ? num[1] + '.' + num[2] : '', title, id: '', body: [] };
+      sec = { no: num ? num[1] + '.' + num[2] : '', title, id: '', body: [], subs: [] };
+      target = sec.body;
       continue;
     }
-    if (/^####\s+/.test(l)) continue; // h4 源稿里不用
-    if (cur && sec) sec.body.push(l);
+    const h4 = l.match(/^####\s+(.+?)\s*$/);
+    if (h4) {
+      if (!cur || !sec) throw new Error('h4 出现在 h3 之前：' + l);
+      sec.subs.push({ title: h4[1], id: '', body: [] });
+      target = sec.subs[sec.subs.length - 1].body;
+      continue;
+    }
+    if (cur && sec) target.push(l);
     else if (cur) cur.pre.push(l);
     else lead.push(l);
   }
@@ -120,6 +131,13 @@ function buildBody(src, no) {
       toc.push({ level: 3, id: sec.id, text: sec.title });
       const body = mdToHtml(sec.body, ctx);
       if (body.trim()) out.push(body);
+      (sec.subs || []).forEach((sub, bi) => {
+        sub.id = uniq('dsh-' + no + '-' + (ci + 1) + '-' + n + '-' + (bi + 1) + '-' + slugify(sub.title));
+        out.push('<h4 id="' + sub.id + '">' + sub.title + '</h4>');
+        toc.push({ level: 4, id: sub.id, text: sub.title });
+        const subBody = mdToHtml(sub.body, ctx);
+        if (subBody.trim()) out.push(subBody);
+      });
     });
   });
 
@@ -155,7 +173,8 @@ function buildPage(chapter, body, toc, prev, next, desc) {
     (prev ? '<a href="' + prev.url + '"><small>← 上一篇</small><span>' + prev.title + '</span></a>' : '') +
     '</div><div>' +
     (next ? '<a href="' + next.url + '"><small>下一篇 →</small><span>' + next.title + '</span></a>' : '') +
-    '</div><a class="article-series-return" href="/categories/' + series.CAT + '/">返回' + series.SERIES + ' ↗</a></nav>';
+    '</div><a class="article-series-return" href="/categories/' + series.CAT + '/">返回' + series.SERIES + ' ↗</a>' +
+    '<a class="article-series-return article-series-glossary" href="/categories/' + series.CAT + '/glossary/">查术语表 ↗</a></nav>';
 
   const url = 'https://www.lianjifu.cn' + series.urlOf(chapter.no);
   const kicker = '源码手记 ' + chapter.no + ' ·';

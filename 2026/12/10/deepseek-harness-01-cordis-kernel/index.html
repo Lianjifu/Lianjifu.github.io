@@ -164,7 +164,7 @@
                   ><span class="series-dot rust"></span
                   ><span
                     ><strong>DeepSeek Harness 源码手记</strong
-                    ><small>拆运行时骨架与能力面</small></span
+                    ><small>从插件内核拆到跨进程契约</small></span
                   ></a
                 >
               </div>
@@ -201,11 +201,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>插件化这个词被用得很滥：拆成目录叫插件化，加个接口也叫插件化。</p>
-  <p>真正能换掉实现、能回滚、能被推导依赖的运行时，代码量往往不大——DeepSeek Harness 的整个插件内核只有 2929 行。这一篇是源码手记系列的第一篇，先把这 2929 行拆开看：它提供了哪几件事，每件事替掉了什么常规做法，以及代价在哪。</p>
+  <p><strong>接哪条线</strong>：这是全系列的第一篇。前面没有文章，后面所有二十二篇都站在这一篇搭的地基上——ctx 代理、服务、事件、effect、epoch、作用域这六个词，从这里一直用到最后一篇。</p>
+  <p><strong>读完能回答</strong>：插件运行时与「把代码拆成文件夹」的区别在哪，必须成立的三件事是什么；插件有哪三种形态、哪四份元数据；ctx 读一个服务要走哪几步，为什么依赖缺失是启动期的硬错误而不是运行期的 <code>undefined</code>；服务为什么是三角色缝合出来的；注册怎么做到可回滚；依赖顺序怎么被推导出来而不是写死在某个 <code>main</code> 里；事件的五种派发模式差在哪；作用域为什么是「注册向下继承、事件向上延伸」。</p>
+  <p><strong>下一篇</strong>：第 02 篇讲运行时拓扑是拼出来的。这一篇给了插件这套积木，第 02 篇讲这些积木怎么被配置装配成一张图，以及热重载失败时整张图怎么回滚。</p>
 </blockquote>
 
-<h2 id="dsh-01-1-插件运行时到底要提供哪几件事">一、插件运行时到底要提供哪几件事</h2>
+<h2 id="dsh-01-1-这一层解决什么问题-什么才算真的插件化">一、这一层解决什么问题：什么才算真的插件化</h2>
 
 <p>这是全系列的第一篇，先把位置摆清楚。五篇的轴是<strong>从上到下走一遍一个 Agent 运行时</strong>：内核机制（这一篇）→ 运行时怎么装配（02）→ 状态存在哪（03）→ 循环怎么跑（04）→ 能力怎么交出去（05）；第 06 篇是把这五篇合起来走一遍的动态导览。素材是 DeepSeek 放出来的开源 Agent 运行时 <code>dsh</code>（<code>deepseek-ai/deepseek-harness</code>），它的插件框架不是 npm 依赖，而是整份 fork 进仓库的 <code>vendor/cordis</code>。</p>
 <p>先把问题说清楚。把代码拆成文件夹不叫插件化——那种拆法换实现仍然要改调用点。插件运行时至少得提供三件事：</p>
@@ -316,7 +317,28 @@ waterfall(...args: any[]) {
 <p class="dsh-lab-note">内核的「能力」不是接口清单，是这几个入口。点任意一处，左边换成那一处的实现。</p>
 </div>
 
-<h2 id="dsh-01-2-插件是什么-三种形态与四份元数据">二、插件是什么：三种形态与四份元数据</h2>
+<h2 id="dsh-01-2-词汇-六个内核概念">二、词汇：六个内核概念</h2>
+
+<p>这六个词贯穿后面二十二篇，正式定义见<a href="/categories/deepseek-harness/glossary/">术语表</a>。这一篇按第三章的出场顺序把它们的形状说一遍。</p>
+<table>
+  <thead>
+    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>插件</td><td>一份能被装进运行时的代码加它的声明；三种形态最后都变成一个 <code>(ctx, config)</code> 调用</td></tr>
+      <tr><td>ctx</td><td>插件拿到世界的唯一入口，能力查找就发生在这里</td></tr>
+      <tr><td>服务</td><td>可注册、可撤销的能力单元，由「提供什么、依赖什么、注册了什么」三样缝合</td></tr>
+      <tr><td>事件</td><td>插件之间的单向通知；五种派发模式差在等不等、串不串、隔不隔离异常</td></tr>
+      <tr><td>effect</td><td>登记在 ctx 上、随 fiber 一起撤销的一段注册；注册与撤销在同一个 effect 里成对出现</td></tr>
+      <tr><td>epoch</td><td>由依赖关系推导出来的激活层数；同层之间没有先后</td></tr>
+      <tr><td>作用域</td><td>一条继承链：注册向下继承，事件向上延伸</td></tr>
+  </tbody>
+</table>
+<p>这六个词的出场顺序本身就是一条依赖链：插件先声明，ctx 才找得到服务；服务齐了，注册才有地方挂；依赖算清了，激活顺序才确定；作用域划好，前面几件事才知道往哪个方向可见。</p>
+
+<h2 id="dsh-01-3-它怎么工作-从插件声明到服务就绪">三、它怎么工作：从插件声明到服务就绪</h2>
+
+<h3 id="dsh-01-3-1-插件是三种形态与四份元数据">3.1 插件是三种形态与四份元数据</h3>
 
 <p>在讲机制之前，先说清楚「插件」在这套设计里到底指什么——这个定义决定了后面所有机制的形状。</p>
 <p><strong>三种形态</strong>（<code>vendor/cordis/src/registry.ts:91</code>）：<strong>函数插件</strong> <code>(ctx, config) =&gt; ...</code>、<strong>类插件</strong> <code>new (ctx, config)</code>、<strong>对象插件</strong> <code>{ apply(ctx, config) }</code>。<code>resolve()</code> 把这三种统一成一个可执行回调（<code>vendor/cordis/src/registry.ts:222</code>）：</p>
@@ -344,9 +366,9 @@ waterfall(...args: any[]) {
 <p>三种形态的差别只在于「谁来做初始化」。函数插件自己管，类插件由框架 <code>new</code> 出来再调可选的初始化钩子，对象插件用 <code>apply</code>。<strong>选哪种形态不影响它能注册什么</strong>——三种形态最后都变成一个 <code>(ctx, config)</code> 的调用。真正的差别只在异步初始化：类形态可以用一个可选的异步初始化钩子（<code>packages/core/agent-loop/src/index.ts:322</code> 就是这种），函数形态则自己写 promise。</p>
 </aside>
 
-<h2 id="dsh-01-3-ctx-是一个带依赖声明的代理">三、ctx 是一个带依赖声明的代理</h2>
+<h3 id="dsh-01-3-2-ctx-是一个带依赖声明的代理">3.2 ctx 是一个带依赖声明的代理</h3>
 
-<h3 id="dsh-01-3-1-读一个属性要走四步">3.1 读一个属性要走四步</h3>
+<h4 id="dsh-01-3-2-1-读一个属性要走四步">读一个属性要走四步</h4>
 
 <p><code>Context</code> 的构造函数把自己包进 Proxy（<code>vendor/cordis/src/context.ts:76</code>）：</p>
 <pre><code class="language-ts">const self = new Proxy&lt;this&gt;(this, ReflectService.handler)
@@ -358,7 +380,7 @@ this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code><
 <p>代价也在这里：读一个服务，代价取决于 fiber 链有多深。插件树越深，属性查找越慢，而这种慢会出现在最热的路径上。</p>
 <p>服务「还没就绪」和「不存在」是两回事。同步读拿到的是实例或 <code>undefined</code>；要等一个服务<strong>可用</strong>，得用服务自己提供的方法，比如启动流程里的 <code>await ctx.get('loader')?.await()</code>（<code>packages/boot/app-boot/src/index.ts:1387</code>）。等待语义挂在服务自己身上，而不是内核的通用机制——因为「就绪」的定义每个服务都不同：Loader 的就绪是配置树挂完，模型适配器的就绪是路由提交完成。</p>
 
-<h3 id="dsh-01-3-2-影子上下文与隔离域">3.2 影子上下文与隔离域</h3>
+<h4 id="dsh-01-3-2-2-影子上下文与隔离域">影子上下文与隔离域</h4>
 
 <p>子上下文靠原型继承生成，<code>extend()</code> 不碰父级（<code>vendor/cordis/src/context.ts:101</code>）：</p>
 <pre><code class="language-ts">extend(meta = {}) {
@@ -378,7 +400,7 @@ this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code><
 <p>这就是「同一个能力在同一套运行时里有多个互不可见的实现」的机制。查服务时用 <code>ctx[symbols.isolate][name]</code> 存的符号比对，<strong>同名的不同域互不可见</strong>。配置行里那个 <code>isolate: { planMode: true }</code> 的选项，走的就是这条路径。</p>
 <p>代价是现在有两套查找规则叠在一起：一套按 fiber 链往上找，一套按隔离域横向分桶。读一段代码时，你得先判断它问的是「谁提供的」还是「哪个域里的」。</p>
 
-<h2 id="dsh-01-4-服务是三角色缝合出来的">四、服务是三角色缝合出来的</h2>
+<h3 id="dsh-01-3-3-服务是三角色缝合出来的">3.3 服务是三角色缝合出来的</h3>
 
 <p>一个能力缝由三部分组成：<strong>服务定义</strong>声明接口、<strong>服务提供者</strong>实现它、<strong>消费者</strong>使用它，通常消费者就是模型可见的工具。</p>
 <p>Cordis 里这件事落在 <code>Service</code> 基类上。构造函数里最后一行是关键（<code>vendor/cordis/src/service.ts:45</code>）：</p>
@@ -404,7 +426,7 @@ this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code><
 <p>盘点这件事内核也管了：<code>fiber.getEffects()</code>（<code>vendor/cordis/src/fiber.ts:596</code>）能列出一个 fiber 名下所有 effect 的标签——每个 <code>ctx.effect()</code> 都带一个 <code>label</code>，排查「谁注册了这个」时有据可查。</p>
 <p>还有两处值得知道的边界。<strong>同一个名字在一个隔离域里只能有一个实现</strong>，重复注册会直接抛 <code>service "name" has been registered at &lt;fiber name&gt;</code>——注意报错里带的是提供者的 fiber 名，报错信息本身就指向了冲突方。<strong>服务卸载时会通知依赖方</strong>，但它的 disposer 会等所有依赖方清理完再把自己从 <code>provisions</code> 里摘掉；这个「先通知、后摘除」的次序保证依赖者在 teardown 期间仍能读到服务。</p>
 
-<h2 id="dsh-01-5-注册是可回滚的-effect">五、注册是可回滚的 effect</h2>
+<h3 id="dsh-01-3-4-注册是可回滚的-effect">3.4 注册是可回滚的 effect</h3>
 
 <p>Cordis 里所有会改变运行时状态的注册——提示词段落、工具 schema、模型路由、事件监听器、服务提供——最终都落到同一个原语：<code>ctx.effect()</code>，实现在 <code>vendor/cordis/src/fiber.ts:446</code>。</p>
 <pre><code class="language-ts">effect(execute: () =&gt; Effect, label = 'anonymous'): any {
@@ -422,7 +444,7 @@ this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code><
   }</code></pre>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-effect.svg" alt="注册即效果：卸载时按相反顺序撤销" loading="lazy"><figcaption>注册即效果：卸载时按相反顺序撤销</figcaption></figure>
 
-<h3 id="dsh-01-5-1-disposer-的三条规矩">5.1 disposer 的三条规矩</h3>
+<h4 id="dsh-01-3-4-1-disposer-的三条规矩">disposer 的三条规矩</h4>
 
 <p><strong>逆序。</strong> 收集的 disposer 用 <code>splice(0).reverse()</code> 执行，后注册的后撤销——这正是「谁依赖谁，谁后卸载」的语义。</p>
 <p><strong>single-shot。</strong> 重复调用 dispose 直接返回同一个 <code>disposalTask</code>，不会执行第二次。</p>
@@ -432,13 +454,13 @@ this.fiber = new Fiber(self, {}, Object.create(null), null, () =&gt; [])</code><
 <p>「卸载期拒绝注册」这条约束的代价是：有些清理逻辑天然会顺手再注册点东西（比如重新挂一个监听器）。这类代码在 Cordis 里必须写成两段——先在清理前把新注册准备好，卸载完成后再挂上去，不能写在 disposer 里面。踩到这条的报错信息很短，只有 <code>INACTIVE_EFFECT</code>，排查时得先想清楚「谁在清理过程中又动了运行时」。</p>
 </aside>
 
-<h3 id="dsh-01-5-2-启动失败要能整体回滚">5.2 启动失败要能整体回滚</h3>
+<h4 id="dsh-01-3-4-2-启动失败要能整体回滚">启动失败要能整体回滚</h4>
 
 <p>插件的启动本身是一个 effect：<code>_runner.execute</code> 调用 <code>runtime.callback(ctx, config)</code>；类形态的插件先 <code>new</code>，再执行实例上的可选异步初始化钩子。</p>
 <p>effect 的执行体抛错时，框架把执行期间已经收集到的清理<strong>全部回滚</strong>，再把原始错误抛给调用方。这一条是「插件加载失败不会留下半拉子状态」的全部依据——模型适配器注册了一半、工具表已经写了三条但服务没起来，这类状态不会残留。</p>
 <p>异步清理还有一层细节：disposer 可以返回 Promise，而<strong>多个调用方可以 join 同一次异步清理</strong>（内层的 <code>effectInertia</code> 机制）。这条不是上游 Cordis 自带的，是这份 fork 自己打的补丁之一——它堵的是「A 和 B 同时卸载同一个插件，各自发起的清理互相把对方的收尾打断」这类竞态。</p>
 
-<h2 id="dsh-01-6-依赖就绪即激活-epoch-把顺序变成推导出来的">六、依赖就绪即激活：epoch 把顺序变成推导出来的</h2>
+<h3 id="dsh-01-3-5-依赖就绪即激活-epoch-把顺序推导出来">3.5 依赖就绪即激活：epoch 把顺序推导出来</h3>
 
 <p>「谁先谁后」不是写死的，而是算出来的。<code>fiber._refresh()</code>（<code>vendor/cordis/src/fiber.ts:639</code>）给每个 fiber 算一个 epoch：</p>
 <pre><code class="language-ts">_refresh() {
@@ -489,7 +511,7 @@ try {
 <p>注意 <code>catch</code> 里也带这个判断：<strong>被取代的那次装载只做清理，不把自己的错误盖到新目标头上</strong>。这个细节决定了并发改配置时错误信息是否可信。</p>
 <p>配置本身在装载前先过一道校验：<code>resolveConfig()</code> 走 <code>internal/config</code> 瀑布，插件声明的 <code>Config</code> schema 在这里把关，不合 schema 的配置在插件启动之前就被拒掉。</p>
 
-<h3 id="dsh-01-6-1-fiber-的六个状态">6.1 fiber 的六个状态</h3>
+<h4 id="dsh-01-3-5-1-fiber-的六个状态">fiber 的六个状态</h4>
 
 <p>fiber 的状态是一个六值枚举（<code>vendor/cordis/src/fiber.ts:177</code>）：PENDING、LOADING、ACTIVE、FAILED、DISPOSED、UNLOADING。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-cordis-lifecycle.svg" alt="fiber 的六个状态与三条主要路径" loading="lazy"><figcaption>fiber 的六个状态与三条主要路径</figcaption></figure>
@@ -501,7 +523,7 @@ try {
 </aside>
 <p>代价是这条链本身成了没人写的文档。插件树一深，「谁把谁拽起来的」就只能靠读代码回答——插件一多，这份推导出来的依赖图会变成新的维护负担。</p>
 
-<h2 id="dsh-01-7-事件有五种派发模式">七、事件有五种派发模式</h2>
+<h3 id="dsh-01-3-6-事件有五种派发模式">3.6 事件有五种派发模式</h3>
 
 <p>Cordis 的事件有五种派发方式，而且<strong>派发模式是事件对外契约的一部分</strong>：<code>emit</code> 只通知不等待、<code>parallel</code> 并行等待、<code>serial</code> 按注册顺序串行、<code>bail</code> 遇到第一个返回值就停、<code>waterfall</code> 是环绕式中间件。</p>
 <p><code>dsh</code> 的事件用 TypeScript 声明合并来声明签名，例如工具的三个关口（<code>packages/core/tools/src/events.ts:8</code>）：</p>
@@ -520,7 +542,7 @@ try {
   }
 }</code></pre>
 
-<h3 id="dsh-01-7-1-waterfall-是环绕式中间件">7.1 waterfall 是环绕式中间件</h3>
+<h4 id="dsh-01-3-6-1-waterfall-是环绕式中间件">waterfall 是环绕式中间件</h4>
 
 <p><code>waterfall</code> 的实现只有二十来行（<code>vendor/cordis/src/events.ts:299</code>），但语义全在里面：</p>
 <pre><code class="language-ts">waterfall(...args: any[]) {
@@ -545,7 +567,7 @@ try {
 <p>还有一个容易被忽略的细节：派发时会跳过已注销的监听器（<code>hooks[index]?.removed</code>）。插件在派发过程中卸载自己，事件链不会因此炸掉。</p>
 <p>派发模式不只是实现细节，还是<strong>可校验的契约</strong>。事件的声明里用 <code>@mode</code> 标签写明模式（<code>packages/core/tools/src/events.ts:16</code> 的三处 <code>@mode waterfall</code>，另两处是 <code>@mode emit</code>），仓库里的生成脚本会把这些声明汇成目录，并比对声明与实际派发点。声明写 <code>waterfall</code>、实际用 <code>emit</code> 派发，这种错配能在构建期被抓住。</p>
 
-<h3 id="dsh-01-7-2-五种模式怎么选">7.2 五种模式怎么选</h3>
+<h4 id="dsh-01-3-6-2-五种模式怎么选">五种模式怎么选</h4>
 
 <table>
   <thead>
@@ -561,7 +583,7 @@ try {
 </table>
 <p>选错模式不会报错，只会悄悄改变语义——所以模式要写进接口契约，而不是靠约定俗成。</p>
 
-<h2 id="dsh-01-8-作用域-注册向下继承-事件向上延伸">八、作用域：注册向下继承，事件向上延伸</h2>
+<h3 id="dsh-01-3-7-作用域-注册向下继承-事件向上延伸">3.7 作用域：注册向下继承，事件向上延伸</h3>
 
 <p><code>dsh</code> 在 Cordis 之上加了一层作用域过滤，规则是两条方向相反的。</p>
 <p><strong>注册视图向下继承</strong>——子作用域看得见祖先那一层注册的服务与工具。<strong>事件准入向上延伸</strong>——祖先的监听器收得到后代作用域发出的事件，反过来不行。</p>
@@ -600,7 +622,19 @@ try {
 <p>代价是层与层怎么合并有两条读法。<code>ScopedLayers</code>（<code>packages/core/scope/src/store.ts:159</code>）持有全局层加每作用域的覆盖层，<code>merge()</code> 按「全局 → 最远祖先 → 最近作用域」逐层叠加，最近作用域遮蔽同名项；而 <code>peek()</code> 刻意<strong>不</strong>看祖先链——代码注释写得很直白：调用方问的是「这个作用域自己贡献了什么」，不该顺手捡到祖先的（<code>packages/core/scope/src/store.ts:176</code>）。需要继承时用 <code>chainLayers()</code>，它按祖先到自身的顺序返回，让最近的作用域拥有最后一句话。</p>
 <p>这两条规则叠在一起，构成一个可以拿来验收的模型：<strong>同一件事，注册向下传播，事件向上传播</strong>。某个 Agent 里新增的工具，祖先看得见；某个 Agent 里发生的工具调用，祖先收得到，但隔壁 Agent 收不到。</p>
 
-<h2 id="dsh-01-9-这套内核的账单">九、这套内核的账单</h2>
+<h2 id="dsh-01-4-哪些地方故意不降级">四、哪些地方故意不降级</h2>
+
+<p>这套内核里有好几处「拿不到就停住」的选择。它们不是保守，是<strong>有具体故障要挡</strong>——降级之后系统会给出一个看起来能用、其实语义已经变了的结果。</p>
+<p><strong>依赖缺失是硬错误。</strong> 读一个没声明也没人提供的能力，抛 <code>cannot get property "xxx" without inject</code>（<code>vendor/cordis/src/reflect.ts:158</code>），不是返回 <code>undefined</code>。</p>
+<p>区别在调用方手里：返回 <code>undefined</code>，调用方多半会写 <code>ctx.foo?.bar()</code>，然后在别处炸掉；抛错则把「你少声明了依赖」摆到栈顶。</p>
+<p><strong>「没就绪」与「不存在」不合并。</strong> 这两件事如果都表达成 <code>undefined</code>，调用方就没法区分「再等等就好」和「根本没这个能力」。所以内核只给前者一个明确的等待入口，而且等待语义挂在服务自己身上（<code>await ctx.get('loader')?.await()</code>，<code>packages/boot/app-boot/src/index.ts:1387</code>）——因为「就绪」的定义每个服务都不同，内核不知道，只能让服务自己说。</p>
+<p><strong>配置不合 schema 就在启动前被拒</strong>（<code>vendor/cordis/src/registry.ts:103</code>），而不是启动后崩在一个无关的位置。</p>
+<p><strong>隔离域里没有实现就直接抛错</strong>（<code>vendor/cordis/src/context.ts:126</code>），<strong>不回落父域</strong>。回落是很危险的默认：它会让「以为用了 A 的域」悄悄拿到 B 的实现，而且直到某个字段的值不对才被发现。</p>
+<p><strong>瀑布否决到底。</strong> 监听器不调 <code>next()</code>，内置行为也不执行——而不是「内置的先做，监听器再补一层」。后者会让「我拦截一下」变成「我改一下」，而这两件事在权限与计费这类场景里完全不同。</p>
+<p><strong>卸载期再注册被拒。</strong> fiber 已经 inactive 之后再注册，抛 <code>INACTIVE_EFFECT</code>，不留残留。</p>
+<p><strong>失败的插件不自愈。</strong> 一次装载失败后改配置，插件仍停在 FAILED，直到显式 update。它不会「下次读的时候顺便好了」——因为失败的原因可能还在。</p>
+
+<h2 id="dsh-01-5-代价-这套内核的账单">五、代价：这套内核的账单</h2>
 
 <table>
   <thead>
@@ -616,7 +650,7 @@ try {
 </table>
 <p><strong>热路径上多了一层间接</strong>这一条最容易被忽略：属性读要穿代理、事件派发要穿 fiber 链与作用域链、服务查找要穿隔离域表。这几层在配置期和启动期几乎不计成本，但它们出现在模型每一步、每个工具调用的路径上。性能敏感的代码要么接受这层开销，要么把结果缓存下来——<code>dsh</code> 自己对模型历史就是这么做的：推导出来后逐条冻结（那是源码手记第 04 篇的内容）。</p>
 
-<h2 id="dsh-01-10-运行期怎么验证内核的这些性质">十、运行期怎么验证内核的这些性质</h2>
+<h2 id="dsh-01-6-怎么验证-内核的这些性质">六、怎么验证：内核的这些性质</h2>
 
 <p>内核的每条性质都该有一条能注入的故障，否则它只是一句设计主张。</p>
 <table>
@@ -637,7 +671,15 @@ try {
 </table>
 <p>验证顺序也有讲究：先在<strong>单插件</strong>层面验机制（逆序、否决、拒绝注册），再在<strong>多插件</strong>层面验推导（依赖没齐、换实现触发重载）。前者失败是实现 bug，后者失败往往是插件树配错了——这两类问题的排查路径完全不同，混在一起查会浪费时间。</p>
 
-<h2 id="dsh-01-11-自检清单">自检清单</h2>
+<h2 id="dsh-01-7-还能接什么">七、还能接什么</h2>
+
+<p>内核本身只有九个文件，但留了几个明确的扩展点。</p>
+<p><strong>换一种插件形态。</strong> 三种形态只影响「谁来做初始化」，不影响插件能注册什么。</p>
+<p><strong>声明你要改哪一段执行。</strong> <code>intercept</code> 字段让「我打算在哪些事件里插一脚」变成可声明的事实，而不是靠读代码猜。</p>
+<p><strong>让同一个能力有多个互不可见的实现。</strong> <code>isolate()</code> 给某个服务名造一个域；同一个 <code>label</code> 传给两次 <code>isolate()</code> 会把两个域接在一起。配置行里那个 <code>isolate: { planMode: true }</code> 走的正是这条路径。</p>
+<p><strong>自己打内核的补丁。</strong> <code>vendor/cordis</code> 是整份 fork 进仓库的，不是 npm 依赖。这让上游 PR 可以提前合入、自有改动也能直接落进同一份源码，代价是同步与补丁都归自己——见第五章那笔账。</p>
+
+<h2 id="dsh-01-8-自检清单">自检清单</h2>
 
 <ul class="dsh-checklist">
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的插件注册是不是都挂了 disposer？没挂的话，插件卸载后会留下什么？</li>
@@ -652,14 +694,13 @@ try {
 <li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>插件树超过二十个插件时，你能说清谁依赖谁吗？</li>
 </ul>
 
-<h2 id="dsh-01-12-小结">小结</h2>
+<h2 id="dsh-01-9-小结">小结</h2>
 
 <p>Cordis 这 2929 行做的就三件事：把服务查找变成沿依赖链的推导，把注册变成可回滚的效果，把事件变成五种有明确语义的派发模式。上下文代理、服务三角色、epoch 推导、作用域方向，都是这三件事的展开。</p>
 <p>它最值得学的地方是<strong>把「顺序」从代码里拿出来</strong>：不写启动顺序，只写依赖声明，顺序由 uid 拼出的 epoch 推导；不写清理逻辑，只写注册，清理由 disposer 逆序完成。它最贵的地方也在这儿——推导出来的东西没人写文档，所以插件一多，读代码就成了唯一的排障手段。</p>
-<p>下一篇讲上一层：这些机制怎么被配置树组装成一台可以启动的运行时——四层补丁、逐行结算、以及「根配置恒为空」这条反直觉的强约束。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-01-1-插件运行时到底要提供哪几件事">一、插件运行时到底要提供哪几件事</a><a class="reading-toc-link level-2" href="#dsh-01-2-插件是什么-三种形态与四份元数据">二、插件是什么：三种形态与四份元数据</a><a class="reading-toc-link level-2" href="#dsh-01-3-ctx-是一个带依赖声明的代理">三、ctx 是一个带依赖声明的代理</a><a class="reading-toc-link level-3" href="#dsh-01-3-1-读一个属性要走四步">3.1 读一个属性要走四步</a><a class="reading-toc-link level-3" href="#dsh-01-3-2-影子上下文与隔离域">3.2 影子上下文与隔离域</a><a class="reading-toc-link level-2" href="#dsh-01-4-服务是三角色缝合出来的">四、服务是三角色缝合出来的</a><a class="reading-toc-link level-2" href="#dsh-01-5-注册是可回滚的-effect">五、注册是可回滚的 effect</a><a class="reading-toc-link level-3" href="#dsh-01-5-1-disposer-的三条规矩">5.1 disposer 的三条规矩</a><a class="reading-toc-link level-3" href="#dsh-01-5-2-启动失败要能整体回滚">5.2 启动失败要能整体回滚</a><a class="reading-toc-link level-2" href="#dsh-01-6-依赖就绪即激活-epoch-把顺序变成推导出来的">六、依赖就绪即激活：epoch 把顺序变成推导出来的</a><a class="reading-toc-link level-3" href="#dsh-01-6-1-fiber-的六个状态">6.1 fiber 的六个状态</a><a class="reading-toc-link level-2" href="#dsh-01-7-事件有五种派发模式">七、事件有五种派发模式</a><a class="reading-toc-link level-3" href="#dsh-01-7-1-waterfall-是环绕式中间件">7.1 waterfall 是环绕式中间件</a><a class="reading-toc-link level-3" href="#dsh-01-7-2-五种模式怎么选">7.2 五种模式怎么选</a><a class="reading-toc-link level-2" href="#dsh-01-8-作用域-注册向下继承-事件向上延伸">八、作用域：注册向下继承，事件向上延伸</a><a class="reading-toc-link level-2" href="#dsh-01-9-这套内核的账单">九、这套内核的账单</a><a class="reading-toc-link level-2" href="#dsh-01-10-运行期怎么验证内核的这些性质">十、运行期怎么验证内核的这些性质</a><a class="reading-toc-link level-2" href="#dsh-01-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-01-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-01-1-这一层解决什么问题-什么才算真的插件化">一、这一层解决什么问题：什么才算真的插件化</a><a class="reading-toc-link level-2" href="#dsh-01-2-词汇-六个内核概念">二、词汇：六个内核概念</a><a class="reading-toc-link level-2" href="#dsh-01-3-它怎么工作-从插件声明到服务就绪">三、它怎么工作：从插件声明到服务就绪</a><a class="reading-toc-link level-3" href="#dsh-01-3-1-插件是三种形态与四份元数据">3.1 插件是三种形态与四份元数据</a><a class="reading-toc-link level-3" href="#dsh-01-3-2-ctx-是一个带依赖声明的代理">3.2 ctx 是一个带依赖声明的代理</a><a class="reading-toc-link level-4" href="#dsh-01-3-2-1-读一个属性要走四步">读一个属性要走四步</a><a class="reading-toc-link level-4" href="#dsh-01-3-2-2-影子上下文与隔离域">影子上下文与隔离域</a><a class="reading-toc-link level-3" href="#dsh-01-3-3-服务是三角色缝合出来的">3.3 服务是三角色缝合出来的</a><a class="reading-toc-link level-3" href="#dsh-01-3-4-注册是可回滚的-effect">3.4 注册是可回滚的 effect</a><a class="reading-toc-link level-4" href="#dsh-01-3-4-1-disposer-的三条规矩">disposer 的三条规矩</a><a class="reading-toc-link level-4" href="#dsh-01-3-4-2-启动失败要能整体回滚">启动失败要能整体回滚</a><a class="reading-toc-link level-3" href="#dsh-01-3-5-依赖就绪即激活-epoch-把顺序推导出来">3.5 依赖就绪即激活：epoch 把顺序推导出来</a><a class="reading-toc-link level-4" href="#dsh-01-3-5-1-fiber-的六个状态">fiber 的六个状态</a><a class="reading-toc-link level-3" href="#dsh-01-3-6-事件有五种派发模式">3.6 事件有五种派发模式</a><a class="reading-toc-link level-4" href="#dsh-01-3-6-1-waterfall-是环绕式中间件">waterfall 是环绕式中间件</a><a class="reading-toc-link level-4" href="#dsh-01-3-6-2-五种模式怎么选">五种模式怎么选</a><a class="reading-toc-link level-3" href="#dsh-01-3-7-作用域-注册向下继承-事件向上延伸">3.7 作用域：注册向下继承，事件向上延伸</a><a class="reading-toc-link level-2" href="#dsh-01-4-哪些地方故意不降级">四、哪些地方故意不降级</a><a class="reading-toc-link level-2" href="#dsh-01-5-代价-这套内核的账单">五、代价：这套内核的账单</a><a class="reading-toc-link level-2" href="#dsh-01-6-怎么验证-内核的这些性质">六、怎么验证：内核的这些性质</a><a class="reading-toc-link level-2" href="#dsh-01-7-还能接什么">七、还能接什么</a><a class="reading-toc-link level-2" href="#dsh-01-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-01-9-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div></div><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>下一篇 →</small><span>配置装配与运行时拓扑</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div></div><div><a href="/2026/12/11/deepseek-harness-02-boot-composition/"><small>下一篇 →</small><span>配置装配与运行时拓扑</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

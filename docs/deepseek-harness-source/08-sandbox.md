@@ -6,11 +6,13 @@ section: 源码手记
 slug: sandbox
 ---
 
-> 第二辑讲的是能力面。这一篇拆的是执行侧的第一道门：模型能改世界的那条通道上，「哪些文件不许动」这条规则由谁说了算，以及它说不说算的时候怎么失败。
+> **接哪条线**：第 07 篇拆的是请求送出去的那一段。这一篇接着往下走一层：模型让工具做的事在哪儿执行。工具管线（第 05 篇）讲的是「一次执行要过哪六道关口」，没讲「这次执行能碰到什么」——同一个工具在只读沙箱里和全权模式下是两回事，区别不在工具代码里。
 >
-> 这一篇的结论先摆出来：**沙箱的全部意义在于它不是可选项**。装不上就失败，绝不降级裸跑。
+> **读完能回答**：三档文件访问策略怎么从配置里的一句声明变成真正拦得住的强制，进程内围栏、子进程包装、远端守护进程这三条路径各管到哪一步；沙箱装不上的时候系统是怎么失败的，为什么「装不上就照常跑」会把沙箱降级成一个可选项；策略被违反之后有哪几条路能让这次调用继续，粒度分别是什么。
+>
+> **下一篇**：第 09 篇讲权限审批与交互回合。沙箱管的是「在哪里执行、能碰什么」，它答不了「谁点头」——要写工作区得有人批，这件事得由另一套机制管。
 
-## 一、执行边界为什么不能只写在配置里
+## 一、这一层解决什么问题：执行边界为什么不能只写在配置里
 
 模型能做的事无非两种：开口说话，动手调工具。说话进不了世界，工具可以。所以「模型能不能改这个文件」这个问题，最终要由一个**模型改不了的东西**来回答。
 
@@ -38,7 +40,7 @@ slug: sandbox
 判断一套沙箱设计，只看两件事：**它的默认值朝哪边倒**，以及**它装不上的时候怎么办**。策略写得再细，如果默认值是宽松的、失败时是降级的，那么沙箱只是一段可以绕过的建议。
 :::
 
-## 二、三个概念：模式、策略、强制结果
+## 二、词汇：模式、策略、强制结果
 
 这套源码只有三个概念，剩下全是它们的组合。分清这三个，后面所有的复杂度都有位置放。
 
@@ -155,11 +157,16 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 `runnerFailureRules` 标记的是 runner **在执行命令之前**就失败了的证据（`packages/sandbox/sandbox/src/index.ts:100`），本篇第五章的主角。
 
-## 三、策略从哪来：三级优先级与工作区根
+
+模式、策略、强制结果这三个词再加上 fail-closed，[术语表](/categories/deepseek-harness/glossary/)里各有一条；这一篇按它们在一次执行里的出场顺序讲。
+
+## 三、它怎么工作：策略怎么落成强制
+
+### 3.1 策略从哪来：三级优先级与工作区根
 
 `ctx.sandboxPolicy.resolve()` 是唯一的解析入口（`packages/sandbox/sandbox-policy/src/index.ts:212`）。它返回完整的一份策略，调用方不需要自己拼。
 
-### 3.1 模式的三级优先级
+#### 模式的三级优先级
 
 优先级写在返回语句里，一行就够（`packages/sandbox/sandbox-policy/src/index.ts:219`）：显式传入的已批准模式，会话最后一次 `sandbox/mode` 事件，部署默认值。
 
@@ -169,7 +176,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 代价：`sandbox/mode` 是 log-only 事件，不进模型对话历史，只进系统上下文。排查「这次为什么能写」时，要去会话事件表里翻，不能在对话里找。
 
-### 3.2 工作区根的三个来源
+#### 工作区根的三个来源
 
 `workspace-write` 的边界就是「工作区根」，所以它从哪来很要紧。`sessionWorkspaceRoot`（`packages/sandbox/sandbox-policy/src/index.ts:230`）按顺序取：
 
@@ -181,7 +188,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 这意味着**宿主把会话挪到别的目录，边界就跟着挪**。工作区不是配置里写死的常量。
 
-### 3.3 额外可写目录
+#### 额外可写目录
 
 `additionalWritableRoots` 是配置项与会话运行期注册的合集，两者在解析时一起快照（`packages/sandbox/sandbox-policy/src/index.ts:215`）。执行的时候再校验一遍：路径缺失、不是目录、是符号链接，都拒绝（`packages/sandbox/sandbox/src/roots.ts:36`）。
 
@@ -189,15 +196,15 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 ![策略从哪来：三级优先级与工作区根](figs/dsh-sandbox-resolve.svg)
 
-### 3.4 策略也进系统提示
+#### 策略也进系统提示
 
 `renderPolicyContext`（`packages/sandbox/sandbox-policy/src/index.ts:62`）把当前策略写进系统提示，让模型知道自己的处境。这句话里有一句很克制：**不要仅因为这个策略就拒绝必要的修改**——模型该试就试，碰壁了工具会告诉它边界在哪。
 
-## 四、同一份策略，三条强制路径
+### 3.2 同一份策略，三条强制路径
 
 策略解析完只是拿到了一份声明。要让它生效，得看它落到哪条路径上。这套源码里有三条路径，机制完全不同，但吃的是同一份策略。
 
-### 4.1 进程内文件围栏：fs-sandbox
+#### 进程内文件围栏：fs-sandbox
 
 `SandboxedFileSystem`（`packages/fs/fs-sandbox/src/index.ts:55`）继承 `LocalFileSystem`，把 resolve、stat、读取、列举、原子写、读-改-写临界区全部继承下来，只在**六个改动类操作**上各加一道围栏。读取一律放行——三档模式都允许读。
 
@@ -215,7 +222,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 代价：这个围栏只在走文件工具时生效。绕过文件工具直接调 `ctx.fs` 的路径如果不传 `sandboxPolicy`，就落到部署默认值上（`packages/fs/fs-sandbox/src/index.ts:178`）。
 
-### 4.2 子进程包装：bash-sandbox
+#### 子进程包装：bash-sandbox
 
 `SandboxBashExecutor`（`packages/shell/bash-sandbox/src/index.ts:45`）继承 `LocalBashExecutor`，做法是把命令交给 `ctx.sandbox` 包一层，拿到替换后的 argv 再 spawn。
 
@@ -223,7 +230,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 **每个进程单独记一份事实。** `processFacts`（`packages/shell/bash-sandbox/src/index.ts:59`）按进程存下这次的模式、`enforcement`、拒绝方言、runner 失败规则。不同调用的后端方言可能不同，共用一个「最近一次包装」的值会用错的规则去归因。
 
-### 4.3 远端执行环境：environment 守护进程
+#### 远端执行环境：environment 守护进程
 
 第三条路径在 `packages/experimental/environment/` 里。一次运行带着 `SandboxExecutionPolicy` 发到目标机，守护进程在**自己那台机器上**解析这份策略：`runSandbox`（`packages/experimental/environment/src/sandbox.ts:152`）算出这次运行的沙箱事实，`confinedExec`（`packages/experimental/environment/src/sandbox.ts:206`）逐个包装命令，`execFacts`（`packages/experimental/environment/src/sandbox.ts:228`）判定某次 exec 的失败是不是被拒的文件效果。
 
@@ -239,11 +246,109 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 代价：三套实现，同一套「模式」语义要自己对齐。收益是换执行环境不用改工具代码。
 
-## 五、fail-closed：装不上就不跑
+### 3.3 拒绝之后：三条让调用继续的路
+
+策略说「不许写」之后，事情并没有结束。模型会继续尝试，人也会需要某些写入。源码给了三条路，粒度和批准强度都不同。
+
+#### 提权：一次性的更宽模式
+
+`WIDER_MODES`（`packages/sandbox/sandbox/src/escalation.ts:64`）定义了加法阶梯：`read-only` 可以申请 `workspace-write` 或 `danger-full-access`，`workspace-write` 只能申请 `danger-full-access`。
+
+`approveEscalation`（`packages/sandbox/sandbox/src/escalation.ts:223`）是判定过程，顺序是硬的：
+
+1. 请求的模式等于或窄于当前有效模式，直接返回当前模式，不问人（`packages/sandbox/sandbox/src/escalation.ts:225`）。**沙箱只放宽，不收紧。**
+2. 要更宽但不在阶梯上，抛 `SANDBOX_ESCALATION_INVALID_ARGUMENT`（`packages/sandbox/sandbox/src/escalation.ts:229`）。
+3. 没有审批服务，或者这次调用没有 Agent 可路由，抛 `SANDBOX_ESCALATION_UNAVAILABLE`——**失败，不是放行**（`packages/sandbox/sandbox/src/escalation.ts:235`）。
+4. 用户拒绝是 `SANDBOX_ESCALATION_REJECTED`，审批中途取消是 `SANDBOX_ESCALATION_CANCELLED`（`packages/sandbox/sandbox/src/escalation.ts:263`）。
+
+提权只对**这一次调用**生效。下一次调用重新解析策略，又回到原档。
+
+模型侧有一套配套词汇。`sandboxDenialMarker`（`packages/sandbox/sandbox/src/escalation.ts:108`）是统一的拒绝标记，`escalationHintMarker`（`packages/sandbox/sandbox/src/escalation.ts:121`）是同回合的提权提示。提示挂在决定点上，模型不必回头去翻工具描述。参数上 `sandbox_permissions` 与 `justification` 必须成对出现，理由不能是空串（`packages/sandbox/sandbox/src/escalation.ts:88`）。
+
+#### 授权：给一个目录开一张许可
+
+`registerWritableRoot`（`packages/sandbox/sandbox-policy/src/index.ts:252`）给某个会话的**后续** workspace-write 操作多开一个目录。它是运行期状态，不进日志；dispose 只撤自己那一条；已经在跑的操作和进程保留已解析的权限。Windows 上额外目录授权只对 harness 文件工具生效，进程看不到它们（`packages/sandbox/sandbox/src/index.ts:59`）。
+
+#### 换模式：整个会话换一档
+
+`setSandboxMode` 追加一条 `sandbox/mode` 事件（`packages/sandbox/sandbox-policy/src/session-mode.ts:53`）。这是最粗的一档：影响该会话之后的所有受限调用，写进日志所以能重放。
+
+三条路的粒度分别是「一次调用」「一个目录」「整个会话」，批准强度分别是「有人点同意」「没人管」「没人管但留痕」。混用会出「这次写到底谁批准的」说不清的情况。
+
+代价：提权这条路每次都要走一遍审批交互，模型在一个被反复拒绝的任务上会消耗很多轮次。
+
+### 3.4 沙箱之外的三道守门
+
+#### 第一辑里沙箱只出现过一次
+
+第 05 篇讲工具调用与能力边界的时候，沙箱在扩展面那张表里出现过一行，备注是「三档文件访问策略；无法强制时失败，绝不降级裸跑」。讲能力缝的时候还有一句「沙箱不是更严的本地」。
+
+这一篇拆的是那一行下面的东西。
+
+**第一辑讲的是缝。** `ctx.sandbox` 是服务定义，一个抽象类（`packages/sandbox/sandbox/src/index.ts:209`）；`sandbox-local` 是提供方；`bash-sandbox` 与 `fs-sandbox` 是消费者。三个角色齐全，缝就成立。
+
+**这一篇讲的是缝里面。** 模式怎么解析、策略怎么落到强制、装不上的时候怎么失败、失败之后怎么分责任。
+
+第一辑那句「选择权在配置里，不在代码里」，在这一篇有具体落点：提供方是插件，装哪个插件由配置决定，而工具代码一行不改。`fs-sandbox` 继承 `fs-local`，`bash-sandbox` 继承 `bash-local`，继承来的全是实际执行逻辑，围栏只是加在上面的一层。
+
+第一辑那句「沙箱不是更严的本地，是同世界约束」，在这一篇补上后半句：它管的是**文件效果**，网络与进程可见性不在这套词汇里（`packages/sandbox/sandbox/src/index.ts:36`）。想要真正的隔离，得换容器、microVM 或远程执行器，不是换一个沙箱档位。
+
+执行边界不只是「能不能写这个文件」。还有三件事会让一次运行失控，而且它们和沙箱是两套独立的机制——沙箱管权限，这三道管的是**规模、时长和节奏**。
+
+#### 溢出：spill
+
+工具结果可能大到一次就把整轮上下文撑爆。spill 存储把超长文本落到磁盘，模型拿到的只是一个定位符加一句检索指引。
+
+`bound`（`packages/spill/spill-policy/src/index.ts:92`）先估 token，超过 `maxInlineTokens` 就存。存下来的是完整原文，模型看到的是**保留下来的首尾加一段省略号**：`retainContent`（`packages/spill/spill-policy/src/retention.ts:48`）把预算对半分给头尾，中间用 `[...]` 断开。
+
+图片不可分割，所以预算切在一张图上时，那部分预算就浪费了。
+
+两个容易被忽略的细节。**通知本身也要算钱**：预留的那份预算要够放下省略通知，放不下就直接抛错（`packages/spill/spill-policy/src/index.ts:114`）。**存失败不是失败**：保存出错时保留内联内容，只 warn 一句，不把一次成功的工具调用变成 `isError`（`packages/spill/spill-policy/src/index.ts:129`）。
+
+本地后端把文件写在私有根下的会话目录里，随机文件名，排他且仅所有者可写（`packages/spill/spill-local/src/store.ts:108`）。
+
+**它拦什么**：一个巨大的工具结果吃掉整轮上下文。
+
+**它拦不住什么**：模型主动把内容读回来；也拦不住许多个中等结果叠加——预算是按单个结果算的。
+
+#### 超时：timeout-policy
+
+工具自己声明 `timeoutMs`，包装器给它装一个截止时间（`packages/guard/timeout-policy/src/index.ts:56`、`packages/guard/timeout-policy/src/index.ts:61`）。
+
+自己的定时器触发时，结果被换成一份结构化的 `TOOL_TIMEOUT`（`packages/guard/timeout-policy/src/index.ts:41`）。判定用的是**错误码的作用域**：只有码是本插件自己的那个 `TOOL_TIMEOUT` 才算它的定时器打响了，外层传下来的截止时间会被当成普通的取消（`packages/guard/timeout-policy/src/index.ts:73`）。
+
+工具没声明 `timeoutMs` 就直接放行，不装截止时间（`packages/guard/timeout-policy/src/index.ts:58`）。
+
+**它拦什么**：一个挂住的调用把整个回合吊死。
+
+**它拦不住什么**：不理会 `signal` 的工具——取消是协作式的，工具必须自己实现；也拦不住合法的长时间任务，那属于后台作业那条路。
+
+#### 重复：repeat-tool-reminder
+
+这个守卫数的是「同一个 Agent 连续调同一个工具、参数完全相同」（`packages/guard/repeat-tool-reminder/src/index.ts:205`）。参数先做深键排序再序列化，所以只有属性顺序不同的两次调用算作同一次（`packages/guard/repeat-tool-reminder/src/index.ts:118`）。
+
+默认阈值是 `[3, 5, 8]`（`packages/guard/repeat-tool-reminder/src/index.ts:60`）。第一个阈值给一句温和提醒，之后给一份详细的：工具名、连续次数、参数预览（`packages/guard/repeat-tool-reminder/src/index.ts:78`）。参数预览有长度上限，但链的键永远比完整的规范串——预览短了不影响判定精度。
+
+用户插话会清掉整条链（`packages/guard/repeat-tool-reminder/src/index.ts:241`）。跨一条用户消息的重复不算循环。
+
+被拒绝的调用也计数（`packages/guard/repeat-tool-reminder/src/index.ts:200`）。模型死磕一个被拒的调用，正是要打断的那种循环。
+
+**它拦什么**：原地打转。
+
+**它拦不住什么**：它只能**提醒**——往上下文里塞一条消息，不否决任何调用（`packages/guard/repeat-tool-reminder/src/index.ts:231`）。真正正当的重复调用，比如轮询一个文件，会收到误报，除非把那个工具写进 `restartCountAfter`（`packages/guard/repeat-tool-reminder/src/index.ts:44`）。
+
+![三道守门：各拦什么、各拦不住什么](figs/dsh-sandbox-guards.svg)
+
+代价：三道都不是强制边界。spill 是尽力而为，timeout 依赖工具配合，repeat 只能提醒。所以它们的失败形态是同一种——**看起来还在跑，其实已经失控了**。
+
+
+## 四、哪些地方故意不降级：装不上就不跑
+
+### 4.1 fail-closed：装不上就不跑
 
 这是本篇最要紧的一章。
 
-### 5.1 探测与仲裁
+#### 探测与仲裁
 
 `PLATFORM_CHAINS`（`packages/sandbox/sandbox-local/src/index.ts:179`）给出每个平台的 runner 链：Linux 是 `bwrap` 然后 `landlock`，macOS 只有 `seatbelt`，Windows 只有 `windows-acl`。
 
@@ -251,7 +356,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 探测是真跑一遍。bwrap 用只读的 profile 包一次 `true`（`packages/sandbox/sandbox-local/src/index.ts:89`），Seatbelt 同理（`packages/sandbox/sandbox-local/src/index.ts:106`），Windows 的 ACL runner 用 `cmd /c exit 0`（`packages/sandbox/sandbox-local/src/index.ts:126`）。有超时保护，默认 5000 毫秒（`packages/sandbox/sandbox-local/src/index.ts:276`）。
 
-### 5.2 不可用时失败，绝不降级
+#### 不可用时失败，绝不降级
 
 `selectRunner`（`packages/sandbox/sandbox-local/src/index.ts:547`）见到 `unavailable` 就抛 `SandboxUnavailableError`，错误码 `SANDBOX_UNAVAILABLE`（`packages/sandbox/sandbox/src/index.ts:143`）。
 
@@ -261,7 +366,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 `SandboxUnavailableError` 的错误消息直接给出补救清单：装 bubblewrap、换 Landlock 内核、确认 `sandbox-exec` 可用，或者把消费者切到 `danger-full-access`（`packages/sandbox/sandbox/src/index.ts:153`）。**降级是一个显式的决定，不是默认行为。**
 
-### 5.3 装上了，但准备失败
+#### 装上了，但准备失败
 
 另一类失败不是「没有 runner」，而是「有 runner，但准备不出宿主状态」。`SandboxPreparationError`（`packages/sandbox/sandbox/src/index.ts:182`）有两个码：
 
@@ -272,7 +377,7 @@ export const SANDBOX_UNAVAILABLE = 'SANDBOX_UNAVAILABLE'</code></pre>
 
 准备失败时提供方先回滚再抛错，命令不跑（`packages/sandbox/sandbox/src/index.ts:179`）。
 
-### 5.4 「命令没跑」与「命令被拒」必须分开
+#### 「命令没跑」与「命令被拒」必须分开
 
 这是 fail-closed 里最容易做错的地方，也是第五章真正的技术内容。
 
@@ -291,132 +396,8 @@ spawn 阶段的归因更保守。`isRunnerSpawnFailure`（`packages/sandbox/sand
 
 代价：每个新后端都要维护一组方言签名，而且这套规则本身是一个长期维护点。收益是失败时能立刻分清是环境的错还是命令的错。
 
-## 六、拒绝之后：三条让调用继续的路
 
-策略说「不许写」之后，事情并没有结束。模型会继续尝试，人也会需要某些写入。源码给了三条路，粒度和批准强度都不同。
-
-### 6.1 提权：一次性的更宽模式
-
-`WIDER_MODES`（`packages/sandbox/sandbox/src/escalation.ts:64`）定义了加法阶梯：`read-only` 可以申请 `workspace-write` 或 `danger-full-access`，`workspace-write` 只能申请 `danger-full-access`。
-
-`approveEscalation`（`packages/sandbox/sandbox/src/escalation.ts:223`）是判定过程，顺序是硬的：
-
-1. 请求的模式等于或窄于当前有效模式，直接返回当前模式，不问人（`packages/sandbox/sandbox/src/escalation.ts:225`）。**沙箱只放宽，不收紧。**
-2. 要更宽但不在阶梯上，抛 `SANDBOX_ESCALATION_INVALID_ARGUMENT`（`packages/sandbox/sandbox/src/escalation.ts:229`）。
-3. 没有审批服务，或者这次调用没有 Agent 可路由，抛 `SANDBOX_ESCALATION_UNAVAILABLE`——**失败，不是放行**（`packages/sandbox/sandbox/src/escalation.ts:235`）。
-4. 用户拒绝是 `SANDBOX_ESCALATION_REJECTED`，审批中途取消是 `SANDBOX_ESCALATION_CANCELLED`（`packages/sandbox/sandbox/src/escalation.ts:263`）。
-
-提权只对**这一次调用**生效。下一次调用重新解析策略，又回到原档。
-
-模型侧有一套配套词汇。`sandboxDenialMarker`（`packages/sandbox/sandbox/src/escalation.ts:108`）是统一的拒绝标记，`escalationHintMarker`（`packages/sandbox/sandbox/src/escalation.ts:121`）是同回合的提权提示。提示挂在决定点上，模型不必回头去翻工具描述。参数上 `sandbox_permissions` 与 `justification` 必须成对出现，理由不能是空串（`packages/sandbox/sandbox/src/escalation.ts:88`）。
-
-### 6.2 授权：给一个目录开一张许可
-
-`registerWritableRoot`（`packages/sandbox/sandbox-policy/src/index.ts:252`）给某个会话的**后续** workspace-write 操作多开一个目录。它是运行期状态，不进日志；dispose 只撤自己那一条；已经在跑的操作和进程保留已解析的权限。Windows 上额外目录授权只对 harness 文件工具生效，进程看不到它们（`packages/sandbox/sandbox/src/index.ts:59`）。
-
-### 6.3 换模式：整个会话换一档
-
-`setSandboxMode` 追加一条 `sandbox/mode` 事件（`packages/sandbox/sandbox-policy/src/session-mode.ts:53`）。这是最粗的一档：影响该会话之后的所有受限调用，写进日志所以能重放。
-
-三条路的粒度分别是「一次调用」「一个目录」「整个会话」，批准强度分别是「有人点同意」「没人管」「没人管但留痕」。混用会出「这次写到底谁批准的」说不清的情况。
-
-代价：提权这条路每次都要走一遍审批交互，模型在一个被反复拒绝的任务上会消耗很多轮次。
-
-## 七、与第一辑的接口：权限之外的另一半
-
-### 7.1 第一辑里沙箱只出现过一次
-
-第 05 篇讲工具调用与能力边界的时候，沙箱在扩展面那张表里出现过一行，备注是「三档文件访问策略；无法强制时失败，绝不降级裸跑」。讲能力缝的时候还有一句「沙箱不是更严的本地」。
-
-这一篇拆的是那一行下面的东西。
-
-**第一辑讲的是缝。** `ctx.sandbox` 是服务定义，一个抽象类（`packages/sandbox/sandbox/src/index.ts:209`）；`sandbox-local` 是提供方；`bash-sandbox` 与 `fs-sandbox` 是消费者。三个角色齐全，缝就成立。
-
-**这一篇讲的是缝里面。** 模式怎么解析、策略怎么落到强制、装不上的时候怎么失败、失败之后怎么分责任。
-
-第一辑那句「选择权在配置里，不在代码里」，在这一篇有具体落点：提供方是插件，装哪个插件由配置决定，而工具代码一行不改。`fs-sandbox` 继承 `fs-local`，`bash-sandbox` 继承 `bash-local`，继承来的全是实际执行逻辑，围栏只是加在上面的一层。
-
-第一辑那句「沙箱不是更严的本地，是同世界约束」，在这一篇补上后半句：它管的是**文件效果**，网络与进程可见性不在这套词汇里（`packages/sandbox/sandbox/src/index.ts:36`）。想要真正的隔离，得换容器、microVM 或远程执行器，不是换一个沙箱档位。
-
-执行边界不只是「能不能写这个文件」。还有三件事会让一次运行失控，而且它们和沙箱是两套独立的机制——沙箱管权限，这三道管的是**规模、时长和节奏**。
-
-### 7.2 溢出：spill
-
-工具结果可能大到一次就把整轮上下文撑爆。spill 存储把超长文本落到磁盘，模型拿到的只是一个定位符加一句检索指引。
-
-`bound`（`packages/spill/spill-policy/src/index.ts:92`）先估 token，超过 `maxInlineTokens` 就存。存下来的是完整原文，模型看到的是**保留下来的首尾加一段省略号**：`retainContent`（`packages/spill/spill-policy/src/retention.ts:48`）把预算对半分给头尾，中间用 `[...]` 断开。
-
-图片不可分割，所以预算切在一张图上时，那部分预算就浪费了。
-
-两个容易被忽略的细节。**通知本身也要算钱**：预留的那份预算要够放下省略通知，放不下就直接抛错（`packages/spill/spill-policy/src/index.ts:114`）。**存失败不是失败**：保存出错时保留内联内容，只 warn 一句，不把一次成功的工具调用变成 `isError`（`packages/spill/spill-policy/src/index.ts:129`）。
-
-本地后端把文件写在私有根下的会话目录里，随机文件名，排他且仅所有者可写（`packages/spill/spill-local/src/store.ts:108`）。
-
-**它拦什么**：一个巨大的工具结果吃掉整轮上下文。
-
-**它拦不住什么**：模型主动把内容读回来；也拦不住许多个中等结果叠加——预算是按单个结果算的。
-
-### 7.3 超时：timeout-policy
-
-工具自己声明 `timeoutMs`，包装器给它装一个截止时间（`packages/guard/timeout-policy/src/index.ts:56`、`packages/guard/timeout-policy/src/index.ts:61`）。
-
-自己的定时器触发时，结果被换成一份结构化的 `TOOL_TIMEOUT`（`packages/guard/timeout-policy/src/index.ts:41`）。判定用的是**错误码的作用域**：只有码是本插件自己的那个 `TOOL_TIMEOUT` 才算它的定时器打响了，外层传下来的截止时间会被当成普通的取消（`packages/guard/timeout-policy/src/index.ts:73`）。
-
-工具没声明 `timeoutMs` 就直接放行，不装截止时间（`packages/guard/timeout-policy/src/index.ts:58`）。
-
-**它拦什么**：一个挂住的调用把整个回合吊死。
-
-**它拦不住什么**：不理会 `signal` 的工具——取消是协作式的，工具必须自己实现；也拦不住合法的长时间任务，那属于后台作业那条路。
-
-### 7.4 重复：repeat-tool-reminder
-
-这个守卫数的是「同一个 Agent 连续调同一个工具、参数完全相同」（`packages/guard/repeat-tool-reminder/src/index.ts:205`）。参数先做深键排序再序列化，所以只有属性顺序不同的两次调用算作同一次（`packages/guard/repeat-tool-reminder/src/index.ts:118`）。
-
-默认阈值是 `[3, 5, 8]`（`packages/guard/repeat-tool-reminder/src/index.ts:60`）。第一个阈值给一句温和提醒，之后给一份详细的：工具名、连续次数、参数预览（`packages/guard/repeat-tool-reminder/src/index.ts:78`）。参数预览有长度上限，但链的键永远比完整的规范串——预览短了不影响判定精度。
-
-用户插话会清掉整条链（`packages/guard/repeat-tool-reminder/src/index.ts:241`）。跨一条用户消息的重复不算循环。
-
-被拒绝的调用也计数（`packages/guard/repeat-tool-reminder/src/index.ts:200`）。模型死磕一个被拒的调用，正是要打断的那种循环。
-
-**它拦什么**：原地打转。
-
-**它拦不住什么**：它只能**提醒**——往上下文里塞一条消息，不否决任何调用（`packages/guard/repeat-tool-reminder/src/index.ts:231`）。真正正当的重复调用，比如轮询一个文件，会收到误报，除非把那个工具写进 `restartCountAfter`（`packages/guard/repeat-tool-reminder/src/index.ts:44`）。
-
-![三道守门：各拦什么、各拦不住什么](figs/dsh-sandbox-guards.svg)
-
-代价：三道都不是强制边界。spill 是尽力而为，timeout 依赖工具配合，repeat 只能提醒。所以它们的失败形态是同一种——**看起来还在跑，其实已经失控了**。
-
-## 八、扩展面：可以换什么，以及两套语义
-
-同一套模式语义，换实现就是换一整套行为。
-
-### 8.1 能换什么
-
-| 能力 | 本地实现 | 受限实现 | 差别在哪 |
-| --- | --- | --- | --- |
-| 文件系统 | `fs-local` | `fs-sandbox` | 读一样放行；六个改动操作各加一道围栏 |
-| Shell | `bash-local` | `bash-sandbox`、`pwsh-sandbox` | argv 被包一层；执行器负责结果归因 |
-| 进程 | 无 | `sandbox-local` 的 runner 链 | bwrap、Landlock、Seatbelt、ACL 受限令牌 |
-
-两种换法的代价不同。文件系统那一层是**进程内检查**，便宜、可移植，但不是内核边界，而且只在走文件工具时生效。Shell 那一层是**内核级隔离**，贵、要装东西，但管的是模型完全看不见的代码。
-
-### 8.2 Windows ACL 与 Unix 沙箱的差别
-
-同一个模式在两个平台上是两种实现，差别比「换个后端」大得多。
-
-**机制不同。** Unix 侧是挂载与系统调用过滤：bwrap 的 mount profile、Landlock 的系统调用、Seatbelt 的 SBPL profile。Windows 侧是访问检查：一个 `WRITE_RESTRICTED` 令牌，它的 restricting SID 列表里装着工作区写 SID 和临时目录写 SID，写访问检查取交集，只有带着这两个 SID 之一有写 ACE 的地方才通过（`packages/sandbox/sandbox-windows-acl/src/index.ts:1`）。令牌还被降到 Low integrity，每个被授予的目录带 Low no-write-up 标签（`packages/sandbox/sandbox-windows-acl/src/index.ts:290`）。
-
-**管的东西不同。** Unix 侧读写都写进 profile，读也在约束里。Windows 侧的交集检查只覆盖写访问，所以**读完全不受限**（`packages/sandbox/sandbox-windows-acl/src/index.ts:27`）。这就是为什么 `windows-acl` 报的 `enforcement` 永远是 `partial`（`packages/sandbox/sandbox-local/src/index.ts:197`）。
-
-**授权模型不同。** Windows 侧的写 SID 是**每个工作区一个**，由规范工作区路径确定性导出（`packages/sandbox/sandbox-local/src/index.ts:9`）。工作区根的 ACE 每个工作区每台机器只落一次，之后每次 provision 命中「精确 ACE 跳过」，不必重新传播整棵树。而临时目录是**每个会话一个**随机私有目录加一个**独立**的 SID，所以共用同一个工作区的两个会话进不了对方的临时树（`packages/sandbox/sandbox-local/src/index.ts:427`）。
-
-**代价也不同。** 工作区的 ACE **永不撤销**——它就是那个跨会话复用缓存（`packages/sandbox/sandbox-local/src/index.ts:509`）。临时 ACE 在提供方 dispose 时撤销，目录一并删掉。崩溃残留不会被回收，但新的提供方不会复用残留的路径或 SID，所以残留只是一份垃圾，不是一份授权。
-
-还有两条 Unix 侧没有的边界：NTFS 硬链接把同一个文件对象别名到工作区外的路径；被别的 AppContainer 工具 ACL 过的目录树，Low integrity 子进程读不了。
-
-![Windows ACL 与 Unix 沙箱：同一个模式，两种机制](figs/dsh-sandbox-windows.svg)
-
-## 九、这套设计的账单
+## 五、代价：执行边界的账单
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -435,7 +416,7 @@ spawn 阶段的归因更保守。`isRunnerSpawnFailure`（`packages/sandbox/sand
 
 **强制层数多。** 同一个写操作，文件工具走一遍围栏，shell 走一遍 runner。两次检查的语义要一致，否则就会出现「写工具不让写但 bash 能写」的不对称。这套源码用 `writableRoots` 这一个函数来保证一致，但保证的是「用了这个函数」，不是「不会用错」。
 
-## 十、运行期怎么验证
+## 六、怎么验证：强制边界的性质
 
 | 要验的不变量 | 注入什么 | 期望现象 |
 | --- | --- | --- |
@@ -455,6 +436,39 @@ spawn 阶段的归因更保守。`isRunnerSpawnFailure`（`packages/sandbox/sand
 | 额外根在 Windows 上只管文件工具 | 在 Windows 上注册一个额外可写目录 | 文件工具能写，进程写不了 |
 
 三处容易回归。「拒绝」与「runner 失败」的分界判据是「退出码门控 + 致命签名」两者同时成立，退出码本身不算数（`packages/sandbox/sandbox/src/index.ts:98`）：runner 真失败时报沙箱不可用，普通命令恰好打印同样签名时报普通失败。提权必须验证它只生效一次——批准后紧接着的下一调用要回到原档。三道守门要盯住「拦不住」的那一半：spill 看原始内容确实在磁盘上，timeout 看回合确实继续了，repeat 看调用确实没有被拦下来。
+
+## 七、还能接什么：换一种强制实现
+
+### 7.1 可以换什么，以及两套语义
+
+同一套模式语义，换实现就是换一整套行为。
+
+#### 能换什么
+
+| 能力 | 本地实现 | 受限实现 | 差别在哪 |
+| --- | --- | --- | --- |
+| 文件系统 | `fs-local` | `fs-sandbox` | 读一样放行；六个改动操作各加一道围栏 |
+| Shell | `bash-local` | `bash-sandbox`、`pwsh-sandbox` | argv 被包一层；执行器负责结果归因 |
+| 进程 | 无 | `sandbox-local` 的 runner 链 | bwrap、Landlock、Seatbelt、ACL 受限令牌 |
+
+两种换法的代价不同。文件系统那一层是**进程内检查**，便宜、可移植，但不是内核边界，而且只在走文件工具时生效。Shell 那一层是**内核级隔离**，贵、要装东西，但管的是模型完全看不见的代码。
+
+#### Windows ACL 与 Unix 沙箱的差别
+
+同一个模式在两个平台上是两种实现，差别比「换个后端」大得多。
+
+**机制不同。** Unix 侧是挂载与系统调用过滤：bwrap 的 mount profile、Landlock 的系统调用、Seatbelt 的 SBPL profile。Windows 侧是访问检查：一个 `WRITE_RESTRICTED` 令牌，它的 restricting SID 列表里装着工作区写 SID 和临时目录写 SID，写访问检查取交集，只有带着这两个 SID 之一有写 ACE 的地方才通过（`packages/sandbox/sandbox-windows-acl/src/index.ts:1`）。令牌还被降到 Low integrity，每个被授予的目录带 Low no-write-up 标签（`packages/sandbox/sandbox-windows-acl/src/index.ts:290`）。
+
+**管的东西不同。** Unix 侧读写都写进 profile，读也在约束里。Windows 侧的交集检查只覆盖写访问，所以**读完全不受限**（`packages/sandbox/sandbox-windows-acl/src/index.ts:27`）。这就是为什么 `windows-acl` 报的 `enforcement` 永远是 `partial`（`packages/sandbox/sandbox-local/src/index.ts:197`）。
+
+**授权模型不同。** Windows 侧的写 SID 是**每个工作区一个**，由规范工作区路径确定性导出（`packages/sandbox/sandbox-local/src/index.ts:9`）。工作区根的 ACE 每个工作区每台机器只落一次，之后每次 provision 命中「精确 ACE 跳过」，不必重新传播整棵树。而临时目录是**每个会话一个**随机私有目录加一个**独立**的 SID，所以共用同一个工作区的两个会话进不了对方的临时树（`packages/sandbox/sandbox-local/src/index.ts:427`）。
+
+**代价也不同。** 工作区的 ACE **永不撤销**——它就是那个跨会话复用缓存（`packages/sandbox/sandbox-local/src/index.ts:509`）。临时 ACE 在提供方 dispose 时撤销，目录一并删掉。崩溃残留不会被回收，但新的提供方不会复用残留的路径或 SID，所以残留只是一份垃圾，不是一份授权。
+
+还有两条 Unix 侧没有的边界：NTFS 硬链接把同一个文件对象别名到工作区外的路径；被别的 AppContainer 工具 ACL 过的目录树，Low integrity 子进程读不了。
+
+![Windows ACL 与 Unix 沙箱：同一个模式，两种机制](figs/dsh-sandbox-windows.svg)
+
 
 ## 自检清单
 
@@ -478,5 +492,3 @@ spawn 阶段的归因更保守。`isRunnerSpawnFailure`（`packages/sandbox/sand
 最值得学的是那个默认值链条：从部署默认 `read-only`，到会话覆盖，到已批准的提权，每一层的默认值都倒向更严的一侧；沙箱不可用时的行为是失败而不是降级；审批服务缺失时提权也失败。一条链上只要有一环倒向宽松，整套东西就废了。
 
 最贵的地方是维护：每个后端一套拒绝方言、一套 runner 失败签名、一个可写根推导；Windows 与 Unix 之间的语义差还要单独对账。再加上策略解析这一层间接，写错一个调用点不会立刻报错，只会在第一次越权时被发现。
-
-下一篇讲第 09 篇「权限审批与交互回合」。这一篇只碰到了审批的一个切面——沙箱提权要问人一次。审批本身是一套独立机制：谁来问、问什么、结果怎么落盘、人不在线时怎么办、一次批准覆盖几个调用。沙箱的提权只是它的一个消费者。

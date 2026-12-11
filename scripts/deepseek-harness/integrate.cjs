@@ -27,42 +27,84 @@ const HERO = {
   title1: '从插件内核，',
   title2: '拆到能力边界。',
   intro:
-    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分三辑二十三篇：第一辑六篇拆骨架——插件内核、配置装配、会话日志、智能体循环、工具调用，一次请求走完整条链路；第二辑十二篇铺能力面——模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端与检索；第三辑五篇走类型面——契约怎么生成、词汇怎么定义、产物怎么被保管与装载，以及一次远程调用怎么过完九道闸门。',
+    '以 DeepSeek 开源的 Agent 运行时 dsh 为对象，分四辑二十三篇，沿一条学习线往下走：第一辑拆骨架，这个运行时由哪些对象组成；第二辑跟一次请求走完，从模型出去到结果回来；第三辑看请求之外留下的东西——上下文、产物、存储、回看；第四辑补上编译期那一层，这些类型契约怎么被固化下来。',
   count: (n) => n,
 };
 
-/* 三辑：骨架、能力面与类型 */
+/* 四辑：一条从「有哪些东西」到「一次调用怎么走」再到「调用之外留下什么」
+ * 最后到「这些东西的类型怎么保证」的学习线。 */
 const GROUPS = [
   {
     id: 'dsh-skeleton',
     no: '01',
     title: '骨架',
     en: 'Skeleton',
+    goal: '这个运行时由哪些对象组成，它们之间是什么关系。',
     desc:
       '六篇一条线：先看插件内核提供哪几件事，再看这些机制怎么被装配起来、状态存在哪、循环怎么跑、能力怎么交出去，最后一篇把前五篇合起来动态走一遍。',
     list: series.listOf(1),
   },
   {
-    id: 'dsh-capability',
+    id: 'dsh-request',
     no: '02',
-    title: '能力面',
-    en: 'Capabilities',
+    title: '一次请求的一生',
+    en: 'One Request',
+    goal: '一次请求从模型出去，到结果回来，中间经过哪些层、每层能拒绝什么。',
     desc:
-      '十二篇铺开骨架之外的那一圈：模型怎么接、执行怎么被约束、人怎么介入、外部能力怎么进来、运行时怎么派生、多个 agent 怎么编排、时间与上下文怎么管、产物与存储怎么落、前端怎么触达、过去的事怎么回看。',
+      '七篇按请求的流向排：请求怎么送出去，模型让工具做的事在哪儿执行，人怎么介入，外部能力怎么进来，怎么派生出一个子运行时，怎么把「谁做什么」搬出模型回合，最后是超出单次请求的时间维度。',
     list: series.listOf(2),
   },
   {
-    id: 'dsh-types',
+    id: 'dsh-beyond',
     no: '03',
+    title: '请求之外',
+    en: 'Beyond the Request',
+    goal: '一次请求之外留下什么：上下文怎么攒，产物怎么交，数据怎么存，过去怎么找回来。',
+    desc:
+      '五篇处理的都是跨请求存活的东西。它们的共同点是：写下去容易，之后找回来或解释清楚难。',
+    list: series.listOf(3),
+  },
+  {
+    id: 'dsh-types',
+    no: '04',
     title: '类型',
     en: 'Types',
+    goal: '跨进程的类型契约怎么在编译期固化下来，又怎么在运行期守住。',
     desc:
-      '类型怎么变成可以跨进程传输的契约：构建期的代码生成器怎么读源码、怎么把类型固化成 Zod 与调用描述符；契约由哪几组词汇组成；产物怎么被注册表收养、怎么被装载器发现与校验；以及一次调用怎么过完九道闸门。',
-    list: series.listOf(3),
+      '五篇是一条链：先把类型固化成契约，再定义契约由什么词汇组成，然后是产物怎么被保管与装载，最后是一次调用怎么过完九道闸门。',
+    list: series.listOf(4),
   },
 ];
 
+/* ---------- 路线图：每篇读完能回答什么 ---------- */
+const ROADMAP = {
+  '01': '插件运行时与「把代码拆成文件夹」的区别在哪，必须成立的三件事是什么',
+  '02': '一份配置怎么变成一张运行时拓扑图，热重载失败时整体怎么回滚',
+  '03': '为什么模型所见必须能被重建，投影与不可变代各承担什么',
+  '04': 'turn 与 step 的边界在哪，重试与取消挂在哪一层',
+  '05': '一次工具执行要过六道关口，每道关口拦什么',
+  '06': '把前五篇合成一次请求：架构、流程、时序三个视图',
+  '07': 'provider 抽象抽象了什么、没抽象什么，七种流式词汇怎么统一',
+  '08': '执行策略怎么从配置变成强制，fail-closed 在哪一步生效',
+  '09': '审批与权限预设怎么分工，模型向人提问怎么回到会话',
+  '10': 'MCP 的连接、舰队、资源三块怎么分，技能的多来源优先级怎么定',
+  '11': '子运行时怎么被激活、隔离、回收，进程内 spawn 与 fork 差在哪',
+  '12': '四种编排原语画出的形状，宿主函数怎么变成程序里的全局变量',
+  '13': '定时、后台作业、长目标三种时间尺度各管什么',
+  '14': '上下文由哪四笔账合成，什么条件下压缩、压完保留什么',
+  '15': '工作区为什么比目录多一层身份，声明与实测之间的差距怎么处理',
+  '16': 'ctx.storage 为什么是张表不碰 IO，会话日志的另一半是什么',
+  '17': '双通道为什么这样切，浏览器侧要防的是哪两种攻击',
+  '18': '检索为什么要在逻辑记录这一层做，反馈的权威与并发怎么定',
+  '19': '构建期的代码生成器怎么把 TypeScript 类型固化成 Zod 与调用描述符',
+  '20': '身份、资源、所有权、JSON 边界这四件事各自由谁定义、边界在哪',
+  '21': '生成物怎么被原子地收进运行时、怎么在插件卸载时精确撤销',
+  '22': '产物怎么被发现与逐字段校验，「没导出」与「导出了但坏了」为什么不能同一种失败',
+  '23': '一次类型化调用经过哪九道闸门，为什么访问控制必须排在身份解析之前',
+};
+
 /* ---------- 工具 ---------- */
+const { mdToHtml } = require('./md.cjs');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const write = (rel, s) => {
   fs.mkdirSync(path.dirname(path.join(ROOT, rel)), { recursive: true });
@@ -103,6 +145,24 @@ function buildCategoryPage() {
       `<a class="chapter-link" href="#${g.id}"><span>${g.no}</span>${g.title}<small>${String(builtOf(g.list).length).padStart(2, '0')}</small></a>`
   ).join('\n            ');
 
+  const roadmap = GROUPS.map((g) => {
+    const items = builtOf(g.list)
+      .map(
+        (c) => `              <li>
+                <a href="${series.urlOf(c.no)}"><span class="code-entry-number">${c.no}</span><span><b>${esc(c.title)}</b><small>${esc(ROADMAP[c.no] || '')}</small></span><span class="code-entry-arrow" aria-hidden="true">↗</span></a>
+              </li>`
+      )
+      .join('\n');
+    return `          <div class="roadmap-group">
+            <p class="eyebrow">PART / ${g.no}</p>
+            <h3>${g.no} · ${g.title}<span>${String(builtOf(g.list).length).padStart(2, '0')} 篇</span></h3>
+            <p class="roadmap-goal">${g.goal}</p>
+            <ol class="code-entries">
+${items}
+            </ol>
+          </div>`;
+  }).join('\n');
+
   const chapters = GROUPS.map((g) => {
     const items = builtOf(g.list)
       .map(
@@ -122,6 +182,7 @@ function buildCategoryPage() {
                 <h2 id="chapter-title-${g.id}">${g.no} · ${g.title}</h2>
                 <span>${String(builtOf(g.list).length).padStart(2, '0')} 篇</span>
               </div>
+              <p class="code-chapter-goal">${g.goal}</p>
               <p>${g.desc}</p>
             </header>
             <ol class="code-entries">
@@ -159,7 +220,7 @@ ${items}
   <link rel="stylesheet" href="/css/portal.css?v=17">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
-  <link rel="stylesheet" href="/css/deepseek-harness-index.css?v=1">
+  <link rel="stylesheet" href="/css/deepseek-harness-index.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
 </head>
 <body id="top" class="personal-series" data-series="${series.CAT}">${sprite}
@@ -182,13 +243,28 @@ ${header}
               class="button button-primary"
               href="${series.urlOf(first.no)}"
               >从内核开始 <span aria-hidden="true">↗</span></a
-            ><a class="button button-text" href="#chapters"
-              >查看阅读目录 <span aria-hidden="true">↓</span></a
+            ><a class="button button-text" href="#roadmap"
+              >先看路线图 <span aria-hidden="true">↓</span></a
+            ><a class="button button-text" href="/categories/${series.CAT}/glossary/"
+              >查术语表 <span aria-hidden="true">↗</span></a
             >
           </div>
           <p class="agent-count">
             ${String(total).padStart(2, '0')} <span>篇文章</span><b>·</b>${String(GROUPS.length).padStart(2, '0')} <span>大篇章</span>
           </p>
+        </div>
+      </section>
+      <section class="roadmap content-width" id="roadmap" aria-labelledby="roadmap-title">
+        <div class="agent-section-heading">
+          <div>
+            <p class="eyebrow">HOW TO READ</p>
+            <h2 id="roadmap-title">从这里读起</h2>
+          </div>
+          <a href="/categories/${series.CAT}/glossary/">查术语表 ↗</a>
+        </div>
+        <p class="roadmap-intro">二十三篇不是二十三个并列的主题，是四段递进。每一段回答一个问题，每一篇读完你能多回答一个具体的问题。</p>
+        <div class="roadmap-grid">
+${roadmap}
         </div>
       </section>
       <div class="code-layout content-width" id="chapters">
@@ -198,6 +274,7 @@ ${header}
           <nav aria-label="专题导航">
             ${navItems}
           </nav>
+          <a class="code-return" href="/categories/${series.CAT}/glossary/">术语表 ↗</a>
           <a class="code-return" href="/archives/">返回博客目录 ↗</a>
         </aside>
         <details class="code-picker">
@@ -236,6 +313,97 @@ ${others}
 }
 
 write('categories/deepseek-harness/index.html', buildCategoryPage());
+
+/* ---------- 1b. 术语表页 ---------- */
+/* 全系列共用的词汇表：每个跨篇反复出现的词只在这里定义一次，正文不重述。 */
+function buildGlossaryPage() {
+  const shell = read('2026/11/07/openclaw-01-overview/index.html');
+  const sprite = shell.slice(
+    shell.indexOf('<svg\n      class="icon-definitions"'),
+    shell.indexOf('</svg>', shell.indexOf('<svg\n      class="icon-definitions"')) + 6
+  );
+  const header = shell.slice(
+    shell.indexOf('<header class="portal-header"'),
+    shell.indexOf('</header>', shell.indexOf('<header class="portal-header"')) + 9
+  );
+  const footer = shell.slice(shell.indexOf('<footer class="portal-footer">'));
+
+  const md = read('docs/deepseek-harness-glossary.md');
+  const ctx = { imgHref: (src) => '/images/deepseek-harness/' + src.replace(/^figs\//, '') };
+  const slug = (t) => 'g-' + t.replace(/[^\p{Letter}\p{Number}]+/gu, '-').replace(/^-|-$/g, '');
+  /* 标题由这里处理，mdToHtml 只负责正文 */
+  const blocks = md.split(/\n(?=##\s)/).slice(1);
+  const html = [];
+  const toc = [];
+  for (const block of blocks) {
+    const lines = block.split('\n');
+    const head = lines[0].replace(/^##\s+/, '').trim();
+    const level = head.startsWith('### ') ? 3 : 2;
+    const title = level === 3 ? head.replace(/^###\s+/, '').trim() : head;
+    const id = slug(title);
+    html.push('<h' + level + ' id="' + id + '">' + title + '</h' + level + '>');
+    toc.push('<a class="reading-toc-link level-' + level + '" href="#' + id + '">' + title + '</a>');
+    /* 块内可能还有下一级标题，逐段切开 */
+    const sub = lines.slice(1).join('\n').split(/\n(?=###\s+)/);
+    for (const piece of sub) {
+      const pl = piece.split('\n');
+      const pHead = pl[0].replace(/^###\s+/, '').trim();
+      if (pHead && pl[0].startsWith('### ')) {
+        const pid = slug(pHead);
+        html.push('<h3 id="' + pid + '">' + pHead + '</h3>');
+        toc.push('<a class="reading-toc-link level-3" href="#' + pid + '">' + pHead + '</a>');
+        html.push(mdToHtml(pl.slice(1), ctx));
+      } else {
+        html.push(mdToHtml(pl, ctx));
+      }
+    }
+  }
+
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>术语表 | ${series.SERIES}</title>
+  <meta name="description" content="「${series.SERIES}」二十三篇共用的词汇表：跨篇反复出现的概念，每个词在这里定义一次，正文只引用不重述。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="术语表 | ${series.SERIES}">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="「${series.SERIES}」二十三篇共用的词汇表。">
+  <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/glossary/">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=12">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="${series.CAT}">${sprite}
+${header}
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/${series.CAT}/">${series.SERIES}</a></div>
+      <span class="article-kicker">术语表</span>
+      <h1 class="post-title" itemprop="name headline">术语表</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-text">二十三篇共用的一份词汇表，每个词在这里定义一次</span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+${html.filter(Boolean).join('\n\n')}
+      </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本页目录</summary><nav aria-label="本页目录">${toc.join('')}</nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/categories/${series.CAT}/"><small>← 返回</small><span>${series.SERIES}</span></a></div><div></div><a class="article-series-return" href="/archives/">返回博客目录 ↗</a></nav>
+  </article>
+</main>
+${footer}
+</body>
+</html>
+`;
+}
+
+write('categories/deepseek-harness/glossary/index.html', buildGlossaryPage());
 
 /* ---------- 2. 全站博客面板：加入本专题入口 ---------- */
 function syncPanel(file) {
@@ -397,7 +565,7 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
             </a>`
         )
         .join('\n');
-      const cardKey = gi === 0 ? 'skeleton' : gi === 1 ? 'capability' : 'types';
+      const cardKey = ['skeleton', 'request', 'beyond', 'types'][gi] || 'types';
       return `          <div class="archive-card archive-card--part-dsh-${cardKey}">
             <div class="archive-card-header">
               <span class="archive-card-icon"></span>
@@ -451,12 +619,24 @@ ${cards}
 {
   const p = path.join(ROOT, 'css/archives.css');
   let css = fs.readFileSync(p, 'utf8');
-  if (!css.includes('archive-card--part-dsh-types')) {
+  const before = css;
+  /* 第二辑改名了：capability → request；再补第三辑 beyond */
+  css = css.replace(
+    /\.page-archives \.archive-card--part-dsh-capability \.archive-card-icon \{ background: #[0-9a-f]{6}; \}/,
+    '.page-archives .archive-card--part-dsh-request .archive-card-icon { background: #7a5ea8; }'
+  );
+  css = css.replace(
+    /\.page-archives \.archive-card--part-dsh-capability \.archive-num \{ background: rgba\([^)]*\); color: #[0-9a-f]{6}; \}/,
+    '.page-archives .archive-card--part-dsh-request .archive-num { background: rgba(122, 94, 168, 0.12); color: #5b4488; }'
+  );
+  if (!css.includes('archive-card--part-dsh-beyond')) {
     css +=
-      '\n.page-archives .archive-card--part-dsh-types .archive-card-icon { background: #5c6f4f; }\n' +
-      '.page-archives .archive-card--part-dsh-types .archive-num { background: rgba(92, 111, 79, 0.12); color: #5c6f4f; }\n';
+      '\n.page-archives .archive-card--part-dsh-beyond .archive-card-icon { background: #2f7d5b; }\n' +
+      '.page-archives .archive-card--part-dsh-beyond .archive-num { background: rgba(47, 125, 91, 0.12); color: #2f7d5b; }\n';
+  }
+  if (css !== before) {
     fs.writeFileSync(p, css);
-    console.log('  css/archives.css 新增本专题第三张分辑卡的配色');
+    console.log('  css/archives.css 更新本专题四张分辑卡的配色');
   }
 }
 

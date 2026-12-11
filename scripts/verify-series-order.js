@@ -77,10 +77,14 @@ async (page) => {
     await page.goto(base + url, { waitUntil: 'load' });
     const crumb = (await page.locator('.article-breadcrumb a').last().textContent()).trim();
     check(crumb === name, url + ' 面包屑：' + crumb);
-    const back = (await page.locator('.article-series-return').textContent()).trim();
+    const back = (await page.locator('.article-series-return:not(.article-series-glossary)').textContent()).trim();
     check(back.includes(name), url + ' 返回链接：' + back);
     const category = (await page.locator('.post-meta a[href^="/categories/"]').first().textContent()).trim();
     check(category === name, url + ' 分类：' + category);
+    if (name === 'DeepSeek Harness 源码手记') {
+      const gloss = await page.locator('.article-series-glossary').count();
+      check(gloss === 1, url + ' 术语表链接：' + gloss + ' 个');
+    }
   }
 
   return { passed: out.length, out };

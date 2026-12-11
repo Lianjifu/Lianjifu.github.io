@@ -57,7 +57,7 @@ series.CHAPTERS.forEach((c) => {
 
   /* 1. 目录里的锚点都要落到真实 id */
   const tocIds = [...html.matchAll(/class="reading-toc-link[^"]*" href="#([^"]+)"/g)].map((m) => m[1]);
-  const bodyIds = new Set([...html.matchAll(/<h[23] id="([^"]+)"/g)].map((m) => m[1]));
+  const bodyIds = new Set([...html.matchAll(/<h[234] id="([^"]+)"/g)].map((m) => m[1]));
   tocIds.forEach((id) => {
     if (!bodyIds.has(id)) fail(where + ' 目录锚点落空：#' + id);
   });

@@ -6,13 +6,13 @@ section: 源码手记
 slug: frontend-gateway
 ---
 
-> 第 05 篇讲工具管线时，第八章「前端与桌面外壳」提过一句：Web 前端与运行时之间是双通道的，一元调用走 HTTP POST，流走 WebSocket。这一篇把它拆开。
+> **接哪条线**：第 05 篇讲工具管线时，第八章「前端与桌面外壳」提过一句：Web 前端与运行时之间是双通道的，一元调用走 HTTP POST，流走 WebSocket。这一篇把它拆开。拆开之后会碰到两件事。第一件是双通道为什么这样切——一元与流不是两种传输，是**两种语义**。第二件更要紧：**当运行时就跑在你自己机器上时，浏览器页面也是一个不可信的来源**。这一篇讲的那道栅栏，是这套源码里少见的、专门防「本机上的假浏览器」的设计。
 >
-> 拆开之后会碰到两件事。第一件是双通道为什么这样切——一元与流不是两种传输，是**两种语义**。第二件更要紧：**当运行时就跑在你自己机器上时，浏览器页面也是一个不可信的来源**。这一篇讲的那道栅栏，是这套源码里少见的、专门防「本机上的假浏览器」的设计。
+> **读完能回答**：一元调用与流为什么是两种语义而不是一个协议的两个用法；`@Remote` 与 `@RemoteScope` 各自开放了什么，为什么跨 wire 的东西越少越好；为什么 Host 头是唯一伪造不掉的凭据；`sec-fetch-site` 为什么排在 Origin 之前查；栅栏、认证与授权为什么必须分成三层；这次调用碰了哪些资源是怎么推导出来的。
+>
+> **下一篇**：第 18 篇讲会话检索与反馈。网关决定谁能看见，检索决定怎么找回来——这一篇从第 03 篇那条线的另一头接上，讲日志写进去之后怎么被读出来、被评价、被导出。
 
-这一层的三条主线是：**一元与流为什么分两条通道**、**业务方法怎么变成客户端能调的东西**、**谁有资格调**。第三条最要紧，因为它防的不是恶意用户，而是「你打开了一个网页」这件事本身。
-
-## 一、这一层解决什么
+## 一、这一层解决什么问题：浏览器怎么调到运行时
 
 先把三件事分开：
 
@@ -30,9 +30,24 @@ slug: frontend-gateway
 | 编程模型 | Typert Gateway：`@Remote` / `@RemoteScope` 声明的方法 |
 | 准入 | 信任栅栏 + 基于角色的访问策略 |
 
-## 二、双通道：不是一个协议的两个用法
+## 二、词汇：网关这一层反复出现的五个词
 
-### 2.1 两条路各管什么
+这一层有五个词贯穿始终。下面按「谁在说话、说到哪、怎么信」三件事列；完整定义见[术语表](/categories/deepseek-harness/glossary/)。
+
+| 词 | 一句话 |
+| --- | --- |
+| Remote | 一个 Host 方法向 Client 开放；用 `@Remote` 标记，作用域接收者用 `@RemoteScope` |
+| 网关 | 认领 endpoint、校验请求值、解析对象或 Context，然后调用实时的 Cordis 服务 |
+| 信任栅栏 | 判断「这个请求是不是冲着我们来的」的三道检查；它从不建立身份 |
+| role policy | 按业务方注册的访问策略，判定非 owner 的 Peer 能调哪些方法 |
+| 多路复用通道 | 所有流共用的那一条 WebSocket 通道，帧是有类型的 |
+
+
+## 三、它怎么工作：从双通道到客户端装配
+
+### 3.1 双通道：一元与流各管什么
+
+#### 两条路各管什么
 
 | | 一元调用 | 流 |
 | --- | --- | --- |
@@ -56,7 +71,7 @@ slug: frontend-gateway
 
 而 `cancel` 单独占一种帧，是为了让**取消和结果走同一条有序的通道**。如果取消走 HTTP 单元调用，它和事件帧之间就没有顺序保证——取消可能先于事件到达宿主，事件就永远等不到答案。
 
-### 2.2 为什么要分两代
+#### 为什么要分两代
 
 因为一元调用和流的**生命周期**不一样。
 
@@ -68,8 +83,7 @@ slug: frontend-gateway
 
 ![双通道：一元与流各用各的形状](figs/dsh-frontend-channels.svg)
 
-### 2.3 流里的两个方向
-
+#### 流里的两个方向
 
 Remote 流是双向的。`RemoteStream<Out, In>` 的第二个类型参数 `In` 声明**上行项**类型。
 
@@ -77,16 +91,15 @@ Remote 流是双向的。`RemoteStream<Out, In>` 的第二个类型参数 `In` �
 
 校验是必须的，因为**上行项来自浏览器**。
 
-## 三、编程模型：@Remote 与 @RemoteScope
+### 3.2 编程模型：@Remote 与 @RemoteScope
 
-### 3.1 未标记的方法不开放
+#### 未标记的方法不开放
 
 业务服务用 `@Remote` 或 `@RemoteScope` 选出对 Client 开放的方法。**未标记的方法不会进入生成的 Client 类型，也不会成为运行时贡献，更不能通过 `ctx.remote` 调用。**
 
 这是白名单而不是黑名单：默认不开放。
 
-### 3.2 @Remote 与 @RemoteScope 的分工
-
+#### @Remote 与 @RemoteScope 的分工
 
 `@Remote` 表示调用**根 Host Context** 中注册的 Cordis 服务。
 
@@ -100,7 +113,7 @@ Remote 流是双向的。`RemoteStream<Out, In>` 的第二个类型参数 `In` �
 
 `@RemoteScope(key)` 是另一种：先通过 `ctx.typert.contexts` 把 identity 解析成**一个作用域 Context**，再从那个 Context 取服务并调用方法。它适用于方法本身依赖作用域组合、而不需要显式接收 `Agent` 这类对象的情形。
 
-### 3.3 上下文覆盖不改业务包
+#### 上下文覆盖不改业务包
 
 Host 组合可以用 `ctx.typert.lookups.configure()` 覆盖某个 lookup key 的解析策略，**而不改变业务包拥有的参数名、wire 字段或规范类型 symbol**。
 
@@ -108,9 +121,7 @@ Host 组合可以用 `ctx.typert.lookups.configure()` 覆盖某个 lookup key �
 
 ![编程模型：方法怎么变成客户端能调的东西](figs/dsh-frontend-remote.svg)
 
-### 3.4 资源读取与访问控制
-
-
+#### 资源读取与访问控制
 
 `@Remote` 接受 `{ name?, mode?, resources? }`。`resources` 按资源种类给出读取函数，**返回一次调用所访问资源的身份，供访问控制使用**。
 
@@ -120,7 +131,7 @@ Host 组合可以用 `ctx.typert.lookups.configure()` 覆盖某个 lookup key �
 
 所以「这次调用碰了哪些资源」是**可以被推导出来的**，不需要每个方法手写一遍。
 
-推导的优先级写在 `callResources`（`packages/api/gateway/src/access.ts:36`）里，**每个资源种类各有一个赢家**：
+推导的优先级写在 `callResources`（`packages/api/gateway/src/access.ts:40`）里，**每个资源种类各有一个赢家**：
 
 1. 方法自己声明的 `resources` 读取函数；
 2. 声明了该种类的 lookup 参数，按参数顺序贡献资源 id；
@@ -131,9 +142,7 @@ Host 组合可以用 `ctx.typert.lookups.configure()` 覆盖某个 lookup key �
 
 有一条边界处理值得注意：**解析器抛异常时返回 `invalid`，而不是当作没有资源**。因为「解析不出来」和「没有资源」是两件事——前者是失败，后者是空。按失败处理，接下来的访问控制会因为拿不到资源身份而拒绝；按空处理，就等于放行。
 
-
-
-### 3.5 两种绑定写法
+#### 两种绑定写法
 
 服务通常继承 `TypertRemoteService`，让 Cordis 服务键与默认 Remote namespace 在构造器里显式绑定。
 
@@ -141,7 +150,7 @@ Host 组合可以用 `ctx.typert.lookups.configure()` 覆盖某个 lookup key �
 
 两种方式都留下**可检查的公开绑定**，不依赖编译器向构造函数注入 symbol——后者在重构时会静默失效。
 
-### 3.6 取消与流式方法
+#### 取消与流式方法
 
 Remote 方法可以同步返回，也可以返回 Promise。
 
@@ -149,9 +158,9 @@ Remote 方法可以同步返回，也可以返回 Promise。
 
 `@Remote({ mode: 'stream' })` 标记返回 `Iterable`、`AsyncIterable` 或 `RemoteStream<Out, In>` 的方法。Client 侧拿到 `RemoteStreamHandle<Out, In>`，它迭代这些项，并为同一条逻辑流上从 Client 到 Host 的上行提供 `send`、`end` 与 `dispose`。
 
-## 四、客户端侧：不用 Proxy
+### 3.3 客户端侧：不用 Proxy
 
-### 4.1 具体函数，不是 Proxy
+#### 具体函数，不是 Proxy
 
 Client 使用**普通对象上的具体函数**，不使用 JavaScript Proxy。
 
@@ -159,14 +168,13 @@ Client 使用**普通对象上的具体函数**，不使用 JavaScript Proxy。
 
 这个选择的好处是可以在浏览器里直接看、直接调、直接断点。Proxy 的好处是少写一层，但所有调用都过一层拦截，出问题时栈是乱的。
 
-### 4.2 namespace 是可追踪的子服务
+#### namespace 是可追踪的子服务
 
 每个 namespace 都是注册为 `remote.<namespace>` 的**可追踪 Cordis 子服务**。Client assembly 通过 `ctx.remote.$mount()` 挂载贡献，**最后一个方法撤回后该 namespace 随即卸载**。
 
 「可追踪」这三个字是第 01 篇那条原则的延续：一个插件带来的注册，在插件卸载时必须跟着消失。
 
-### 4.3 依赖声明归实际调用方
-
+#### 依赖声明归实际调用方
 
 只有读取 `ctx.remote.<namespace>` 或 `agentCtx.remote.<namespace>` 的业务包，才在自己的 `inject` 中同时声明 `remote` 与 `remote.<namespace>`。
 
@@ -178,24 +186,81 @@ Client 使用**普通对象上的具体函数**，不使用 JavaScript Proxy。
 
 这条规矩说的是：谁真的调用，谁声明。
 
-### 4.4 Client 只装配一个包
+#### Client 只装配一个包
 
 Client 应用只装配 `@deepseek-ai/dsh-api-remotes`。这个包以运行时值导入被选业务包的 `/remote` 子路径，通过 `ctx.remote.$mount()` 挂载贡献，同时重新导出相同文件中的声明合并。
 
 **增加一个 Host Remote 包是 Client 组合所有者的显式选择**；业务组件不需要分别加载 Typert Gateway 或业务包的 Remote JS。
 
-## 五、信任边界：Host 头是唯一伪造不掉的
+### 3.4 多端怎么保持同一份状态
+
+#### 三个身份
+
+Host 侧，`SessionController`（`packages/api/session-controller/src/index.ts:82`）负责应用的 Agent / Session 身份策略，并配置对应的 Typert lookup。
+
+远程访问由 `RemoteAccessService`（`packages/api/remote-access/src/index.ts:125`）管：**按业务方注册的基于 role 的 policy** 判定非 owner 的 Peer 可以调用哪些 Remote 方法。
+
+所以三层是分开的：
+
+| 层 | 问题 | 机制 |
+| --- | --- | --- |
+| 栅栏 | 这个请求是冲着我们来的吗 | Host / Origin / sec-fetch-site |
+| 认证 | 你是谁 | 令牌 |
+| 授权 | 你能调这些方法吗 | role + policy |
+
+#### 网关那一侧
+
+`TypertGatewayService`（`packages/api/gateway/src/index.ts:220`）提供 `ctx.typertGateway`，它**认领 Remote endpoint、校验请求值、解析对象或 Context，然后调用实时的 Cordis 服务**。
+
+「认领」这一步的判定值得看一眼：
+
+```ts
+// packages/api/gateway/src/index.ts:357
+private claimsEndpoint(endpoint: string): boolean {
+  if (endpoint === REMOTE_EVENT_RESULT_ENDPOINT) return true
+  const segments = endpoint.split('/')
+  if (segments.length !== 2 || segments[0] === '' || segments[1] === '') return false
+  if (this.ctx.typert.local.get(endpoint) !== undefined || this.ctx.typert.local.hasSeen(endpoint)) return true
+  this.srcClaims ??= this.collectSrcClaims()
+  return this.srcClaims.has(endpoint)
+}
+```
+
+它既看 Typert 自己的注册表，也扫一遍**所有 Cordis 服务类上的 `typertRemote` 绑定**（`collectSrcClaims`，`packages/api/gateway/src/index.ts:379`）。后者是给「用 `@Remote` 标记方法、但没有走完整生成流程」的那条路兜底的。
+
+**路由因此不是一张手写的表**，而是从业务包的方法声明推出来的集合。
+
+错误类型 `TypertGatewayError`（`packages/api/gateway/src/index.ts:184`）带自己的错误码集合。
+
+「认领 endpoint」这一步是网关模型的核心：**路由不是一张手写的表，而是从业务包的方法声明生成的**。加一个 Host Remote 包，Client 侧的选择是显式的（§4.4），但路由本身不用改。
+
+#### Host 与 Web 服务器
+
+`WebServer`（`packages/host/webserver/src/index.ts:432`）负责监听、TLS 与响应压缩。它还有一条升级事件的通道：`webserver/upgrade`（`packages/host/webserver/src/index.ts:78`），在已接纳的升级请求交给已注册协议处理器之前触发。
+
+`isWildcardHost(host)`（`packages/host/webserver/src/index.ts:266`）处理通配主机名。
+
+通配主机名与信任栅栏的关系需要想清楚：监听 `0.0.0.0` 的时候 Host 可能是局域网里任何机器写的地址。这类请求**不是重绑**（它确实来自那台机器），但它也不是**本机**。所以栅栏只认回环、认配置的 `trustedHosts`、认监听器自己的绑定字面量——**认「从哪台机器来」这件事本身不算信任**。
+
+真正的身份由令牌给，授权由 role policy 给。这两件事在下一节的分层里。
+
+客户端模块这一侧，`ClientModuleRegistry`（`packages/client/modules/src/index.ts:665`）管理客户端模块；`orderByModuleGraph(entries)`（`packages/client/modules/src/index.ts:570`）按模块图给它们排序——**模块之间有依赖，顺序不能乱**。
+
+
+## 四、哪些地方故意不降级：三道栅栏与它们不管的事
+
+### 4.1 信任边界：Host 头是唯一伪造不掉的
 
 这是这一篇最要紧的一节。
 
-### 5.1 要防的是哪两种攻击
+#### 要防的是哪两种攻击
 
 模块注释写得很清楚（`packages/client/connection/src/api-request-trust.ts:1`）：防的是浏览器对本地 HTTP API 开的**两条 confused-deputy 路径**——
 
 - **DNS rebinding**：页面在攻击者的域名下，socket 却连到了本机服务。浏览器填的 `Host` 是它以为自己访问的域名，于是被重绑的页面带着攻击者的域名来到这里，尽管连接落在了这台服务器上。
 - **跨站请求**：从一个恶意页面发起的请求。
 
-### 5.2 为什么 Host 是唯一可靠的凭据
+#### 为什么 Host 是唯一可靠的凭据
 
 注释里给了一个容易被忽略的事实：**纯 HTTP 上的浏览器读请求（图片、导航）既不带 Origin 也不带 Fetch-Metadata**。那些头只发给「可信目的地」。
 
@@ -203,7 +268,7 @@ Client 应用只装配 `@deepseek-ai/dsh-api-remotes`。这个包以运行时值
 
 结论：**Host 是重绑伪造不掉的头**。浏览器填 Host 用的是它以为自己访问的 URL，攻击者改不了。
 
-### 5.3 三道栅栏
+#### 三道栅栏
 
 三道栅栏的实现全在一个函数里，顺序本身就是说明：
 
@@ -253,8 +318,7 @@ export function isTrustedApiRequest(
 
 但字面量 `"null"` 被拒绝：那是**不透明来源**（沙箱 iframe、`file:` 页面）。
 
-### 5.4 这道栅栏不建立身份
-
+#### 这道栅栏不建立身份
 
 模块注释最后一句：**绑定策略属于 webserver 的配置；这道栅栏从不建立身份**。
 
@@ -270,11 +334,7 @@ export function isTrustedApiRequest(
 
 两件事分开，是这一层最干净的设计：栅栏管「进不来」，身份管「能做什么」。
 
-### 5.5 配置项必须一加载就报错
-
-
-
-
+#### 配置项必须一加载就报错
 
 `assertTrustedAuthority(entry)`（`packages/client/connection/src/api-request-trust.ts:53`）检查每个 `trustedHosts` 条目是不是规范形式下的**裸 authority**（`host` 或 `host:port`）。
 
@@ -315,86 +375,8 @@ export function assertTrustedAuthority(entry: string): void {
 
 ![信任边界：三道栅栏](figs/dsh-frontend-trust.svg)
 
-## 六、多端怎么保持同一份状态
 
-### 6.1 三个身份
-
-Host 侧，`SessionController`（`packages/api/session-controller/src/index.ts:82`）负责应用的 Agent / Session 身份策略，并配置对应的 Typert lookup。
-
-远程访问由 `RemoteAccessService`（`packages/api/remote-access/src/index.ts:125`）管：**按业务方注册的基于 role 的 policy** 判定非 owner 的 Peer 可以调用哪些 Remote 方法。
-
-所以三层是分开的：
-
-| 层 | 问题 | 机制 |
-| --- | --- | --- |
-| 栅栏 | 这个请求是冲着我们来的吗 | Host / Origin / sec-fetch-site |
-| 认证 | 你是谁 | 令牌 |
-| 授权 | 你能调这些方法吗 | role + policy |
-
-### 6.2 网关那一侧
-
-`TypertGatewayService`（`packages/api/gateway/src/index.ts:220`）提供 `ctx.typertGateway`，它**认领 Remote endpoint、校验请求值、解析对象或 Context，然后调用实时的 Cordis 服务**。
-
-「认领」这一步的判定值得看一眼：
-
-```ts
-// packages/api/gateway/src/index.ts:357
-private claimsEndpoint(endpoint: string): boolean {
-  if (endpoint === REMOTE_EVENT_RESULT_ENDPOINT) return true
-  const segments = endpoint.split('/')
-  if (segments.length !== 2 || segments[0] === '' || segments[1] === '') return false
-  if (this.ctx.typert.local.get(endpoint) !== undefined || this.ctx.typert.local.hasSeen(endpoint)) return true
-  this.srcClaims ??= this.collectSrcClaims()
-  return this.srcClaims.has(endpoint)
-}
-```
-
-它既看 Typert 自己的注册表，也扫一遍**所有 Cordis 服务类上的 `typertRemote` 绑定**（`collectSrcClaims`，`packages/api/gateway/src/index.ts:379`）。后者是给「用 `@Remote` 标记方法、但没有走完整生成流程」的那条路兜底的。
-
-**路由因此不是一张手写的表**，而是从业务包的方法声明推出来的集合。
-
-错误类型 `TypertGatewayError`（`packages/api/gateway/src/index.ts:184`）带自己的错误码集合。
-
-「认领 endpoint」这一步是网关模型的核心：**路由不是一张手写的表，而是从业务包的方法声明生成的**。加一个 Host Remote 包，Client 侧的选择是显式的（§4.4），但路由本身不用改。
-
-### 6.3 Host 与 Web 服务器
-
-
-`WebServer`（`packages/host/webserver/src/index.ts:432`）负责监听、TLS 与响应压缩。它还有一条升级事件的通道：`webserver/upgrade`（`packages/host/webserver/src/index.ts:78`），在已接纳的升级请求交给已注册协议处理器之前触发。
-
-`isWildcardHost(host)`（`packages/host/webserver/src/index.ts:266`）处理通配主机名。
-
-通配主机名与信任栅栏的关系需要想清楚：监听 `0.0.0.0` 的时候 Host 可能是局域网里任何机器写的地址。这类请求**不是重绑**（它确实来自那台机器），但它也不是**本机**。所以栅栏只认回环、认配置的 `trustedHosts`、认监听器自己的绑定字面量——**认「从哪台机器来」这件事本身不算信任**。
-
-真正的身份由令牌给，授权由 role policy 给。这两件事在下一节的分层里。
-
-客户端模块这一侧，`ClientModuleRegistry`（`packages/client/modules/src/index.ts:665`）管理客户端模块；`orderByModuleGraph(entries)`（`packages/client/modules/src/index.ts:570`）按模块图给它们排序——**模块之间有依赖，顺序不能乱**。
-
-## 七、扩展面：这套模型能接什么
-
-| 扩展点 | 接什么 |
-| --- | --- |
-| `@Remote` | 开放一个一元方法给客户端 |
-| `@Remote({ mode: 'stream' })` | 开放一个流 |
-| `@RemoteScope(key)` | 开放一个作用域方法 |
-| `resources` | 声明这次调用碰了哪些资源，供访问控制用 |
-| `ctx.typert.lookups.configure()` | 覆盖某个 identity 的解析策略 |
-| `ctx.remote.$mount()` | 挂载一个 namespace 贡献 |
-| `webserver/upgrade` | 在升级请求交给协议处理器之前插一手 |
-
-其中「资源读取」是最有价值的一个扩展点：它让**访问控制可以在方法之外**做。业务方法只管把事做完，「这次调用碰了哪些资源」由 Gateway 从声明里推导出来。
-
-## 八、三种 Web 端的差别
-
-`packages/client/web/`、`packages/client/remote-connection/` 与桌面端走的是不同路线：
-
-- **浏览器内**：直接用 Gateway 生成的 client。
-- **远程连接**：客户端不与 Host 同机，走 `remote-connection` 这条路，信任栅栏与认证的适用范围都不一样。
-- **桌面端**：Host 与客户端在同一台机器上，走 Node IPC 承载启动注入、就绪、致命错误与关闭，而不是 HTTP。
-
-桌面端这条路线说明**双通道不是唯一选择**：本地同机时，IPC 比 HTTP 更合适——没有端口、没有信任栅栏要防的那类攻击。
-
-## 九、这套设计的账单
+## 五、代价：网关这一层的表面症状
 
 | 代价 | 表面症状 | 触发的时刻 |
 | --- | --- | --- |
@@ -408,7 +390,7 @@ private claimsEndpoint(endpoint: string): boolean {
 
 其中「配置必须规范」和「身份与授权分层」这两条最影响体验。前者让一个笔误在启动时炸掉而不是在半夜悄悄 403；后者让「我明明登录了为什么还是被拒」成为一个需要读两个模块才能回答的问题。
 
-## 十、运行期怎么验证
+## 六、怎么验证：栅栏、身份与授权各验一遍
 
 | 要验的性质 | 注入方式 | 期望现象 |
 | --- | --- | --- |
@@ -439,6 +421,33 @@ private claimsEndpoint(endpoint: string): boolean {
 栅栏这一层的拒绝尤其容易让人困惑，因为**它在建立会话之前就发生了**，客户端看到的可能只是一个网络错误，而不是一个说明原因的响应体。这也是为什么 §5.5 要把配置错误挪到加载期：**能在启动时发现的错误，不该留到运行时变成一句没头没脑的 403。**
 
 ![三层分开：进得来、是谁、能做什么](figs/dsh-frontend-layers.svg)
+
+## 七、还能接什么：扩展点与三种客户端路线
+
+### 7.1 这套模型能接什么
+
+| 扩展点 | 接什么 |
+| --- | --- |
+| `@Remote` | 开放一个一元方法给客户端 |
+| `@Remote({ mode: 'stream' })` | 开放一个流 |
+| `@RemoteScope(key)` | 开放一个作用域方法 |
+| `resources` | 声明这次调用碰了哪些资源，供访问控制用 |
+| `ctx.typert.lookups.configure()` | 覆盖某个 identity 的解析策略 |
+| `ctx.remote.$mount()` | 挂载一个 namespace 贡献 |
+| `webserver/upgrade` | 在升级请求交给协议处理器之前插一手 |
+
+其中「资源读取」是最有价值的一个扩展点：它让**访问控制可以在方法之外**做。业务方法只管把事做完，「这次调用碰了哪些资源」由 Gateway 从声明里推导出来。
+
+### 7.2 三种 Web 端的差别
+
+`packages/client/web/`、`packages/client/remote-connection/` 与桌面端走的是不同路线：
+
+- **浏览器内**：直接用 Gateway 生成的 client。
+- **远程连接**：客户端不与 Host 同机，走 `remote-connection` 这条路，信任栅栏与认证的适用范围都不一样。
+- **桌面端**：Host 与客户端在同一台机器上，走 Node IPC 承载启动注入、就绪、致命错误与关闭，而不是 HTTP。
+
+桌面端这条路线说明**双通道不是唯一选择**：本地同机时，IPC 比 HTTP 更合适——没有端口、没有信任栅栏要防的那类攻击。
+
 
 ## 自检清单
 
