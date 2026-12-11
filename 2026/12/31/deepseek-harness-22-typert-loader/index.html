@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码手记 22 · 装载器：产物怎么被收养 | DeepSeek Harness 源码手记</title>
+  <meta name="description" content="DeepSeek Harness 源码手记第 22 篇：Typert 装载器怎么增量发现插件、怎么逐字段校验生成产物、为什么「没导出」与「导出了但坏了」必须用两种方式失败，以及那个永不过期的缓存。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码手记 22 · 装载器：产物怎么被收养">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/31/deepseek-harness-22-typert-loader/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 22 篇：Typert 装载器怎么增量发现插件、怎么逐字段校验生成产物、为什么「没导出」与「导出了但坏了」必须用两种方式失败，以及那个永不过期的缓存。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-31T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-31T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/31/deepseek-harness-22-typert-loader/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>拆运行时骨架与能力面</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码手记</a></div>
+      <span class="article-kicker">源码手记 22 ·</span>
+      <h1 class="post-title" itemprop="name headline">装载器：产物怎么被收养</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-31T10:00:00+08:00">2026-12-31</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>上一篇讲注册表怎么保管生成物。这一篇讲<strong>这些生成物是怎么被找到的</strong>。</p>
+  <p>装载器在 <code>packages/typert/loader/</code>，一个源文件，五百零七行。它做的事听起来简单：扫一遍挂载的包，谁导出了 <code>./typert</code> 就把谁注册进注册表。</p>
+  <p>但这五百行里藏着这一辑最锋利的几个判断：<strong>什么时候该静默，什么时候必须响亮；一个产物坏在哪儿算谁的错；以及为什么有一个缓存永远不过期。</strong></p>
+</blockquote>
+
+<h2 id="dsh-22-1-这一层难在哪">一、这一层难在哪</h2>
+
+<p>先说清问题。</p>
+<p>生成产物是<strong>静态文件</strong>——编译进包里的 <code>.js</code> 与 <code>.d.ts</code>。运行时没有编译器，也没有 TypeScript。所以「这个包有没有类型契约」这件事，只能从包自己身上找。</p>
+<p>找到之后还有一关：产物是<strong>机器生成的</strong>，生成器可能改版、可能出 bug、可能与运行时版本不匹配。一个坏的产物如果照旧注册进去，症状会出现在很远的地方——网关派发时才发现 schema 不对，或者更糟：派发成功，校验静默放过。</p>
+<p>所以这一层的任务可以写成一句话：<strong>在把生成物交给注册表之前，先确定它是不是一个可信的产物；而「不可信」有几种不同的形态，每种应该用不同的方式失败。</strong></p>
+<p>最关键的一点在于「失败方式」的选择：</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-loader-failure-modes.svg" alt="静默与响亮：两种失败" loading="lazy"><figcaption>静默与响亮：两种失败</figcaption></figure>
+<p>工作区里绝大多数包跟类型系统无关。<strong>「这个包没有 `./typert` 导出」是常态，不是故障。</strong> 如果把它当成故障，整个工作区都起不来。</p>
+<p>反过来，「声明了你有这个导出，但产物坏了」是异常。<strong>声明了就有责任</strong>，必须响亮。</p>
+<p>这两种混起来处理，两个方向都错：</p>
+<ul>
+<li>一律跳过 → 产物问题永远发现不了，等到某次调用参数没被校验才发现</li>
+<li>一律失败 → 整个工作区起不来，因为有几个包碰巧没导出</li>
+</ul>
+
+<h2 id="dsh-22-2-三类参与者">二、三类参与者</h2>
+
+<p>装载器要处理三种来源，它们对待方式不同。</p>
+<table>
+  <thead>
+    <tr><th scope="col">来源</th><th scope="col">是什么</th><th scope="col">找不到时</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Loader entry</td><td>配置树里的一行插件配置</td><td>静默跳过</td></tr>
+      <tr><td><code>config.packages</code></td><td>显式声明的包</td><td>响亮失败</td></tr>
+      <tr><td>已注册的贡献</td><td>手动 <code>ctx.typert.register()</code></td><td>不经过 loader</td></tr>
+  </tbody>
+</table>
+<p>第三种是留给人用的口子。模块文档写得很清楚：</p>
+<blockquote>
+  <p>Manual <code>ctx.typert.register()</code> remains available for contributions that do not use a <code>./typert</code> artifact (hand-written wire schemas, tests, non-loader compositions).</p>
+</blockquote>
+<p><strong>不是所有贡献都来自构建产物。</strong> 手写的 wire schema、测试里的临时组合、非 loader 组合——这些直接调注册表就行。</p>
+
+<h3 id="dsh-22-2-1-插件的身份从哪来">2.1 插件的身份从哪来</h3>
+
+<p>loader 订阅 Cordis 的 <code>internal/plugin</code> 事件，从中取 fiber 的 entry 名：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:476
+ctx.on('internal/plugin', (fiber) =&gt; {
+  const entryName = fiber.entry?.options.name
+  if (entryName === undefined) return</code></pre>
+<p><strong>没有 entry 的 fiber 被直接丢掉。</strong> 那说明它是个子插件或者手动挂载的——不是配置树里的一行，不该被扫。</p>
+<p>包名就是 entry 名。这条约定让「配置里写的名字」与「npm 包名」是同一个字符串，loader 不需要额外映射。</p>
+
+<h3 id="dsh-22-2-2-锚点是配置树-不是这个包">2.2 锚点是配置树，不是这个包</h3>
+
+<p>解析包路径需要 <code>require.resolve</code>。用哪个 <code>require</code>？</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:338
+const baseUrl = ctx.baseUrl
+const require = createRequire(baseUrl)</code></pre>
+<p><strong>用的是配置树的 baseUrl，不是这个包自己的 URL。</strong> 源码注释解释了原因：</p>
+<blockquote>
+  <p>The config tree's baseUrl (the cordis.yml directory, whose package declares every composed plugin as a dependency). This package's own URL would miss sibling packages under pnpm's isolated node_modules.</p>
+</blockquote>
+<p>在 pnpm 的隔离 <code>node_modules</code> 下，一个包的 URL 只能看到它自己声明的依赖。配置树的包声明了<strong>所有</strong>被组合的插件，所以只有从它出发才能找到全部。</p>
+<p><code>ctx.baseUrl</code> 缺失时直接抛错：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:335
+throw new Error('typert-loader: ctx.baseUrl is unset — the loader needs the config-tree anchor to resolve plugin packages')</code></pre>
+<p><strong>这是硬失败，不是降级。</strong> 没有锚点就意味着一个包都解析不出来，如果这时候静默跳过，结果是「什么都没注册」——一个安静的空注册表。</p>
+
+<h2 id="dsh-22-3-主机制之一-增量扫描">三、主机制之一：增量扫描</h2>
+
+<h3 id="dsh-22-3-1-脏标记-微任务">3.1 脏标记 + 微任务</h3>
+
+<p>loader 不是定时轮询，而是<strong>事件驱动 + 微任务合并</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:479
+dirty.add(entryName)
+if (flushQueued) return
+flushQueued = true
+queueMicrotask(() =&gt; {
+  flushQueued = false
+  if (!active) return
+  for (const task of flush((err) =&gt; { ctx.logger.error(err) })) void task
+})</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-loader-scan.svg" alt="增量扫描：脏标记与微任务合并" loading="lazy"><figcaption>增量扫描：脏标记与微任务合并</figcaption></figure>
+<p>流程是三步：</p>
+<ol>
+<li><code>internal/plugin</code> 事件来了，把 entry 名加进 <code>dirty</code> 集合</li>
+<li>如果已经排了一个微任务，就直接返回（<strong>合并</strong>）</li>
+<li>微任务里 flush，把每个脏名字与活的 loader entry 对账</li>
+</ol>
+<p><strong>用微任务而不是同步处理</strong>，是因为一次配置变更可能连带挂载多个插件，每个都要触发一次 <code>internal/plugin</code>。同步处理会重复对账同一个状态；微任务把它们合并成一次。</p>
+<p><code>dirty</code> 是 <code>Set</code>，所以重复的名字自动去重。</p>
+
+<h3 id="dsh-22-3-2-激活阶段复用同一条路径">3.2 激活阶段复用同一条路径</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:492
+for (const packageName of configured) dirty.add(packageName)
+for (const entry of ctx.loader.entries()) dirty.add(entry.options.name)
+const failures: Error[] = []
+await Promise.all(flush((err) =&gt; { failures.push(err) }))</code></pre>
+<p><strong>初始扫描就是增量路径在当前 entry 集合上跑一遍。</strong> 没有「首次全量」与「后续增量」两套代码——只有一套。</p>
+<p>源码注释说明了为什么这样安全：</p>
+<blockquote>
+  <p>Subscribe before seeding so an entry arriving mid-activation lands in the same dirty set (Set idempotence makes the overlap harmless).</p>
+</blockquote>
+<p><strong>订阅在填充之前。</strong> 激活过程中新到的 entry 会落进同一个脏集合，而 Set 的幂等性让重叠无害。</p>
+
+<h3 id="dsh-22-3-3-对账时重新确认活性">3.3 对账时重新确认活性</h3>
+
+<p><code>processOne</code> 在真正注册之前会再问一次「这个 entry 还在吗」：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:433
+const processOne = (entryName: string): Promise&lt;void&gt; | undefined =&gt; {
+  if (!qualifies(entryName)) {
+    const dispose = registered.get(entryName)
+    if (dispose !== undefined) {
+      registered.delete(entryName)
+      return dispose()
+    }
+    return undefined
+  }</code></pre>
+<p><code>qualifies</code> 查的是活的 loader entry 列表（<code>packages/typert/loader/src/index.ts:424</code>）。</p>
+<p><strong>这一段处理的是「entry 已经卸载了，但它的名字还在脏集合里」的情况</strong>——比如导入还在飞的时候 entry 就被卸载了。这时候要把之前注册的贡献撤销掉。</p>
+<p>而导入完成之后还有一次活性检查：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:447
+const task = loadManifest(artifact.packageName, artifact.path).then((manifest) =&gt; {
+  // The entry may have unmounted (or already re-registered) while the import was in flight.
+  if (!active || !qualifies(entryName) || registered.has(entryName)) return
+  registered.set(entryName, ctx.typert.register(manifest))
+})</code></pre>
+<p><strong>导入是异步的，而卸载可能发生在导入期间。</strong> 三重检查：<code>active</code>（这个 loader 插件还活着吗）、<code>qualifies</code>（那个 entry 还在吗）、<code>registered.has</code>（它是不是已经注册过了）。</p>
+<p>任何一条不满足，就<strong>悄悄丢弃这次导入结果</strong>。</p>
+<p>这个「悄悄」是对的：entry 已经卸载了，没人需要它的产物。丢掉它不是故障。</p>
+
+<h3 id="dsh-22-3-4-一个微妙的点-pending-与-registered-分开">3.4 一个微妙的点：pending 与 registered 分开</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:445
+if (registered.has(entryName) || pending.has(entryName)) return undefined</code></pre>
+<p><strong>两个 map 都要查。</strong> <code>registered</code> 是已完成的注册，<code>pending</code> 是导入还在飞的。</p>
+<p>只查 <code>registered</code> 会导致同一个包被并发导入两次——两次 import 同一个模块，虽然 Node 会缓存模块，但两次 <code>register()</code> 会触发注册表的重复检查，第二个抛错。</p>
+
+<h3 id="dsh-22-3-5-两臂-settle">3.5 两臂 settle</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:452
+const settle = (): void =&gt; { pending.delete(entryName) }
+void task.then(settle, settle)</code></pre>
+<p><strong>成功和失败都要清 pending。</strong> 源码注释说明了为什么不用 <code>.finally()</code>：</p>
+<blockquote>
+  <p>Two-armed settle: a bare .finally() would mint a second, unhandled rejection.</p>
+</blockquote>
+<p><code>.finally()</code> 会返回一个新 promise。如果只 <code>void task.finally(...)</code>，而 <code>task</code> 本身拒绝了，那个新 promise 也会拒绝——<strong>没有人接住它</strong>，就成了一个 unhandled rejection。而 <code>task</code> 本身有别的处理器接住了，所以它不会报错。</p>
+<p><code>then(settle, settle)</code> 用同一个函数当两个 handler，返回的 promise 不会拒绝。</p>
+<p>这是个小陷阱，但它在生产代码里出现过很多次。</p>
+
+<h2 id="dsh-22-4-主机制之二-产物的逐字段校验">四、主机制之二：产物的逐字段校验</h2>
+
+<h3 id="dsh-22-4-1-校验发生在模块边界">4.1 校验发生在模块边界</h3>
+
+<p><code>validateTypertManifest(pkgName, exported)</code>（<code>packages/typert/loader/src/index.ts:90</code>）是<strong>模块与文件之间的那道边界</strong>。源码注释说得很准：</p>
+<blockquote>
+  <p>This is the module/file boundary: the manifest crosses from a build artifact into the typed registry.</p>
+</blockquote>
+<p>它在一个动态 import 之后立刻执行：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:412
+loading = import(pathToFileURL(path).href).then(
+  (mod: Record&lt;string, unknown&gt;) =&gt; validateTypertManifest(pkgName, mod.TYPERT),</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-loader-manifest.svg" alt="产物从磁盘到注册表的边界" loading="lazy"><figcaption>产物从磁盘到注册表的边界</figcaption></figure>
+<p><strong>校验在注册之前。</strong> 注册表会再校验一遍自己关心的部分（重复键之类），但产物自身的形状是这里的事。</p>
+
+<h3 id="dsh-22-4-2-第一条-产物必须归它自己的包">4.2 第一条：产物必须归它自己的包</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:95
+if (manifest.package !== pkgName) {
+  throw new Error(
+    `typert-loader: ${pkgName} TYPERT manifest names package ${JSON.stringify(manifest.package)} — the manifest must be owned by the package that exports it`,
+  )
+}</code></pre>
+<p><strong>产物里声明的包名必须等于导出它的那个包。</strong></p>
+<p>这条挡住的是一类很难查的故障：一个包 A 复制了 B 的生成产物（或者打包时产物被错误地打包进了 A）。运行时注册的是「A 贡献了 B 的契约」，而 B 自己也在注册——于是同一个 endpoint 出现两次，第二次被注册表的重复检查拒掉。</p>
+<p>错误信息直接点名「产物必须归导出它的包所有」，算是把这类故障的诊断做在了入口。</p>
+
+<h3 id="dsh-22-4-3-第二条-face-必须是-host">4.3 第二条：face 必须是 host</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:100
+if (manifest.face !== 'host') {
+  throw new Error(`typert-loader: ${pkgName} exports "${TYPERT_HOST_EXPORT}" but TYPERT.face is not "host"`)
+}</code></pre>
+<p>loader 只认 host face。Client face 的产物走的是另一条路（<code>./client/typert</code>），由 Client 自己装。</p>
+
+<h3 id="dsh-22-4-4-第三条-每个-schema-必须有工厂">4.4 第三条：每个 schema 必须有工厂</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:111
+requireString(pkgName, schema, 'name', 'schema')
+if (typeof schema.create !== 'function') {
+  throw new Error(`typert-loader: ${pkgName} TYPERT schema "${schema.name as string}" has no create() factory`)
+}</code></pre>
+<p><code>create</code> 是个函数——这正是第 21 篇讲的惰性物化。<strong>产物里放的是工厂，不是 schema 实例。</strong> 因为 schema 实例属于某个进程 realm，跨包共享实例会有 realm 问题。</p>
+
+<h3 id="dsh-22-4-5-第四条-调用描述符的十五道检查">4.5 第四条：调用描述符的十五道检查</h3>
+
+<p><code>requireInvocation</code>（<code>packages/typert/loader/src/index.ts:203</code>）是校验里最长的部分。逐条看：</p>
+<p><strong>基本字段</strong>：<code>id</code>、<code>service</code>、<code>namespace</code>、<code>method</code> 四个必填字符串（<code>packages/typert/loader/src/index.ts:205</code>）。</p>
+<p><strong>mode 只能是 stream</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:211
+if (invocation.mode !== undefined &amp;&amp; invocation.mode !== 'stream') {
+  throw new Error(`typert-loader: ${pkgName} invocation "${id}" mode must be "stream" when present`)
+}</code></pre>
+<p><strong>一元调用不写 mode，流式写 `'stream'`</strong>。这条把「生成器写了 <code>mode: 'unary'</code>」这种错误挡在门外——协议层那边 <code>mode?: 'stream'</code> 的类型是可选的，缺省即一元。</p>
+<p><strong>接收者只有两种</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:214
+if (receiver.kind === 'context') {
+  ...
+} else if (receiver.kind !== 'direct') {
+  throw new Error(`typert-loader: ${pkgName} invocation "${id}" receiver kind must be "direct" or "context"`)
+}</code></pre>
+<p><strong>wire 字段不能重复</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:230
+if (wires.has(wire)) {
+  throw new Error(`typert-loader: ${pkgName} invocation "${id}" repeats wire field "${wire}"`)
+}</code></pre>
+<p>这条是<strong>必须的</strong>：wire 字段是请求里 <code>args</code> 对象的键，重复就意味着两个参数抢同一个键，而 wire 上根本没有第二个值可区分它们。</p>
+<p><strong>参数来源只能是 json 或 lookup</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:234
+if (parameter.source === 'lookup') {
+  lookupCount += 1
+  requireString(pkgName, parameter, 'lookup', `invocation "${id}" lookup parameter`)
+} else if (parameter.source === 'json') {
+  if (parameter.lookup !== undefined) {
+    throw new Error(`typert-loader: ${pkgName} invocation "${id}" JSON parameter declares a lookup`)
+  }
+} else {
+  throw new Error(`typert-loader: ${pkgName} invocation "${id}" parameter source must be "json" or "lookup"`)
+}</code></pre>
+<p><strong>`source: 'json'` 的参数不能同时声明 lookup。</strong> 这两类是互斥的：要么这个值原样过 wire，要么它是个身份需要解析。</p>
+<p><strong>所有 codec 必须是 strict</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:310
+function requireStrictCodec(pkgName: string, value: unknown, subject: string): void {
+  const codec = requireObject(pkgName, value, subject)
+  if (codec.mode !== 'strict') {
+    throw new Error(`typert-loader: ${pkgName} ${subject} must use a strict codec`)
+  }</code></pre>
+<p><strong>这是整份校验里最重要的一条。</strong> 第 19 篇讲过：生成器只产 strict codec，<code>src-json</code> 是运行时兜底路径的产物。</p>
+<p>而这条校验让<strong>兜底路径无法伪装成生成物混进来</strong>。一个 <code>src-json</code> 的产物进不了类型化注册表——因为它没有结构保证。</p>
+<p><strong>取消参数只能叫 signal</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:250
+if (cancellation.parameter !== 'signal') {</code></pre>
+<p><strong>scope 必须选中唯一的 lookup 参数</strong>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:262
+const parameter = parameters.get(scope.wire as string)
+if (lookupCount !== 1 || parameter?.source !== 'lookup' || parameter.lookup !== scope.context) {
+  throw new Error(
+    `typert-loader: ${pkgName} invocation "${id}" scope wire "${scope.wire as string}" must select its only lookup parameter`,
+  )
+}</code></pre>
+<p>三重条件：整个调用<strong>有且只有一个</strong> lookup 参数、那个参数的 wire 名就是 scope 指向的那个、那个参数的 lookup key 就是 scope 声明的 context。</p>
+<p><strong>这条校验挡住的是一类极难查的歧义</strong>：scope 说「用这个 Context 的身份替换掉那个 lookup 参数」，但有两个 lookup 参数时，「那个」指谁？</p>
+
+<h3 id="dsh-22-4-6-不触发-getter-的检查方式">4.6 不触发 getter 的检查方式</h3>
+
+<p>有一个细节值得单独说。校验 JSON Schema 投影时，代码不用普通的属性访问：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:299
+const fields = Object.getOwnPropertyDescriptors(value)
+for (const key of ['description', 'jsonSchemaError']) {
+  const field: unknown = fields[key]?.value
+  if (field !== undefined &amp;&amp; typeof field !== 'string') {
+    throw new Error(`typert-loader: ${pkgName} ${subject}.${key} must be a string`)
+  }
+}</code></pre>
+<p><strong>用 `Object.getOwnPropertyDescriptors` 而不是 `value.description`。</strong></p>
+<p>原因是产物里的 <code>jsonSchema</code> 是个<strong>惰性 getter</strong>——第一次访问会触发投影计算，可能是失败、可能很慢、可能有副作用。源码注释说：</p>
+<blockquote>
+  <p>Inspect supplied data without invoking the factory's cached projection getters.</p>
+</blockquote>
+<p><code>getOwnPropertyDescriptors</code> 返回的描述符里，<code>value</code> 字段只在这是<strong>数据属性</strong>时才有值；如果是 getter，<code>value</code> 是 <code>undefined</code>，<code>get</code> 才是那个函数。所以这段代码自然地跳过了 getter。</p>
+<p><strong>校验器绝不触发被校验对象的惰性逻辑。</strong> 这既避免了在校验阶段跑投影，也避免了校验本身改变产物状态。</p>
+
+<h2 id="dsh-22-5-边界与例外-五种失败">五、边界与例外：五种失败</h2>
+
+<h3 id="dsh-22-5-1-静默跳过">5.1 静默跳过</h3>
+
+<p>从 Loader entry 发现、且包没有 <code>./typert</code> 导出：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:403
+const resolved = rel === undefined ? null : { packageName: manifestName, path: join(dirname(pkgPath), rel) }
+artifactPath.set(pkgName, resolved)
+return resolved</code></pre>
+<p><code>resolveArtifact</code> 返回 <code>null</code>，<code>processOne</code> 直接返回（<code>packages/typert/loader/src/index.ts:444</code>）。</p>
+<p><strong>没有日志，没有警告。</strong> 因为工作区里绝大多数包都这样。</p>
+
+<h3 id="dsh-22-5-2-显式包解析不到">5.2 显式包解析不到</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:368
+throw new Error(
+  `typert-loader: configured package "${pkgName}" cannot be resolved from the config tree — add it to the composition package dependencies or remove it from packages`,
+)</code></pre>
+<p><strong>你在 `packages` 里点名的包，必须能从配置树解析。</strong> 错误信息给了两条出路：加进组合包的依赖，或者从 <code>packages</code> 里删掉。</p>
+<p>同样的错误在两条路径上都有——specifier 形状不对（子路径形式）走 <code>packages/typert/loader/src/index.ts:368</code>，<code>require.resolve</code> 抛错走 <code>packages/typert/loader/src/index.ts:386</code>。</p>
+
+<h3 id="dsh-22-5-3-显式包没有导出">5.3 显式包没有导出</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:400
+if (rel === undefined &amp;&amp; configured.has(pkgName)) {
+  throw new Error(`typert-loader: configured package "${pkgName}" does not export "${TYPERT_HOST_EXPORT}"`)
+}</code></pre>
+<p><strong>同一个包里 `rel === undefined` 有两种处理</strong>：从 entry 发现的 → 静默；<code>config.packages</code> 里点名的 → 抛错。</p>
+<p>差异就在 <code>configured.has(pkgName)</code> 这一个条件上。</p>
+
+<h3 id="dsh-22-5-4-导入失败">5.4 导入失败</h3>
+
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:414
+throw new Error(
+  `typert-loader: ${pkgName} exports "${TYPERT_HOST_EXPORT}" but importing ${path} failed: ${String(cause)}`,
+)</code></pre>
+<p><strong>产物文件存在但 import 失败</strong>——语法错误、依赖缺失、顶层抛错——都走这里。错误信息里带了路径。</p>
+
+<h3 id="dsh-22-5-5-激活期聚合-稳态期记录">5.5 激活期聚合，稳态期记录</h3>
+
+<p>激活期的失败会聚合成一个 <code>AggregateError</code>：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:497
+throw new AggregateError(
+  failures,
+  `typert-loader: ${String(failures.length)} typert contributor(s) failed to register:\n${failures.map(e =&gt; `  - ${e.message}`).join('\n')}`,
+)</code></pre>
+<p><strong>一个坏包不拖垮其他包</strong>——<code>flush</code> 逐个处理，一个抛错不影响其余：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:465
+// Steady state: one broken package must not poison the others; the
+// activation pass aggregates these into a loud throw instead.</code></pre>
+<p>而稳态下（插件运行期间新挂载了一个坏包），失败只记日志：</p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:485
+for (const task of flush((err) =&gt; { ctx.logger.error(err) })) void task</code></pre>
+<p><strong>聚合与记录的区别在于「这个失败会不会被看见」。</strong> 激活期的失败会让整个 loader fiber 变成 FAILED，启动流程会报出来。稳态期的失败只是一条 error 日志。</p>
+<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
+<p>「一个坏包要不要拖垮整个工作区」这个问题，答案不是统一的是或否，而是<strong>看它发生在什么时候</strong>。</p>
+<p>激活期的失败是<strong>启动失败</strong>——工作区还没跑起来，一个坏包意味着这次启动不完整，应该让它响。</p>
+<p>稳态期的失败是<strong>运行期失败</strong>——工作区已经在跑了，一个后来挂载的坏包不该让正在服务的部分全部倒下。</p>
+</aside>
+
+<h2 id="dsh-22-6-与上游其它部分的关系">六、与上游其它部分的关系</h2>
+
+<h3 id="dsh-22-6-1-与注册表的关系">6.1 与注册表的关系</h3>
+
+<p>loader 只调两个注册表接口：<code>ctx.typert.register(manifest)</code> 与订阅。<strong>它不直接碰注册表的内部结构。</strong></p>
+
+<h3 id="dsh-22-6-2-与生成器的关系">6.2 与生成器的关系</h3>
+
+<p>loader 消费生成器的产物形状（<code>TypertContribution</code>），但<strong>不重新生成任何东西</strong>。它连产物长什么样都不假设——只按 manifest 的字段逐个检查。</p>
+
+<h3 id="dsh-22-6-3-与-cordis-loader-的关系">6.3 与 Cordis loader 的关系</h3>
+
+<p><code>inject = ['typert', 'loader']</code>（<code>packages/typert/loader/src/index.ts:45</code>）。loader 需要这两个服务。</p>
+<p>它还声明了 <code>import type {} from '@deepseek-ai/cordis-plugin-loader'</code>——只是为了让 <code>ctx.loader</code> 的类型可用。</p>
+
+<h3 id="dsh-22-6-4-与-boot-的关系">6.4 与 boot 的关系</h3>
+
+<p><code>import type {} from '@deepseek-ai/dsh-app-boot'</code>。loader 用的 <code>ctx.baseUrl</code> 是 boot 提供的配置树锚点。</p>
+
+<h2 id="dsh-22-7-与前二十一篇的接口">七、与前二十一篇的接口</h2>
+
+<p>这一篇是第三辑的第三篇，正好落在前两篇中间：</p>
+<ul>
+<li>第 20 篇定义词汇</li>
+<li>第 21 篇保管词汇的实例</li>
+<li><strong>这一篇负责把词汇从磁盘搬进注册表</strong></li>
+<li>第 23 篇讲这些词汇怎么在一次真实调用里被用起来</li>
+</ul>
+<p>第 21 篇留的那个问题——「注册表里的东西怎么被用起来」——这一篇答了一半：它讲的是怎么<strong>进来</strong>。另一半留给网关。</p>
+<p>第 19 篇提过「产物怎么进到运行时」这四步，这一篇把那四步的前两步展开了：<strong>发现</strong>（增量扫描）与<strong>校验</strong>（逐字段）。第三步注册是第 21 篇的内容，第四步服务的可用性属于网关那篇。</p>
+
+<h2 id="dsh-22-8-扩展面-这套装载能接什么">八、扩展面：这套装载能接什么</h2>
+
+<h3 id="dsh-22-8-1-显式声明嵌套的插件">8.1 显式声明嵌套的插件</h3>
+
+<p><code>packages</code> 配置项（<code>packages/typert/loader/src/index.ts:48</code>）的用途很具体：</p>
+<blockquote>
+  <p>Explicit <code>packages</code> cover plugins nested behind another Loader entry, whose Cordis fibers carry no resolvable package specifier.</p>
+</blockquote>
+<p>有些插件被嵌套在另一个 Loader 配置项下面，<strong>它的 fiber 上没有可解析的包说明符</strong>——增量扫描扫不到它。</p>
+<p>这时候在 <code>packages</code> 里点名：</p>
+<pre><code class="language-yaml">- name: '@deepseek-ai/dsh-typert-loader'
+  packages:
+    - '@deepseek-ai/some-nested-plugin'</code></pre>
+<p>点名的包<strong>必须</strong>解析得到且导出 <code>./typert</code>，否则响亮失败。</p>
+
+<h3 id="dsh-22-8-2-手写贡献绕过-loader">8.2 手写贡献绕过 loader</h3>
+
+<p>不产出 <code>./typert</code> 产物的东西，直接调 <code>ctx.typert.register()</code>。测试、非 loader 组合、手写 schema 走这条路。</p>
+
+<h3 id="dsh-22-8-3-扩展-manifest-的检查项">8.3 扩展 manifest 的检查项</h3>
+
+<p><code>validateTypertManifest</code> 是一串 <code>requireX</code> 函数的组合。加一种新的产物字段，就加一个 <code>requireX</code> 调用。</p>
+<p><strong>但要注意这条扩展的方向性</strong>：检查只会变严，不会变松。加一条检查可能让已有的产物失效。</p>
+
+<h3 id="dsh-22-8-4-这套装载的适用边界">8.4 这套装载的适用边界</h3>
+
+<p><strong>它是 Node-only 的。</strong> 浏览器里没有 <code>node:fs</code> 与 <code>node:module</code>，也没有 <code>require.resolve</code>。</p>
+<p>而且它<strong>只处理 host face</strong>。Client face 的产物由 Client 侧的注册表自己装。</p>
+
+<h2 id="dsh-22-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">代价</th><th scope="col">什么时候开始咬人</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>静默跳过没导出的包</td><td>产物问题可能被一起吞掉</td><td>生成器没被正确调用，产物压根没生成</td></tr>
+      <tr><td>显式包响亮失败</td><td>配置写错就起不来</td><td><code>packages</code> 里写了一个已经被移走的包</td></tr>
+      <tr><td>逐字段校验</td><td>生成器一改，产物形状一变就得同步改</td><td>生成器升级、产物格式演进</td></tr>
+      <tr><td>只接受 strict codec</td><td>兜底路径进不了类型化注册表</td><td>想手写一个宽松的贡献</td></tr>
+      <tr><td>微任务合并</td><td>挂载后有一小段延迟才注册</td><td>挂载完立刻调用那个方法</td></tr>
+      <tr><td>缓存永不过期</td><td>加了新导出要重启才生效</td><td>开发时新加了 <code>./typert</code> 导出</td></tr>
+      <tr><td>每个包一次 import</td><td>产物里的顶层副作用只跑一次</td><td>指望 import 每次都重跑</td></tr>
+      <tr><td>导入期间卸载 → 静默丢弃</td><td>产物被加载了但没用上</td><td>挂载后立刻卸载</td></tr>
+  </tbody>
+</table>
+<p>有三笔账特别值得说。</p>
+<p><strong>第一笔：缓存永不过期。</strong></p>
+<pre><code class="language-ts">// packages/typert/loader/src/index.ts:346
+// Artifact paths by package name. Negative verdicts (unresolvable specifier —
+// unconfigured loader builtins and subpath rows — or no typert export) are
+// cached as null and never expire: plugin-set changes take effect on restart.</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-loader-cache.svg" alt="两个永不过期的缓存" loading="lazy"><figcaption>两个永不过期的缓存</figcaption></figure>
+<p><strong>两个缓存都不会失效</strong>：<code>artifactPath</code> 缓存包名到产物路径的映射（包括「这个包没有产物」这个否定结论），<code>manifests</code> 缓存包名到已导入 manifest 的 promise。</p>
+<p>后果是：<strong>运行期给一个包加上 `./typert` 导出，这个进程里它不会被认出来。</strong> 必须重启。</p>
+<p>这个代价在上游的文档里也承认了。</p>
+<p>那为什么不做失效？因为 loader <strong>不知道</strong>产物什么时候会变——它没有文件监听，也没有构建系统的钩子。要做失效，就得引入一套「产物变更」的通知机制，那比「重启」重得多。</p>
+<p><strong>第二笔：静默跳过会吞掉「产物压根没生成」。</strong></p>
+<p>「这个包没有 <code>./typert</code> 导出」有两种可能：</p>
+<ol>
+<li>这个包本来就不参与类型系统（正常）</li>
+<li>这个包<strong>应该</strong>有，但生成器没跑，或者跑失败了（异常）</li>
+</ol>
+<p>loader 分不出来。<strong>它按「不参与」处理。</strong></p>
+<p>所以如果某个包的 <code>@Remote</code> 方法在网关那边找不到描述符，根因很可能在生成期而不是装载期——而装载期这边一片安静。</p>
+<p><strong>第三笔：产物被 import 了但没用上。</strong></p>
+<p>而此时产物已经被 <code>import()</code> 执行过了——<strong>它的顶层代码跑过了</strong>，只是注册那一步没发生。</p>
+<p>如果产物有顶层副作用（比如注册全局的东西），那个副作用已经发生了。丢弃的只是「注册进注册表」这一步。</p>
+
+<h2 id="dsh-22-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<h3 id="dsh-22-10-1-验证-静默与响亮">10.1 验证「静默与响亮」</h3>
+
+<p>两组的对照实验：</p>
+<pre><code class="language-ts">// A：从 Loader entry 发现、没导出 ./typert 的包
+// 期望：没有日志，注册表里没有它的东西
+
+// B：在 config.packages 里点名一个没导出 ./typert 的包
+// 期望：抛 "does not export \"./typert\""</code></pre>
+
+<h3 id="dsh-22-10-2-验证-产物必须归自己所有">10.2 验证「产物必须归自己所有」</h3>
+
+<p>手工造一个产物，把 <code>TYPERT.package</code> 改成别的包名，然后放进一个包的 <code>./typert</code> 导出里。</p>
+<p>校验失败，消息是 <code>the manifest must be owned by the package that exports it</code>。</p>
+
+<h3 id="dsh-22-10-3-验证-strict-codec-是硬要求">10.3 验证「strict codec 是硬要求」</h3>
+
+<p>造一个 <code>mode: 'src-json'</code> 的 codec 当参数 codec。</p>
+<p>校验失败，消息是 <code>must use a strict codec</code>。<strong>不是</strong>「这个 codec 有点问题」，而是不接受非 strict。</p>
+
+<h3 id="dsh-22-10-4-验证-scope-只能选中唯一的-lookup-参数">10.4 验证「scope 只能选中唯一的 lookup 参数」</h3>
+
+<p>造一个有两个 lookup 参数的调用，再挂一个 scope。</p>
+<p>校验失败，消息是 <code>must select its only lookup parameter</code>。</p>
+
+<h3 id="dsh-22-10-5-验证-校验不触发-getter">10.5 验证「校验不触发 getter」</h3>
+
+<p>在产物里放一个会打日志的 <code>jsonSchema</code> getter，然后走一遍校验。</p>
+<p>期望现象：<strong>日志里没有那个 getter 的输出。</strong> 校验通过，且 getter 没被调用。</p>
+
+<h3 id="dsh-22-10-6-验证-缓存不过期">10.6 验证「缓存不过期」</h3>
+
+<p>运行期给一个已挂载的包加上 <code>./typert</code> 导出（或让它的导出从无变成有），然后再触发一次对账。</p>
+<p>期望现象：<strong>仍然不被认出来。</strong> 要重启进程才生效。</p>
+
+<h3 id="dsh-22-10-7-验证-激活期聚合-稳态期记录">10.7 验证「激活期聚合，稳态期记录」</h3>
+
+<p>启动时让一个包产物坏掉——期望整个启动失败，错误是 <code>AggregateError</code>，消息里列出每个失败。</p>
+<p>然后在运行期挂载一个坏包——期望<strong>启动不受影响</strong>，日志里一条 error。</p>
+
+<h3 id="dsh-22-10-8-验证-导入期间卸载会静默丢弃">10.8 验证「导入期间卸载会静默丢弃」</h3>
+
+<p>挂载一个包，在它的产物 import 还没完成时立刻卸载。</p>
+<p>期望现象：<strong>不抛错，不注册。</strong> 而产物模块的顶层代码已经执行过了。</p>
+
+<h2 id="dsh-22-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的产物装载器，区分「没有这个能力」与「有这个能力但坏了」吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>静默跳过有没有可能把「产物压根没生成」一起吞掉？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>失败发生在启动期还是运行期，两者的处理一致吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>校验有没有可能触发被校验对象的惰性逻辑？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>产物里声明的归属名，和导出它的包对得上吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>类型契约的强度是硬要求，还是可以配成宽松的？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个调用里有两个同类参数时，路由规则会不会有歧义？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的缓存会失效吗？失效的判据是什么——还是干脆靠重启？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>异步导入期间发生卸载，结果会被丢弃吗？丢弃前有没有副作用已经发生？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的注册是原子的吗——坏的那一个会不会拖垮旁边好的？</li>
+</ul>
+
+<h2 id="dsh-22-12-小结">小结</h2>
+
+<p>这一层做的就两件事：<strong>在生成物与运行时之间划一道模块边界</strong>，以及<strong>按来源区分失败的严重程度</strong>。</p>
+<p>最值得学的地方是<strong>「静默与响亮」的判据是来源，不是性质</strong>。同一个包里没有 <code>./typert</code> 导出，从 Loader entry 发现就静默跳过，从 <code>config.packages</code> 点名就响亮失败——<strong>代码里只差一个 `configured.has(pkgName)` 判断</strong>，但它承载的是「谁对这个包负责」这个语义。点名的意思是「我保证它有」，那它没有就是违约；没点名的意思是「顺手看看」，那它没有是常态。</p>
+<p>另一个值得学的是<strong>「激活期聚合，稳态期记录」这条时间维度的判据</strong>。同一个坏包，在启动时会让整个 loader fiber 失败，在运行期只记一条日志。理由不是两种失败不同，而是<strong>两种时刻的期望不同</strong>——启动时工作区还不完整，坏包意味着这次启动有缺口；运行时工作区已经在服务，一个后来挂载的坏包不该让在服务的部分倒下。</p>
+<p>最贵的地方在<strong>那个永不过期的缓存</strong>，以及<strong>静默跳过会连带吞掉「产物压根没生成」</strong>。前者让开发时新加一个导出必须重启才生效；后者让生成期的失败在装载期完全无声——症状要到网关派发时，或者更晚，要到某次调用参数没被校验时，才第一次露出来，而那时没有人会想到去查构建期。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-22-1-这一层难在哪">一、这一层难在哪</a><a class="reading-toc-link level-2" href="#dsh-22-2-三类参与者">二、三类参与者</a><a class="reading-toc-link level-3" href="#dsh-22-2-1-插件的身份从哪来">2.1 插件的身份从哪来</a><a class="reading-toc-link level-3" href="#dsh-22-2-2-锚点是配置树-不是这个包">2.2 锚点是配置树，不是这个包</a><a class="reading-toc-link level-2" href="#dsh-22-3-主机制之一-增量扫描">三、主机制之一：增量扫描</a><a class="reading-toc-link level-3" href="#dsh-22-3-1-脏标记-微任务">3.1 脏标记 + 微任务</a><a class="reading-toc-link level-3" href="#dsh-22-3-2-激活阶段复用同一条路径">3.2 激活阶段复用同一条路径</a><a class="reading-toc-link level-3" href="#dsh-22-3-3-对账时重新确认活性">3.3 对账时重新确认活性</a><a class="reading-toc-link level-3" href="#dsh-22-3-4-一个微妙的点-pending-与-registered-分开">3.4 一个微妙的点：pending 与 registered 分开</a><a class="reading-toc-link level-3" href="#dsh-22-3-5-两臂-settle">3.5 两臂 settle</a><a class="reading-toc-link level-2" href="#dsh-22-4-主机制之二-产物的逐字段校验">四、主机制之二：产物的逐字段校验</a><a class="reading-toc-link level-3" href="#dsh-22-4-1-校验发生在模块边界">4.1 校验发生在模块边界</a><a class="reading-toc-link level-3" href="#dsh-22-4-2-第一条-产物必须归它自己的包">4.2 第一条：产物必须归它自己的包</a><a class="reading-toc-link level-3" href="#dsh-22-4-3-第二条-face-必须是-host">4.3 第二条：face 必须是 host</a><a class="reading-toc-link level-3" href="#dsh-22-4-4-第三条-每个-schema-必须有工厂">4.4 第三条：每个 schema 必须有工厂</a><a class="reading-toc-link level-3" href="#dsh-22-4-5-第四条-调用描述符的十五道检查">4.5 第四条：调用描述符的十五道检查</a><a class="reading-toc-link level-3" href="#dsh-22-4-6-不触发-getter-的检查方式">4.6 不触发 getter 的检查方式</a><a class="reading-toc-link level-2" href="#dsh-22-5-边界与例外-五种失败">五、边界与例外：五种失败</a><a class="reading-toc-link level-3" href="#dsh-22-5-1-静默跳过">5.1 静默跳过</a><a class="reading-toc-link level-3" href="#dsh-22-5-2-显式包解析不到">5.2 显式包解析不到</a><a class="reading-toc-link level-3" href="#dsh-22-5-3-显式包没有导出">5.3 显式包没有导出</a><a class="reading-toc-link level-3" href="#dsh-22-5-4-导入失败">5.4 导入失败</a><a class="reading-toc-link level-3" href="#dsh-22-5-5-激活期聚合-稳态期记录">5.5 激活期聚合，稳态期记录</a><a class="reading-toc-link level-2" href="#dsh-22-6-与上游其它部分的关系">六、与上游其它部分的关系</a><a class="reading-toc-link level-3" href="#dsh-22-6-1-与注册表的关系">6.1 与注册表的关系</a><a class="reading-toc-link level-3" href="#dsh-22-6-2-与生成器的关系">6.2 与生成器的关系</a><a class="reading-toc-link level-3" href="#dsh-22-6-3-与-cordis-loader-的关系">6.3 与 Cordis loader 的关系</a><a class="reading-toc-link level-3" href="#dsh-22-6-4-与-boot-的关系">6.4 与 boot 的关系</a><a class="reading-toc-link level-2" href="#dsh-22-7-与前二十一篇的接口">七、与前二十一篇的接口</a><a class="reading-toc-link level-2" href="#dsh-22-8-扩展面-这套装载能接什么">八、扩展面：这套装载能接什么</a><a class="reading-toc-link level-3" href="#dsh-22-8-1-显式声明嵌套的插件">8.1 显式声明嵌套的插件</a><a class="reading-toc-link level-3" href="#dsh-22-8-2-手写贡献绕过-loader">8.2 手写贡献绕过 loader</a><a class="reading-toc-link level-3" href="#dsh-22-8-3-扩展-manifest-的检查项">8.3 扩展 manifest 的检查项</a><a class="reading-toc-link level-3" href="#dsh-22-8-4-这套装载的适用边界">8.4 这套装载的适用边界</a><a class="reading-toc-link level-2" href="#dsh-22-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-22-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-3" href="#dsh-22-10-1-验证-静默与响亮">10.1 验证「静默与响亮」</a><a class="reading-toc-link level-3" href="#dsh-22-10-2-验证-产物必须归自己所有">10.2 验证「产物必须归自己所有」</a><a class="reading-toc-link level-3" href="#dsh-22-10-3-验证-strict-codec-是硬要求">10.3 验证「strict codec 是硬要求」</a><a class="reading-toc-link level-3" href="#dsh-22-10-4-验证-scope-只能选中唯一的-lookup-参数">10.4 验证「scope 只能选中唯一的 lookup 参数」</a><a class="reading-toc-link level-3" href="#dsh-22-10-5-验证-校验不触发-getter">10.5 验证「校验不触发 getter」</a><a class="reading-toc-link level-3" href="#dsh-22-10-6-验证-缓存不过期">10.6 验证「缓存不过期」</a><a class="reading-toc-link level-3" href="#dsh-22-10-7-验证-激活期聚合-稳态期记录">10.7 验证「激活期聚合，稳态期记录」</a><a class="reading-toc-link level-3" href="#dsh-22-10-8-验证-导入期间卸载会静默丢弃">10.8 验证「导入期间卸载会静默丢弃」</a><a class="reading-toc-link level-2" href="#dsh-22-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-22-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/deepseek-harness-21-typert-registry/"><small>← 上一篇</small><span>注册表：生成物的运行时户口本</span></a></div><div><a href="/2027/01/01/deepseek-harness-23-remote-call/"><small>下一篇 →</small><span>一次远程调用的九道闸门</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

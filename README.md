@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-303-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-307-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-11-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 303 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴与智能中台两套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 307 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴与智能中台两套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -52,7 +52,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 303 篇文章、11 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 307 篇文章、11 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -66,7 +66,7 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | 软件系统设计笔记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
-| DeepSeek Harness 源码手记 | 19 | DeepSeek 开源 Agent 运行时 dsh，三辑十九篇：第一辑六篇拆骨架（插件内核、配置装配、会话日志、智能体循环、工具调用、一次请求的完整链路），第二辑十二篇铺能力面（模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端、检索），第三辑讲类型系统与代码生成 | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
+| DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，三辑二十三篇：第一辑六篇拆骨架（插件内核、配置装配、会话日志、智能体循环、工具调用、一次请求的完整链路），第二辑十二篇铺能力面（模型接入、沙箱、审批、外部能力、子智能体、编排、调度、上下文、工作区、存储、前端、检索），第三辑五篇走类型面（类型系统与代码生成、契约层的词汇表、注册表、装载器、一次远程调用的九道闸门） | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
 
 完整阅读入口：
 
@@ -135,7 +135,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
 ├── categories/                   # 十一个专题入口
-├── 2026/                         # 303 篇文章页面
+├── 2026/                         # 307 篇文章页面
 │   ├── 05/21/                    # Claude Code 源码手记（28 篇）
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
@@ -144,7 +144,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
-│   ├── 12/10–12/28/              # DeepSeek Harness 源码手记（19 篇）
+│   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
 │   ├── 12/23–12/29/              # 软件系统设计笔记（64 篇）
 │   └── 12/27–12/31/              # 系统设计实战手记（25 篇）
 ├── css/                          # 公共、专题和文章样式
@@ -156,8 +156,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
 ├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
 ├── output/playwright/            # 浏览器检查留存的截图
-├── search.xml                    # 旧搜索页面使用的搜索索引（303 条）
-├── atom.xml                      # Atom 订阅文件（303 条）
+├── search.xml                    # 旧搜索页面使用的搜索索引（307 条）
+├── atom.xml                      # Atom 订阅文件（307 条）
 ├── tags/                         # 旧标签页
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md
@@ -176,7 +176,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记六十四篇的分组结构、编号换算与生成流水线 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
-| [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记十九篇的篇目结构、交互台与生成流水线 |
+| [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记二十三篇的篇目结构、交互台与生成流水线 |
 | [docs/deepseek-harness-expansion-map.md](./docs/deepseek-harness-expansion-map.md) | 这个专题还能写什么：上游子系统的可写性地图与加值检验 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |

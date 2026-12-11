@@ -157,6 +157,28 @@ function check(file) {
 }
 
 const args = process.argv.slice(2);
+/* XML 合法性：正文里写了 <Foo> 这类泛型而没转义时，浏览器会整个拒绝渲染这张图。
+ * 几何检查看不出这个问题——文字宽度照算，图却一片空白。 */
+const checkXml = (file) => {
+  const source = fs.readFileSync(file, 'utf8');
+  const stack = [];
+  const re = /<\/?([A-Za-z][\w:-]*)([^>]*?)(\/?)>/g;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    if (m[0].startsWith('<?') || m[0].startsWith('<!')) continue;
+    if (m[0].startsWith('</')) {
+      const open = stack.pop();
+      if (open !== m[1]) {
+        return 'XML 不合法：标签 </' + m[1] + '> 与 <' + open + '> 不配对';
+      }
+    } else if (!m[3]) {
+      stack.push(m[1]);
+    }
+  }
+  if (stack.length) return 'XML 不合法：未闭合的标签 <' + stack[stack.length - 1] + '>';
+  return null;
+};
+
 const files = args.length
   ? args.map((a) => path.resolve(a))
   : fs.readdirSync(DIR).filter((f) => f.endsWith('.svg')).map((f) => path.join(DIR, f));
@@ -169,6 +191,8 @@ files.forEach((f) => {
     return;
   }
   const problems = check(f);
+  const xml = checkXml(f);
+  if (xml) problems.push(xml);
   if (problems.length) {
     bad++;
     problems.forEach((p) => console.error('× ' + p));
@@ -176,7 +200,7 @@ files.forEach((f) => {
 });
 
 if (bad) {
-  console.error('\n' + bad + ' 张插图有几何问题（共查 ' + files.length + ' 张）');
+  console.error('\n' + bad + ' 张插图有问题（共查 ' + files.length + ' 张）');
   process.exit(1);
 }
-console.log('插图体检：' + files.length + ' 张，文本都在画布与方框之内，全部通过');
+console.log('插图体检：' + files.length + ' 张，文本都在画布与方框之内，XML 全部合法，全部通过');

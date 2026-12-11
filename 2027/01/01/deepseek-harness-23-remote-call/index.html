@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>源码手记 23 · 一次远程调用的九道闸门 | DeepSeek Harness 源码手记</title>
+  <meta name="description" content="DeepSeek Harness 源码手记第 23 篇：Typert 网关怎么把一个类型化调用从 Client 送到 Host——描述符解析、参数校验、访问控制、身份解析、方法派发、结果编码，每一道闸门各拦什么。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="源码手记 23 · 一次远程调用的九道闸门">
+  <meta property="og:url" content="https://www.lianjifu.cn/2027/01/01/deepseek-harness-23-remote-call/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 23 篇：Typert 网关怎么把一个类型化调用从 Client 送到 Host——描述符解析、参数校验、访问控制、身份解析、方法派发、结果编码，每一道闸门各拦什么。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2027-01-01T10:00:00.000Z">
+  <meta property="article:modified_time" content="2027-01-01T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="deepseek-harness">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2027/01/01/deepseek-harness-23-remote-call/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+  <script src="/js/deepseek-harness.js?v=1" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="deepseek-harness"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>拆运行时骨架与能力面</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/deepseek-harness/">DeepSeek Harness 源码手记</a></div>
+      <span class="article-kicker">源码手记 23 ·</span>
+      <h1 class="post-title" itemprop="name headline">一次远程调用的九道闸门</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2027-01-01T10:00:00+08:00">2027-01-01</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/deepseek-harness/" itemprop="url" rel="index"><span itemprop="name">DeepSeek Harness 源码手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>这一辑前三篇分别讲了契约层的词汇、注册表的保管、装载器的收养。这一篇把它们合起来：<strong>一个调用从浏览器发出到 Host 业务方法返回，中间经过哪几道闸门，每道闸门各拦什么。</strong></p>
+  <p>对象是 <code>packages/api/gateway/</code>，核心文件一千七百多行。它是整套类型系统的<strong>兑现点</strong>——前面三层准备的一切，都是为了在这里被用上。</p>
+  <p>核心问题是：<strong>这些闸门的顺序为什么是这个顺序，以及顺序错了会出什么事。</strong></p>
+</blockquote>
+
+<h2 id="dsh-23-1-这一层难在哪">一、这一层难在哪</h2>
+
+<p>先说清问题。</p>
+<p>一次类型化调用要过九道闸门：</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-gateway-gates.svg" alt="一次远程调用的九道闸门" loading="lazy"><figcaption>一次远程调用的九道闸门</figcaption></figure>
+<p>每一道都可能在某个维度上失败，而<strong>不同维度需要不同的处置</strong>。参数不合法是可预期的客户端错误；provider 不可用是部署问题；访问被拒是权限问题；方法不存在是代码问题。</p>
+<p>难点在于：<strong>这些检查的顺序不能随便排。</strong> 顺序错了，症状就会跑到不该出现的地方。</p>
+<p>举两个具体的例子。</p>
+<p><strong>第一个：访问控制必须排在身份解析之前。</strong></p>
+<p>一次调用带一个 <code>agentId</code> 参数，它是个 lookup——需要查 provider 才能变成活的 Agent 对象。这个 Agent 对象属于某个 session，而访问控制要判「这个调用方能不能碰这个 session」。</p>
+<p>那么顺序该怎样？</p>
+<ul>
+<li><strong>先解析身份，再判访问</strong>：查 provider 拿到 Agent 对象 → 读出它属于哪个 session → 判定。结果是：一次<strong>注定被拒</strong>的调用，仍然触发了 provider 的查找。</li>
+<li><strong>先判访问，再解析身份</strong>：从原始 wire 值读出 session 身份（<code>agentId</code> 本身就是 session 身份）→ 判定 → 拒绝。<strong>被拒的调用没有激活任何东西。</strong></li>
+</ul>
+<p>源码的注释写得很直白：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:779
+// Access precedes lookup resolution, so a refused call activates nothing.</code></pre>
+<p><strong>第二个：严格定义被撤销之后，不许降级。</strong></p>
+<p>第 21 篇讲过 <code>hasSeen()</code> 这个只增不减的历史集。网关这里是它的用武之地：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:855
+private resolveDescriptor(namespace: string, method: string, endpoint: string): InvocationDescriptor {
+  const strict = this.ctx.typert.local.get(endpoint)
+  if (strict !== undefined) return strict
+  if (this.ctx.typert.local.hasSeen(endpoint)) {
+    throw new TypertGatewayError(
+      'gateway/definition-unavailable',
+      endpoint,
+      'its strict definition was withdrawn and SRC fallback is forbidden',
+    )
+  }
+  return this.resolveSrcDescriptor(namespace, method, endpoint)
+}</code></pre>
+<p><strong>端点曾经有过严格定义，就永远不许退回宽松路径。</strong> 否则一次热重载就会把类型化调用悄悄降级成只保证 JSON 安全的调用——而且没有任何地方会报。</p>
+
+<h2 id="dsh-23-2-两个描述符来源">二、两个描述符来源</h2>
+
+<h3 id="dsh-23-2-1-严格定义与-src-兜底">2.1 严格定义与 SRC 兜底</h3>
+
+<p>网关找描述符有两条路。</p>
+<p><strong>第一条是严格定义</strong>——第 22 篇那套装载器注册进来的产物。它来自编译期固化的类型，带完整的参数描述、codec、scope、取消槽位。</p>
+<p><strong>第二条是源码兜底</strong>（SRC）。有些包没有走完整的生成流程——比如手写了一个 <code>@Remote</code> 标记的方法，但没产出 <code>./typert</code> 产物。网关扫一遍所有活的服务类，找上面挂的 <code>typertRemote</code> 绑定：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:378
+private collectSrcClaims(): ReadonlySet&lt;string&gt; {</code></pre>
+<p>扫的是 <code>ctx.reflect.props</code> 里类型为 <code>service</code> 的服务，取出它们的 <code>typertRemote</code> 绑定。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-descriptor-sources.svg" alt="两个描述符来源与三道锁" loading="lazy"><figcaption>两个描述符来源与三道锁</figcaption></figure>
+<p><strong>这条路的产物是弱的。</strong> SRC 的描述符从 JavaScript 签名里读参数名——它看不到哪些参数是可选的，因为编译后可选性信息已经没了。所以它只能保证输入是 JSON 安全值，恢复不了结构类型。</p>
+
+<h3 id="dsh-23-2-2-兜底路径的三道锁">2.2 兜底路径的三道锁</h3>
+
+<p>SRC 路径不是随便就能走的。</p>
+<p><strong>第一道：端点必须唯一。</strong></p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:888
+if (candidates.length &gt; 1) {
+  throw new TypertGatewayError(
+    'gateway/ambiguous-endpoint',
+    endpoint,
+    `multiple active Services export this endpoint: ${candidates.map(candidate =&gt; candidate.service).sort().join(', ')}`,
+  )
+}</code></pre>
+<p><strong>多个活服务导出同一个端点 → 拒绝。</strong> 错误信息把冲突的服务名都列出来。</p>
+<p><strong>第二道：见过严格定义就不许降级。</strong> 就是上面那段 <code>hasSeen</code> 检查。</p>
+<p><strong>第三道：SRC 描述符的 codec 是 `src-json`。</strong></p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:155
+const SRC_JSON_CODEC: TypertCodec = { mode: 'src-json' }</code></pre>
+<p>整个网关里只有这一个常量是 <code>src-json</code> 的 codec，它专供 SRC 路径使用。第 22 篇讲过：装载器只接受 strict codec。<strong>所以 `src-json` 只能从 SRC 这条路进来</strong>——这是两条路径在类型上的分界。</p>
+
+<h3 id="dsh-23-2-3-参数的省略规则">2.3 参数的省略规则</h3>
+
+<p><code>assertExactArguments</code>（<code>packages/api/gateway/src/index.ts:1607</code>）检查 args 与描述符的字段集是否精确匹配。多一个字段、少一个字段，都报 <code>gateway/arguments-invalid</code>。</p>
+<p>但「少一个字段」有个例外：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1623
+const acceptsMissing = new Set(descriptor.parameters
+  .filter(parameter =&gt; parameter.source === 'json'
+    &amp;&amp; (parameter.acceptsUndefined === true || parameter.codec.mode === 'src-json'))
+  .map(parameter =&gt; parameter.wire))</code></pre>
+<p><strong>两种参数可以省</strong>：显式声明了 <code>T | undefined</code> 的 JSON 参数，以及 SRC 路径的全部 JSON 参数。</p>
+<p>第二个是必须的——SRC 从 JavaScript 签名里读参数名，看不出哪个可选，所以只能全放。注释说得很清楚：</p>
+<blockquote>
+  <p>A JSON field may be omitted when the strict descriptor declares absence, and always under SRC.</p>
+</blockquote>
+<p>而 <strong>lookup 身份永远不可省</strong>——它没有 <code>acceptsUndefined</code> 这一条。</p>
+
+<h2 id="dsh-23-3-主机制之一-prepareinvocation-的九步">三、主机制之一：prepareInvocation 的九步</h2>
+
+<p>网关的核心是 <code>prepareInvocation</code>（<code>packages/api/gateway/src/index.ts:770</code>）。它把一次请求变成一份「可以直接调」的调用。</p>
+
+<h3 id="dsh-23-3-1-第一步-peer-还活着吗">3.1 第一步：peer 还活着吗</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:775
+const endpoint = endpointOf(request.namespace, request.method)
+assertPeerLive(request.peer, endpoint)</code></pre>
+<p><code>assertPeerLive</code>（<code>packages/api/gateway/src/index.ts:1283</code>）检查 peer 有没有被 dispose。<strong>这一步在最前面</strong>——对一个已经断开的连接做后面的检查全是浪费。</p>
+
+<h3 id="dsh-23-3-2-第二步-描述符">3.2 第二步：描述符</h3>
+
+<p>就是 2.1 节的 <code>resolveDescriptor</code>。</p>
+
+<h3 id="dsh-23-3-3-第三步-args-与描述符精确匹配">3.3 第三步：args 与描述符精确匹配</h3>
+
+<p><code>assertExactArguments</code>。多字段、少字段、args 不是 plain object，都在这一步被拒。</p>
+
+<h3 id="dsh-23-3-4-第四步-json-参数解码">3.4 第四步：JSON 参数解码</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1657
+function decode(codec: TypertCodec, value: unknown, endpoint: string, field: string): unknown {
+  try {
+    if (codec.mode === 'strict') {
+      value = codec.create().parse(value)
+      if (value === undefined) return value
+    }
+    assertJsonValue(value, new Set())
+    return value
+  } catch (cause) {
+    throw new TypertGatewayError(
+      'gateway/input-invalid', endpoint,
+      `wire field ${JSON.stringify(field)} failed boundary validation`,
+      { cause, field },
+    )
+  }
+}</code></pre>
+<p><strong>strict codec 先 parse，再做 JSON 安全检查。</strong> 顺序有讲究：parse 之后的对象是 Zod 构造出来的，天然是 plain 的；反过来先查 JSON 安全再 parse，等于让 Zod 收到一个可能有原型的对象。</p>
+<p><code>assertJsonValue</code> 是第 20 篇那套边界的运行时版本，规则一致：非有限数、非 plain 原型、循环引用、稀疏数组、装饰过的数组都不行。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-parameter-paths.svg" alt="参数解析的两条路" loading="lazy"><figcaption>参数解析的两条路</figcaption></figure>
+<p><strong>只有 JSON 参数走这一步。</strong> lookup 身份保持 wire 原值：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1652
+entries.push([parameter.wire, parameter.source === 'json' ? decode(parameter.codec, value, endpoint, parameter.wire) : value])</code></pre>
+<p>注释说得很清楚：</p>
+<blockquote>
+  <p>Lookup and Context identities keep their wire values; dispatch decodes and resolves them only after the access check.</p>
+</blockquote>
+<p><strong>身份在访问控制之前不解码。</strong> 因为访问控制要用的正是那个原始 wire 值。</p>
+
+<h3 id="dsh-23-3-5-第五步-访问控制">3.5 第五步：访问控制</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:783
+if (request.peer.principal.kind !== 'owner') {
+  const resources = callResources(
+    this.ctx.typert,
+    this.resourceReaders(descriptor),
+    descriptor,
+    validated,
+    request.signal ?? NEVER_ABORTED_SIGNAL,
+  )
+  const decision: RemoteAccessDecision = resources === undefined
+    ? { kind: 'deny', reason: 'resource-invalid' }
+    : this.ctx.remoteAccess.decide({
+      principal: request.peer.principal,
+      action: `${descriptor.namespace}/${descriptor.method}`,
+      resources,
+      args: validated,
+    })
+  if (decision.kind === 'deny') {
+    throw new RemoteError('remote-access/denied', `remote access: ${endpoint}: access denied (${decision.reason})`, {
+      action: endpoint,
+      reason: decision.reason,
+    })
+  }
+}</code></pre>
+<p>三件事值得注意：</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-gateway-errors.svg" alt="网关的失败码表" loading="lazy"><figcaption>网关的失败码表</figcaption></figure>
+<p><strong>第一，owner 直接跳过。</strong> <code>principal.kind !== 'owner'</code> 才判。owner 是这台 Host 的主人，不需要被判。</p>
+<p><strong>第二，资源算不出来 = 拒绝。</strong> <code>resources === undefined</code> 时判定是 <code>deny</code>，理由 <code>resource-invalid</code>。</p>
+<p><strong>这是第 20 篇那条警告的兑现</strong>：「访问控制从不检查被遗漏的资源」。资源算不出来时，正确的处置是<strong>拒绝</strong>，不是当成 global 放过去。</p>
+<p><strong>第三，判定用的是已校验的参数。</strong> <code>args: validated</code> 传的是 decode 之后的值。</p>
+
+<h3 id="dsh-23-3-6-第六步-接收者的-context">3.6 第六步：接收者的 Context</h3>
+
+<p><code>resolveReceiverContext</code>（<code>packages/api/gateway/src/index.ts:991</code>）处理作用域方法：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:996
+if (descriptor.invocation.kind === 'direct') return this.ctx</code></pre>
+<p><strong>direct 方法直接返回网关自己的 ctx。</strong> 作用域方法要按 wire 身份找活的 Host Context：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1000
+const provider = this.ctx.typert.contexts.getHost(invocation.context)
+if (provider === undefined) {
+  throw new TypertGatewayError('gateway/context-unavailable', endpoint, ...)
+}</code></pre>
+<p>然后是<strong>一致性检查</strong>：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1008
+if (provider.wire !== invocation.wire
+  || (invocation.codec.mode === 'strict' &amp;&amp; provider.wireTypeSymbol !== invocation.codec.wireTypeSymbol)) {
+  throw new TypertGatewayError('gateway/provider-mismatch', endpoint, ...)
+}</code></pre>
+<p><strong>provider 的 wire 字段名与类型符号必须与描述符一致。</strong></p>
+<p>这条检查防的是一类很难查的故障：描述符是编译期生成的（说 wire 字段叫 <code>sessionId</code>），provider 是运行时注册的（说自己叫 <code>sessionID</code>）。两边对不上时，<strong>查找会失败或者查到错的东西</strong>。</p>
+<p>注意条件里的 <code>parameter.codec.mode === 'strict'</code>——只有 strict codec 才比类型符号。SRC 路径的 codec 是 <code>src-json</code>，没有类型符号可比。</p>
+
+<h3 id="dsh-23-3-7-第七步-服务实例">3.7 第七步：服务实例</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:807
+const receiver: unknown = receiverContext.get(descriptor.service)
+if (!isObject(receiver)) {
+  throw new TypertGatewayError('gateway/service-unavailable', endpoint, ...)
+}
+validateBinding(receiver, descriptor.service, descriptor.namespace, endpoint)</code></pre>
+<p>两件事：<strong>服务得活着</strong>（否则 <code>gateway/service-unavailable</code>），<strong>绑定得合法</strong>（<code>validateBinding</code> 检查服务上的 <code>typertRemote</code> 绑定与描述符的 namespace 一致）。</p>
+
+<h3 id="dsh-23-3-8-第八步-参数解析">3.8 第八步：参数解析</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:815
+const args = await Promise.all(descriptor.parameters.map(parameter =&gt;
+  this.resolveParameter(parameter, validated, endpoint)))</code></pre>
+<p><strong>并行解析所有参数。</strong> 每个 lookup 参数独立解析，互不依赖。</p>
+<p><code>resolveParameter</code>（<code>packages/api/gateway/src/index.ts:1039</code>）里的判定链：</p>
+<table>
+  <thead>
+    <tr><th scope="col">情况</th><th scope="col">错误码</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>lookup 参数没有 provider key</td><td><code>gateway/lookup-unavailable</code></td></tr>
+      <tr><td>provider 不存在</td><td><code>gateway/lookup-unavailable</code></td></tr>
+      <tr><td>provider 与严格定义不匹配</td><td><code>gateway/provider-mismatch</code></td></tr>
+      <tr><td>provider 抛错</td><td><code>gateway/lookup-failed</code></td></tr>
+      <tr><td>provider 解析出 <code>undefined</code></td><td><code>gateway/lookup-not-found</code></td></tr>
+  </tbody>
+</table>
+<p><strong>「provider 不存在」与「provider 解析不出」是两个不同的错误码。</strong> 前者是部署问题（没注册），后者是数据问题（那个身份不存在）。诊断时差别很大。</p>
+<p>而 provider 抛错时有一段特殊处理：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1080
+} catch (cause) {
+  if (remoteErrorOf(cause) !== undefined) throw cause
+  throw new TypertGatewayError('gateway/lookup-failed', endpoint, ...)
+}</code></pre>
+<p><strong>provider 自己抛的 `RemoteError` 原样透传，不被包装。</strong> 第 20 篇讲过：领域可以往 <code>RemoteErrorDetailsMap</code> 里并自己的码，码与抛错处在一起。这个透传让那个约定成立——否则领域精心定义的错误码会被网关的通用码盖掉。</p>
+
+<h3 id="dsh-23-3-9-第九步-方法与派发">3.9 第九步：方法与派发</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:836
+const implementation = descriptor.implementation ?? descriptor.method
+const method: unknown = Reflect.get(callReceiver, implementation)
+if (typeof method !== 'function') {
+  throw new TypertGatewayError('gateway/method-unavailable', endpoint, ...)
+}</code></pre>
+<p><code>implementation</code> 是「导出名是别名时真正被调用的服务成员」——第 20 篇讲过这个字段。</p>
+<p>而 <code>callReceiver</code> 的构造是这一层最巧妙的一处：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:835
+const callReceiver = receiverContext.extend({ invocation }).get(descriptor.service) as object</code></pre>
+<p>源码注释解释了这个技巧：</p>
+<blockquote>
+  <p>The method runs on a Service view bound to a Context carrying this call: Cordis rebinds <code>this.ctx</code> to the accessing Context, so <code>this.ctx.invocation</code> is this call and nothing travels through the parameter list.</p>
+</blockquote>
+<p><strong>`this.ctx.invocation` 是通过 Context 扩展传进去的，不是通过参数列表。</strong></p>
+<p>这就是第 20 篇讲的那个约定——<code>RemoteInvocation</code> 里说的：「Gateway derives the receiver from a Context that carries it, so no parameter is injected and nothing crosses the wire」。</p>
+<p><strong>业务方法的签名里因此不会出现 `invocation` 参数。</strong> 它通过 <code>this.ctx.invocation</code> 拿——如果它需要 principal，就调 <code>principalOf(this.ctx.invocation)</code>。</p>
+
+<h2 id="dsh-23-4-主机制之二-资源怎么算出来">四、主机制之二：资源怎么算出来</h2>
+
+<p><code>callResources</code>（<code>packages/api/gateway/src/access.ts:40</code>）是访问控制的输入。它算的是「这次调用碰了哪些资源」。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-resource-sources.svg" alt="资源从哪来：三个来源，后者覆盖前者" loading="lazy"><figcaption>资源从哪来：三个来源，后者覆盖前者</figcaption></figure>
+
+<h3 id="dsh-23-4-1-三个来源-后者覆盖前者">4.1 三个来源，后者覆盖前者</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:48
+const sources = new Map&lt;string, () =&gt; ResourceIds&gt;()</code></pre>
+<p><code>Map</code> 的 key 是<strong>资源种类</strong>。所以同一个种类只有一个来源生效。填入顺序是：</p>
+<ol>
+<li><strong>注册的默认规则</strong>（<code>ctx.typert.resources</code>）——按种类</li>
+<li><strong>lookup 参数与 Context 身份</strong>声明的种类</li>
+<li><strong>方法自己的 `resources` 读取函数</strong></li>
+</ol>
+<p>注释说得很清楚：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:47
+// Each later source replaces an earlier one for its kind and keeps the kind's position.</code></pre>
+<p><strong>后填的覆盖先填的，但保持它在 Map 里的位置。</strong></p>
+<p>这就是第 17 篇提过的「每个资源种类各有一个赢家」——<strong>但赢家是按种类算的，不是按资源算的。</strong></p>
+<p>一个 <code>session</code> 种类下，方法可能碰三个不同的 session。而 <code>resources</code> 读取函数可以返回多个 id：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:140
+if (value === undefined) return absent
+if (!Array.isArray(value)) return [value]
+return value.length === 0 ? 'invalid' : value</code></pre>
+<p><strong>读取函数返回一个列表，就命名多个资源。</strong> 空列表算「无效」——不是「没有资源」。</p>
+
+<h3 id="dsh-23-4-2-读取函数的参数是位置参数">4.2 读取函数的参数是位置参数</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:49
+const positionalArgs: readonly unknown[] = [
+  ...descriptor.parameters.map(parameter =&gt; args[parameter.wire]),
+  ...descriptor.cancellation === undefined ? [] : [signal],
+]</code></pre>
+<p><strong>读取函数收到的是位置参数，不是具名参数。</strong> 参数顺序跟描述符里的顺序一致，取消信号在最后（如果有取消槽位）。</p>
+<p>这样读取函数的类型能从被装饰的方法推断出来——第 20 篇讲过：<code>@Remote({ name: 'page', resources: { session: request =&gt; request.address.sessionId } })</code> 里的 <code>request</code> 类型就是方法第一个参数的类型。</p>
+
+<h3 id="dsh-23-4-3-lookup-参数自动贡献资源">4.3 lookup 参数自动贡献资源</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:129
+for (const parameter of descriptor.parameters) {
+  if (parameter.lookup === undefined) continue
+  const kind = typert.typert.lookups.get(parameter.lookup)?.resource</code></pre>
+<p><strong>带 Agent 查找参数的方法自动携带 `session` 资源</strong>，不用额外配置——因为那个 lookup provider 声明了它属于 <code>session</code> 种类。</p>
+<p>而 Context 身份优先：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:123
+const receiver = descriptor.invocation
+if (receiver.kind === 'context') {
+  const kind = typert.contexts.getHost(receiver.context)?.resource
+  if (kind !== undefined) add(kind, args[receiver.wire])
+}</code></pre>
+
+<h3 id="dsh-23-4-4-默认-field-的两级查找">4.4 默认 field 的两级查找</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/access.ts:165
+function defaultFieldId(descriptor, args, field): unknown {
+  if (descriptor.parameters.some(parameter =&gt; parameter.wire === field)) return args[field]
+  for (const parameter of descriptor.parameters) {
+    const value = args[parameter.wire]
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue
+    if (!Object.hasOwn(value, field)) return undefined
+    const id: unknown = Reflect.get(value, field)
+    return id
+  }
+  return undefined
+}</code></pre>
+<p><strong>先找顶层参数，再找第一个对象参数的某个字段。</strong></p>
+<p>这解决了一个实际问题：session 身份既可能是 <code>sessionId</code> 这个独立参数，也可能是 <code>request.sessionId</code> 嵌在某个请求对象里。默认规则两种都认。</p>
+<p>注意第二个循环的提前返回：<code>if (!Object.hasOwn(value, field)) return undefined</code>——<strong>第一个对象参数没有这个字段，就直接返回 undefined</strong>，不再看后面的参数。这是个刻意的「只看第一个对象参数」的规则。</p>
+
+<h3 id="dsh-23-4-5-算不出来就是拒绝">4.5 算不出来就是拒绝</h3>
+
+<p><code>collect</code> 函数（<code>packages/api/gateway/src/access.ts:154</code>）检查每个 id：</p>
+<pre><code class="language-ts">if (typeof id !== 'string' || id.length === 0) return false</code></pre>
+<p><strong>资源 id 必须是非空字符串。</strong> 空串、数组、数字都不行。</p>
+<p>而 <code>callResources</code> 返回 <code>undefined</code> 表示「无效」，网关据此拒绝：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:790
+const decision: RemoteAccessDecision = resources === undefined
+  ? { kind: 'deny', reason: 'resource-invalid' }</code></pre>
+<p><strong>「算不出资源」与「资源算出但不许访问」都拒绝，但理由不同。</strong> 前者是配置或数据问题，后者是权限问题。</p>
+
+<h2 id="dsh-23-5-边界与例外-几处刻意的处理">五、边界与例外：几处刻意的处理</h2>
+
+<h3 id="dsh-23-5-1-流与一元不能混用">5.1 流与一元不能混用</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:406
+if (prepared.descriptor.mode !== undefined) {
+  throw new TypertGatewayError('gateway/signature-invalid', ..., 'stream Remote methods must be opened through the stream carrier')
+}</code></pre>
+<p>反过来也有：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:441
+if (prepared.descriptor.mode === undefined) {
+  throw new TypertGatewayError('gateway/signature-invalid', ..., 'unary Remote methods cannot be opened through the stream carrier')
+}</code></pre>
+<p><strong>方向搞反了就是签名错误。</strong> 这不是「兼容处理」，是明确拒绝——因为两者的语义真的不同（一个返回单个值，一个返回流）。</p>
+
+<h3 id="dsh-23-5-2-上行是一次性的">5.2 上行是一次性的</h3>
+
+<p><code>ctx.invocation.uplink()</code> 只能调一次：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1456
+uplink&lt;In = unknown&gt;(): AsyncIterable&lt;In&gt; {
+  if (this.taken) {
+    throw new Error(`typert gateway: ${this.uplink_.endpoint}: invocation.uplink() is available once per call`)
+  }
+  this.taken = true</code></pre>
+<p><strong>第二次调用抛错，而不是返回空迭代器。</strong> 空迭代器会让方法以为「Client 没有发任何东西」，而实际是调用方写错了。</p>
+<p>而每一项上行条目都要过一遍 codec：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1401
+value = next.value === undefined &amp;&amp; this.codec.mode === 'src-json'
+  ? undefined
+  : decode(this.codec, next.value, this.endpoint, 'uplink')</code></pre>
+<p><strong>上行项来自浏览器，所以逐项校验。</strong> 校验失败的后果不是「跳过这一项」，而是<strong>中止整条逻辑流</strong>：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1406
+// The codec failure (`gateway/input-invalid`, field `uplink`) fails the whole logical stream.
+this.abort(failure)
+throw failure</code></pre>
+<p>理由是：一个校验不过的上行项说明这条流的形状与描述符不符，继续读后面的项没有意义。</p>
+<p>而<strong>下行项不校验</strong>——它们是 Host 方法产出的值，原样透传。codec 只作用于一元结果。</p>
+
+<h3 id="dsh-23-5-3-取消只在方法跑的时候有效">5.3 取消只在方法跑的时候有效</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:421
+finally {
+  // A unary call's uplink is readable only while the method runs.
+  await prepared.invocation.close()
+}</code></pre>
+<p><strong>一元调用的上行在方法结束时关闭。</strong> 方法返回后，上行迭代器不再可读。</p>
+<p>而取消信号的处理：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:417
+} catch (error) {
+  if (prepared.invocation.signal.aborted) throw remoteCancelled(prepared.endpoint, error)
+  throw error
+}</code></pre>
+<p><strong>方法抛错时，如果信号已经中止，那这个错误被改写成「已取消」。</strong> 因为取消导致的异常和真实的业务异常应该区分开——前者不是 bug。</p>
+
+<h3 id="dsh-23-5-3-取消信号不进参数列表">5.3 取消信号不进参数列表</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:825
+if (descriptor.cancellation !== undefined) args.push(signal)</code></pre>
+<p><strong>只有声明了取消槽位的方法才拿到这个参数。</strong> 而且它是<strong>追加</strong>在最后的——业务参数的位置不受影响。</p>
+<p>第 20 篇讲过这条：取消是「这次调用的过程」，不是「这次调用的数据」，所以它不占用 wire 字段。</p>
+
+<h3 id="dsh-23-5-4-结果编码-字节被摘出去">5.4 结果编码：字节被摘出去</h3>
+
+<p>一元结果走 <code>encodeRpcResult</code>（<code>packages/api/gateway/src/index.ts:1100</code>），它按 descriptor 的 result codec 处理字节。</p>
+<p><code>encodeRuntimeResult</code>（<code>packages/api/gateway/src/index.ts:1112</code>）是真正干活的函数。它的规则：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1122
+if (input !== null &amp;&amp; typeof input === 'object' &amp;&amp; !(input instanceof Uint8Array)) {
+  const toJSON: unknown = Reflect.get(input, 'toJSON')
+  if (typeof toJSON === 'function') value = Reflect.apply(toJSON, input, [key])
+}</code></pre>
+<p><strong>先调一次 `toJSON`。</strong> 注释说：「Capture accessors and toJSON once, before materializing the JSON metadata.」</p>
+<p>然后在遍历字段时跳过 <code>toJSON</code> 本身：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1141
+if (key === 'toJSON' &amp;&amp; typeof item === 'function') continue</code></pre>
+<p><strong>`toJSON` 不会被调用两次。</strong> 第一次是按 JSON 语义调用它拿到值，第二次（如果还有）就是把它当普通字段——那会把 <code>toJSON</code> 函数本身序列化出去。</p>
+<p>还有一条防护：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:1143
+if (key === '__proto__') Object.defineProperty(fields, key, { value: extracted, enumerable: true })</code></pre>
+<p><strong>`__proto__` 用 `Object.defineProperty` 定义，而不是直接赋值。</strong> 直接赋值 <code>fields['__proto__'] = x</code> 会触发原型链设置，而 <code>defineProperty</code> 只是定义一个普通的、可枚举的自有属性。</p>
+<p>这是一个真实的原型污染防护点。</p>
+
+<h3 id="dsh-23-5-5-取消与-stream-的-signal-不是同一个">5.5 取消与 stream 的 signal 不是同一个</h3>
+
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:821
+const signal = methodSignal(request, control, descriptor.mode === 'stream')</code></pre>
+<p><code>methodSignal</code>（<code>packages/api/gateway/src/index.ts:1268</code>）把三个来源用 <code>AbortSignal.any</code> 合起来：</p>
+<ul>
+<li><strong>载体信号</strong>——Client 取消、socket 关闭</li>
+<li><strong>流的 control</strong>——上行项被拒时中止整条逻辑流</li>
+<li><strong>`peer.signal`</strong>——Peer 被 dispose 时中止</li>
+</ul>
+<p>Peer 的信号最容易被忽略：<strong>连接断了，Host 上正在跑的方法也应该知道。</strong> 第 20 篇讲过 <code>PeerScope.signal</code> 是「Peer 结束时中止」——这三种信号合起来，才是方法真正看到的那个 <code>AbortSignal</code>。</p>
+
+<h3 id="dsh-23-5-6-远程事件-只有网关能分配传输-id">5.6 远程事件：只有网关能分配传输 id</h3>
+
+<p>转发的 Host 事件走的是另一条路。Client 收到一个事件，可以回答，也可以 <code>next()</code> 交回 Host 链继续。</p>
+<p><strong>传输 id 由网关分配</strong>：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:625
+let id = randomUUID() as RemoteEventId</code></pre>
+<p>Client 伪造不了——回传结果时必须同时带两个 id，而网关还会检查这个结果是不是属于当前 Peer：</p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:487
+if (client.peer !== peer) {
+  throw new TypertGatewayError('gateway/interactions-forbidden', endpoint, 'Remote event result belongs to another Peer')
+}</code></pre>
+<p><strong>只有 owner Peer 能回答转发事件。</strong> 非 owner 想插一脚，直接被拒。</p>
+<p>而 <code>next()</code> 的委托语义是：Client 侧把 Cordis waterfall 的 <code>next</code> 回调交给网关（<code>packages/api/gateway/src/client/remote-events.ts:246</code>），没人认领时返回 <code>{ kind: 'next' }</code>（<code>packages/api/gateway/src/client/remote-events.ts:252</code>），Host 侧据此恢复源链（<code>packages/api/gateway/src/index.ts:702</code>）。</p>
+
+<h2 id="dsh-23-6-与上游其它部分的关系">六、与上游其它部分的关系</h2>
+
+<h3 id="dsh-23-6-1-与注册表的关系">6.1 与注册表的关系</h3>
+
+<p>网关是注册表的主要读者：<code>ctx.typert.local</code>（描述符）、<code>ctx.typert.lookups</code>（provider）、<code>ctx.typert.contexts</code>（适配器）、<code>ctx.typert.resources</code>（默认规则）。</p>
+<p><strong>它只读，不写。</strong></p>
+
+<h3 id="dsh-23-6-2-与访问控制的关系">6.2 与访问控制的关系</h3>
+
+<p>判定不在网关里，在 <code>packages/api/remote-access</code>。网关只负责<strong>算出资源</strong>并把判定委托出去：</p>
+<pre><code class="language-ts">this.ctx.remoteAccess.decide({ principal, action, resources, args })</code></pre>
+<p><strong>资源解析在网关，策略判定在访问控制服务。</strong> 这个分工让访问控制可以被替换成不同的策略实现，而网关那侧的代码不用动。</p>
+
+<h3 id="dsh-23-6-3-与客户端的关系">6.3 与客户端的关系</h3>
+
+<p>网关是 Host 侧的。Client 侧在 <code>packages/api/gateway/src/client/</code>，第 17 篇讲过双通道。</p>
+
+<h3 id="dsh-23-6-4-与-cordis-的关系">6.4 与 Cordis 的关系</h3>
+
+<p>网关是 Cordis 服务（<code>ctx.typertGateway</code>），第 01 篇那套模式。</p>
+<p><code>ctx.invocation</code> 通过 <code>receiverContext.extend({ invocation })</code> 注入——<strong>这是 Cordis 的 Context 扩展机制在类型系统里的用法</strong>。</p>
+
+<h2 id="dsh-23-7-与前二十二篇的接口">七、与前二十二篇的接口</h2>
+
+<p>这一篇是第三辑的最后一篇，把前面四篇合起来看：</p>
+<table>
+  <thead>
+    <tr><th scope="col">篇</th><th scope="col">层次</th><th scope="col">在这一篇的哪一步出现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>19 类型系统与代码生成</td><td>契约从哪来</td><td>第二步的严格描述符</td></tr>
+      <tr><td>20 契约层的词汇表</td><td>契约由什么组成</td><td>principal、resource、codec、error</td></tr>
+      <tr><td>21 注册表</td><td>谁保管它们</td><td>第六、八步读 provider 与适配器</td></tr>
+      <tr><td>22 装载器</td><td>怎么被收进来</td><td>第二步的严格定义存在的前提</td></tr>
+      <tr><td><strong>23 一次远程调用的九道闸门</strong></td><td>怎么被用起来</td><td>全部</td></tr>
+  </tbody>
+</table>
+<p>第 20 篇提过的「身份只有一个来源」，在这里是第一步的 <code>assertPeerLive</code> 与第五步的 <code>principal.kind !== 'owner'</code>。</p>
+<p>第 21 篇提过的 <code>hasSeen</code>，在这里是第二步——<strong>严格定义撤销之后不许降级</strong>。</p>
+<p>第 22 篇讲过的「只接受 strict codec」，在这里是第四步的 <code>decode</code> 与第二步的 SRC 分界。</p>
+
+<h2 id="dsh-23-8-扩展面-这套闸门能接什么">八、扩展面：这套闸门能接什么</h2>
+
+<h3 id="dsh-23-8-1-加一条网关错误码">8.1 加一条网关错误码</h3>
+
+<p>往 <code>RemoteErrorDetailsMap</code> 里并一条（<code>packages/api/gateway/src/remote-error-codes.ts:16</code>）。网关自己并了二十一条基础设施码，访问控制服务并了 <code>remote-access/denied</code>。</p>
+
+<h3 id="dsh-23-8-2-加一种资源种类">8.2 加一种资源种类</h3>
+
+<p>业务包合并 <code>TypertResourceMap</code>，拥有它的领域在 <code>ctx.typert.resources</code> 登记规则。网关会自动把声明了该种类的 lookup 参数与 Context 身份算进来。</p>
+
+<h3 id="dsh-23-8-3-换一套访问控制策略">8.3 换一套访问控制策略</h3>
+
+<p><code>ctx.remoteAccess.decide</code> 是委托点。替换 <code>remote-access</code> 服务的实现即可，网关那侧不用动。</p>
+
+<h3 id="dsh-23-8-4-加一种载体">8.4 加一种载体</h3>
+
+<p>网关的 <code>invoke</code> 与 <code>stream</code> 是<strong>不假设物理载体</strong>的。<code>InvokeRemoteRequest</code> 里带的是 <code>namespace</code>、<code>method</code>、<code>args</code>、<code>peer</code>、<code>signal</code>、<code>uplink</code>——没有「这是 HTTP」还是「这是 WebSocket」的信息。</p>
+<p>所以换载体（比如换成 gRPC 或者进程内直连）不需要改网关。</p>
+
+<h3 id="dsh-23-8-5-这套闸门的适用边界">8.5 这套闸门的适用边界</h3>
+
+<p><strong>它只管 Remote 调用。</strong> 进程内的普通 Cordis 方法调用不过这些闸门——那些调用发生在同一个信任域里，不需要跨进程的那套身份与校验。</p>
+<p>而一旦一个方法被 <code>@Remote</code> 标记并进入类型化注册表，它就<strong>只能</strong>通过这些闸门被调用。</p>
+
+<h2 id="dsh-23-9-这套设计的账单">九、这套设计的账单</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">代价</th><th scope="col">什么时候开始咬人</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>九道闸门顺序固定</td><td>每加一个新维度要想清楚插哪</td><td>加「配额」「审计」这类新检查时</td></tr>
+      <tr><td>访问控制在解析之前</td><td>资源算不出就得靠 wire 原始值</td><td>身份藏在对象里、要解析才知道是哪个 session 时</td></tr>
+      <tr><td>资源算不出 = 拒绝</td><td>一次配置错误让整个方法不可用</td><td>忘了配 <code>resources</code> 读取函数时</td></tr>
+      <tr><td>SRC 兜底路径存在</td><td>弱校验路径一直可达</td><td>有人误以为所有 Remote 调用都有结构校验时</td></tr>
+      <tr><td>端点曾经见过就不许降级</td><td>临时插件调过一次就永久改行为</td><td>开发态与生产态行为不一致时</td></tr>
+      <tr><td>参数逐个并行解析</td><td>provider 失败时其他 provider 已经被调过</td><td>一个调用带多个 lookup 时</td></tr>
+      <tr><td>身份解码推迟到访问控制之后</td><td>lookup 参数在 wire 上是明文身份</td><td>需要在 wire 上隐藏身份时</td></tr>
+      <tr><td><code>toJSON</code> 只调一次</td><td>依赖 <code>toJSON</code> 语义的对象要小心</td><td>业务对象有自定义 <code>toJSON</code> 时</td></tr>
+      <tr><td>取消改写异常</td><td>被取消的业务错误会被掩盖</td><td>方法自己抛错的同时信号恰好中止时</td></tr>
+  </tbody>
+</table>
+<p>有两笔账特别值得说。</p>
+<p><strong>第一笔：并行解析参数的副作用。</strong></p>
+<pre><code class="language-ts">// packages/api/gateway/src/index.ts:815
+const args = await Promise.all(descriptor.parameters.map(parameter =&gt;
+  this.resolveParameter(parameter, validated, endpoint)))</code></pre>
+<p><strong>所有参数并行解析。</strong> 一个带三个 lookup 参数的调用，三个 provider 会被同时调用。如果其中一个失败，另外两个可能已经执行了副作用。</p>
+<p>这不是 bug——解析身份通常是纯查找——但它不是契约保证。<strong>网关不保证「全部解析成功才产生任何效果」。</strong></p>
+<p><strong>第二笔：SRC 兜底路径让「类型安全」变成一个选择。</strong></p>
+<p>一个包走了完整生成流程，它的 Remote 调用是结构级校验的。另一个包只挂了个 <code>@Remote</code> 标记，同一个 Host 上它的调用是「只保证 JSON 安全」。</p>
+<p><strong>同一个 Host 上，两种强度并存。</strong> 外部的观察者分不出哪个端点是哪个——除非去看描述符本身。</p>
+<p>这条的隐蔽性在于：它不是配置错误，而是<strong>默认行为</strong>。写 <code>@Remote</code> 而不跑生成器，是一个很自然的疏漏。</p>
+
+<h2 id="dsh-23-10-运行期怎么验证">十、运行期怎么验证</h2>
+
+<h3 id="dsh-23-10-1-验证-访问控制在解析之前">10.1 验证「访问控制在解析之前」</h3>
+
+<p>用一个会记日志的 lookup provider，配一个必定被拒的 principal。</p>
+<p>期望现象：<strong>provider 的 resolve 一次都没被调用</strong>，直接抛 <code>remote-access/denied</code>。</p>
+<p>对照：把 principal 换成 owner，期望 provider 被调用一次。</p>
+
+<h3 id="dsh-23-10-2-验证-见过严格定义就不许降级">10.2 验证「见过严格定义就不许降级」</h3>
+
+<pre><code class="language-ts">// 1. 注册一个带严格描述符的端点
+// 2. 卸载它（描述符被撤销）
+// 3. 再调用同一个端点</code></pre>
+<p>期望现象：抛 <code>gateway/definition-unavailable</code>，消息是 <code>its strict definition was withdrawn and SRC fallback is forbidden</code>。<strong>不是</strong>降级成功。</p>
+
+<h3 id="dsh-23-10-3-验证-资源算不出就拒绝">10.3 验证「资源算不出就拒绝」</h3>
+
+<p>给一个方法配 <code>resources</code> 读取函数，让它返回 <code>undefined</code>。</p>
+<p>期望现象：<strong>拒绝</strong>，理由 <code>resource-invalid</code>。不是「当成 global 放行」。</p>
+
+<h3 id="dsh-23-10-4-验证-读取函数返回空列表算无效">10.4 验证「读取函数返回空列表算无效」</h3>
+
+<p>让 <code>resources</code> 读取函数返回 <code>[]</code>。</p>
+<p>期望现象：同样拒绝，理由 <code>resource-invalid</code>。<strong>空列表与 undefined 是同一类错误</strong>——都不能算「这个方法不碰任何资源」。</p>
+
+<h3 id="dsh-23-10-5-验证-端点歧义被拒">10.5 验证「端点歧义被拒」</h3>
+
+<p>让两个活服务导出同一个端点。</p>
+<p>期望现象：抛 <code>gateway/ambiguous-endpoint</code>，消息里列出两个服务名。</p>
+
+<h3 id="dsh-23-10-6-验证-provider-不存在与解析不出是不同错误">10.6 验证「provider 不存在与解析不出是不同错误」</h3>
+
+<pre><code class="language-ts">// A. 不注册 provider，直接调用
+// 期望：gateway/lookup-unavailable
+
+// B. 注册一个总是返回 undefined 的 provider
+// 期望：gateway/lookup-not-found</code></pre>
+
+<h3 id="dsh-23-10-7-验证-provider-自己的错误码透传">10.7 验证「provider 自己的错误码透传」</h3>
+
+<p>让 provider 抛一个自定义码的 <code>RemoteError</code>。</p>
+<p>期望现象：<strong>客户端收到的是那个自定义码</strong>，不是 <code>gateway/lookup-failed</code>。</p>
+
+<h3 id="dsh-23-10-8-验证-取消信号不进-wire">10.8 验证「取消信号不进 wire」</h3>
+
+<p>在 Client 侧发一个带 <code>signal</code> 字段的调用。</p>
+<p>期望现象：抛 <code>gateway/arguments-invalid</code>，消息是 <code>unexpected "signal"</code>。</p>
+
+<h3 id="dsh-23-10-9-验证-proto-不会被当成原型设置">10.9 验证「`__proto__` 不会被当成原型设置」</h3>
+
+<p>让业务方法返回一个含 <code>__proto__</code> 键的对象。</p>
+<p>期望现象：结果里 <code>__proto__</code> 是一个<strong>普通的自有可枚举属性</strong>，而不是改了原型。检查办法是 <code>Object.getPrototypeOf(result) === Object.prototype</code>。</p>
+
+<h2 id="dsh-23-11-自检清单">自检清单</h2>
+
+<ul class="dsh-checklist">
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的网关里，访问控制排在身份解析之前还是之后？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>被拒的调用会不会已经触发了 provider 的查找？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>资源算不出来时，你是拒绝还是当成无身份放行？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个端点曾经有过严格定义，之后还允许降级吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的 Host 上有没有两种强度的调用并存？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个方法碰多个同类资源时，读取函数返回的是一个还是多个？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>读取函数返回空列表时，你算「没碰资源」还是「无效」？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>参数解析是并行的吗？失败时其他参数已经解析过了吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>取消信号会不会以参数的形式出现在 wire 上？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>业务对象有自定义 <code>toJSON</code> 吗？它会被调几次？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>结果里有 <code>__proto__</code> 键时，会污染原型吗？</li>
+<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>provider 自己抛的业务错误码，到客户端还是原样吗？</li>
+</ul>
+
+<h2 id="dsh-23-12-小结">小结</h2>
+
+<p>这一层做的就两件事：<strong>把一次类型化调用拆成若干道可判定的闸门</strong>，以及<strong>把这些闸门按一个特定的顺序排好</strong>。</p>
+<p>最值得学的地方是<strong>「访问控制排在身份解析之前」这一条</strong>。它的理由不是性能——provider 查找通常很便宜——而是<strong>副作用</strong>：先解析意味着一次注定被拒的调用仍然激活了 provider，而 provider 的解析可能触发查找、可能打日志、可能触及别的资源。<strong>被拒绝的调用应该什么都没发生。</strong> 同理，「资源算不出来就拒绝」而不是「当成无身份放行」——后者会让一次配置疏漏变成一次静默的越权。</p>
+<p>另一个值得学的是<strong>「见过严格定义就不许降级」这条单向承诺</strong>。它靠注册表里那个只增不减的历史集实现，靠网关第二步的一次检查兑现。这条承诺防的是一类最坏的故障：<strong>类型化调用在某次热重载之后悄悄变成弱校验调用</strong>，而且没有任何地方会报。</p>
+<p>最贵的地方在<strong>两条弱边界</strong>。一条是并行解析参数带来的部分成功；另一条是 SRC 兜底路径与严格路径在同一 Host 上并存——前者让「这个端点有没有结构校验」成为调用方看不见的差异。后者尤其难查，因为写 <code>@Remote</code> 而不跑生成器是一个自然的疏漏，而不是谁做错了什么决定。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-23-1-这一层难在哪">一、这一层难在哪</a><a class="reading-toc-link level-2" href="#dsh-23-2-两个描述符来源">二、两个描述符来源</a><a class="reading-toc-link level-3" href="#dsh-23-2-1-严格定义与-src-兜底">2.1 严格定义与 SRC 兜底</a><a class="reading-toc-link level-3" href="#dsh-23-2-2-兜底路径的三道锁">2.2 兜底路径的三道锁</a><a class="reading-toc-link level-3" href="#dsh-23-2-3-参数的省略规则">2.3 参数的省略规则</a><a class="reading-toc-link level-2" href="#dsh-23-3-主机制之一-prepareinvocation-的九步">三、主机制之一：prepareInvocation 的九步</a><a class="reading-toc-link level-3" href="#dsh-23-3-1-第一步-peer-还活着吗">3.1 第一步：peer 还活着吗</a><a class="reading-toc-link level-3" href="#dsh-23-3-2-第二步-描述符">3.2 第二步：描述符</a><a class="reading-toc-link level-3" href="#dsh-23-3-3-第三步-args-与描述符精确匹配">3.3 第三步：args 与描述符精确匹配</a><a class="reading-toc-link level-3" href="#dsh-23-3-4-第四步-json-参数解码">3.4 第四步：JSON 参数解码</a><a class="reading-toc-link level-3" href="#dsh-23-3-5-第五步-访问控制">3.5 第五步：访问控制</a><a class="reading-toc-link level-3" href="#dsh-23-3-6-第六步-接收者的-context">3.6 第六步：接收者的 Context</a><a class="reading-toc-link level-3" href="#dsh-23-3-7-第七步-服务实例">3.7 第七步：服务实例</a><a class="reading-toc-link level-3" href="#dsh-23-3-8-第八步-参数解析">3.8 第八步：参数解析</a><a class="reading-toc-link level-3" href="#dsh-23-3-9-第九步-方法与派发">3.9 第九步：方法与派发</a><a class="reading-toc-link level-2" href="#dsh-23-4-主机制之二-资源怎么算出来">四、主机制之二：资源怎么算出来</a><a class="reading-toc-link level-3" href="#dsh-23-4-1-三个来源-后者覆盖前者">4.1 三个来源，后者覆盖前者</a><a class="reading-toc-link level-3" href="#dsh-23-4-2-读取函数的参数是位置参数">4.2 读取函数的参数是位置参数</a><a class="reading-toc-link level-3" href="#dsh-23-4-3-lookup-参数自动贡献资源">4.3 lookup 参数自动贡献资源</a><a class="reading-toc-link level-3" href="#dsh-23-4-4-默认-field-的两级查找">4.4 默认 field 的两级查找</a><a class="reading-toc-link level-3" href="#dsh-23-4-5-算不出来就是拒绝">4.5 算不出来就是拒绝</a><a class="reading-toc-link level-2" href="#dsh-23-5-边界与例外-几处刻意的处理">五、边界与例外：几处刻意的处理</a><a class="reading-toc-link level-3" href="#dsh-23-5-1-流与一元不能混用">5.1 流与一元不能混用</a><a class="reading-toc-link level-3" href="#dsh-23-5-2-上行是一次性的">5.2 上行是一次性的</a><a class="reading-toc-link level-3" href="#dsh-23-5-3-取消只在方法跑的时候有效">5.3 取消只在方法跑的时候有效</a><a class="reading-toc-link level-3" href="#dsh-23-5-3-取消信号不进参数列表">5.3 取消信号不进参数列表</a><a class="reading-toc-link level-3" href="#dsh-23-5-4-结果编码-字节被摘出去">5.4 结果编码：字节被摘出去</a><a class="reading-toc-link level-3" href="#dsh-23-5-5-取消与-stream-的-signal-不是同一个">5.5 取消与 stream 的 signal 不是同一个</a><a class="reading-toc-link level-3" href="#dsh-23-5-6-远程事件-只有网关能分配传输-id">5.6 远程事件：只有网关能分配传输 id</a><a class="reading-toc-link level-2" href="#dsh-23-6-与上游其它部分的关系">六、与上游其它部分的关系</a><a class="reading-toc-link level-3" href="#dsh-23-6-1-与注册表的关系">6.1 与注册表的关系</a><a class="reading-toc-link level-3" href="#dsh-23-6-2-与访问控制的关系">6.2 与访问控制的关系</a><a class="reading-toc-link level-3" href="#dsh-23-6-3-与客户端的关系">6.3 与客户端的关系</a><a class="reading-toc-link level-3" href="#dsh-23-6-4-与-cordis-的关系">6.4 与 Cordis 的关系</a><a class="reading-toc-link level-2" href="#dsh-23-7-与前二十二篇的接口">七、与前二十二篇的接口</a><a class="reading-toc-link level-2" href="#dsh-23-8-扩展面-这套闸门能接什么">八、扩展面：这套闸门能接什么</a><a class="reading-toc-link level-3" href="#dsh-23-8-1-加一条网关错误码">8.1 加一条网关错误码</a><a class="reading-toc-link level-3" href="#dsh-23-8-2-加一种资源种类">8.2 加一种资源种类</a><a class="reading-toc-link level-3" href="#dsh-23-8-3-换一套访问控制策略">8.3 换一套访问控制策略</a><a class="reading-toc-link level-3" href="#dsh-23-8-4-加一种载体">8.4 加一种载体</a><a class="reading-toc-link level-3" href="#dsh-23-8-5-这套闸门的适用边界">8.5 这套闸门的适用边界</a><a class="reading-toc-link level-2" href="#dsh-23-9-这套设计的账单">九、这套设计的账单</a><a class="reading-toc-link level-2" href="#dsh-23-10-运行期怎么验证">十、运行期怎么验证</a><a class="reading-toc-link level-3" href="#dsh-23-10-1-验证-访问控制在解析之前">10.1 验证「访问控制在解析之前」</a><a class="reading-toc-link level-3" href="#dsh-23-10-2-验证-见过严格定义就不许降级">10.2 验证「见过严格定义就不许降级」</a><a class="reading-toc-link level-3" href="#dsh-23-10-3-验证-资源算不出就拒绝">10.3 验证「资源算不出就拒绝」</a><a class="reading-toc-link level-3" href="#dsh-23-10-4-验证-读取函数返回空列表算无效">10.4 验证「读取函数返回空列表算无效」</a><a class="reading-toc-link level-3" href="#dsh-23-10-5-验证-端点歧义被拒">10.5 验证「端点歧义被拒」</a><a class="reading-toc-link level-3" href="#dsh-23-10-6-验证-provider-不存在与解析不出是不同错误">10.6 验证「provider 不存在与解析不出是不同错误」</a><a class="reading-toc-link level-3" href="#dsh-23-10-7-验证-provider-自己的错误码透传">10.7 验证「provider 自己的错误码透传」</a><a class="reading-toc-link level-3" href="#dsh-23-10-8-验证-取消信号不进-wire">10.8 验证「取消信号不进 wire」</a><a class="reading-toc-link level-3" href="#dsh-23-10-9-验证-proto-不会被当成原型设置">10.9 验证「`__proto__` 不会被当成原型设置」</a><a class="reading-toc-link level-2" href="#dsh-23-11-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-23-12-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/31/deepseek-harness-22-typert-loader/"><small>← 上一篇</small><span>装载器：产物怎么被收养</span></a></div><div></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

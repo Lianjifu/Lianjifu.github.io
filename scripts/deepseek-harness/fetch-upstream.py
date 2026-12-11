@@ -76,6 +76,22 @@ AREAS = {
         'pkgs': ['packages/typert/'],
         'docs': ['docs/subsystems/typert.zh.md'],
     },
+    '20-typert-protocol': {
+        'pkgs': ['packages/typert/protocol/'],
+        'docs': ['docs/subsystems/typert.zh.md'],
+    },
+    '21-typert-registry': {
+        'pkgs': ['packages/typert/registry/'],
+        'docs': ['docs/subsystems/typert.zh.md'],
+    },
+    '22-typert-loader': {
+        'pkgs': ['packages/typert/loader/'],
+        'docs': ['docs/subsystems/typert.zh.md'],
+    },
+    '23-remote-call': {
+        'pkgs': ['packages/api/gateway/', 'packages/api/remote-access/'],
+        'docs': ['docs/api-gateway.zh.md', 'docs/subsystems/typert.zh.md'],
+    },
 }
 
 
