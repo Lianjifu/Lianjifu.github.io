@@ -53,8 +53,8 @@ const about = projectsOnAbout();
 
 const problems = [];
 
-if (home.length !== 4) problems.push('首页项目卡是 ' + home.length + ' 个，应为 4 个');
-if (about.length !== 4) problems.push('关于我实践清单是 ' + about.length + ' 个，应为 4 个');
+if (home.length !== 5) problems.push('首页项目卡是 ' + home.length + ' 个，应为 5 个');
+if (about.length !== 5) problems.push('关于我实践清单是 ' + about.length + ' 个，应为 5 个');
 
 home.forEach((h, i) => {
   const a = about[i];

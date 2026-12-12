@@ -37,7 +37,7 @@
 
 ## ✦ 我的项目
 
-公开仓库里的四个项目，每个都在回答一个具体问题：
+公开仓库里的五个项目，每个都在回答一个具体问题：
 
 | 项目 | 回答的问题 | 主要技术 |
 | --- | --- | --- |
@@ -45,8 +45,11 @@
 | [企智搭 · 数字伙伴平台](https://github.com/Lianjifu/QiZhiDaPartnerPlatform) | 企业如何获得 7×24 小时的陪伴式协作 | Go · TypeScript |
 | [企智搭 · 智能体平台](https://github.com/Lianjifu/QiZhiDaAgentPlatform) | 中小企业如何搭建并运营自己的智能体 | Python · TypeScript |
 | [企智搭 · 代码平台](https://github.com/Lianjifu/QiZhiDaCodePlatform) | Agent 如何在代码工作区里真的动手，并对每次动手负责 | Python · FastAPI · React |
+| [企智搭 · 管理中枢平台](https://github.com/Lianjifu/QiZhiDaHubPlatform) | 企业的模型调用如何可控、可核算、可追溯 | Python · FastAPI · PostgreSQL |
 
 代码平台覆盖代码生成、评审、部署全流程：改代码自动放行，跑命令与联网要人批，破坏性操作永远要人批，每一次能力调用都留痕可查；失败会变成复盘，改进落进记忆 / 技能 / 提示词三层。
+
+管理中枢平台是这些调用背后的闸门：模型厂商、凭证、模型目录、路由规则、限流额度与合规策略装配成一条可被业务系统直接调用的通道，让每一次调用可控、可核算、可追溯。
 
 > 项目的能力与更新状态以各仓库的 README 为准；博客文章负责记录设计取舍与验证过程。
 
