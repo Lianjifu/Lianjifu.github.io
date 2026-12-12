@@ -64,7 +64,7 @@
 | OpenClaw 源码手记 | 10 | 网关与信任边界、通道协议、模型与会话、工具与钩子、端到端链路、性能与降级 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
 | Claude Code 源码手记 | 28 | 启动、类型系统、工具、MCP、Agent 运行时、权限与工程实践 | [章节目录](https://lianjifu.cn/categories/claude-code/) |
 | DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，四辑二十三篇：骨架（01–06）→ 一次请求的一生（07–13）→ 请求之外（14–18）→ 类型（19–23），一条从「有哪些东西」到「一次调用怎么走」再到「类型怎么保证」的学习线 | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
-| 企智搭 · 管理中枢产品设计手记 | 22 | 企业级 AI 网关控制面 DaHub：产品定位到多租户治理十一个业务段，总体架构与十个业务域逐域拆解十一个功能段 | [章节目录](https://lianjifu.cn/categories/hub-platform/) |
+| 企智搭 · 管理中枢产品设计手记 | 22 | 企业级 AI 网关控制面 DaHub：定位、失控形态、使用者、租户与权限、接入到出账的五个阶段十一个业务篇，总体架构与十个业务域逐域拆解十一个功能篇 | [章节目录](https://lianjifu.cn/categories/hub-platform/) |
 | 企智搭 · 数字伙伴产品设计手记 | 35 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |

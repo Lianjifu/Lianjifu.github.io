@@ -44,7 +44,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 node scripts/sync-series-order.cjs         # 按专题清单重排全站四处界面（博客面板、探索其他专题、首页专题卡、归档页）
 
 # 正文基准
-node scripts/verify-articles.cjs           # 307 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 329 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
 node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
@@ -100,7 +100,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 
 | 脚本 | 通过标准 |
 | --- | --- |
-| `verify-articles.cjs` | 输出 `307 exact article-body hashes and modern shells verified` |
+| `verify-articles.cjs` | 输出 `329 exact article-body hashes and modern shells verified` |
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
 | `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致」：首页项目卡与「关于我」实践清单逐条对齐 |
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与交叉引用全部通过」；front matter 里 slug / section 与篇目表不一致只提醒 |
@@ -110,10 +110,10 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `deepseek-harness/check.cjs` | 输出「23 篇，746 个目录锚点，109 张插图，14 个交互台，全部通过」：目录锚点、站内链接、插图文件与交互台的代码面板 / 可点元素配对全部有效 |
 | `deepseek-harness/check-svg.cjs` | 输出「插图体检：110 张，文本都在画布与方框之内，XML 全部合法，全部通过」：几何之外还查 XML 合法性——正文里写了 `<Foo>` 这类泛型而没转义时，浏览器会整张拒绝渲染，几何检查看不出这个问题 |
 | `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 282 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |
-| `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs`、`hub-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
+| `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs`、`hub-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；管理中枢另有「段落起头同构」一项；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十二个专题」 |
 | `verify-series-order.js` | `passed` 70 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short`，以及「关于我」页的专题链接按清单排序并覆盖全部十二个专题 |
-| `verify-articles-browser.js` | `pages` 307，`failures` 与 `errors` 均为空 |
+| `verify-articles-browser.js` | `pages` 329，`failures` 与 `errors` 均为空 |
 | `hub-platform/verify-browser.js` | `pages` 22，`failures` 与 `errors` 均为空：管理中枢专题 22 页的 Mermaid 全部绘出，且 1440px 与 390px 都无横向溢出 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 

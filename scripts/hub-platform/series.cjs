@@ -17,17 +17,17 @@ const CAT = 'hub-platform';
 
 const CHAPTERS = [
   /* ---- 第一段 · 业务流程 ---- */
-  { no: '01', part: '业务', title: '产品定位', slug: 'product-positioning', date: '2026-12-23', source: '01-product-positioning' },
-  { no: '02', part: '业务', title: '行业背景', slug: 'industry-background', date: '2026-12-23', source: '02-industry-background' },
-  { no: '03', part: '业务', title: '目标用户画像', slug: 'user-personas', date: '2026-12-23', source: '03-user-personas' },
-  { no: '04', part: '业务', title: '用户旅程与痛点链路', slug: 'user-journey', date: '2026-12-23', source: '04-user-journey' },
-  { no: '05', part: '业务', title: '核心价值主张', slug: 'value-proposition', date: '2026-12-24', source: '05-value-proposition' },
-  { no: '06', part: '业务', title: '能力接入与纳管', slug: 'capability-onboarding', date: '2026-12-24', source: '06-capability-onboarding' },
-  { no: '07', part: '业务', title: '路由编排与流量管控', slug: 'routing-and-traffic', date: '2026-12-24', source: '07-routing-and-traffic' },
-  { no: '08', part: '业务', title: '用量计费与成本出账', slug: 'usage-and-billing', date: '2026-12-24', source: '08-usage-and-billing' },
-  { no: '09', part: '业务', title: '安全合规与内容治理', slug: 'security-and-compliance', date: '2026-12-25', source: '09-security-and-compliance' },
-  { no: '10', part: '业务', title: '变更管控与审计追溯', slug: 'change-control-and-audit', date: '2026-12-25', source: '10-change-control-and-audit' },
-  { no: '11', part: '业务', title: '多租户与权限治理', slug: 'tenancy-and-rbac', date: '2026-12-25', source: '11-tenancy-and-rbac' },
+  { no: '01', part: '业务', title: '管理中枢的定位', slug: 'product-positioning', date: '2026-12-23', source: '01-product-positioning' },
+  { no: '02', part: '业务', title: '企业直连模型的失控', slug: 'uncontrolled-calls', date: '2026-12-23', source: '02-uncontrolled-calls' },
+  { no: '03', part: '业务', title: '四类使用者与权限边界', slug: 'user-roles', date: '2026-12-23', source: '03-user-roles' },
+  { no: '04', part: '业务', title: '租户与权限模型', slug: 'tenancy-and-rbac', date: '2026-12-23', source: '04-tenancy-and-rbac' },
+  { no: '05', part: '业务', title: '一次接入的五个阶段', slug: 'onboarding-journey', date: '2026-12-23', source: '05-onboarding-journey' },
+  { no: '06', part: '业务', title: '可控、可算、可审', slug: 'value-pillars', date: '2026-12-24', source: '06-value-pillars' },
+  { no: '07', part: '业务', title: '能力接入与纳管', slug: 'capability-onboarding', date: '2026-12-24', source: '07-capability-onboarding' },
+  { no: '08', part: '业务', title: '路由编排与流量管控', slug: 'routing-and-traffic', date: '2026-12-24', source: '08-routing-and-traffic' },
+  { no: '09', part: '业务', title: '用量计费与成本出账', slug: 'usage-and-billing', date: '2026-12-24', source: '09-usage-and-billing' },
+  { no: '10', part: '业务', title: '安全合规与内容治理', slug: 'security-and-compliance', date: '2026-12-25', source: '10-security-and-compliance' },
+  { no: '11', part: '业务', title: '变更管控与审计追溯', slug: 'change-control-and-audit', date: '2026-12-25', source: '11-change-control-and-audit' },
   /* ---- 第二段 · 功能逻辑 ---- */
   { no: '12', part: '模块', title: '总体架构', slug: 'overall-architecture', date: '2026-12-25', source: '12-overall-architecture' },
   { no: '13', part: '模块', title: '模型资源', slug: 'catalog', date: '2026-12-26', source: '13-catalog' },

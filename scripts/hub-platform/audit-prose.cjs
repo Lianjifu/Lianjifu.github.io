@@ -87,6 +87,18 @@ const OPENERS = [
   [/^之所以/, '「之所以…」'],
 ];
 
+/* ---------- 三之二、段落开头句式的同构 ----------
+ * 机器抓不到的那层 AI 味：同一篇里反复用同一种句式起头（「判断：…」「一句话：…」）。
+ * 一次两次是自然的，同一种超过三次就是套路。 */
+const PREFIXES = [
+  [/^判断[：:]/, '「判断：…」起头'],
+  [/^一句话[：:]/, '「一句话：…」起头'],
+  [/^结论[是为：:]/, '「结论是…」起头'],
+  [/^本质上/, '「本质上…」起头'],
+  [/^说到底/, '「说到底…」起头'],
+  [/^本质上就是/, '「本质上就是…」起头'],
+];
+
 /* ---------- 读取 ---------- */
 function readSource(c) {
   const f = path.join(ROOT, 'docs/hub-platform-source', c.source + '.md');
@@ -133,7 +145,7 @@ function proseOnly(text) {
 }
 
 /* ---------- 体检 ---------- */
-let totals = { tells: 0, dup: 0, opener: 0 };
+let totals = { tells: 0, dup: 0, opener: 0, prefix: 0 };
 const rows = [];
 
 list.forEach((no) => {
@@ -192,11 +204,27 @@ list.forEach((no) => {
     .filter(([, n]) => n >= 3)
     .map(([label, n]) => ({ label, n }));
 
+  /* 3b. 段落开头句式的同构：同一篇里同一种起头超过三次 */
+  const prefixSeen = {};
+  proseOnly(text)
+    .split('\n')
+    .map((x) => x.trim())
+    .filter((x) => x.length > 0)
+    .forEach((line) => {
+      PREFIXES.forEach(([re, label]) => {
+        if (re.test(line)) prefixSeen[label] = (prefixSeen[label] || 0) + 1;
+      });
+    });
+  const prefixBad = Object.entries(prefixSeen)
+    .filter(([, n]) => n >= 3)
+    .map(([label, n]) => ({ label, n }));
+
   totals.tells += tellHits.length;
   totals.dup += dup.length;
   totals.opener += openerBad.length;
+  totals.prefix += prefixBad.length;
 
-  rows.push({ no, title: c.title, tellHits, dup, openers, openerBad });
+  rows.push({ no, title: c.title, tellHits, dup, openers, openerBad, prefixBad });
 });
 
 /* ---------- 输出 ---------- */
@@ -206,7 +234,7 @@ function pct(n) {
 
 if (showAll || args.filter((a) => !a.startsWith('--')).length) {
   rows.forEach((r) => {
-    if (!r.tellHits.length && !r.dup.length && !r.openerBad.length) {
+    if (!r.tellHits.length && !r.dup.length && !r.openerBad.length && !r.prefixBad.length) {
       console.log('✓ ' + r.no + ' ' + r.title + ' · 干净');
       return;
     }
@@ -239,9 +267,12 @@ if (showAll || args.filter((a) => !a.startsWith('--')).length) {
     if (r.openerBad.length) {
       console.log('  小节开头同构：' + r.openerBad.map((o) => o.label + '×' + o.n).join('、'));
     }
+    if (r.prefixBad.length) {
+      console.log('  段落起头同构：' + r.prefixBad.map((o) => o.label + '×' + o.n).join('、'));
+    }
   });
 } else {
-  console.log('篇号  标题                                     AI味  重复对  开头同构');
+  console.log('篇号  标题                                     AI味  重复对  开头同构  起头同构');
   rows.forEach((r) => {
     console.log(
       r.no +
@@ -249,7 +280,8 @@ if (showAll || args.filter((a) => !a.startsWith('--')).length) {
         r.title.slice(0, 22).padEnd(24 - (r.title.length - r.title.replace(/[^\x00-\xff]/g, ' ').length) / 2) +
         String(r.tellHits.length).padStart(5) +
         String(r.dup.length).padStart(7) +
-        String(r.openerBad.length).padStart(8)
+        String(r.openerBad.length).padStart(8) +
+        String(r.prefixBad.length).padStart(9)
     );
   });
 }
@@ -288,5 +320,7 @@ console.log(
     totals.dup +
     ' 对 · 开头同构 ' +
     totals.opener +
+    ' 处 · 段落起头同构 ' +
+    totals.prefix +
     ' 处'
 );
