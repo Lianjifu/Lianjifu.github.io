@@ -59,6 +59,9 @@ const write = (rel, s) => {
 };
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
+const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+
 /* 每篇的一句话：取源稿 front matter 里的 desc */
 function descOf(c) {
   const f = path.join(SRC_DIR, c.source + '.md');
@@ -148,7 +151,7 @@ ${items}
   <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/">
-  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/system-design-index.css?v=1">
@@ -441,7 +444,7 @@ ${cards}
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=16');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=' + PORTAL_CSS_V);
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;
@@ -449,7 +452,7 @@ ${cards}
   };
   panelFiles.forEach((f) => bump(f));
   bump(path.join(ROOT, 'index.html'));
-  console.log('  portal.css 版本号升到 v=16（' + bumped + ' 个页面）');
+  console.log('  portal.css 版本号对齐首页 v=' + PORTAL_CSS_V + '（' + bumped + ' 个页面）');
 }
 
 /* ---------- 5. 搜索索引 ---------- */

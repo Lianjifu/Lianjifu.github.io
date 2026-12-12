@@ -68,6 +68,9 @@ const write = (rel, s) => {
 };
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
+const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+
 /* ---------- 哪些篇目已经生成 ---------- */
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, series.fileOf(c.no))));
 if (!built.length) throw new Error('一篇都还没生成');
@@ -152,7 +155,7 @@ ${items}
   <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" content="https://www.lianjifu.cn/categories/agent-platform/">
-  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-platform-index.css?v=1">
@@ -411,11 +414,11 @@ ${cards}
     fs.writeFileSync(cssFile, css);
     console.log('  css/portal.css 新增 .moss 系列色');
   }
-  /* 改了 CSS 就要升版本号，全站一起换，否则浏览器还拿旧的 */
+  /* 版本号以首页为准，全站对齐 */
   let bumped = 0;
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
-    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=17');
+    const out = s.replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=' + PORTAL_CSS_V);
     if (out !== s) {
       fs.writeFileSync(file, out);
       bumped++;
@@ -424,7 +427,7 @@ ${cards}
   panelFiles.forEach((f) => bump(f));
   const home = path.join(ROOT, 'index.html');
   bump(home);
-  console.log('  portal.css 版本号升到 v=15（' + bumped + ' 个页面）');
+  console.log('  portal.css 版本号对齐首页 v=' + PORTAL_CSS_V + '（' + bumped + ' 个页面）');
 }
 
 /* ---------- 5. 搜索索引 ---------- */

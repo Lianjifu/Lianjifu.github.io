@@ -20,6 +20,9 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/partner-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
+/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，重建时把整站降回旧版本 */
+const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+
 /* ---------- 锚点 ---------- */
 /* 与「智能运维可观测」专题同款：partner-<章>-<标题> / partner-<章>-<节>-<标题> */
 function slugify(title) {
@@ -179,7 +182,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="/css/2026.css?v=2">
-  <link rel="stylesheet" href="/css/portal.css?v=16">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/partner-series.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>

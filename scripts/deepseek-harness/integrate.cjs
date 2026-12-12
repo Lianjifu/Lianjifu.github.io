@@ -113,6 +113,9 @@ const write = (rel, s) => {
 };
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
+const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+
 /* ---------- 哪些篇目已经生成 ---------- */
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, series.fileOf(c.no))));
 if (!built.length) throw new Error('一篇都还没生成');
@@ -217,7 +220,7 @@ ${items}
   <meta property="og:description" content="${esc(HERO.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/">
-  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/deepseek-harness-index.css?v=2">
@@ -372,7 +375,7 @@ function buildGlossaryPage() {
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="「${series.SERIES}」二十三篇共用的词汇表。">
   <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/glossary/">
-  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=12">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
@@ -646,7 +649,7 @@ ${cards}
   const bump = (file) => {
     let s = fs.readFileSync(file, 'utf8');
     const out = s
-      .replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=17')
+      .replace(/\/css\/portal\.css\?v=\d+/g, '/css/portal.css?v=' + PORTAL_CSS_V)
       .replace(/\/js\/article-reader\.js\?v=\d+/g, '/js/article-reader.js?v=3');
     if (out !== s) {
       fs.writeFileSync(file, out);
@@ -655,7 +658,7 @@ ${cards}
   };
   panelFiles.forEach((f) => bump(f));
   bump(path.join(ROOT, 'index.html'));
-  console.log('  portal.css v=17 / article-reader.js v=3（' + bumped + ' 个页面）');
+  console.log('  portal.css 对齐首页 v=' + PORTAL_CSS_V + ' / article-reader.js v=3（' + bumped + ' 个页面）');
 }
 
 /* ---------- 6. 搜索索引 ---------- */

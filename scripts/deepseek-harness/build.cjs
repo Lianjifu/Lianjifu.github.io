@@ -21,6 +21,9 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/deepseek-harness-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
+/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，重建时把整站降回旧版本 */
+const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+
 /* ---------- 锚点 ---------- */
 /* dsh-<篇号>-<章序>-<节序>-<标题>；标题里的「一、」「3.1 」「第一章」这类前缀去掉 */
 const CN_NUM = '一二三四五六七八九十';
@@ -205,7 +208,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
   <link rel="preconnect" href="https://cdn.jsdelivr.net">
   <link rel="stylesheet" href="/css/2026.css?v=2">
-  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/deepseek-harness-series.css?v=1">
   <script src="/js/portal.js?v=7" defer></script>
