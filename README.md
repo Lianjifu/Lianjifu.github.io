@@ -176,6 +176,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十五篇系列的定位、篇目结构与术语口径 |
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/hub-platform-series.md](./docs/hub-platform-series.md) | 企智搭 · 管理中枢产品设计手记二十二篇系列的业务段与模块段划分、术语口径与生成流水线 |
+| [docs/hub-platform-source-notes/README.md](./docs/hub-platform-source-notes/README.md) | 管理中枢专题的事实底稿：架构事实、「文档与代码不一致」清单与四个业务域的细节；写新篇目前先查这里 |
 | [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记六十四篇的分组结构、编号换算与生成流水线 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
 | [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记二十三篇的篇目结构、交互台与生成流水线 |

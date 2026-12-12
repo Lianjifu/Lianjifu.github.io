@@ -12,7 +12,7 @@
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`、`categories/hub-platform/`、`categories/system-design/`、`categories/system-design-practice/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/hub-platform-series.css` 是「企智搭 · 管理中枢产品设计手记」专题正文专用样式，`css/hub-platform-index.css` 是它的专题入口页样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计笔记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
-- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）。`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
+- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）。`scripts/`：专题生成器、全站接线、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
 - `search.xml`：329 条搜索索引；`atom.xml`：329 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
@@ -89,6 +89,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-articles-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/agent-platform/verify-mermaid.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/partner/verify-mermaid.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/hub-platform/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
@@ -110,6 +111,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十二个专题」 |
 | `verify-series-order.js` | `passed` 61 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short` |
 | `verify-articles-browser.js` | `pages` 307，`failures` 与 `errors` 均为空 |
+| `hub-platform/verify-browser.js` | `pages` 22，`failures` 与 `errors` 均为空：管理中枢专题 22 页的 Mermaid 全部绘出，且 1440px 与 390px 都无横向溢出 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
@@ -141,4 +143,5 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的五层结构、编号换算与生成流水线。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。
+- `docs/hub-platform-source-notes/`：「企智搭 · 管理中枢产品设计手记」的事实底稿——架构事实、「文档与代码不一致」清单与四个业务域的细节；事实以代码为准。
 - `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」二十三篇的篇目结构、交互台组件与生成流水线；另有[路线图](docs/deepseek-harness-roadmap.md)与[术语表](docs/deepseek-harness-glossary.md)。
