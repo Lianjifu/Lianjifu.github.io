@@ -67,6 +67,7 @@ flowchart TD
 | 取数对象 | 来自哪个域 | 什么时候读 | 用来做什么 |
 | --- | --- | --- | --- |
 | `models` 的两档单价与币种 | [模块 02 · 模型资源](/2026/12/26/hub-13-catalog/) | 入库时按 `model_id` 取一次 | 算金额、填币种 |
+| `members` 的活跃成员数 | [模块 09 · 组织与账户](/2026/12/27/hub-20-organization-and-account/) | 概览页取数时 | 统计活跃成员 |
 | 本域三张表自己的行 | 本域 | 查询侧 | 四个指标接口的聚合 |
 
 本域**写**到别的域的有两处，都由用量入库服务顺手完成，不走那些域的接口：
@@ -165,7 +166,7 @@ sequenceDiagram
 | `billing_status` | String(16) | 入库写 `"unbilled"`，出账改成 `"billed"` |
 | `invoice_id` | 外键 | 指向发票，另带一条索引 |
 
-索引只有一条 `ix_cost_records_org_date(organization_id, stat_date)`，没有按模型或按账务状态再分一路。
+索引有一条复合索引 `ix_cost_records_org_date(organization_id, stat_date)`，外加 `invoice_id` 的单列索引；没有按模型或按账务状态再分一路。
 
 写入方有两个：用量入库服务在金额大于 0 时落行；组织与账户域出账时改 `billing_status` 与 `invoice_id`。
 
@@ -337,7 +338,7 @@ unit_price = round((input_price_per_1k * prompt_tokens
 
 **密钥更新**写两个字段：`last_used_at` 取业务发生时间，`last_used_ip` 取本条调用的 `client_ip`，且只在 `client_ip` 非空时覆盖原值。这一步不校验密钥的状态与有效期——已吊销的密钥只要还在回传，最后使用时间就照样被刷新。
 
-两个要紧的地方。**`used_value` 不与 `limit_value` 比较**，扣减就是加法，超出上限也只是 `used_value` 大于 `limit_value`。**`overage_policy` 从未被读取**，它在模型定义、校验 schema、种子数据和前端字典里都有，没有一个分支去读它，也没有 block、allow 或 notify 的实现。控制面在这条链路上只做计数，闸门在数据面。
+两个要紧的地方。**`used_value` 不与 `limit_value` 比较**，扣减就是加法，超出上限也只是 `used_value` 大于 `limit_value`。**`overage_policy` 从未被读取**，它在模型定义、校验 schema、种子数据和前端字典里都有，没有一个分支去读它，也没有 notify、throttle 或 reject 的实现。控制面在这条链路上只做计数，闸门在数据面。
 
 实测数字可以对照着看：单价取 0.01 与 0.02，输入 1000 token、输出 500 token 时，成本记录的金额是 0.02；同一批调用在 token 维度的额度上，`used_value` 变成 1500。
 

@@ -63,6 +63,8 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
 const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+/* 归档页阅读路径的序号跟着专题清单里的位次走，写死会在专题重排后错位 */
+const ORDER = catalog.SERIES.findIndex((s) => s.cat === series.CAT) + 1;
 
 /* ---------- 哪些篇目已经生成 ---------- */
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, series.fileOf(c.no))));
@@ -284,7 +286,7 @@ function syncPanel(file) {
 
 let panelHits = 0;
 const panelFiles = [];
-(function walk(dir) {
+const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
@@ -294,7 +296,12 @@ const panelFiles = [];
       panelFiles.push(p);
     }
   }
-})(path.join(ROOT, '2026'));
+};
+fs
+  .readdirSync(ROOT)
+  .filter((d) => /^\d{4}$/.test(d) || d === 'categories')
+  .map((d) => path.join(ROOT, d))
+  .forEach(walk);
 panelFiles.push(path.join(ROOT, 'archives/index.html'));
 panelFiles.push(path.join(ROOT, 'index.html'));
 panelFiles.push(path.join(ROOT, 'about/index.html'));
@@ -414,7 +421,7 @@ ${items}
         >
           <header class="reading-section-head">
             <div>
-              <span class="section-index">${String(catalog.TOPIC_COUNT).padStart(2, '0')} / READING PATH</span>
+              <span class="section-index">${String(ORDER).padStart(2, '0')} / READING PATH</span>
               <h2>企智搭 · 管理中枢产品设计手记</h2>
               <p>把每一次模型调用，收进一道可控的闸门。</p>
             </div>

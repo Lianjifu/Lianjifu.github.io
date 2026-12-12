@@ -296,7 +296,7 @@ function buildPage(chapter, plan, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/agent-design.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
-  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
 </head>
 <body id="top" class="personal-article" data-series="${series.CAT}">${sprite}
 ${header}

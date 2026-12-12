@@ -425,7 +425,7 @@ function syncPanel(file) {
 
 let panelHits = 0;
 const panelFiles = [];
-(function walk(dir) {
+const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
@@ -435,7 +435,12 @@ const panelFiles = [];
       panelFiles.push(p);
     }
   }
-})(path.join(ROOT, '2026'));
+};
+fs
+  .readdirSync(ROOT)
+  .filter((d) => /^\d{4}$/.test(d) || d === 'categories')
+  .map((d) => path.join(ROOT, d))
+  .forEach(walk);
 panelFiles.push(path.join(ROOT, 'archives/index.html'));
 panelFiles.push(path.join(ROOT, 'index.html'));
 panelFiles.push(path.join(ROOT, 'about/index.html'));
@@ -507,7 +512,7 @@ console.log('  探索其他专题：' + relatedHits + ' 个专题页对齐专题
     const total =
       rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total + ' 篇文章');
-    s = s.replace(/十条路径，持续探索。/, '十一条路径，持续探索。');
+    s = s.replace(/<h3>[^<]*条路径，持续探索。<\/h3>/, '<h3>' + catalog.TOPIC_COUNT_CN + '条路径，持续探索。</h3>');
   }
   write('index.html', s);
 }

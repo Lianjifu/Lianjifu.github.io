@@ -187,7 +187,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/agent-platform-series.css?v=1">
   <script src="/js/portal.js?v=7" defer></script>
-  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
 <body id="top" class="page-post personal-article" data-series="${series.CAT}">${sprite}

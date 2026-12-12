@@ -164,7 +164,7 @@ function reorderArchives(s) {
 
 /* ---------- 跑起来 ---------- */
 const panelFiles = [];
-(function walk(dir) {
+const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
@@ -174,7 +174,12 @@ const panelFiles = [];
       panelFiles.push(p);
     }
   }
-})(path.join(ROOT, '2026'));
+};
+fs
+  .readdirSync(ROOT)
+  .filter((d) => /^\d{4}$/.test(d) || d === 'categories')
+  .map((d) => path.join(ROOT, d))
+  .forEach(walk);
 ['archives/index.html', 'index.html', 'about/index.html'].forEach((rel) =>
   panelFiles.push(path.join(ROOT, rel))
 );

@@ -269,7 +269,7 @@ sequenceDiagram
 | `result` | String(16) 非空 | 恒为 `success` | 中间件硬编码这个值 |
 | `error_message` | Text 可空 | 恒为 `NULL` | 失败的请求压根不落行 |
 
-上游 README 写的是「审计日志记录每一次变更的申请人、审批人、前后值与来源」。这四句都不成立：申请人与审批人在 `change_requests` 上，不进审计日志；前后值两列没有采集代码；来源 IP 与 User-Agent 两列是有的。
+上游 README 写的是「审计日志记录每一次变更的申请人、审批人、前后值与来源」。前三句不成立：申请人与审批人在 `change_requests` 上，不进审计日志；前后值两列没有采集代码。「来源」只剩来源 IP 与 User-Agent 两列。
 
 `result` 只有一种取值还有一个副作用：控制台的审计日志页给这一列配了 `success` 与 `failure` 两个标签，`failure` 那个字典项永远不会被用到。
 
@@ -543,7 +543,7 @@ change_approval_resources: list[str] = ["route", "quota", "credential", "apikey"
 
 时间差是这么构成的：执行写的是控制面的数据库行，数据面要等下一次拉取才知道。控制面不会主动推给数据面，配置快照是被动拉取的。
 
-`apikey` 与 `credential` 两类目标不在配置快照的六张表里，但它们的密钥明文会出现在 `/internal/gateway-config` 的响应里——快照带的是解密后的密钥。改凭证的密钥，通过变更申请执行之后，数据面要等下一次拉取才拿到新密钥。
+`apikey` 与 `credential` 两类目标不在配置快照的六张表里。`credential` 的密钥明文会出现在 `/internal/gateway-config` 的响应里——快照带的是解密后的密钥；改凭证之后数据面要等下一次拉取才拿到新密钥，但 `credential` 不推进 `config_version`，不保证触发下一次拉取。`apikey` 存的是 SHA-256 摘要，明文只在创建与轮换的响应里出现一次，`api_keys` 不在快照载荷里；执行后控制面行已变，数据面何时看到取决于它下一次拉取。
 
 ### 8.3 两条链之间没有关联
 

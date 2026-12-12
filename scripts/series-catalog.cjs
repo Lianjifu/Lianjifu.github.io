@@ -2,15 +2,13 @@
 /* 全站十二个专题的名称、顺序与一句话简介：唯一事实源。
  *
  * 这一份清单决定三处必须一致的界面：
- *   1. 首页「十一条路径，持续探索」专题卡
+ *   1. 首页「十二条路径，持续探索」专题卡
  *   2. 每页右上角的博客面板
  *   3. 归档页的品类链接与「探索其他专题」
  *
- * 名称与顺序一旦改动，三个地方要一起改；改这里，再跑
- *   node scripts/partner/integrate.cjs
- *   node scripts/agent-platform/integrate.cjs
- *   node scripts/system-design-practice/integrate.cjs
- * 即可把全站对齐。
+ * 名称与顺序一旦改动，这几个地方要一起改；改这里，再跑
+ *   node scripts/sync-series-order.cjs
+ * 把四处界面按清单重排。新增专题时先跑该专题的 integrate 脚本。
  */
 
 const SERIES = [

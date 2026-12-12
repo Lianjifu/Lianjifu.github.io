@@ -34,6 +34,8 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
 const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+/* 归档页阅读路径的序号跟着专题清单里的位次走，写死会在专题重排后错位 */
+const ORDER = catalog.SERIES.findIndex((s) => s.cat === series.CAT) + 1;
 
 /* 每篇的一句话：取源稿 front matter 里的 desc */
 function descOf(c) {
@@ -242,7 +244,7 @@ function syncPanel(file) {
 
 let panelHits = 0;
 const panelFiles = [];
-(function walk(dir) {
+const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
@@ -252,7 +254,12 @@ const panelFiles = [];
       panelFiles.push(p);
     }
   }
-})(path.join(ROOT, '2026'));
+};
+fs
+  .readdirSync(ROOT)
+  .filter((d) => /^\d{4}$/.test(d) || d === 'categories')
+  .map((d) => path.join(ROOT, d))
+  .forEach(walk);
 panelFiles.push(path.join(ROOT, 'archives/index.html'));
 panelFiles.push(path.join(ROOT, 'index.html'));
 panelFiles.push(path.join(ROOT, 'about/index.html'));
@@ -301,7 +308,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const already = rows.filter((r) => r.series === series.CAT).length;
     const total2 = rows.length - already + total;
     s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total2 + ' 篇文章');
-    s = s.replace(/[五六七八九]条路径，持续探索。/, '十条路径，持续探索。');
+    s = s.replace(/<h3>[^<]*条路径，持续探索。<\/h3>/, '<h3>' + catalog.TOPIC_COUNT_CN + '条路径，持续探索。</h3>');
   }
   write('index.html', s);
 }
@@ -396,7 +403,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
       '        >',
       '          <header class="reading-section-head">',
       '            <div>',
-      '              <span class="section-index">10 / READING PATH</span>',
+      '              <span class="section-index">' + String(ORDER).padStart(2, '0') + ' / READING PATH</span>',
       '              <h2>' + series.SERIES + '</h2>',
       '              <p>一道系统设计题，从需求走到兜底。</p>',
       '            </div>',

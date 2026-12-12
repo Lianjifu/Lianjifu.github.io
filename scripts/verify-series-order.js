@@ -44,6 +44,17 @@ async (page) => {
   check(same(topics, EXPECT), '归档品类链接顺序：' + topics.join(' / '));
   const sections = await page.locator('.archive-series-section .reading-section-head h2').allTextContents();
   check(same(sections, EXPECT), '归档阅读路径顺序：' + sections.join(' / '));
+  /* 序号要按清单位次连续：接线脚本写死或取错时，这里会错位 */
+  const sectionIdx = (await page.locator('.archive-series-section .section-index').allTextContents()).map((t) =>
+    t.trim().split(' ')[0]
+  );
+  check(
+    same(
+      sectionIdx,
+      EXPECT.map((_, i) => String(i + 1).padStart(2, '0'))
+    ),
+    '归档阅读路径序号：' + sectionIdx.join(' / ')
+  );
 
   /* 5. 十二个专题页的「探索其他专题」 */
   const cats = [...catalog.matchAll(/cat: '([a-z-]+)'/g)].map((m) => m[1]);

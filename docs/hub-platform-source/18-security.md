@@ -207,7 +207,7 @@ flowchart LR
 | `risk_category` | 自由字符串 | 无 |
 | `matched_rules` | JSON 列表 | 无 |
 
-「高风险」不是 `risk_level` 的某一个取值，而是两个值的集合：`high` 与 `critical`。界面上有四档风险等级，`medium` 落在待人工之外，`critical` 落在之内。这一条直接决定一条回传要不要惊动人。
+「高风险」不是 `risk_level` 的某一个取值，而是两个值的集合：`high` 与 `critical`。界面上有四档风险等级，`medium` 落在待人工之外，`critical` 落在之内。`action` 为 `block` 时，风险等级再低也转人工。这一条直接决定一条回传要不要惊动人。
 
 `stage` 与 `source_type` 看着像枚举，其实不是，而且它们是回传去重键的组成部分。取值不统一会直接改变去重结果，见 4.4。
 
@@ -221,7 +221,7 @@ flowchart LR
 | `risk_reports.report_type` | `compliance` / `security` / `risk` | `compliance` 与 `weekly` | 不校验 |
 | `risk_reports.risk_level` | `low` / `medium` / `high` / `critical` | 无 | 不校验，默认 `low` |
 
-两张表各有一次性的字段：`data_policies.policy_type` 只能在创建时给，`risk_reports.status` 只能由发布动作改。`risk_reports.generated_by` 的默认值是 `system`，而创建接口的入参里根本没有这个字段，所以这一列的实际取值只有一种。
+两张表各有一个由动作驱动的字段：`data_policies.policy_type` 只在创建时给；`risk_reports.status` 的发布入口是 `publish` 动作，置 `published` 并写 `published_at`，发布前不校验当前状态。`risk_reports.generated_by` 的默认值是 `system`，而创建接口的入参里根本没有这个字段，所以这一列的实际取值只有一种。
 
 ## 4. 写入侧规则：唯一性、校验与状态流转
 
@@ -305,8 +305,6 @@ sequenceDiagram
 ```
 
 命中后落一条站内通知：`category` 为 `security`，风险等级是 `critical` 时通知级别为 `critical`，其余为 `warning`，标题固定为「内容审核需要人工处理」，`source_type` 为 `content_review`，`source_id` 指向这条审核记录。收件人是所有持有 `security:review:read` 的活跃成员。
-
-通知只在记录带组织 ID 时发出。回传里没带组织 ID 的记录会入库，不会惊动任何人。
 
 ## 5. 对外接口：端点与变更管控落点
 

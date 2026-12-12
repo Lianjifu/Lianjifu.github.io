@@ -49,6 +49,8 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 
 /* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
 const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+/* 归档页阅读路径的序号跟着专题清单里的位次走，写死会在专题重排后错位 */
+const ORDER = catalog.SERIES.findIndex((s) => s.cat === series.CAT) + 1;
 
 /* ---------- 哪些篇目已经生成 ---------- */
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, series.fileOf(c.no))));
@@ -233,7 +235,7 @@ function syncPanel(file) {
 
 let panelHits = 0;
 const panelFiles = [];
-(function walk(dir) {
+const walk = (dir) => {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name);
     if (e.isDirectory()) {
@@ -243,7 +245,12 @@ const panelFiles = [];
       panelFiles.push(p);
     }
   }
-})(path.join(ROOT, '2026'));
+};
+fs
+  .readdirSync(ROOT)
+  .filter((d) => /^\d{4}$/.test(d) || d === 'categories')
+  .map((d) => path.join(ROOT, d))
+  .forEach(walk);
 panelFiles.push(path.join(ROOT, 'archives/index.html'));
 panelFiles.push(path.join(ROOT, 'index.html'));
 panelFiles.push(path.join(ROOT, 'about/index.html'));
@@ -283,7 +290,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     const rows = JSON.parse(read('docs/article-manifest.json'));
     const total = rows.length + (built.length - built.filter((c) => rows.some((r) => r.file === series.fileOf(c.no))).length);
     s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total + ' 篇文章');
-    s = s.replace(/[五六七]条路径，持续探索。/, '八条路径，持续探索。');
+    s = s.replace(/<h3>[^<]*条路径，持续探索。<\/h3>/, '<h3>' + catalog.TOPIC_COUNT_CN + '条路径，持续探索。</h3>');
   }
   write('index.html', s);
 }
@@ -356,7 +363,7 @@ ${items}
         >
           <header class="reading-section-head">
             <div>
-              <span class="section-index">07 / READING PATH</span>
+              <span class="section-index">${String(ORDER).padStart(2, '0')} / READING PATH</span>
               <h2>企智搭 · 数字伙伴产品设计手记</h2>
               <p>从装好一个机器人，到有一个岗位真的在值班。</p>
             </div>
