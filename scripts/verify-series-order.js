@@ -1,6 +1,6 @@
 /* Run with playwright-cli run-code --filename=scripts/verify-series-order.js after opening the local site.
  *
- * 十一个专题的名称与展示顺序必须在四处一致：首页专题卡、博客面板、归档页的
+ * 十二个专题的名称与展示顺序必须在四处一致：首页专题卡、博客面板、归档页的
  * 品类链接与阅读路径、专题页的「探索其他专题」。
  *
  * 期望值从 scripts/series-catalog.cjs 直接读——那是专题名称与顺序的唯一事实源，
@@ -10,10 +10,10 @@ async (page) => {
   const base = 'http://127.0.0.1:4000';
   const catalog = await (await page.request.get(base + '/scripts/series-catalog.cjs')).text();
   const EXPECT = [...catalog.matchAll(/name: '([^']+)'/g)].map((m) => m[1]);
-  if (EXPECT.length !== 11) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，不是 11 条');
+  if (EXPECT.length !== 12) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，不是 12 条');
   /* 专题的一句话：清单里的 short 是唯一事实源，首页卡片与博客面板都要用它 */
   const SHORT = [...catalog.matchAll(/name: '([^']+)'[^\n]*short: '([^']+)'/g)].map((m) => m[2]);
-  if (SHORT.length !== 11) throw new Error('专题清单的 short 读出来是 ' + SHORT.length + ' 条，不是 11 条');
+  if (SHORT.length !== 12) throw new Error('专题清单的 short 读出来是 ' + SHORT.length + ' 条，不是 12 条');
 
   const out = [];
   const check = (condition, message) => {
@@ -22,7 +22,7 @@ async (page) => {
   };
   const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-  /* 1. 首页「十一条路径」专题卡 */
+  /* 1. 首页「十二条路径」专题卡 */
   await page.goto(base + '/', { waitUntil: 'load' });
   const cards = await page.locator('.series-grid .series-card h4').allTextContents();
   check(same(cards, EXPECT), '首页专题卡顺序：' + cards.join(' / '));
@@ -45,7 +45,7 @@ async (page) => {
   const sections = await page.locator('.archive-series-section .reading-section-head h2').allTextContents();
   check(same(sections, EXPECT), '归档阅读路径顺序：' + sections.join(' / '));
 
-  /* 5. 十一个专题页的「探索其他专题」 */
+  /* 5. 十二个专题页的「探索其他专题」 */
   const cats = [...catalog.matchAll(/cat: '([a-z-]+)'/g)].map((m) => m[1]);
   for (const cat of cats) {
     await page.goto(base + '/categories/' + cat + '/', { waitUntil: 'load' });
@@ -73,6 +73,7 @@ async (page) => {
     ['/2026/12/23/system-design-01-what-is-architecture/', '软件系统设计笔记'],
     ['/2026/12/27/system-design-practice-01-methodology-playbook/', '系统设计实战手记'],
     ['/2026/12/10/deepseek-harness-01-cordis-kernel/', 'DeepSeek Harness 源码手记'],
+    ['/2026/12/23/hub-01-product-positioning/', '企智搭 · 管理中枢产品设计手记'],
   ]) {
     await page.goto(base + url, { waitUntil: 'load' });
     const crumb = (await page.locator('.article-breadcrumb a').last().textContent()).trim();

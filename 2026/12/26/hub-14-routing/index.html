@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>模块 14 · 路由策略 | 企智搭 · 管理中枢产品设计手记</title>
+  <meta name="description" content="路由策略域管着三张表：一张决定一次调用该落到哪些后端，一张写清上游异常时怎么退，一张把一部分流量切给新模型。本篇逐字段拆解这三张表的模型、取值、服务层规则、接口与权限，并说明一件容易被误解的事——控制面只负责把这些配置写好下发，执行路由的是数据面。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="模块 14 · 路由策略">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/hub-14-routing/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="路由策略域管着三张表：一张决定一次调用该落到哪些后端，一张写清上游异常时怎么退，一张把一部分流量切给新模型。本篇逐字段拆解这三张表的模型、取值、服务层规则、接口与权限，并说明一件容易被误解的事——控制面只负责把这些配置写好下发，执行路由的是数据面。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-26T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="hub-platform">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" content="https://www.lianjifu.cn/2026/12/26/hub-14-routing/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/hub-platform-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="hub-platform"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/hub-platform/">企智搭 · 管理中枢产品设计手记</a></div>
+      <span class="article-kicker">模块 14 ·</span>
+      <h1 class="post-title" itemprop="name headline">路由策略</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-26T10:00:00+08:00">2026-12-26</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/hub-platform/" itemprop="url" rel="index"><span itemprop="name">企智搭 · 管理中枢产品设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>路由策略域管着三张表：一张决定一次调用该落到哪些后端，一张写清上游异常时怎么退，一张把一部分流量切给新模型。本篇逐字段拆解这三张表的模型、取值、服务层规则、接口与权限，并说明一件容易被误解的事——控制面只负责把这些配置写好下发，执行路由的是数据面。</p>
+</blockquote>
+<hr>
+
+<h2 id="hub-0-目录">0. 目录</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>这个域管什么</td><td>三张表各管一段链路、控制面与数据面的分工、谁来改这些配置</td><td>3 节</td></tr>
+      <tr><td>2</td><td>三张表的数据模型</td><td><code>routes</code>、<code>fallback_policies</code>、<code>gray_releases</code> 的字段与约束</td><td>3 节</td></tr>
+      <tr><td>3</td><td>关键字段与实际取值</td><td>唯一有枚举约束的字段、只有默认值的自由字符串、JSON 列放什么</td><td>3 节</td></tr>
+      <tr><td>4</td><td>服务层规则与状态流转</td><td>唯一性检查的缺口、灰度状态没有状态机、事务与租户边界</td><td>3 节</td></tr>
+      <tr><td>5</td><td>接口清单</td><td>三组标准 CRUD、灰度状态子端点、变更管控关卡落点</td><td>3 节</td></tr>
+      <tr><td>6</td><td>权限点</td><td>六个权限点、内置角色的覆盖方式、超管旁路</td><td>2 节</td></tr>
+      <tr><td>7</td><td>控制台页面与交互</td><td>三个页面的字段构成、路由规则页只剩新建、灰度状态弹窗</td><td>3 节</td></tr>
+      <tr><td>8</td><td>与其它域的耦合</td><td>出向与入向的外键、配置快照里的位置与版本号</td><td>2 节</td></tr>
+      <tr><td>9</td><td>代码里那些不显然的事实</td><td>改不动的字段、唯一性只到服务层、灰度整表不进快照</td><td>4 节</td></tr>
+      <tr><td>10</td><td>不做的事与已知限制</td><td>刻意不管的部分、已知限制与影响</td><td>2 节</td></tr>
+  </tbody>
+</table>
+
+<h3 id="hub-0-1-章节导航">0.1 章节导航</h3>
+
+<div class="mermaid">
+flowchart LR
+  U["控制台操作"] --> A["/api/v1/routing"]
+  A --> R["routes\n路由规则"]
+  A --> F["fallback_policies\n降级策略"]
+  A --> G["gray_releases\n灰度发布"]
+  R --> S["配置快照\nGET /internal/gateway-config"]
+  F --> S
+  S --> D["数据面网关\n执行匹配、分发、重试、熔断"]
+  G -.未进入快照.-> D
+  CC["变更管控关卡\nroute"] --> A
+</div>
+
+<h2 id="hub-1-这个域管什么">1. 这个域管什么</h2>
+
+<h3 id="hub-1-1-三张表管三段不同的链路">1.1 三张表管三段不同的链路</h3>
+
+<p>一次调用从进入网关到落到某个上游模型，中间要回答三个问题。这三个问题分别由三张表承载，各自的字段、约束与变更时机都不一样。</p>
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">回答的问题</th><th scope="col">主要字段</th><th scope="col">典型变更原因</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routes</code></td><td>这次调用该去哪些后端、按什么方式分</td><td><code>match_conditions</code>、<code>target_ids</code>、<code>strategy</code>、<code>weights</code>、<code>priority</code></td><td>换上游、切分流比例</td></tr>
+      <tr><td><code>fallback_policies</code></td><td>上游超时或报错时怎么退</td><td><code>max_retries</code>、<code>retry_status_codes</code>、<code>timeout_ms</code>、<code>backoff_*</code>、<code>breaker_*</code></td><td>调整容错参数</td></tr>
+      <tr><td><code>gray_releases</code></td><td>一部分流量先走新模型</td><td><code>route_id</code>、<code>target_model_id</code>、<code>traffic_percent</code>、<code>dimension</code></td><td>模型换代灰度</td></tr>
+  </tbody>
+</table>
+<p><code>routes</code> 与 <code>fallback_policies</code> 通过外键 <code>routes.fallback_policy_id</code> 连在一起：一条路由规则可以挂一条降级策略，不挂就意味着这条链路上没有兜底配置。<code>gray_releases</code> 则通过 <code>route_id</code> 依附到某条路由规则，通过 <code>target_model_id</code> 指向模型目录里的一个模型。</p>
+<p>这三张表加起来描述的是一条完整的调用链策略，但它们的生效时机不同：路由与降级是一次性配置、长期生效，灰度则要按比例、按维度、按时间段反复调整。</p>
+
+<h3 id="hub-1-2-控制面写配置-数据面做执行">1.2 控制面写配置，数据面做执行</h3>
+
+<p>控制面在这条链路上只做一件事：把策略存下来，然后交给数据面。</p>
+<div class="mermaid">
+flowchart LR
+  C["控制面\nCRUD + 权限 + 变更管控 + 审计"] --> DB[("routes\nfallback_policies\ngray_releases")]
+  DB --> CFG["配置快照\n按组织打包"]
+  CFG --> DP["数据面\n按版本号增量拉取"]
+  DP --> EX["执行\n匹配 / 加权 / 重试 / 熔断"]
+  DP --> US["用量回传\nPOST /internal/usage"]
+</div>
+<p>关键在于：控制面仓库里没有任何一段代码会去读 <code>routes.strategy</code>、<code>routes.weights</code>、<code>routes.priority</code>、<code>routes.match_conditions</code>、<code>routes.target_ids</code>、<code>fallback_policies.breaker_state</code> 然后据此改变行为。这些字段在控制面里的全部作用，是被原样序列化进配置快照，交给数据面去解释。</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">控制面做什么</th><th scope="col">谁解释它</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>strategy</code></td><td>存进快照</td><td>数据面选分发方式</td></tr>
+      <tr><td><code>weights</code></td><td>存进快照</td><td>数据面算分流比例</td></tr>
+      <tr><td><code>priority</code></td><td>存进快照</td><td>数据面排匹配顺序</td></tr>
+      <tr><td><code>match_conditions</code></td><td>存进快照</td><td>数据面判断这次调用匹不匹配</td></tr>
+      <tr><td><code>target_ids</code></td><td>存进快照</td><td>数据面选目标后端</td></tr>
+      <tr><td><code>breaker_state</code></td><td>存进快照</td><td>数据面判断熔断器开合</td></tr>
+  </tbody>
+</table>
+<p>这不是缺陷，而是这个架构的分工：真正跑在请求路径上的逻辑必须跟着流量伸缩，放在一个低频的策略中心里既拖慢转发，也把信任边界搅在一起。控制面追求的是口径一致与可追溯，不是执行速度。</p>
+
+<h3 id="hub-1-3-谁会来改这三张表">1.3 谁会来改这三张表</h3>
+
+<p>按「变更原因 + 权限边界」的域划分判据，路由策略域的变更原因是流量调度策略调整，操作者是平台管理员。落到具体角色上，能写这三张表的是 <code>operator</code>（运营）与 <code>org_admin</code>（组织管理员），<code>auditor</code>（审计员）与 <code>member</code>（普通成员）一个写权限都没有。</p>
+<p>这里有一个例外，它是整个域最特别的一处设计：<code>routes</code> 的修改与删除被变更管控拦住，详见 5.3。路由规则实际上只有「新建」这一条常规操作路径，改它必须走变更申请。</p>
+
+<h2 id="hub-2-三张表的数据模型">2. 三张表的数据模型</h2>
+
+<h3 id="hub-2-1-routes-路由规则">2.1 routes 路由规则</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">类型与约束</th><th scope="col">默认值</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>String(36) 主键</td><td>UUID4</td><td><code>UUIDMixin</code></td></tr>
+      <tr><td><code>organization_id</code></td><td>String(36)，可空，带索引</td><td>操作者所在组织</td><td><code>TenantMixin</code></td></tr>
+      <tr><td><code>name</code></td><td>String(128)，非空</td><td>—</td><td>路由名称</td></tr>
+      <tr><td><code>code</code></td><td>String(128)，非空</td><td>—</td><td>路由编码，唯一性只在服务层检查</td></tr>
+      <tr><td><code>priority</code></td><td>Integer，非空</td><td>0</td><td>数值越小越靠前，前端提示如此</td></tr>
+      <tr><td><code>match_conditions</code></td><td>JSON，可空</td><td>无</td><td>匹配条件对象</td></tr>
+      <tr><td><code>target_type</code></td><td>String(32)，非空</td><td><code>"model"</code></td><td>目标类型，自由字符串</td></tr>
+      <tr><td><code>target_ids</code></td><td>JSON 数组，可空</td><td>无</td><td>目标后端 ID 列表</td></tr>
+      <tr><td><code>strategy</code></td><td>String(32)，非空</td><td><code>"weighted"</code></td><td>分发策略，后端有枚举约束</td></tr>
+      <tr><td><code>weights</code></td><td>JSON 对象，可空</td><td>无</td><td>各目标的权重</td></tr>
+      <tr><td><code>fallback_policy_id</code></td><td>String(36)，可空，外键指向 <code>fallback_policies.id</code></td><td>无</td><td>挂哪条降级策略</td></tr>
+      <tr><td><code>status</code></td><td>String(16)，非空</td><td><code>"enabled"</code></td><td>路由状态</td></tr>
+      <tr><td><code>description</code></td><td>Text，可空</td><td>无</td><td>描述</td></tr>
+  </tbody>
+</table>
+<p>三张表都继承 <code>UUIDMixin</code>、<code>TimestampMixin</code>、<code>TenantMixin</code> 三组混入，外加基类上的 <code>is_deleted</code> 软删标记。<code>created_at</code> 与 <code>updated_at</code> 是 timezone-aware 的时间戳。</p>
+<p><code>routes</code> 有三处与另外两张表不同。第一，<code>code</code> 没有数据库级唯一约束，唯一性靠服务层预检查（见 4.1）。第二，<code>strategy</code> 是本域唯一有后端枚举约束的字段。第三，<code>code</code> 与 <code>status</code> 都不在创建入参里——<code>RouteCreate</code> 没有这两个字段，<code>RouteUpdate</code> 里才有 <code>status</code>，<code>code</code> 两边都没有。</p>
+
+<h3 id="hub-2-2-fallback-policies-重试降级与熔断策略">2.2 fallback_policies 重试降级与熔断策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">类型与约束</th><th scope="col">默认值</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>String(36) 主键</td><td>UUID4</td><td></td></tr>
+      <tr><td><code>organization_id</code></td><td>String(36)，可空</td><td>操作者所在组织</td><td></td></tr>
+      <tr><td><code>name</code></td><td>String(128)，非空</td><td>—</td><td>策略名称</td></tr>
+      <tr><td><code>code</code></td><td>String(128)，非空</td><td>—</td><td>策略编码，服务层检查唯一</td></tr>
+      <tr><td><code>max_retries</code></td><td>Integer，非空</td><td>1</td><td>最大重试次数</td></tr>
+      <tr><td><code>retry_status_codes</code></td><td>JSON 数组，可空</td><td>无</td><td>哪些状态码触发重试</td></tr>
+      <tr><td><code>timeout_ms</code></td><td>Integer，非空</td><td>30000</td><td>超时毫秒</td></tr>
+      <tr><td><code>backoff_strategy</code></td><td>String(16)，非空</td><td><code>"fixed"</code></td><td>退避方式，自由字符串</td></tr>
+      <tr><td><code>backoff_ms</code></td><td>Integer，非空</td><td>500</td><td>退避间隔毫秒</td></tr>
+      <tr><td><code>breaker_threshold</code></td><td>Integer，非空</td><td>5</td><td>熔断阈值</td></tr>
+      <tr><td><code>breaker_cooldown_ms</code></td><td>Integer，非空</td><td>30000</td><td>熔断冷却毫秒</td></tr>
+      <tr><td><code>breaker_state</code></td><td>String(16)，非空</td><td><code>"closed"</code></td><td>熔断器状态，存而不算</td></tr>
+      <tr><td><code>order_index</code></td><td>Integer，非空</td><td>0</td><td>降级顺序</td></tr>
+      <tr><td><code>status</code></td><td>String(16)，非空</td><td><code>"active"</code></td><td>策略状态</td></tr>
+  </tbody>
+</table>
+<p><code>breaker_state</code> 是这张表里最容易被误读的字段。它的默认值是 <code>closed</code>（正常），另有 <code>open</code>（已熔断）与 <code>half_open</code>（半开试探）两种取值——这三种取值只存在于控制台的字典表里，控制面不计算、不推进、不校验这个字段的流转。</p>
+<p><code>status</code> 与 <code>breaker_state</code> 都不在 <code>FallbackPolicyCreate</code> 里，两者只能在更新时写。</p>
+
+<h3 id="hub-2-3-gray-releases-灰度发布">2.3 gray_releases 灰度发布</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">类型与约束</th><th scope="col">默认值</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>String(36) 主键</td><td>UUID4</td><td></td></tr>
+      <tr><td><code>organization_id</code></td><td>String(36)，可空</td><td>操作者所在组织</td><td></td></tr>
+      <tr><td><code>name</code></td><td>String(128)，非空</td><td>—</td><td>灰度名称</td></tr>
+      <tr><td><code>route_id</code></td><td>String(36)，非空，外键指向 <code>routes.id</code></td><td>—</td><td>依附的路由规则</td></tr>
+      <tr><td><code>target_model_id</code></td><td>String(36)，非空，外键指向 <code>models.id</code></td><td>—</td><td>灰度目标模型</td></tr>
+      <tr><td><code>traffic_percent</code></td><td>Integer，非空</td><td>0</td><td>流量比例，创建与更新入参都限制 0–100</td></tr>
+      <tr><td><code>dimension</code></td><td>JSON 对象，可空</td><td>无</td><td>灰度维度</td></tr>
+      <tr><td><code>start_at</code></td><td>DateTime，可空</td><td>无</td><td>开始时间</td></tr>
+      <tr><td><code>end_at</code></td><td>DateTime，可空</td><td>无</td><td>结束时间</td></tr>
+      <tr><td><code>status</code></td><td>String(16)，非空</td><td><code>"planned"</code></td><td>灰度状态</td></tr>
+      <tr><td><code>description</code></td><td>Text，可空</td><td>无</td><td>描述</td></tr>
+  </tbody>
+</table>
+<p>这张表没有 <code>code</code> 字段。路由规则与降级策略都有编码、都有唯一性检查，灰度发布两样都没有——它靠 <code>name</code> 和外键定位。</p>
+<p><code>traffic_percent</code> 是本域唯一带取值范围校验的字段：<code>GrayReleaseCreate</code> 与 <code>GrayReleaseUpdate</code> 里的声明都是 <code>ge=0, le=100</code>。其它数字字段（超时、阈值、冷却、重试次数）都不校验上下限。</p>
+
+<h2 id="hub-3-关键字段与实际取值">3. 关键字段与实际取值</h2>
+
+<h3 id="hub-3-1-strategy-是本域唯一有后端枚举的字段">3.1 strategy 是本域唯一有后端枚举的字段</h3>
+
+<p><code>RouteStrategy</code> 枚举定义在 <code>app/common/enums.py</code>，五个取值：加权 <code>weighted</code>、轮询 <code>round_robin</code>、故障转移 <code>failover</code>、最低成本 <code>least_cost</code>、最低延迟 <code>lowest_latency</code>。创建与更新两个入参 schema 都用它做类型校验，传了枚举外的值会得到 10001 参数校验错误。</p>
+<p>本域其它所有看起来像枚举的字段，后端都没有约束：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">后端约束</th><th scope="col">取值来源</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>strategy</code></td><td><code>RouteStrategy</code> 枚举，5 个取值</td><td>后端校验</td></tr>
+      <tr><td><code>routes.status</code></td><td>无，默认 <code>"enabled"</code></td><td>前端下拉</td></tr>
+      <tr><td><code>routes.target_type</code></td><td>无，默认 <code>"model"</code></td><td>前端输入提示</td></tr>
+      <tr><td><code>fallback_policies.status</code></td><td>无，默认 <code>"active"</code></td><td>前端下拉</td></tr>
+      <tr><td><code>fallback_policies.backoff_strategy</code></td><td>无，默认 <code>"fixed"</code></td><td>前端下拉</td></tr>
+      <tr><td><code>fallback_policies.breaker_state</code></td><td>无，默认 <code>"closed"</code></td><td>前端下拉</td></tr>
+      <tr><td><code>gray_releases.status</code></td><td>无，默认 <code>"planned"</code></td><td>状态子端点的正则</td></tr>
+  </tbody>
+</table>
+<p>后端只认五种 <code>strategy</code>，其余取值靠前端下拉框收敛，服务层不校验、仓储层不约束。走 API 直接写库时，<code>routes.status</code> 写 <code>"active"</code> 或 <code>"disabled"</code> 都能存进去。</p>
+
+<h3 id="hub-3-2-文档与代码不一致的几处">3.2 文档与代码不一致的几处</h3>
+
+<p>仓库里的 <code>docs/架构方案.md</code> 在这一域写得比代码更完整。差异集中在一批带括号的枚举说明上，写的时候一律以代码为准。</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">文档声称</th><th scope="col">代码实际</th><th scope="col">前端提供</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routes.target_type</code></td><td>model / credential</td><td>默认 <code>"model"</code>，无枚举</td><td>输入提示「如 model / virtual_model」</td></tr>
+      <tr><td><code>routes.status</code></td><td>enabled / disabled</td><td>默认 <code>"enabled"</code>，无枚举</td><td>enabled / disabled</td></tr>
+      <tr><td><code>fallback_policies.backoff_strategy</code></td><td>fixed / exponential</td><td>默认 <code>"fixed"</code>，无枚举</td><td>fixed / linear / exponential</td></tr>
+      <tr><td><code>fallback_policies.breaker_state</code></td><td>closed / open / half_open</td><td>默认 <code>"closed"</code>，无枚举</td><td>closed / open / half_open</td></tr>
+      <tr><td><code>gray_releases.status</code></td><td>planned / running / paused / finished / rolled_back</td><td>默认 <code>"planned"</code>，约束只出现在状态子端点的入参正则里</td><td>同文档五值</td></tr>
+      <tr><td><code>routes.code</code></td><td>租户内唯一</td><td>服务层预检查，无数据库约束</td><td>输入提示「全局唯一，如 chat-default」</td></tr>
+      <tr><td><code>routes.match_conditions</code></td><td>JSON：model / tags / params / client_type</td><td>无解析器，自由 JSON</td><td>输入提示「如 <code>{"tenant": "org-1"}</code>」</td></tr>
+  </tbody>
+</table>
+<p><code>routes.code</code> 那一行值得单独留意：文档与前端提示都说唯一，但仓库里没有数据库级的唯一约束，唯一性是服务层在创建时查一次得到的。</p>
+
+<h3 id="hub-3-3-json-列里放的是什么">3.3 JSON 列里放的是什么</h3>
+
+<p>三张表里一共有五个 JSON 列，控制面对它们一视同仁——存进去、原样取出，不解析、不校验结构。</p>
+<table>
+  <thead>
+    <tr><th scope="col">列</th><th scope="col">所属表</th><th scope="col">声明类型</th><th scope="col">前端给的示例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>match_conditions</code></td><td><code>routes</code></td><td><code>dict | None</code></td><td><code>{"tenant": "org-1"}</code></td></tr>
+      <tr><td><code>target_ids</code></td><td><code>routes</code></td><td><code>list | None</code></td><td><code>["模型A的ID","模型B的ID"]</code></td></tr>
+      <tr><td><code>weights</code></td><td><code>routes</code></td><td><code>dict | None</code></td><td><code>{"模型A的ID": 80, "模型B的ID": 20}</code></td></tr>
+      <tr><td><code>retry_status_codes</code></td><td><code>fallback_policies</code></td><td><code>list | None</code></td><td><code>[500, 502, 503]</code></td></tr>
+      <tr><td><code>dimension</code></td><td><code>gray_releases</code></td><td><code>dict | None</code></td><td><code>{"user_id": "u-1"}</code></td></tr>
+  </tbody>
+</table>
+<p><code>weights</code> 的键与 <code>target_ids</code> 的元素之间的对应关系，控制面不检查。写一份 <code>target_ids</code> 里没有的权重，或者写出总和不是 100 的权重，都不会报错。<code>dimension</code> 里的键是什么维度、值怎么比，同样由数据面决定。</p>
+<p><code>retry_status_codes</code> 是唯一有元素类型约束的 JSON 列：<code>FallbackPolicyCreate</code> 与 <code>FallbackPolicyUpdate</code> 都声明为 <code>list[int]</code>，塞进字符串会得到参数校验错误。</p>
+
+<h2 id="hub-4-服务层规则与状态流转">4. 服务层规则与状态流转</h2>
+
+<h3 id="hub-4-1-唯一性检查-两个服务有-一个没有">4.1 唯一性检查：两个服务有，一个没有</h3>
+
+<p><code>app/services/routing.py</code> 里三个服务类都继承 <code>CrudService</code>，但只有两个覆写了 <code>create_entity</code>。</p>
+<table>
+  <thead>
+    <tr><th scope="col">服务类</th><th scope="col">覆写 <code>create_entity</code></th><th scope="col">创建时校验</th><th scope="col">冲突提示</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>RouteService</code></td><td>是</td><td><code>code</code> 不重复</td><td><code>路由编码已存在</code></td></tr>
+      <tr><td><code>FallbackPolicyService</code></td><td>是</td><td><code>code</code> 不重复</td><td><code>策略编码已存在</code></td></tr>
+      <tr><td><code>GrayReleaseService</code></td><td>否</td><td>无</td><td>—</td></tr>
+  </tbody>
+</table>
+<p>前两个服务的检查方式是 <code>repo.exists(code=...)</code>，仓储层在非超管场景下自动附加 <code>organization_id == org_id</code> 条件，所以查重范围是操作者所在租户。两个租户可以用同一个 <code>code</code> 建路由。</p>
+<p>这个检查只在创建时跑一次，且发生在事务开启之前。数据库里没有 <code>routes.code</code> 的唯一约束兜底，两个并发的创建请求有机会同时通过检查、写进两行同编码的路由。</p>
+
+<h3 id="hub-4-2-灰度状态没有状态机">4.2 灰度状态没有状态机</h3>
+
+<p><code>GrayReleaseService.change_status</code> 的全部实现是三行：取出对象、把 <code>status</code> 赋值成传入值、提交。</p>
+<pre><code class="language-python">async def change_status(self, entity_id: str, status: str) -&gt; GrayRelease:
+    release = await self.get(entity_id)
+    release.status = status
+    await self.session.commit()
+    return release</code></pre>
+<p>没有前置状态校验，没有合法迁移表。<code>finished</code> 回到 <code>running</code> 合法，<code>planned</code> 直接跳到 <code>finished</code> 合法，从 <code>rolled_back</code> 跳到 <code>running</code> 也合法。唯一的约束在请求体上——<code>GrayReleaseStatusUpdate.status</code> 用正则 <code>^(planned|running|paused|finished|rolled_back)$</code> 圈定了五个合法取值。</p>
+<p>这带来一个具体后果：一个已经 <code>finished</code> 的灰度发布可以被改回 <code>running</code>，控制面不会提示任何异常。它也不会因此自动生效——数据面拿不到灰度配置（见 9.3），所以状态改回去只是把控制台上的标签换了个样子。</p>
+
+<h3 id="hub-4-3-事务边界-软删与租户过滤">4.3 事务边界、软删与租户过滤</h3>
+
+<p>三个服务都沿用 <code>CrudService</code> 的通用做法：事务边界在 service 层，仓储层只 <code>flush</code> 不 <code>commit</code>；软删只置 <code>is_deleted</code> 标记，仓储层过滤读取；租户条件由 <code>BaseRepository</code> 构造时注入。</p>
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">落点</th><th scope="col">对本域的影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事务</td><td><code>services/base.py</code> 的 <code>transaction(session)</code> 上下文管理器</td><td>正常提交、异常回滚</td></tr>
+      <tr><td>软删</td><td><code>db/base.py</code> 的 <code>Base.is_deleted</code></td><td>删除后列表查不到，历史行仍在</td></tr>
+      <tr><td>租户过滤</td><td><code>repositories/base.py</code> 的 <code>scope()</code></td><td>跨租户读取返回 404 而不是 403</td></tr>
+      <tr><td>关键词搜索</td><td><code>_apply_keyword</code> 对 <code>search_fields</code> 做多字段 OR</td><td>三个服务的搜索字段各不相同</td></tr>
+  </tbody>
+</table>
+<p>搜索字段这一项在控制台上的差异是能看出来的：路由规则与降级策略按 <code>name</code> 与 <code>code</code> 两个字段模糊匹配，灰度发布只按 <code>name</code> 匹配。在灰度发布页按路由 ID 或目标模型搜索，什么都搜不出来。</p>
+
+<h2 id="hub-5-接口清单">5. 接口清单</h2>
+
+<h3 id="hub-5-1-三组标准-crud">5.1 三组标准 CRUD</h3>
+
+<p>三个资源都由 <code>build_crud_router</code> 生成器产出端点，形态完全一致，只是路径、权限点与 schema 不同。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">权限</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>GET</td><td><code>/api/v1/routing/routes</code></td><td><code>routing:route:read</code></td><td>列表，分页</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/routing/routes/{item_id}</code></td><td><code>routing:route:read</code></td><td>详情</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/routing/routes</code></td><td><code>routing:route:write</code></td><td>创建，返回 201</td></tr>
+      <tr><td>PUT</td><td><code>/api/v1/routing/routes/{item_id}</code></td><td><code>routing:route:write</code></td><td>更新，被变更管控拦住</td></tr>
+      <tr><td>DELETE</td><td><code>/api/v1/routing/routes/{item_id}</code></td><td><code>routing:route:write</code></td><td>删除，被变更管控拦住</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/routing/fallback-policies</code></td><td><code>routing:fallback:read</code></td><td>列表</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/routing/fallback-policies/{item_id}</code></td><td><code>routing:fallback:read</code></td><td>详情</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/routing/fallback-policies</code></td><td><code>routing:fallback:write</code></td><td>创建，返回 201</td></tr>
+      <tr><td>PUT</td><td><code>/api/v1/routing/fallback-policies/{item_id}</code></td><td><code>routing:fallback:write</code></td><td>更新</td></tr>
+      <tr><td>DELETE</td><td><code>/api/v1/routing/fallback-policies/{item_id}</code></td><td><code>routing:fallback:write</code></td><td>删除</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/routing/gray-releases</code></td><td><code>routing:gray:read</code></td><td>列表</td></tr>
+      <tr><td>GET</td><td><code>/api/v1/routing/gray-releases/{item_id}</code></td><td><code>routing:gray:read</code></td><td>详情</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/routing/gray-releases</code></td><td><code>routing:gray:write</code></td><td>创建，返回 201</td></tr>
+      <tr><td>PUT</td><td><code>/api/v1/routing/gray-releases/{item_id}</code></td><td><code>routing:gray:write</code></td><td>更新</td></tr>
+      <tr><td>DELETE</td><td><code>/api/v1/routing/gray-releases/{item_id}</code></td><td><code>routing:gray:write</code></td><td>删除</td></tr>
+  </tbody>
+</table>
+<p>列表端点接受 <code>page</code>、<code>page_size</code>、<code>keyword</code>、<code>sort</code> 四个查询参数，<code>page_size</code> 上限 200，<code>sort</code> 格式是 <code>字段:asc|desc</code>。排序字段必须是模型上真实存在的列，传错列名会得到 10001 校验错误而不是 500。</p>
+
+<h3 id="hub-5-2-灰度状态子端点">5.2 灰度状态子端点</h3>
+
+<p><code>gray_releases</code> 有一个手写端点，不走生成器：</p>
+<table>
+  <thead>
+    <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">权限</th><th scope="col">请求体</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>POST</td><td><code>/api/v1/routing/gray-releases/{release_id}/status</code></td><td><code>routing:gray:write</code></td><td><code>{"status": "planned|running|paused|finished|rolled_back"}</code></td></tr>
+  </tbody>
+</table>
+<p>它挂在灰度资源自己的路由上，所以路径与 <code>PUT /api/v1/routing/gray-releases/{item_id}</code> 是两个不同的端点。响应体是变更后的灰度发布完整对象，包在统一的 <code>ApiResponse</code> 里。</p>
+<p>这个端点没有单独的权限点——改状态和改灰度发布其它字段共用 <code>routing:gray:write</code>。</p>
+
+<h3 id="hub-5-3-变更管控关卡落在哪两处">5.3 变更管控关卡落在哪两处</h3>
+
+<p>关卡在通用 CRUD 路由生成器里，一处代码覆盖所有走生成器的受管控资源。判断依据是 <code>CrudSpec</code> 上的 <code>change_type</code> 字段命中配置项 <code>CHANGE_APPROVAL_RESOURCES</code>（默认 <code>route</code>、<code>quota</code>、<code>credential</code>、<code>apikey</code> 四类全开）。</p>
+<p>本域只有 <code>routes</code> 设了 <code>change_type="route"</code>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">资源</th><th scope="col"><code>change_type</code></th><th scope="col">PUT</th><th scope="col">DELETE</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routes</code></td><td><code>"route"</code></td><td>拒绝</td><td>拒绝</td></tr>
+      <tr><td><code>fallback_policies</code></td><td>无</td><td>放行</td><td>放行</td></tr>
+      <tr><td><code>gray_releases</code></td><td>无</td><td>放行</td><td>放行</td></tr>
+  </tbody>
+</table>
+<p>被拦时的报错信息是 <code>路由规则受变更管控，修改请通过「变更申请 → 审批 → 执行」流程完成</code>，删除时把「修改」换成「删除」。异常类型是 <code>BusinessError</code>，code 10002，HTTP 400。</p>
+<p><code>routes</code> 没有把 <code>govern_delete</code> 设为 <code>False</code>，所以删除同样走审批。降级策略与灰度发布没有设 <code>change_type</code>，两个方向都放行——它们不在 <code>CHANGE_APPROVAL_RESOURCES</code> 的可选值里，配置项也改不到它们。</p>
+
+<h2 id="hub-6-权限点">6. 权限点</h2>
+
+<h3 id="hub-6-1-六个权限点的分工">6.1 六个权限点的分工</h3>
+
+<p>本域共 6 个权限点，编码规则是 <code>routing:资源:动作</code>：</p>
+<table>
+  <thead>
+    <tr><th scope="col">权限点码</th><th scope="col">名称</th><th scope="col">覆盖的操作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routing:route:read</code></td><td>查看路由规则</td><td>路由规则的列表与详情</td></tr>
+      <tr><td><code>routing:route:write</code></td><td>编辑路由规则</td><td>路由规则的创建、变更申请与删除</td></tr>
+      <tr><td><code>routing:fallback:read</code></td><td>查看降级策略</td><td>降级策略的列表与详情</td></tr>
+      <tr><td><code>routing:fallback:write</code></td><td>编辑降级策略</td><td>降级策略的增删改</td></tr>
+      <tr><td><code>routing:gray:read</code></td><td>查看灰度发布</td><td>灰度发布的列表与详情</td></tr>
+      <tr><td><code>routing:gray:write</code></td><td>编辑灰度发布</td><td>灰度发布的增删改与状态变更</td></tr>
+  </tbody>
+</table>
+<p>读权限挂在列表与详情端点上，写权限挂在创建、更新、删除端点上。灰度状态子端点复用 <code>routing:gray:write</code>，没有独立的码。</p>
+
+<h3 id="hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</h3>
+
+<p>内置角色通过前缀展开来覆盖权限点：</p>
+<table>
+  <thead>
+    <tr><th scope="col">角色</th><th scope="col">对本域的覆盖</th><th scope="col">来源</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>platform_admin</code> 平台超管</td><td>全部 6 个</td><td>展开所有域</td></tr>
+      <tr><td><code>org_admin</code> 组织管理员</td><td>全部 6 个</td><td>展开所有域，除 <code>org:organization:write</code></td></tr>
+      <tr><td><code>operator</code> 运营</td><td>全部 6 个</td><td>展开 <code>overview:</code> <code>catalog:</code> <code>routing:</code> <code>traffic:</code> <code>observability:</code></td></tr>
+      <tr><td><code>auditor</code> 审计员</td><td>无</td><td>只展开 <code>security:</code> <code>audit:</code> <code>observability:</code></td></tr>
+      <tr><td><code>member</code> 普通成员</td><td>无</td><td>固定三个点</td></tr>
+  </tbody>
+</table>
+<p><code>operator</code> 的展开前缀里有 <code>routing:</code>，所以它拿到的是本域全部 6 个码——读与写都齐，能改路由规则的新建但改不了既有路由（受变更管控约束）。</p>
+<p>超管成员走 <code>is_super_admin</code> 标记，鉴权依赖直接放行，同时仓储层的租户过滤也会被旁路，可以跨租户读取路由数据。</p>
+
+<h2 id="hub-7-控制台页面与交互">7. 控制台页面与交互</h2>
+
+<h3 id="hub-7-1-三个页面与各自的字段">7.1 三个页面与各自的字段</h3>
+
+<p>控制台里「路由策略」是一个菜单组，图标 <code>Share</code>，下挂三个页面：</p>
+<table>
+  <thead>
+    <tr><th scope="col">菜单标题</th><th scope="col">前端路由</th><th scope="col">资源路径</th><th scope="col">主要字段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由规则</td><td><code>/routing/routes</code></td><td><code>/routing/routes</code></td><td>匹配条件、目标列表、分发策略、权重、降级策略 ID、优先级</td></tr>
+      <tr><td>重试降级与熔断</td><td><code>/routing/fallbacks</code></td><td><code>/routing/fallback-policies</code></td><td>重试次数、触发重试状态码、超时、退避策略与间隔、熔断阈值与冷却、熔断状态、降级顺序</td></tr>
+      <tr><td>灰度发布</td><td><code>/routing/gray-releases</code></td><td><code>/routing/gray-releases</code></td><td>依附路由、目标模型、流量比例、灰度维度、开始与结束时间</td></tr>
+  </tbody>
+</table>
+<p>三个页面的副标题分别是：</p>
+<ul>
+<li>路由规则：「维护一次调用应落到哪些后端模型及其分发策略。该资源受变更管控，修改需通过「变更申请 → 审批 → 执行」流程完成」</li>
+<li>重试降级与熔断：「配置重试次数、退避间隔、超时时间与熔断阈值，决定上游异常时的兜底行为」</li>
+<li>灰度发布：「把部分流量按比例切到新模型，支持按维度灰度并随时暂停或回滚」</li>
+</ul>
+<p>降级策略的菜单路径 <code>/routing/fallbacks</code> 与它调用的资源路径 <code>/routing/fallback-policies</code> 不一致，路径以后者为准。</p>
+
+<h3 id="hub-7-2-路由规则页只剩新建">7.2 路由规则页只剩新建</h3>
+
+<p><code>routesResource</code> 的描述符里 <code>creatable: true, editable: false, deletable: false</code>。加上后端的关卡，路由规则页在控制台上的可操作项只剩「新建」。</p>
+<p>页面顶部还有一条黄色警示条：「路由规则已纳入变更管控」，副文案写着直接编辑或删除会被后端拒绝，要在变更申请流程里发起。</p>
+<p>表格的行内操作只有一项，叫「变更管控」，点击后弹出一行灰色提示，内容与警示条一致，并不出任何表单。改一条既有路由规则的入口在「变更与审计 → 变更申请」那边，不在这个页面上。</p>
+<p>路由规则的表单字段有十个：路由名称、路由编码（仅创建时可填）、优先级、分发策略、目标类型、目标 ID 列表、权重配置、降级策略 ID、匹配条件、描述。表单里没有状态字段——<code>routes.status</code> 在控制台上没有可改的地方。</p>
+
+<h3 id="hub-7-3-灰度状态弹窗与几套字典">7.3 灰度状态弹窗与几套字典</h3>
+
+<p>灰度发布页多了一个自定义弹窗「变更灰度状态」，里面显示当前灰度的名称、当前状态标签与目标状态下拉，选完提交到状态子端点，成功后提示「灰度状态已更新」并刷新列表。这条路径绕开了标准表单，所以不经过 <code>GrayReleaseUpdate</code> 的字段白名单。</p>
+<p>三张表在控制台上一共有四套字典：分发策略 <code>weighted</code> / <code>round_robin</code> / <code>failover</code> / <code>least_cost</code> / <code>lowest_latency</code>，路由状态 <code>enabled</code> / <code>disabled</code>，熔断状态 <code>closed</code> / <code>open</code> / <code>half_open</code>，退避策略 <code>fixed</code> / <code>linear</code> / <code>exponential</code>。灰度状态的下拉与后端正则一致，五个值。</p>
+<p>路由规则的 <code>code</code> 字段在表单上是仅创建时可填，降级策略的 <code>code</code> 与 <code>breaker_state</code>、<code>status</code> 同样分别标了仅创建与仅编辑。</p>
+
+<h2 id="hub-8-与其它域的耦合">8. 与其它域的耦合</h2>
+
+<h3 id="hub-8-1-出向与入向的外键">8.1 出向与入向的外键</h3>
+
+<p>本域跨出三根外键，也被别的域指着三根。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方向</th><th scope="col">外键</th><th scope="col">指向</th><th scope="col">性质</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>出向</td><td><code>routes.fallback_policy_id</code></td><td><code>fallback_policies.id</code></td><td>域内</td></tr>
+      <tr><td>出向</td><td><code>gray_releases.route_id</code></td><td><code>routes.id</code></td><td>域内</td></tr>
+      <tr><td>出向</td><td><code>gray_releases.target_model_id</code></td><td><code>models.id</code></td><td>指向模型资源域</td></tr>
+      <tr><td>入向</td><td><code>virtual_models.default_route_id</code></td><td><code>routes.id</code></td><td>虚拟模型绑定默认路由</td></tr>
+      <tr><td>入向</td><td><code>virtual_models.fallback_policy_id</code></td><td><code>fallback_policies.id</code></td><td>虚拟模型绑定降级策略</td></tr>
+      <tr><td>入向</td><td><code>rate_limit_rules.route_id</code></td><td><code>routes.id</code></td><td>限流规则挂在路由上</td></tr>
+  </tbody>
+</table>
+<p><code>virtual_models</code> 的这两根反向外键意味着：本域改一条路由或降级策略，可能直接影响某个已发布虚拟模型的对外行为。反过来，流量管控域的限流规则也能挂到路由上——限流规则本身不参与本域的任何逻辑，只借一个 <code>route_id</code> 指过来。</p>
+<p>变更与审计域对路由规则有反向依赖：<code>ChangeRequestService</code> 的自动执行目标表 <code>_TARGETS</code> 里含 <code>"route": Route</code>，所以路由规则的变更申请能被自动执行与自动回滚。前端变更类型的下拉也只有这五类可自动执行：路由规则、算力额度、访问密钥、厂商凭证、套餐。</p>
+
+<h3 id="hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</h3>
+
+<p>配置快照由 <code>GET /internal/gateway-config</code> 按组织打包。<code>routes</code> 与 <code>fallback_policies</code> 两张表整表在快照里，行字段原样序列化。</p>
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">在快照里</th><th scope="col">参与版本号计算</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routes</code></td><td>是</td><td>是</td></tr>
+      <tr><td><code>fallback_policies</code></td><td>是</td><td>是</td></tr>
+      <tr><td><code>gray_releases</code></td><td>否</td><td>否</td></tr>
+  </tbody>
+</table>
+<p>版本号取参与下发的那几张表 <code>updated_at</code> 的最大值。改一条路由规则或一条降级策略会推进版本号，数据面下次拉取时就能拿到新配置。</p>
+<p>灰度发布整张表不在快照里，这件事的后果比「少一张表」要大一些，展开在下一章。</p>
+
+<h2 id="hub-9-代码里那些不显然的事实">9. 代码里那些不显然的事实</h2>
+
+<h3 id="hub-9-1-三个字段没有常规修改路径">9.1 三个字段没有常规修改路径</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">想改它只能走</th><th scope="col">为什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>routes.status</code></td><td>变更申请</td><td>唯一能写它的端点是 PUT，PUT 被变更管控拦住</td></tr>
+      <tr><td><code>gray_releases.status</code></td><td>状态子端点</td><td><code>GrayReleaseUpdate</code> 里没有 <code>status</code> 字段</td></tr>
+      <tr><td><code>gray_releases.route_id</code></td><td>重建一条灰度</td><td><code>GrayReleaseUpdate</code> 里没有 <code>route_id</code> 字段</td></tr>
+  </tbody>
+</table>
+<p>第三条常被忽略：<code>gray_releases.route_id</code> 只在 <code>GrayReleaseCreate</code> 里出现，更新入参不含它。灰度发布一旦建好，依附的路由规则就定死了。要把一段灰度流量从路由 A 挪到路由 B，只能新建一条灰度发布，然后按 4.2 的说法——旧的改状态改不掉，只能删。</p>
+
+<h3 id="hub-9-2-编码唯一性只到服务层为止">9.2 编码唯一性只到服务层为止</h3>
+
+<p><code>routes.code</code> 与 <code>fallback_policies.code</code> 的唯一性来自服务层创建时的一次 <code>exists</code> 查询，数据库没有唯一约束兜底，查询还发生在事务开启之前。并发创建同名路由存在同时通过检查的可能。</p>
+<p>另外，<code>exists</code> 查询走的是仓储层的租户作用域，非超管场景下只查自己组织，所以 <code>code</code> 的实际唯一范围是租户内。文档里「租户内唯一」这个说法与代码行为一致，前端输入提示里的「全局唯一」则不准确。</p>
+
+<h3 id="hub-9-3-灰度发布整表不进配置快照">9.3 灰度发布整表不进配置快照</h3>
+
+<p>配置快照的打包代码里逐张列出了要下发的表：虚拟模型、路由规则、降级策略、限流规则、缓存策略、算力额度、护栏规则、厂商、模型、凭证。灰度发布不在其中，<code>_CONFIG_MODELS</code> 参与版本号计算的六张表里也没有它。</p>
+<p>三个后果叠在一起：</p>
+<table>
+  <thead>
+    <tr><th scope="col">后果</th><th scope="col">表现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据面拿不到灰度配置</td><td><code>traffic_percent</code> 与 <code>dimension</code> 没有送达方</td></tr>
+      <tr><td>改灰度不推进版本号</td><td>数据面不会因为灰度变更而重新拉取配置</td></tr>
+      <tr><td>状态流转没有实际效果</td><td><code>change_status</code> 改的是控制台上的标签</td></tr>
+  </tbody>
+</table>
+<p>控制台的灰度发布页面上「随时暂停或回滚」这句话，在当前代码下描述的是一种数据面之外的、纯记录性的操作。这不是实现缺失的疏漏，而是灰度能力尚未接到数据面契约上——控制面这一侧先立好了表、接口与权限，执行侧还没接。</p>
+
+<h3 id="hub-9-4-搜索字段三者不同">9.4 搜索字段三者不同</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col"><code>search_fields</code></th><th scope="col">关键词能命中什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>RouteService</code></td><td><code>("name", "code")</code></td><td>名称、编码</td></tr>
+      <tr><td><code>FallbackPolicyService</code></td><td><code>("name", "code")</code></td><td>名称、编码</td></tr>
+      <tr><td><code>GrayReleaseService</code></td><td><code>("name",)</code></td><td>只有名称</td></tr>
+  </tbody>
+</table>
+<p>灰度发布页的搜索框按名称模糊匹配。按路由 ID、目标模型 ID 或描述搜索都搜不到结果——这三个字段在搜索路径上完全不参与。</p>
+
+<h2 id="hub-10-不做的事与已知限制">10. 不做的事与已知限制</h2>
+
+<h3 id="hub-10-1-刻意不管的部分">10.1 刻意不管的部分</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">不做什么</th><th scope="col">交给谁</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由匹配与目标选择的执行</td><td>数据面网关</td><td>控制面改完配置到线上生效之间有下发延迟</td></tr>
+      <tr><td>权重、优先级、匹配条件的解释</td><td>数据面网关</td><td>配置写得对不对，控制面无法校验，只能等线上表现</td></tr>
+      <tr><td>熔断器的开合与半开试探</td><td>数据面网关</td><td><code>breaker_state</code> 是人工写进去的值，不反映真实熔断状态</td></tr>
+      <tr><td>灰度流量的实际切分</td><td>数据面网关</td><td>灰度发布目前不产生任何线上效果</td></tr>
+      <tr><td>路由与降级策略的自动校验</td><td>暂不实现</td><td><code>weights</code> 与 <code>target_ids</code> 对不上、维度键写错，都要到运行时才暴露</td></tr>
+  </tbody>
+</table>
+
+<h3 id="hub-10-2-已知限制">10.2 已知限制</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>灰度发布不在配置快照里</td><td>改灰度不推进版本号，数据面收不到</td><td>灰度发布目前只是一个带状态的记录</td></tr>
+      <tr><td>灰度状态没有状态机</td><td>任意合法取值之间可自由跳转</td><td><code>finished</code> 可退回 <code>running</code>，控制面不提示异常</td></tr>
+      <tr><td>灰度的依附路由不可改</td><td><code>GrayReleaseUpdate</code> 不含 <code>route_id</code></td><td>换依附路由只能重建，旧记录靠删除清理</td></tr>
+      <tr><td>编码唯一性无数据库约束</td><td>仅服务层创建时查一次，查询在事务外</td><td>并发创建可能写入同编码的两行</td></tr>
+      <tr><td>状态类字段无枚举约束</td><td>除 <code>strategy</code> 外都可写入任意字符串</td><td>拼写错误不会被发现，只能靠前端下拉兜住</td></tr>
+      <tr><td>JSON 列无结构校验</td><td>五个 JSON 列只存不解析</td><td>权重与目标对不上、维度键写错不会被拦下</td></tr>
+      <tr><td>路由规则只能新建</td><td>PUT 与 DELETE 均被变更管控拦住</td><td>改配置要走变更申请，多一道流程</td></tr>
+      <tr><td><code>routes.status</code> 无控制台入口</td><td>表单里没有状态字段</td><td>启停路由只能从变更申请或 API 走</td></tr>
+      <tr><td>降级策略与灰度不受变更管控</td><td><code>change_type</code> 未设，PUT 与 DELETE 都放行</td><td>影响线上兜底行为的改动不受审批约束</td></tr>
+  </tbody>
+</table>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域管什么">1. 这个域管什么</a><a class="reading-toc-link level-3" href="#hub-1-1-三张表管三段不同的链路">1.1 三张表管三段不同的链路</a><a class="reading-toc-link level-3" href="#hub-1-2-控制面写配置-数据面做执行">1.2 控制面写配置，数据面做执行</a><a class="reading-toc-link level-3" href="#hub-1-3-谁会来改这三张表">1.3 谁会来改这三张表</a><a class="reading-toc-link level-2" href="#hub-2-三张表的数据模型">2. 三张表的数据模型</a><a class="reading-toc-link level-3" href="#hub-2-1-routes-路由规则">2.1 routes 路由规则</a><a class="reading-toc-link level-3" href="#hub-2-2-fallback-policies-重试降级与熔断策略">2.2 fallback_policies 重试降级与熔断策略</a><a class="reading-toc-link level-3" href="#hub-2-3-gray-releases-灰度发布">2.3 gray_releases 灰度发布</a><a class="reading-toc-link level-2" href="#hub-3-关键字段与实际取值">3. 关键字段与实际取值</a><a class="reading-toc-link level-3" href="#hub-3-1-strategy-是本域唯一有后端枚举的字段">3.1 strategy 是本域唯一有后端枚举的字段</a><a class="reading-toc-link level-3" href="#hub-3-2-文档与代码不一致的几处">3.2 文档与代码不一致的几处</a><a class="reading-toc-link level-3" href="#hub-3-3-json-列里放的是什么">3.3 JSON 列里放的是什么</a><a class="reading-toc-link level-2" href="#hub-4-服务层规则与状态流转">4. 服务层规则与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-唯一性检查-两个服务有-一个没有">4.1 唯一性检查：两个服务有，一个没有</a><a class="reading-toc-link level-3" href="#hub-4-2-灰度状态没有状态机">4.2 灰度状态没有状态机</a><a class="reading-toc-link level-3" href="#hub-4-3-事务边界-软删与租户过滤">4.3 事务边界、软删与租户过滤</a><a class="reading-toc-link level-2" href="#hub-5-接口清单">5. 接口清单</a><a class="reading-toc-link level-3" href="#hub-5-1-三组标准-crud">5.1 三组标准 CRUD</a><a class="reading-toc-link level-3" href="#hub-5-2-灰度状态子端点">5.2 灰度状态子端点</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控关卡落在哪两处">5.3 变更管控关卡落在哪两处</a><a class="reading-toc-link level-2" href="#hub-6-权限点">6. 权限点</a><a class="reading-toc-link level-3" href="#hub-6-1-六个权限点的分工">6.1 六个权限点的分工</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台页面与交互">7. 控制台页面与交互</a><a class="reading-toc-link level-3" href="#hub-7-1-三个页面与各自的字段">7.1 三个页面与各自的字段</a><a class="reading-toc-link level-3" href="#hub-7-2-路由规则页只剩新建">7.2 路由规则页只剩新建</a><a class="reading-toc-link level-3" href="#hub-7-3-灰度状态弹窗与几套字典">7.3 灰度状态弹窗与几套字典</a><a class="reading-toc-link level-2" href="#hub-8-与其它域的耦合">8. 与其它域的耦合</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-2" href="#hub-9-代码里那些不显然的事实">9. 代码里那些不显然的事实</a><a class="reading-toc-link level-3" href="#hub-9-1-三个字段没有常规修改路径">9.1 三个字段没有常规修改路径</a><a class="reading-toc-link level-3" href="#hub-9-2-编码唯一性只到服务层为止">9.2 编码唯一性只到服务层为止</a><a class="reading-toc-link level-3" href="#hub-9-3-灰度发布整表不进配置快照">9.3 灰度发布整表不进配置快照</a><a class="reading-toc-link level-3" href="#hub-9-4-搜索字段三者不同">9.4 搜索字段三者不同</a><a class="reading-toc-link level-2" href="#hub-10-不做的事与已知限制">10. 不做的事与已知限制</a><a class="reading-toc-link level-3" href="#hub-10-1-刻意不管的部分">10.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-10-2-已知限制">10.2 已知限制</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/hub-13-catalog/"><small>← 上一篇</small><span>模型资源</span></a></div><div><a href="/2026/12/26/hub-15-traffic/"><small>下一篇 →</small><span>流量管控</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

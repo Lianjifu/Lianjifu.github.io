@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>模块 19 · 变更与审计 | 企智搭 · 管理中枢产品设计手记</title>
+  <meta name="description" content="变更与审计域只有两张表：一张 `audit_logs` 记下每个域发生的写操作，一张 `change_requests` 承接被拦下的改动申请与审批流转。域内代码分两处落点：事前关卡写死在通用 CRUD 路由生成器里，一处判断覆盖全部受管控资源；事后留痕由 `AuditTrailMiddleware` 在响应返回后写一行。本篇拆开这两个落点的字段、状态与边界。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="模块 19 · 变更与审计">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/27/hub-19-audit/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="变更与审计域只有两张表：一张 `audit_logs` 记下每个域发生的写操作，一张 `change_requests` 承接被拦下的改动申请与审批流转。域内代码分两处落点：事前关卡写死在通用 CRUD 路由生成器里，一处判断覆盖全部受管控资源；事后留痕由 `AuditTrailMiddleware` 在响应返回后写一行。本篇拆开这两个落点的字段、状态与边界。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-27T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-27T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="hub-platform">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" content="https://www.lianjifu.cn/2026/12/27/hub-19-audit/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=17">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/hub-platform-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=2" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="hub-platform"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计笔记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/hub-platform/">企智搭 · 管理中枢产品设计手记</a></div>
+      <span class="article-kicker">模块 19 ·</span>
+      <h1 class="post-title" itemprop="name headline">变更与审计</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-27T10:00:00+08:00">2026-12-27</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/hub-platform/" itemprop="url" rel="index"><span itemprop="name">企智搭 · 管理中枢产品设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>变更与审计域只有两张表：一张 <code>audit_logs</code> 记下每个域发生的写操作，一张 <code>change_requests</code> 承接被拦下的改动申请与审批流转。域内代码分两处落点：事前关卡写死在通用 CRUD 路由生成器里，一处判断覆盖全部受管控资源；事后留痕由 <code>AuditTrailMiddleware</code> 在响应返回后写一行。本篇拆开这两个落点的字段、状态与边界。</p>
+</blockquote>
+<hr>
+
+<h2 id="hub-0-目录">0. 目录</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>这个域管什么</td><td>事前关卡与事后留痕的分层、跨域写目标</td><td>2 节</td></tr>
+      <tr><td>2</td><td>两张表的数据模型</td><td><code>audit_logs</code> 与 <code>change_requests</code> 的字段与取用约定</td><td>3 节</td></tr>
+      <tr><td>3</td><td>变更管控关卡</td><td>关卡函数、三处调用点、配置项与受管控资源</td><td>3 节</td></tr>
+      <tr><td>4</td><td>变更申请的状态机</td><td>六个状态、每个动作的前置条件与错误文案</td><td>3 节</td></tr>
+      <tr><td>5</td><td>快照落库与回滚</td><td>字段级覆盖、禁写清单、凭证加密通道、目标行取法</td><td>3 节</td></tr>
+      <tr><td>6</td><td>审计中间件</td><td>三个触发条件、字段推导规则、独立会话与失败处理</td><td>3 节</td></tr>
+      <tr><td>7</td><td>接口清单与权限点</td><td>九个端点、五个权限点、角色展开与检索分页</td><td>3 节</td></tr>
+      <tr><td>8</td><td>控制台页面与交互</td><td>两个页面的渲染方式、行内动作与表单约定</td><td>3 节</td></tr>
+      <tr><td>9</td><td>代码里那些不显然的事实</td><td>中间件顺序、豁免的两条实现路径、前后端不一致处</td><td>3 节</td></tr>
+      <tr><td>10</td><td>不做的事与已知限制</td><td>刻意不管什么、已知限制与影响</td><td>2 节</td></tr>
+  </tbody>
+</table>
+
+<h3 id="hub-0-1-章节导航">0.1 章节导航</h3>
+
+<div class="mermaid">
+flowchart TD
+  C[调用方\nPUT / DELETE] --> G{关卡判断\nchange_type 命中名单?}
+  G -->|命中且非豁免| E[拒绝\nHTTP 400]
+  G -->|放行| S[业务服务写库]
+  E --> CR[变更申请\nchange_requests]
+  CR --> AP[审批 → 执行 → 回滚]
+  AP --> T[目标行\nroutes / quotas / api_keys…]
+  S --> MW[审计中间件\n响应返回后写一行]
+  MW --> AL[审计日志\naudit_logs]
+</div>
+
+<h2 id="hub-1-这个域管什么">1. 这个域管什么</h2>
+
+<h3 id="hub-1-1-事前一道关卡-事后一条留痕">1.1 事前一道关卡，事后一条留痕</h3>
+
+<p><code>/audit</code> 这个域做两件事，落在请求生命周期的两个位置上。</p>
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">落点</th><th scope="col">能否关闭</th><th scope="col">产物</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>变更管控关卡</td><td>通用 CRUD 路由生成器里的 PUT 与 DELETE handler</td><td>能，<code>CHANGE_APPROVAL_RESOURCES</code> 置空即整体关闭</td><td>一条被拒绝的业务错误，不落库</td></tr>
+      <tr><td>变更申请流程</td><td><code>POST /api/v1/audit/change-requests</code> 起的一组端点</td><td>不能</td><td>申请单、状态流转、前后快照</td></tr>
+      <tr><td>审计留痕</td><td><code>AuditTrailMiddleware</code>，响应返回之后</td><td>不能</td><td>每个写操作一行 <code>audit_logs</code></td></tr>
+      <tr><td>快照回滚</td><td><code>POST .../apply</code> 与 <code>POST .../revert</code></td><td>不能</td><td>把快照字段写回目标行</td></tr>
+  </tbody>
+</table>
+<p>关卡与留痕的关系不是「同一件事的两种记法」。关卡在业务代码之前执行，它拦住的是<strong>尚未发生</strong>的改动；留痕在业务代码之后执行，它记的是<strong>已经发生</strong>的写操作。关卡可关、留痕常开，这个差别决定了后面几章要讲的两类能力边界：一个是配置项，一个是中间件的固定行为。</p>
+<p>变更申请则是关卡的替代路径。关卡拒绝一次修改之后，调用方若确实要改，就去登记一条申请，走完审批再由平台代为写入目标行。申请单里的快照不是附注，而是回滚动作的唯一依据。</p>
+
+<h3 id="hub-1-2-与其它域的关系">1.2 与其它域的关系</h3>
+
+<p>本域不持有业务配置，它的写动作落在别的域的表上。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方向</th><th scope="col">关系</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>入向</td><td>所有域的写操作经中间件在本域留下 <code>audit_logs</code> 一行</td></tr>
+      <tr><td>出向</td><td>变更申请执行时，按 <code>change_type</code> 写其它域的目标行</td></tr>
+      <tr><td>授权</td><td>本域的五个权限点被组织与账户域的角色引用</td></tr>
+  </tbody>
+</table>
+<p>变更申请能自动执行的目标共五类，对应五个域：</p>
+<table>
+  <thead>
+    <tr><th scope="col"><code>change_type</code></th><th scope="col">目标表</th><th scope="col">归属域</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>route</code></td><td><code>routes</code></td><td>路由策略</td></tr>
+      <tr><td><code>quota</code></td><td><code>quotas</code></td><td>流量管控</td></tr>
+      <tr><td><code>apikey</code></td><td><code>api_keys</code></td><td>平台设置</td></tr>
+      <tr><td><code>credential</code></td><td><code>provider_credentials</code></td><td>模型资源</td></tr>
+      <tr><td><code>plan</code></td><td><code>plans</code></td><td>组织与账户</td></tr>
+  </tbody>
+</table>
+<p>写目标行的动作发生在服务层，事务边界也在服务层；本域只提供流程与快照，不复制各域的字段规则。因此「快照里能写哪些字段」这个问题不由本域回答，由目标表的列决定，第 5 章会讲清这条边界。</p>
+
+<h2 id="hub-2-两张表的数据模型">2. 两张表的数据模型</h2>
+
+<h3 id="hub-2-1-audit-logs-写操作发生过的事实">2.1 `audit_logs`：写操作发生过的事实</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>String(36)</td><td>UUID4 主键</td></tr>
+      <tr><td><code>organization_id</code></td><td>String(36) 可空</td><td>租户隔离键，索引</td></tr>
+      <tr><td><code>actor_type</code></td><td>String(32) 非空</td><td>运行时只出现 <code>member</code> 与 <code>anonymous</code></td></tr>
+      <tr><td><code>actor_id</code></td><td>String(36) 可空</td><td>操作者成员 ID</td></tr>
+      <tr><td><code>action</code></td><td>String(64) 非空，索引</td><td>由资源类型与方法拼出</td></tr>
+      <tr><td><code>resource_type</code></td><td>String(64) 非空</td><td>资源类型，来自路径</td></tr>
+      <tr><td><code>resource_id</code></td><td>String(36) 可空</td><td>目标对象 ID，取自路径</td></tr>
+      <tr><td><code>method</code></td><td>String(16) 可空</td><td>HTTP 方法</td></tr>
+      <tr><td><code>path</code></td><td>String(512) 可空</td><td>完整请求路径</td></tr>
+      <tr><td><code>ip</code></td><td>String(64) 可空</td><td>来源 IP</td></tr>
+      <tr><td><code>user_agent</code></td><td>String(512) 可空</td><td>浏览器标识</td></tr>
+      <tr><td><code>request_id</code></td><td>String(64) 可空，索引</td><td>与访问日志、响应体里的同一个值</td></tr>
+      <tr><td><code>before</code></td><td>JSON 可空</td><td>变更前值，运行时恒为 <code>NULL</code></td></tr>
+      <tr><td><code>after</code></td><td>JSON 可空</td><td>变更后值，运行时恒为 <code>NULL</code></td></tr>
+      <tr><td><code>result</code></td><td>String(16) 非空</td><td>运行时恒为 <code>success</code></td></tr>
+      <tr><td><code>error_message</code></td><td>Text 可空</td><td>运行时恒为 <code>NULL</code></td></tr>
+  </tbody>
+</table>
+<p>表继承三组混入：UUID 主键、时间戳与租户键，另外从声明式基类继承统一的软删标记 <code>is_deleted</code>。检索字段是三列：<code>action</code>、<code>resource_type</code>、<code>resource_id</code>，关键字命中任意一列即算匹配。</p>
+<p>三列恒定值值得单独点出。<code>before</code> 与 <code>after</code> 两列在表结构里存在，但中间件从不往里写东西，所以运行时读出来永远是空；<code>result</code> 只有 <code>success</code> 一个取值，<code>error_message</code> 同理。这四列是留给未来扩展的占位，本篇后面会说明文档口径为什么在这几列上与代码不符。</p>
+
+<h3 id="hub-2-2-change-requests-一次改动申请">2.2 `change_requests`：一次改动申请</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>String(36)</td><td>UUID4 主键</td></tr>
+      <tr><td><code>organization_id</code></td><td>String(36) 可空</td><td>租户隔离键，索引</td></tr>
+      <tr><td><code>change_type</code></td><td>String(32) 非空</td><td>目标类型，决定自动执行写哪张表</td></tr>
+      <tr><td><code>title</code></td><td>String(255) 非空</td><td>申请标题</td></tr>
+      <tr><td><code>reason</code></td><td>Text 可空</td><td>变更原因，同时承载审批意见</td></tr>
+      <tr><td><code>resource_type</code></td><td>String(64) 可空</td><td>资源类型描述，不参与执行判定</td></tr>
+      <tr><td><code>resource_id</code></td><td>String(36) 可空</td><td>变更目标的对象 ID</td></tr>
+      <tr><td><code>before_snapshot</code></td><td>JSON 可空</td><td>变更前快照，回滚时写回</td></tr>
+      <tr><td><code>after_snapshot</code></td><td>JSON 可空</td><td>变更后快照，执行时写回</td></tr>
+      <tr><td><code>status</code></td><td>String(16) 非空，默认 <code>draft</code></td><td>状态流转字段</td></tr>
+      <tr><td><code>applicant_id</code></td><td>String(36) 非空，外键 <code>members.id</code></td><td>申请人</td></tr>
+      <tr><td><code>approver_id</code></td><td>String(36) 可空，外键 <code>members.id</code></td><td>审批人</td></tr>
+      <tr><td><code>applied_at</code></td><td>DateTime(tz) 可空</td><td>执行时间</td></tr>
+      <tr><td><code>reverted_at</code></td><td>DateTime(tz) 可空</td><td>回滚时间</td></tr>
+  </tbody>
+</table>
+<p>状态取值来自 <code>app/common/enums.py</code> 的 <code>ChangeRequestStatus</code>：<code>draft</code>、<code>pending</code>、<code>approved</code>、<code>rejected</code>、<code>applied</code>、<code>reverted</code>，共六个字面量。字段声明的默认值是 <code>draft</code>，但 <code>submit</code> 写入时强制指定 <code>pending</code>，因此 <code>draft</code> 在流程里到不了，详见 4.1。</p>
+<p>申请人字段来自服务端会话，不接受请求体传入：<code>ChangeRequestCreate</code> 里没有这个字段，提交时由服务层补上。</p>
+<p><code>resource_type</code> 与 <code>resource_id</code> 这两列里，只有 <code>resource_id</code> 参与执行判定——它告诉平台要改哪一行；<code>resource_type</code> 是给人看的描述。改哪张表由 <code>change_type</code> 决定，与 <code>resource_type</code> 无关。</p>
+
+<h3 id="hub-2-3-两表共用的取用约定">2.3 两表共用的取用约定</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">约定</th><th scope="col">内容</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>只读</td><td><code>audit_logs</code> 只有列表端点，没有任何写入或修改入口</td></tr>
+      <tr><td>分页</td><td>两个列表都用统一的 <code>page</code> / <code>page_size</code> / <code>keyword</code> / <code>sort</code> 参数</td></tr>
+      <tr><td>默认排序</td><td><code>created_at</code> 倒序</td></tr>
+      <tr><td>软删</td><td>两张表都带 <code>is_deleted</code>，仓储层读时过滤</td></tr>
+      <tr><td>租户过滤</td><td>列表按会话里的组织过滤，超管可跨租户</td></tr>
+  </tbody>
+</table>
+<p><code>change_requests</code> 的检索字段是 <code>title</code> 与 <code>change_type</code> 两列，与 <code>audit_logs</code> 的三列不同。控制台两个页面的搜索框占位文字与这两组字段是对应的。</p>
+
+<h2 id="hub-3-变更管控关卡">3. 变更管控关卡</h2>
+
+<h3 id="hub-3-1-判断函数与三处调用点">3.1 判断函数与三处调用点</h3>
+
+<p>关卡的全部判断集中在一个函数里，签名是 <code>assert_not_under_change_control(spec, action)</code>，<code>action</code> 取 <code>update</code> 或 <code>delete</code>：</p>
+<pre><code class="language-python">def assert_not_under_change_control(spec: CrudSpec, action: str = "update") -&gt; None:
+    if not spec.change_type or spec.change_type not in settings.change_approval_resources:
+        return
+    if action == "delete" and not spec.govern_delete:
+        return
+    verb = "修改" if action == "update" else "删除"
+    raise BusinessError(f"{spec.summary}受变更管控，{verb}请通过「变更申请 → 审批 → 执行」流程完成")</code></pre>
+<p>三条路径依次判断：资源声明了 <code>change_type</code> 才进入关卡；<code>change_type</code> 命中配置名单才拦；删除动作还要看 <code>govern_delete</code> 是否被豁免。三条都通过就抛 <code>BusinessError</code>，业务码 10002、HTTP 400，消息形如「路由规则受变更管控，修改请通过「变更申请 → 审批 → 执行」流程完成」。</p>
+<p>调用点只有三处：</p>
+<table>
+  <thead>
+    <tr><th scope="col">调用点</th><th scope="col">触发方法</th><th scope="col">覆盖范围</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>生成器产出的 PUT handler</td><td><code>PUT</code></td><td>全部走生成器且声明了 <code>change_type</code> 的资源</td></tr>
+      <tr><td>生成器产出的 DELETE handler</td><td><code>DELETE</code></td><td>同上，删除分支受 <code>govern_delete</code> 影响</td></tr>
+      <tr><td>手写的 <code>PUT /api/v1/system/api-keys/{key_id}</code></td><td><code>PUT</code></td><td>开放平台密钥的更新</td></tr>
+  </tbody>
+</table>
+<p>生成器的 create handler 里没有关卡调用，所以<strong>新建始终放行</strong>：新建一条路由、额度、凭证或密钥不经过任何检查。关卡只针对改与删。</p>
+
+<h3 id="hub-3-2-配置项与受管控资源">3.2 配置项与受管控资源</h3>
+
+<p>配置项是 <code>app/core/config.py</code> 里的 <code>change_approval_resources</code>，环境变量名 <code>CHANGE_APPROVAL_RESOURCES</code>，默认值四个类型全开：</p>
+<pre><code class="language-python">change_approval_resources: list[str] = ["route", "quota", "credential", "apikey"]</code></pre>
+<p>置成空数组即整体关闭管控，此时所有资源恢复直接修改。四类资源在代码里的声明与生效情况：</p>
+<table>
+  <thead>
+    <tr><th scope="col">资源</th><th scope="col"><code>change_type</code></th><th scope="col"><code>govern_delete</code></th><th scope="col">PUT</th><th scope="col">DELETE</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>路由规则</td><td><code>route</code></td><td>默认 <code>True</code></td><td>拦截</td><td>拦截</td></tr>
+      <tr><td>算力额度</td><td><code>quota</code></td><td>默认 <code>True</code></td><td>拦截</td><td>拦截</td></tr>
+      <tr><td>厂商凭证</td><td><code>credential</code></td><td><code>False</code></td><td>拦截</td><td>放行</td></tr>
+      <tr><td>开放平台密钥</td><td><code>apikey</code></td><td><code>False</code></td><td>拦截</td><td>放行</td></tr>
+  </tbody>
+</table>
+<p><code>govern_delete</code> 默认是 <code>True</code>，只有两类凭据资源把它设成 <code>False</code>。理由写在生成器的字段注释里：吊销泄露的密钥是应急止血动作，不能被审批流程挡住。</p>
+<p>套餐 <code>plans</code> 不在这份名单里——它的 <code>CrudSpec</code> 没有声明 <code>change_type</code>，所以修改与删除都不受关卡约束。</p>
+
+<h3 id="hub-3-3-为什么创建不受管控">3.3 为什么创建不受管控</h3>
+
+<p>创建不受管控不是遗漏，是关卡的作用域限定。关卡要保护的是<strong>已经生效的配置</strong>：一条路由、一份额度一旦被数据面读到，改与删都直接影响线上流量；而一条新建的记录还没进过任何数据面的配置快照，改错的风险只是多一条无用记录。</p>
+<p>关卡的落点也在生成器里看得更清楚：create handler 与 update handler 是同一段模板里的两个分支，只有后者插了关卡调用。</p>
+
+<h2 id="hub-4-变更申请的状态机">4. 变更申请的状态机</h2>
+
+<h3 id="hub-4-1-六个状态与实际可达的五个">4.1 六个状态与实际可达的五个</h3>
+
+<div class="mermaid">
+stateDiagram-v2
+    [*] --> pending: submit
+    pending --> approved: approve
+    pending --> rejected: reject
+    approved --> applied: apply
+    applied --> reverted: revert
+    rejected --> [*]
+    reverted --> [*]
+</div>
+<p>六个枚举字面量里，<code>draft</code> 在代码里没有写入路径。<code>submit</code> 的实现是 <code>repo.create(**data, applicant_id=applicant_id, status="pending")</code>，状态在创建时就被写死成 <code>pending</code>；<code>draft</code> 只是模型字段的声明默认值。控制台的状态字典里也留着 <code>draft</code> 这个选项标签，与「待审批」并列。</p>
+<p>流转是单向的，没有从 <code>reverted</code> 回到 <code>approved</code> 的路径，也没有从 <code>rejected</code> 重新打开申请的路径。一条申请被驳回之后，它的历史就停在那里。</p>
+
+<h3 id="hub-4-2-每个动作的前置条件">4.2 每个动作的前置条件</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">动作</th><th scope="col">前置状态</th><th scope="col">写入的字段</th><th scope="col">前置不满足时的消息</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>submit</code></td><td>—</td><td><code>applicant_id</code>、<code>status=pending</code> 及申请内容</td><td>—</td></tr>
+      <tr><td><code>approve</code></td><td><code>pending</code></td><td><code>status</code>、<code>approver_id</code></td><td>仅待审批状态的申请可以审批</td></tr>
+      <tr><td><code>reject</code></td><td><code>pending</code></td><td><code>status</code>、<code>approver_id</code></td><td>仅待审批状态的申请可以驳回</td></tr>
+      <tr><td><code>apply</code></td><td><code>approved</code></td><td>目标行字段、<code>status</code>、<code>applied_at</code></td><td>仅已审批的申请可以执行</td></tr>
+      <tr><td><code>revert</code></td><td><code>applied</code></td><td>目标行字段、<code>status</code>、<code>reverted_at</code></td><td>仅已执行的申请可以回滚</td></tr>
+  </tbody>
+</table>
+<p>这四条消息都来自同一个异常类型 <code>BusinessError</code>，业务码 10002、HTTP 400。</p>
+<p>执行阶段还有两条与状态无关的失败路径。<code>change_type</code> 不在可执行集合内、或者 <code>resource_id</code> 为空，抛「该变更类型不支持自动执行，请人工处理」；按 <code>resource_id</code> 找不到目标行，抛 <code>NotFoundError</code>「变更目标不存在」，业务码 10400、HTTP 404。</p>
+
+<h3 id="hub-4-3-发起者与批准者">4.3 发起者与批准者</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">角色</th><th scope="col">字段</th><th scope="col">来源</th><th scope="col">权限点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>申请人</td><td><code>applicant_id</code></td><td>服务端会话的成员 ID</td><td><code>audit:change:write</code></td></tr>
+      <tr><td>审批人</td><td><code>approver_id</code></td><td>审批或驳回时写入</td><td><code>audit:change:approve</code></td></tr>
+      <tr><td>执行者</td><td>—</td><td>不记录</td><td><code>audit:change:apply</code></td></tr>
+  </tbody>
+</table>
+<p>审批与执行是两个不同的权限点，可以分给不同的人，也可以落在同一个角色身上——内置角色里 <code>org_admin</code> 同时持有这两个码。执行动作不记录是谁执行的，<code>audit_logs</code> 里那条写操作行是唯一的执行痕迹。</p>
+
+<h2 id="hub-5-快照落库与回滚">5. 快照落库与回滚</h2>
+
+<h3 id="hub-5-1-字段级覆盖">5.1 字段级覆盖</h3>
+
+<p>快照是一个 JSON 对象，键是目标表的列名。执行时把它逐个写到目标行上，回滚时把前快照逐个写回去。这不是整行替换——快照里没有的列，目标行保持原值。</p>
+<p>写入前有两道过滤。第一道是禁写清单，这几个键无论快照里写什么都不会落下去：</p>
+<pre><code class="language-python">_FORBIDDEN_FIELDS = frozenset(
+    {"id", "organization_id", "is_deleted", "created_at", "updated_at", "secret_cipher"}
+)</code></pre>
+<p>主键、租户键、软删标记与两个时间戳由平台自己管，快照无权覆盖。<code>secret_cipher</code> 也在清单里，它由加密通道单独处理。</p>
+<p>第二道过滤是属性判定：快照的键必须在目标模型上真实存在才写。这条判定用的是 <code>hasattr</code>，不是列白名单，因此模型继承来的属性同样能通过判定——快照里写一个非列的属性名，会被当成一个普通属性赋值上去。</p>
+<p>字段值写完只 <code>flush</code>，真正的提交由 <code>apply</code> 与 <code>revert</code> 各自完成，事务边界落在服务层。</p>
+
+<h3 id="hub-5-2-凭证密钥的加密通道">5.2 凭证密钥的加密通道</h3>
+
+<p>厂商凭证的密文列 <code>secret_cipher</code> 落在禁写清单里，明文不能直接覆盖它。代码给凭证单开一条分支：快照里若带 <code>secret</code> 键且目标是 <code>ProviderCredential</code>，就把这份明文重新加密后写进 <code>secret_cipher</code>，同时用脱敏函数算出展示串写进 <code>key_prefix</code>。</p>
+<p>凭证模型本身没有 <code>secret</code> 列，只有 <code>secret_cipher</code>；明文密钥只存在于申请快照与用户输入框里。</p>
+<p>脱敏函数保留末尾四位。写进名为 <code>key_prefix</code> 的列的是明文的末四位，不是前缀。字段名与内容方向相反这一点在排查时容易读反。</p>
+
+<h3 id="hub-5-3-目标行怎么取">5.3 目标行怎么取</h3>
+
+<p>执行与回滚共用一段写入逻辑，目标是同一个：</p>
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">取值方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>目标模型</td><td>由 <code>change_type</code> 在可执行集合里查表</td></tr>
+      <tr><td>目标行</td><td>用 <code>resource_id</code> 按主键取</td></tr>
+      <tr><td>写入方式</td><td>逐字段赋值，末了 <code>flush</code></td></tr>
+      <tr><td>提交</td><td><code>apply</code> / <code>revert</code> 各自 <code>commit</code></td></tr>
+  </tbody>
+</table>
+<p>目标行是按主键直取的，没有经过仓储层，因此这一条路径上不叠加组织的过滤条件，也不看软删标记。取值方式与仓储层的常规读法不同，是本域与其它域在数据访问上的分界处。</p>
+<p>空快照会被直接跳过：写入逻辑在快照为空时原样返回，一个字段都不写，但调用方随后照常把状态推进、把时间戳记上。状态因此会前进，目标行不会变。</p>
+<p>快照只影响控制面的数据库行。数据面靠拉取配置快照生效，所以一次执行落到生效之间存在延迟窗口。</p>
+
+<h2 id="hub-6-审计中间件">6. 审计中间件</h2>
+
+<h3 id="hub-6-1-三个触发条件">6.1 三个触发条件</h3>
+
+<p><code>AuditTrailMiddleware</code> 写一行审计记录，需要三个条件同时成立：</p>
+<table>
+  <thead>
+    <tr><th scope="col">条件</th><th scope="col">判定</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>写方法</td><td><code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code></td></tr>
+      <tr><td>成功</td><td>响应状态码小于 400</td></tr>
+      <tr><td>业务路径</td><td>请求路径以 <code>/api/v1</code> 开头</td></tr>
+  </tbody>
+</table>
+<p>三个条件各切掉一批请求。读方法不写审计；失败的写请求不写审计——状态码达到 400 时那行根本不存在；数据面回传的 <code>/internal</code> 路径不以 <code>/api/v1</code> 开头，同样不写。</p>
+
+<h3 id="hub-6-2-字段怎么推出来">6.2 字段怎么推出来</h3>
+
+<p>中间件不读业务数据，全部字段从请求本身推导：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">推导规则</th><th scope="col">运行时取值</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>resource_type</code></td><td>去掉 <code>/api/v1</code> 前缀后按斜杠切分，取第二段</td><td><code>guardrail-rules</code>、<code>quotas</code>、<code>change-requests</code>、<code>api-keys</code> 等</td></tr>
+      <tr><td><code>action</code></td><td><code>resource_type</code> 加动词，动词由方法映射</td><td><code>guardrail-rules.create</code>、<code>quotas.update</code>、<code>change-requests.create</code></td></tr>
+      <tr><td><code>resource_id</code></td><td>路径第三段长度恰好 36 时才取</td><td>目标对象 ID，否则为空</td></tr>
+      <tr><td><code>actor_type</code></td><td>会话里有成员 ID 写 <code>member</code>，否则 <code>anonymous</code></td><td>二者之一</td></tr>
+      <tr><td><code>actor_id</code></td><td>会话里的成员 ID</td><td>成员 ID 或空</td></tr>
+      <tr><td><code>method</code> / <code>path</code></td><td>直接取自请求</td><td>请求原值</td></tr>
+      <tr><td><code>ip</code> / <code>user_agent</code></td><td>请求的客户端地址与浏览器标识</td><td>请求原值</td></tr>
+      <tr><td><code>request_id</code></td><td>请求 ID 中间件写在请求状态上的值</td><td>与访问日志同一个值</td></tr>
+      <tr><td><code>before</code> / <code>after</code></td><td>不采集</td><td>恒为 <code>NULL</code></td></tr>
+      <tr><td><code>result</code></td><td>硬编码</td><td>恒为 <code>success</code></td></tr>
+      <tr><td><code>error_message</code></td><td>不写入</td><td>恒为 <code>NULL</code></td></tr>
+  </tbody>
+</table>
+<p>动词映射是固定的四对一：<code>POST</code> 对应 <code>create</code>，<code>PUT</code> 与 <code>PATCH</code> 对应 <code>update</code>，<code>DELETE</code> 对应 <code>delete</code>。</p>
+<p><code>resource_id</code> 的判定条件是长度硬编码 36，正好是 UUID 字符串的长度。路径第三段不是这个长度时这一列留空，审计行仍然存在，只是少了指向具体对象的能力。</p>
+
+<h3 id="hub-6-3-落库方式与失败处理">6.3 落库方式与失败处理</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">做法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>会话</td><td>生产路径开独立会话，与业务事务解耦</td></tr>
+      <tr><td>事务</td><td>写完单独 <code>commit</code></td></tr>
+      <tr><td>失败</td><td>捕获异常，只写日志，不阻断业务响应</td></tr>
+      <tr><td>测试</td><td><code>get_db</code> 被覆盖时复用请求会话</td></tr>
+  </tbody>
+</table>
+<p>独立会话的含义是业务事务回滚不回滚审计行——审计写的是「发生过」。但因为失败请求不落行，这句话只对一半：成功的事务无论提交还是回滚，行都在；失败的事务压根没有行。</p>
+<p>写审计失败只记日志，这是有意的取舍：审计留痕不能反过来变成业务不可用的原因。</p>
+<p>行上的组织标识取自会话。匿名写请求（登录、刷新令牌）落下的行没有组织归属，详见 10.2。</p>
+
+<h2 id="hub-7-接口清单与权限点">7. 接口清单与权限点</h2>
+
+<h3 id="hub-7-1-九个端点">7.1 九个端点</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">权限点</th><th scope="col">行为</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>GET</td><td><code>/api/v1/audit/logs</code></td><td><code>audit:log:read</code></td><td>分页审计日志，检索 <code>action</code> / <code>resource_type</code> / <code>resource_id</code></td></tr>
+      <tr><td>GET</td><td><code>/api/v1/audit/change-requests</code></td><td><code>audit:change:read</code></td><td>分页申请列表，检索 <code>title</code> / <code>change_type</code></td></tr>
+      <tr><td>GET</td><td><code>/api/v1/audit/change-requests/{change_id}</code></td><td><code>audit:change:read</code></td><td>申请详情</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/audit/change-requests</code></td><td><code>audit:change:write</code></td><td>发起申请，201 返回</td></tr>
+      <tr><td>PUT</td><td><code>/api/v1/audit/change-requests/{change_id}</code></td><td><code>audit:change:write</code></td><td>更新申请内容</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/audit/change-requests/{change_id}/approve</code></td><td><code>audit:change:approve</code></td><td>审批通过</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/audit/change-requests/{change_id}/reject</code></td><td><code>audit:change:approve</code></td><td>驳回</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/audit/change-requests/{change_id}/apply</code></td><td><code>audit:change:apply</code></td><td>执行，写目标行</td></tr>
+      <tr><td>POST</td><td><code>/api/v1/audit/change-requests/{change_id}/revert</code></td><td><code>audit:change:apply</code></td><td>回滚，写目标行</td></tr>
+  </tbody>
+</table>
+<p>端点集合里没有两处：没有 <code>GET /api/v1/audit/logs/{id}</code>，审计日志只有列表，没有单条详情；也没有变更申请的删除端点。</p>
+<p><code>PUT</code> 更新与 <code>POST</code> 提交的返回体都是申请详情的完整结构，状态字段在响应里一并返回，前端刷新列表时不用再查一次详情。</p>
+
+<h3 id="hub-7-2-五个权限点与角色展开">7.2 五个权限点与角色展开</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">权限点</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>audit:log:read</code></td><td>查看审计日志</td></tr>
+      <tr><td><code>audit:change:read</code></td><td>查看变更申请</td></tr>
+      <tr><td><code>audit:change:write</code></td><td>发起变更申请</td></tr>
+      <tr><td><code>audit:change:approve</code></td><td>审批变更申请</td></tr>
+      <tr><td><code>audit:change:apply</code></td><td>执行变更申请</td></tr>
+  </tbody>
+</table>
+<p>五个权限点在五个内置角色里的分布：</p>
+<table>
+  <thead>
+    <tr><th scope="col">角色</th><th scope="col">log:read</th><th scope="col">change:read</th><th scope="col">change:write</th><th scope="col">change:approve</th><th scope="col">change:apply</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>platform_admin</code></td><td>有</td><td>有</td><td>有</td><td>有</td><td>有</td></tr>
+      <tr><td><code>org_admin</code></td><td>有</td><td>有</td><td>有</td><td>有</td><td>有</td></tr>
+      <tr><td><code>auditor</code></td><td>有</td><td>有</td><td>无</td><td>无</td><td>无</td></tr>
+      <tr><td><code>operator</code></td><td>无</td><td>无</td><td>无</td><td>无</td><td>无</td></tr>
+      <tr><td><code>member</code></td><td>无</td><td>无</td><td>无</td><td>无</td><td>无</td></tr>
+  </tbody>
+</table>
+<p><code>auditor</code> 的展开方式值得说清：角色先把 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 三个前缀下的权限全部展开，再过滤掉所有以 <code>:write</code> 结尾的码，并额外剔除 <code>audit:change:approve</code> 与 <code>audit:change:apply</code>。结果是审计员在本域只剩两个只读码。</p>
+<p><code>operator</code> 的展开前缀里根本没有 <code>audit:</code>，所以运营角色在本域连列表都看不到。平台超管走 <code>is_super_admin</code> 短路，绕过全部校验。</p>
+
+<h3 id="hub-7-3-检索与分页">7.3 检索与分页</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>page</code></td><td>从 1 起</td><td>页码</td></tr>
+      <tr><td><code>page_size</code></td><td>默认 20，上限 200</td><td>每页条数</td></tr>
+      <tr><td><code>keyword</code></td><td>字符串</td><td>命中检索字段任意一列</td></tr>
+      <tr><td><code>sort</code></td><td><code>字段:asc|desc</code></td><td>排序字段与方向</td></tr>
+  </tbody>
+</table>
+<p>两个列表的默认排序都是 <code>created_at</code> 倒序，也就是最近发生的排在最前面。排序字段会被校验必须是表上真实存在的列，避免把非法字段名直接拼进查询。</p>
+
+<h2 id="hub-8-控制台页面与交互">8. 控制台页面与交互</h2>
+
+<h3 id="hub-8-1-两个页面">8.1 两个页面</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">页面</th><th scope="col">路由</th><th scope="col">组件</th><th scope="col">渲染方式</th><th scope="col">访问权限</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>审计日志</td><td><code>/audit/logs</code></td><td><code>AuditLogsView</code></td><td><code>ResourceTable</code>，只读表格</td><td><code>audit:log:read</code></td></tr>
+      <tr><td>变更申请</td><td><code>/audit/change-requests</code></td><td><code>ChangeRequestsView</code></td><td><code>CrudPage</code>，带表单与行内动作</td><td><code>audit:change:read</code></td></tr>
+  </tbody>
+</table>
+<p>审计日志页刻意不走 <code>CrudPage</code>：资源描述符里 <code>creatable</code>、<code>editable</code>、<code>deletable</code> 三个开关全关，页面只渲染表格。审计行由中间件产生，人工新增或修改一条审计行没有意义。</p>
+<p>变更申请页走完整的 <code>CrudPage</code>，有新建与编辑按钮。页面描述写的是「事前关卡：发起 → 审批 → 执行 → 回滚，执行会写回线上配置」。</p>
+<p>审计日志表的列把中间件能产出的字段都列了出来：发生时间、操作人类型与 ID、操作、资源类型与资源 ID、方法、请求路径、来源 IP、结果、错误信息、变更前、变更后、请求 ID。其中「变更前」「变更后」「错误信息」三列在运行时永远是空的。</p>
+
+<h3 id="hub-8-2-行内动作与受管控资源的提示">8.2 行内动作与受管控资源的提示</h3>
+
+<p>变更申请行的四个动作按当前状态显隐，各自带二次确认：</p>
+<table>
+  <thead>
+    <tr><th scope="col">动作</th><th scope="col">可见条件</th><th scope="col">权限点</th><th scope="col">确认方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>审批通过</td><td><code>status = pending</code></td><td><code>audit:change:approve</code></td><td>弹输入框填审批意见</td></tr>
+      <tr><td>驳回</td><td><code>status = pending</code></td><td><code>audit:change:approve</code></td><td>弹输入框填驳回原因</td></tr>
+      <tr><td>执行</td><td><code>status = approved</code></td><td><code>audit:change:apply</code></td><td>确认文案提示立即写回线上配置</td></tr>
+      <tr><td>回滚</td><td><code>status = applied</code></td><td><code>audit:change:apply</code></td><td>确认文案提示影响正在生效的配置</td></tr>
+  </tbody>
+</table>
+<p>审批与驳回共用的输入框带 500 字上限校验。</p>
+<p>受管控资源的页面有另一种行内动作。路由规则与算力额度两页把新建按钮留着，把编辑与删除按钮去掉，换成一个「变更管控」动作，点击后弹一条统一提示：「该资源受变更管控，修改需通过「变更申请 → 审批 → 执行」流程完成」。开放平台密钥页另有「轮换」与「吊销」两个动作，吊销的确认文案强调这是密钥泄露后的应急止血通道。</p>
+
+<h3 id="hub-8-3-表单约定">8.3 表单约定</h3>
+
+<p>变更申请表单的字段按新建与编辑分开：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">约定</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>change_type</code></td><td>仅新建，选值来自后端可自动执行的目标集合加一项「其他」</td></tr>
+      <tr><td><code>resource_type</code></td><td>仅新建</td></tr>
+      <tr><td><code>resource_id</code></td><td>仅新建</td></tr>
+      <tr><td><code>before_snapshot</code></td><td>仅新建，JSON 对象，留空则回滚时没有内容可写</td></tr>
+      <tr><td><code>after_snapshot</code></td><td>仅新建，JSON 对象，执行时按它写入</td></tr>
+      <tr><td><code>title</code></td><td>新建与编辑都可改</td></tr>
+      <tr><td><code>reason</code></td><td>新建与编辑都可改</td></tr>
+  </tbody>
+</table>
+<p><code>change_type</code> 的下拉选项是六个：路由规则、算力额度、访问密钥、厂商凭证、套餐，以及一项「其他（仅登记，需人工处理）」。前五项对应第 1 章那张目标表；「其他」这一项在后端没有对应的目标模型，登记之后无法自动执行。</p>
+
+<h2 id="hub-9-代码里那些不显然的事实">9. 代码里那些不显然的事实</h2>
+
+<h3 id="hub-9-1-中间件注册顺序与执行顺序相反">9.1 中间件注册顺序与执行顺序相反</h3>
+
+<p><code>app/main.py</code> 里依次注册了四个中间件：CORS、审计留痕、访问日志、请求 ID。Starlette 的规则是后注册的在外层，所以实际执行顺序是请求 ID → 访问日志 → 审计留痕 → CORS → 路由处理。</p>
+<p>审计中间件在 CORS 的外层，意味着跨域预检的处理结果也会经过它的判断。预检用 <code>OPTIONS</code> 方法，不是写方法，因此不落审计行。</p>
+<p>请求 ID 在最外层这一层决定了一个细节：审计行里的 <code>request_id</code> 与访问日志里的 <code>request_id</code>、响应体里的 <code>request_id</code> 是同一个值，三处可以互相定位到同一次请求。</p>
+
+<h3 id="hub-9-2-豁免的两条实现路径">9.2 豁免的两条实现路径</h3>
+
+<p>开放平台密钥的删除被放行，有两条不同的实现路径：</p>
+<table>
+  <thead>
+    <tr><th scope="col">资源</th><th scope="col">DELETE 路由来源</th><th scope="col">豁免方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>开放平台密钥</td><td>手写路由</td><td>路由里根本没有关卡调用</td></tr>
+      <tr><td>厂商凭证</td><td>生成器产出</td><td>生成器里靠 <code>govern_delete=False</code> 判定放行</td></tr>
+  </tbody>
+</table>
+<p>密钥的删除路由是手写的 <code>DELETE /api/v1/system/api-keys/{key_id}</code>，函数体里只调服务层的吊销方法，没有关卡调用；它的 <code>CrudSpec</code> 上仍然挂着 <code>govern_delete=False</code>，但那个字段在这条路径上不起作用。凭据的删除路由由生成器产出，走的是 <code>govern_delete</code> 的判定分支。</p>
+<p>同一条业务规则，两处代码用两种方式实现。</p>
+
+<h3 id="hub-9-3-前后端不一致的三处">9.3 前后端不一致的三处</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">位置</th><th scope="col">事实</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>厂商凭证页面的编辑按钮</td><td>前端没有关掉编辑入口，后端 PUT 会被关卡拒绝</td></tr>
+      <tr><td>厂商凭证页面的删除按钮</td><td>前端没有关掉删除入口，后端的 DELETE 恰好放行，点击会软删该行</td></tr>
+      <tr><td><code>change_type</code> 的选项集合</td><td>前端多一项「其他」，后端可执行集合里没有对应目标模型</td></tr>
+  </tbody>
+</table>
+<p>凭证页面的编辑与删除入口都留着，用户点下去的结果却与别的受管控资源不同：编辑被后端拒掉，删除会真的生效。密钥页面的做法相反——编辑与删除入口都去掉，吊销另开一个带确认的动作。</p>
+<p>「其他」这个选项在前端是一个正常的下拉项，登记时不报错，只有执行那一步才会失败。</p>
+
+<h2 id="hub-10-不做的事与已知限制">10. 不做的事与已知限制</h2>
+
+<h3 id="hub-10-1-刻意不管的部分">10.1 刻意不管的部分</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">不做什么</th><th scope="col">交给谁</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>多角色会签与多级审批链</td><td>暂不实现，由外部内控流程承接</td><td>一条申请只有通过与驳回两种结果</td></tr>
+      <tr><td>禁止申请人自己审批</td><td>暂不实现</td><td>同一个人可以自提自批</td></tr>
+      <tr><td>审计行与变更申请的自动关联</td><td>暂不实现</td><td>追溯一次改动的来龙去脉要靠人工对照</td></tr>
+      <tr><td>审计写入的失败补偿与重投</td><td>暂不实现，只记日志</td><td>审计行可能缺失</td></tr>
+      <tr><td>数据面回传的留痕</td><td>不在审计中间件覆盖范围</td><td><code>/internal</code> 的调用不进审计轨迹</td></tr>
+      <tr><td>变更申请的删除与撤回</td><td>不提供删除端点</td><td>登记错的申请只能驳回</td></tr>
+      <tr><td>审批意见的独立列</td><td>意见写进 <code>reason</code> 列</td><td>申请理由与审批意见混在同一列</td></tr>
+  </tbody>
+</table>
+<p>这几项的取舍方向一致：本域只提供最小可用的单级审批与只读留痕，把更复杂的内控需求留给外部流程。</p>
+
+<h3 id="hub-10-2-已知限制">10.2 已知限制</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>申请内容在执行后仍可修改</td><td><code>PUT /api/v1/audit/change-requests/{change_id}</code> 不校验状态，已执行的申请也能改前后快照</td><td>回滚写回的内容可能与当初审批通过的不一致</td></tr>
+      <tr><td>变更类型登记为「其他」的申请无法自动执行</td><td>执行时报「该变更类型不支持自动执行，请人工处理」</td><td>这类申请只能人工在业务系统里改</td></tr>
+      <tr><td>凭证快照写进 <code>key_prefix</code> 的是明文末四位</td><td>脱敏函数保留末尾四位</td><td>列名与内容方向相反，看日志时容易读反</td></tr>
+      <tr><td>审计的 <code>action</code> 只按 HTTP 方法粗分</td><td>审批、执行、回滚都是 POST</td><td>三者在审计里都是 <code>change-requests.create</code>，分不出审批与执行</td></tr>
+      <tr><td>匿名写请求落下的审计行没有组织标识</td><td>组织键取自会话，未登录的写请求为空</td><td>组织管理员在审计列表里看不到这些行</td></tr>
+      <tr><td>套餐不在管控名单却能被自动执行</td><td><code>plans</code> 的 <code>CrudSpec</code> 未声明 <code>change_type</code>，可执行集合里却有 <code>plan</code></td><td>管控名单与执行名单不是同一份</td></tr>
+      <tr><td>状态流转是单向的</td><td><code>reverted</code> 之后没有回到 <code>approved</code> 的路径</td><td>回滚之后不能再执行同一份申请</td></tr>
+      <tr><td>失败尝试不进审计轨迹</td><td>状态码达到 400 的写请求不落行</td><td>失败尝试要从应用日志里找</td></tr>
+  </tbody>
+</table>
+<p>前五条里，前三条发生在变更申请这条链上，中间一条落在审计链上，最后一条是两条链共有的边界。管控名单与执行名单不同步这一条尤其值得留意：套餐被排除在关卡之外，却又能通过变更申请被自动执行，两处配置由两处代码维护，改一处不会同步另一处。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域管什么">1. 这个域管什么</a><a class="reading-toc-link level-3" href="#hub-1-1-事前一道关卡-事后一条留痕">1.1 事前一道关卡，事后一条留痕</a><a class="reading-toc-link level-3" href="#hub-1-2-与其它域的关系">1.2 与其它域的关系</a><a class="reading-toc-link level-2" href="#hub-2-两张表的数据模型">2. 两张表的数据模型</a><a class="reading-toc-link level-3" href="#hub-2-1-audit-logs-写操作发生过的事实">2.1 `audit_logs`：写操作发生过的事实</a><a class="reading-toc-link level-3" href="#hub-2-2-change-requests-一次改动申请">2.2 `change_requests`：一次改动申请</a><a class="reading-toc-link level-3" href="#hub-2-3-两表共用的取用约定">2.3 两表共用的取用约定</a><a class="reading-toc-link level-2" href="#hub-3-变更管控关卡">3. 变更管控关卡</a><a class="reading-toc-link level-3" href="#hub-3-1-判断函数与三处调用点">3.1 判断函数与三处调用点</a><a class="reading-toc-link level-3" href="#hub-3-2-配置项与受管控资源">3.2 配置项与受管控资源</a><a class="reading-toc-link level-3" href="#hub-3-3-为什么创建不受管控">3.3 为什么创建不受管控</a><a class="reading-toc-link level-2" href="#hub-4-变更申请的状态机">4. 变更申请的状态机</a><a class="reading-toc-link level-3" href="#hub-4-1-六个状态与实际可达的五个">4.1 六个状态与实际可达的五个</a><a class="reading-toc-link level-3" href="#hub-4-2-每个动作的前置条件">4.2 每个动作的前置条件</a><a class="reading-toc-link level-3" href="#hub-4-3-发起者与批准者">4.3 发起者与批准者</a><a class="reading-toc-link level-2" href="#hub-5-快照落库与回滚">5. 快照落库与回滚</a><a class="reading-toc-link level-3" href="#hub-5-1-字段级覆盖">5.1 字段级覆盖</a><a class="reading-toc-link level-3" href="#hub-5-2-凭证密钥的加密通道">5.2 凭证密钥的加密通道</a><a class="reading-toc-link level-3" href="#hub-5-3-目标行怎么取">5.3 目标行怎么取</a><a class="reading-toc-link level-2" href="#hub-6-审计中间件">6. 审计中间件</a><a class="reading-toc-link level-3" href="#hub-6-1-三个触发条件">6.1 三个触发条件</a><a class="reading-toc-link level-3" href="#hub-6-2-字段怎么推出来">6.2 字段怎么推出来</a><a class="reading-toc-link level-3" href="#hub-6-3-落库方式与失败处理">6.3 落库方式与失败处理</a><a class="reading-toc-link level-2" href="#hub-7-接口清单与权限点">7. 接口清单与权限点</a><a class="reading-toc-link level-3" href="#hub-7-1-九个端点">7.1 九个端点</a><a class="reading-toc-link level-3" href="#hub-7-2-五个权限点与角色展开">7.2 五个权限点与角色展开</a><a class="reading-toc-link level-3" href="#hub-7-3-检索与分页">7.3 检索与分页</a><a class="reading-toc-link level-2" href="#hub-8-控制台页面与交互">8. 控制台页面与交互</a><a class="reading-toc-link level-3" href="#hub-8-1-两个页面">8.1 两个页面</a><a class="reading-toc-link level-3" href="#hub-8-2-行内动作与受管控资源的提示">8.2 行内动作与受管控资源的提示</a><a class="reading-toc-link level-3" href="#hub-8-3-表单约定">8.3 表单约定</a><a class="reading-toc-link level-2" href="#hub-9-代码里那些不显然的事实">9. 代码里那些不显然的事实</a><a class="reading-toc-link level-3" href="#hub-9-1-中间件注册顺序与执行顺序相反">9.1 中间件注册顺序与执行顺序相反</a><a class="reading-toc-link level-3" href="#hub-9-2-豁免的两条实现路径">9.2 豁免的两条实现路径</a><a class="reading-toc-link level-3" href="#hub-9-3-前后端不一致的三处">9.3 前后端不一致的三处</a><a class="reading-toc-link level-2" href="#hub-10-不做的事与已知限制">10. 不做的事与已知限制</a><a class="reading-toc-link level-3" href="#hub-10-1-刻意不管的部分">10.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-10-2-已知限制">10.2 已知限制</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/27/hub-18-security/"><small>← 上一篇</small><span>安全合规</span></a></div><div><a href="/2026/12/27/hub-20-organization-and-account/"><small>下一篇 →</small><span>组织与账户</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

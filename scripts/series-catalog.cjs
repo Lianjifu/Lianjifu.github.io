@@ -25,6 +25,7 @@ const SERIES = [
   { cat: 'system-design',       name: '软件系统设计笔记',             short: '架构基础、DDD、AI 时代与微服务', dot: 'indigo' },
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
   { cat: 'deepseek-harness',    name: 'DeepSeek Harness 源码手记',   short: '从插件内核拆到跨进程契约',  dot: 'rust' },
+  { cat: 'hub-platform',       name: '企智搭 · 管理中枢产品设计手记', short: '企业级 AI 网关的治理控制面',  dot: 'gold' },
 ];
 
 const byCat = {};
