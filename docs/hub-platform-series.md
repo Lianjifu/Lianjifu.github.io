@@ -131,17 +131,17 @@ node scripts/update-manifest.cjs --write   # 重算正文基准
 | 路由规则 | routes 表，一次调用按什么条件走哪条链路 |
 | 降级策略 | fallback_policies 表，重试次数、超时、退避与熔断参数 |
 | 灰度发布 | gray_releases 表，按维度把一部分流量切到目标模型 |
-| 限流规则 | rate_limit_rules 表，rpm / tpm / 并发 / 每日 token 四个口径 |
-| 算力额度 | quotas 表，组织 / 成员 / 部门三个目标上的用量上限 |
+| 限流规则 | rate_limit_rules 表，限流口径由数据面解释，控制面只存声明 |
+| 算力额度 | quotas 表，组织 / 成员 / 密钥三个归属上的用量上限；控制面只计数不拦截 |
 | 缓存策略 | cache_policies 表，精确匹配或语义匹配，以及绕过条件 |
 | 网关实例 | gateway_instances 表，数据面实例的注册与心跳 |
 | 调用明细 | request_logs 表，一次调用一行 |
-| 用量记录 | usage_records 表，按日期与小时聚合的用量 |
+| 用量记录 | usage_records 表，每次调用一行，带 stat_date 与 stat_hour；聚合在查询侧做 |
 | 成本记录 | cost_records 表，按量与单价算出来的钱，出账依据 |
 | 护栏规则 | guardrail_rules 表，输入输出两侧的拦截、告警与脱敏规则 |
-| 内容审核 | content_reviews 表，一次输入或输出的风险判定与人工复核 |
-| 审计日志 | audit_logs 表，写操作发生过的事实，只读留痕 |
-| 变更申请 | change_requests 表，事前关卡，带前后快照可回滚 |
+| 内容审核 | content_reviews 表，一次输入或输出侧的风险判定与人工复核 |
+| 审计日志 | audit_logs 表，成功写操作的留痕，只读；前后值两列恒为空 |
+| 变更申请 | change_requests 表，事前关卡，带前后快照；只有五类目标能自动执行与回滚 |
 | 权限点 | permissions 表，按业务域编码的细粒度操作许可 |
 | 站内通知 | notifications 表，站内必生成的统一事件落点 |
 
@@ -152,3 +152,22 @@ node scripts/update-manifest.cjs --write   # 重算正文基准
 1. **不编造数字**。仓库里没有的指标不要写；能推出来的比例要标明依据。
 2. **小节必须递进**。一个小节必须带来上一节没有的信息，重复的合并进上一节。
 3. **去 AI 味**。套话与空词一律不写，判断标准是：把这句话念给一个不熟悉这套系统的工程师听，他不会觉得它空洞。
+
+## 七、事实底稿
+
+本专题正文里的每一个数字、字段名、枚举字面量、接口路径与权限点码，都能在
+[docs/hub-platform-source-notes/](./hub-platform-source-notes/) 里查到。写新篇目或修订旧篇目前先查那里。
+
+| 文件 | 用途 |
+| --- | --- |
+| [architecture-facts.md](./hub-platform-source-notes/architecture-facts.md) | 十个业务域、38 张表的字段与枚举字面量、对外端点、68 个权限点码 |
+| [doc-code-divergences.md](./hub-platform-source-notes/doc-code-divergences.md) | 上游 README 与架构方案和代码不一致的地方，逐条写明正文按哪个写 |
+| [catalog-routing-traffic.md](./hub-platform-source-notes/catalog-routing-traffic.md) | 模型资源、路由策略、流量管控三域的机制细节 |
+| [observability-and-alerts.md](./hub-platform-source-notes/observability-and-alerts.md) | 观测与成本、概览与告警、用量入库算法 |
+| [security-and-audit.md](./hub-platform-source-notes/security-and-audit.md) | 安全合规、变更与审计、变更管控关卡、审计中间件 |
+| [org-system-support.md](./hub-platform-source-notes/org-system-support.md) | 组织与账户、平台设置、运营支持、通知投递 |
+
+**事实以代码为准。** 上游项目的 `README.md` 与 `docs/架构方案.md` 是介绍材料，与代码冲突时按代码写；
+冲突点已经全部收进那份「文档与代码不一致」清单，不要重新踩一遍。
+
+上游仓库：[`Lianjifu/QiZhiDaHubPlatform`](https://github.com/Lianjifu/QiZhiDaHubPlatform)。
