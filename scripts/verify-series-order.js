@@ -60,7 +60,33 @@ async (page) => {
     );
   }
 
-  /* 6. 文章页的面包屑、分类归属与「返回专题」 */
+  /* 6. 关于我页的「我持续关注的问题」与「把思考放进实践」 */
+  await page.goto(base + '/about/', { waitUntil: 'load' });
+  const focusLinks = await page.locator('.focus-links a').evaluateAll((els) =>
+    els.map((e) => ({
+      cat: e.getAttribute('href').replace('/categories/', '').replace('/', ''),
+      name: e.textContent.replace('↗', '').trim(),
+    }))
+  );
+  const focusOrder = focusLinks.map((l) => cats.indexOf(l.cat));
+  check(
+    focusOrder.every((v, i) => i === 0 || v > focusOrder[i - 1]) && focusOrder.every((v) => v >= 0),
+    '关于我页专题链接按专题清单排序：' + focusLinks.map((l) => l.name).join(' / ')
+  );
+  check(
+    focusLinks.length === cats.length,
+    '关于我页覆盖全部 ' + cats.length + ' 个专题：' + focusLinks.length + ' 个'
+  );
+  const practiceCats = await page.locator('.practice-list a').evaluateAll((els) =>
+    els.map((e) => e.getAttribute('href')).filter((h) => h.startsWith('/categories/'))
+  );
+  const practiceOrder = practiceCats.map((c) => cats.indexOf(c.replace('/categories/', '').replace('/', '')));
+  check(
+    practiceOrder.every((v, i) => i === 0 || v > practiceOrder[i - 1]),
+    '关于我页实践清单里的专题入口按专题清单排序：' + practiceCats.join(' / ')
+  );
+
+  /* 7. 文章页的面包屑、分类归属与「返回专题」 */
   for (const [url, name] of [
     ['/2026/08/06/ai-programming-engineering/', 'AI 编程工程实践手记'],
     ['/2026/11/26/agent-design-01-text2sql/', 'AI 智能体系统设计手记'],

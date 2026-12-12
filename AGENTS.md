@@ -112,7 +112,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 282 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |
 | `partner/audit-prose.cjs`、`agent-platform/audit-prose.cjs`、`hub-platform/audit-prose.cjs` | AI 味、同篇重复、开头同构、跨篇重复全为 0；智中台另有「分层越界」一项 |
 | `verify-homepage.js` | `passed` 46 项，含「博客面板含十二个专题」 |
-| `verify-series-order.js` | `passed` 67 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short` |
+| `verify-series-order.js` | `passed` 70 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short`，以及「关于我」页的专题链接按清单排序并覆盖全部十二个专题 |
 | `verify-articles-browser.js` | `pages` 307，`failures` 与 `errors` 均为空 |
 | `hub-platform/verify-browser.js` | `pages` 22，`failures` 与 `errors` 均为空：管理中枢专题 22 页的 Mermaid 全部绘出，且 1440px 与 390px 都无横向溢出 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
