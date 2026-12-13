@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>参考 41 · 数算分离与多租户高并发高可用 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="前一篇讲推进者、恢复与步骤分工。这一篇讲剩下两个问题：状态放在哪、隔离到什么粒度。两者都不是靠加机器解决的，它们先要有一套能说清楚的结构，再谈容量。">
+  <meta name="description" content="一个租户的大批量导出把数据库 IO 打满，另一个租户的对话跟着变慢；一台机器重启，落在它上面的未完成轮次全部停住。这类问题加机器解决不了，它们先要有一套能说清楚的结构。这一篇讲控制面与执行面怎么分、隔离要分几个维度、配额与故障域怎么落到判据上。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="参考 41 · 数算分离与多租户高并发高可用">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/22/platform-41-separated-multi-tenant/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="前一篇讲推进者、恢复与步骤分工。这一篇讲剩下两个问题：状态放在哪、隔离到什么粒度。两者都不是靠加机器解决的，它们先要有一套能说清楚的结构，再谈容量。">
+  <meta property="og:description" content="一个租户的大批量导出把数据库 IO 打满，另一个租户的对话跟着变慢；一台机器重启，落在它上面的未完成轮次全部停住。这类问题加机器解决不了，它们先要有一套能说清楚的结构。这一篇讲控制面与执行面怎么分、隔离要分几个维度、配额与故障域怎么落到判据上。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-22T10:00:00.000Z">
@@ -209,45 +209,49 @@
 <h1>参考 41 · 数算分离与多租户高并发高可用</h1>
 
 <blockquote>
-  <p>前一篇讲推进者、恢复与步骤分工。这一篇讲剩下两个问题：状态放在哪、隔离到什么粒度。两者都不是靠加机器解决的，它们先要有一套能说清楚的结构，再谈容量。</p>
+  <p>一个租户的大批量导出把数据库 IO 打满，另一个租户的对话跟着变慢；一台机器重启，落在它上面的未完成轮次全部停住。这类问题加机器解决不了，它们先要有一套能说清楚的结构。这一篇讲控制面与执行面怎么分、隔离要分几个维度、配额与故障域怎么落到判据上。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-加机器解决不了的那部分">1. 引言：加机器解决不了的那部分</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>数算分离</td><td>控制面与执行面 · 无状态执行者的前提 · 调度与亲和 · 分离带来的新问题</td><td>4 节</td></tr>
-      <tr><td>2</td><td>多租户隔离</td><td>三个维度 · 作用域在查询层强制 · 缓存是最容易破的地方</td><td>3 节</td></tr>
-      <tr><td>3</td><td>高并发：配额与背压</td><td>硬闸与软闸 · 背压落在哪一层 · 并发预算</td><td>3 节</td></tr>
-      <tr><td>4</td><td>高可用：降级与恢复</td><td>降级层级 · 故障域 · 恢复演练 · 高可用的账</td><td>4 节</td></tr>
-      <tr><td>5</td><td>判据</td><td>五个问题 · 缺口的清单</td><td>3 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-一个租户的大导出拖慢所有人">1.1 一个租户的大导出拖慢所有人</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>多租户系统最常见的事故不是数据泄露，是资源挤占。一个租户发起批量导出，数据库连接被占满，其他租户的普通查询开始排队。数据边界没有破，体验已经破了。</p>
+<p>这类问题在单租户环境里看不到。开发环境通常只有一个租户、一份小数据，资源竞争被规模掩盖，等到生产上出现第一个大客户，问题才暴露。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 数算分离"] --> B["2 多租户隔离"]
-    B --> C["3 配额与背压"]
-    C --> D["4 降级与恢复"]
-    D --> E["5 判据"]
-</div>
+<h3 id="platform-1-2-进程一挂-未完成的轮次停住">1.2 进程一挂，未完成的轮次停住</h3>
 
-<h3 id="platform-0-2-阅读路径建议">0.2 阅读路径建议</h3>
+<p>状态存在数据库里，执行发生在同一个进程里。进程退出，正在跑的轮次没有地方接手；重启之后，用户看到的是任务卡住，或者被要求重来一次。</p>
+<p>如果这一轮已经调过工具、改过数据，重来意味着重复执行。没有幂等键与接管语义，重启本身就是一次数据风险。</p>
 
-<p>这一篇回答的是「中台怎么扛住企业负载」。只关心隔离与容量的，读第 2、3、4 章；想知道当前实现差在哪，回 模块 12（工程骨架）看 2.3 节的对照表。</p>
-<hr>
+<h3 id="platform-1-3-容量问题先要结构答案">1.3 容量问题先要结构答案</h3>
 
-<h2 id="platform-1-数算分离-控制面与执行面">1. 数算分离：控制面与执行面</h2>
+<p>加副本能提高吞吐，加配额能限制单个租户，加监控能更早发现异常。这三件事都有效，但它们回答的是「加多少」，不是「加在哪」。</p>
+<p>先要回答的是结构问题：状态归谁、执行在哪、隔离分几维、故障域多大。结构不清楚，加机器只会把瓶颈推到下一个位置。</p>
 
-<h3 id="platform-1-1-分界在哪">1.1 分界在哪</h3>
+<h2 id="platform-2-方案瓶颈-多租户就是加个字段吗">2. 方案瓶颈：多租户就是加个字段吗</h2>
 
-<p>「数算分离」在中台里的含义是：<strong>状态存在一处，计算发生在别处。</strong></p>
+<h3 id="platform-2-1-只做数据隔离">2.1 只做数据隔离</h3>
+
+<p>多租户最直觉的做法是给每张表加租户字段，查询时带上过滤条件。数据隔离做了，资源隔离没做：一个租户的长任务仍然可以占满连接池，让其他租户的请求排队。</p>
+<p>数据隔离解决的是「谁看得见」，计算隔离解决的是「谁用得起」。只做前者，系统在数据上是安全的，在体验上是不公平的。</p>
+
+<h3 id="platform-2-2-缓存键漏了租户">2.2 缓存键漏了租户</h3>
+
+<p>数据隔离在缓存上最容易失守。查询条件加了租户字段，缓存键忘了加，同一个键在不同租户之间复用，后一个租户读到前一个租户的结果。</p>
+<p>这类缺陷不会在开发环境暴露，因为开发环境通常只有一个租户。它也不会在单元测试里暴露，因为测试通常只断言查询结果，不断言缓存键的构成。</p>
+
+<h3 id="platform-2-3-副本数不等于高可用">2.3 副本数不等于高可用</h3>
+
+<p>多副本解决的是「一台机器挂了，还有另一台」。如果状态绑在进程内，挂掉那台上的未完成轮次不会自动转到另一台；如果熔断器是进程内单例，跨副本的故障转移也不会生效。</p>
+<p>副本数只证明「服务还在」，不证明「任务还在」。高可用的判据要落到任务上：进程退出后，未完成的那一步有没有人接手。</p>
+
+<h2 id="platform-3-架构破局-数算分离与三维隔离">3. 架构破局：数算分离与三维隔离</h2>
+
+<h3 id="platform-3-1-控制面与执行面">3.1 控制面与执行面</h3>
+
+<p>「数算分离」在中台里的含义是：状态存在一处，计算发生在别处。</p>
 <table>
   <thead>
     <tr><th scope="col"></th><th scope="col">控制面</th><th scope="col">执行面</th></tr>
@@ -259,10 +263,18 @@ flowchart LR
       <tr><td>挂掉的后果</td><td>状态可读，执行要等</td><td>只影响在跑的那几步</td></tr>
   </tbody>
 </table>
-<p>分离之后，<strong>执行者变成无状态的</strong>。一个执行者跑完一步就退出，状态由控制面落下来。</p>
-<p>模块化单体是这一步之前的形态：状态在库里，执行也在同一个进程里。这不叫错——<strong>它的好处是简单，事务边界清楚</strong>。它的问题出现在进程要退出、要做多副本、或者要把执行这件事按另一种节奏伸缩的时候。</p>
+<div class="mermaid">
+flowchart LR
+    C["控制面<br/>状态 · 配置 · 账"] -->|"下发这一步"| W1["执行者 A<br/>无状态"]
+    C -->|"下发这一步"| W2["执行者 B<br/>无状态"]
+    W1 -->|"回写结果与用量"| C
+    W2 -->|"回写结果与用量"| C
+    C --> S["存储<br/>会话 · 轮次 · 审批 · 用量"]
+</div>
+<p>分离之后，执行者变成无状态的。一个执行者跑完一步就退出，状态由控制面落下来。</p>
+<p>模块化单体是这一步之前的形态：状态在库里，执行也在同一个进程里。这不叫错，它的好处是简单，事务边界清楚。问题出现在进程要退出、要做多副本、或者要把执行这件事按另一种节奏伸缩的时候。</p>
 
-<h3 id="platform-1-2-无状态执行者的前提">1.2 无状态执行者的前提</h3>
+<h3 id="platform-3-2-无状态执行者的前提">3.2 无状态执行者的前提</h3>
 
 <p>执行者无状态，前提是状态外置：</p>
 <table>
@@ -276,7 +288,7 @@ flowchart LR
       <tr><td>用量与成本</td><td>存储</td><td>执行面回写</td></tr>
   </tbody>
 </table>
-<p><strong>执行面不写状态，是控制面落库在前还是执行面回写在后，取决于一致性要求。</strong> 当前实现的顺序是「落库先于投递」——结果先落下来，再投递给用户。这条顺序保证用户收到的结果一定在库里留过痕。</p>
+<p>执行面不写状态这句话要加一个限定：执行面回写的是事实记录，不是控制状态。当前实现的顺序是「落库先于投递」，结果先落下来，再投递给用户。这条顺序保证用户收到的结果一定在库里留过痕。</p>
 <p>当前实现与完全分离之间，缺三样东西：</p>
 <table>
   <thead>
@@ -288,45 +300,9 @@ flowchart LR
       <tr><td>接管</td><td>进程挂掉后未完成的动作没人接手</td></tr>
   </tbody>
 </table>
-<p>三样里最要紧的是最后一样。<strong>没有接管语义的高可用只是副本数。</strong> 换掉一台机器，落在它上面的那一半活儿不会自动转给别人。</p>
+<p>三样里最要紧的是最后一样。没有接管语义的高可用只是副本数。换掉一台机器，落在它上面的那一半活儿不会自动转给别人。</p>
 
-<h3 id="platform-1-3-调度与亲和">1.3 调度与亲和</h3>
-
-<p>执行者无状态之后，调度就成了一个独立问题：</p>
-<table>
-  <thead>
-    <tr><th scope="col">亲和维度</th><th scope="col">好处</th><th scope="col">代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>租户亲和</td><td>一个租户的负载不互相影响</td><td>负载不均</td></tr>
-      <tr><td>会话亲和</td><td>同一会话的步骤落在同一台</td><td>热点</td></tr>
-      <tr><td>无亲和</td><td>均衡</td><td>每次要重新装配上下文</td></tr>
-  </tbody>
-</table>
-<p><strong>亲和与均衡是对立的</strong>，选哪个取决于瓶颈在哪。上下文装配很贵时倾向会话亲和；模型配额是瓶颈时倾向无亲和。</p>
-<p>这条判断没有普适答案，只有针对瓶颈的答案。<strong>先测出瓶颈在哪，再选亲和维度</strong>，反过来就会在解决一个不存在的问题。</p>
-
-<h3 id="platform-1-4-分离带来的新问题">1.4 分离带来的新问题</h3>
-
-<p>分离不是免费的，它引入四类新问题：</p>
-<table>
-  <thead>
-    <tr><th scope="col">问题</th><th scope="col">原因</th><th scope="col">常见处置</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>状态与计算的版本错配</td><td>状态写完了，用的是旧版本</td><td>状态带版本号，读时校验</td></tr>
-      <tr><td>跨执行者的幂等</td><td>同一步被两个执行者跑</td><td>幂等键 + 租约</td></tr>
-      <tr><td>租约过期</td><td>执行者跑得比租约久</td><td>租约续期或心跳</td></tr>
-      <tr><td>故障域变大</td><td>一处故障影响多个执行者</td><td>亲和与故障域错开</td></tr>
-  </tbody>
-</table>
-<p>第三类最容易被忽略。租约是用来防止两个执行者同时跑同一步的，但<strong>租约过期时，那个还在跑的步骤并没有停</strong>。处置办法是让执行者主动续租，而不是让租约自然过期。</p>
-<p>第二类与第三类合起来构成一组反直觉的事实：<strong>租约既是防重复执行的机制，也是制造重复执行的机制。</strong> 租约写得太短，执行者跑到一半被判定为过期，第二个执行者接手，同一步跑了两遍。</p>
-<hr>
-
-<h2 id="platform-2-多租户隔离">2. 多租户隔离</h2>
-
-<h3 id="platform-2-1-三个维度上的隔离">2.1 三个维度上的隔离</h3>
+<h3 id="platform-3-3-三个隔离维度">3.3 三个隔离维度</h3>
 
 <p>多租户不是「一个字段加过滤」，三个维度要分开看：</p>
 <table>
@@ -339,7 +315,6 @@ flowchart LR
       <tr><td>故障</td><td>谁的故障影响谁</td><td>资源池与故障域</td></tr>
   </tbody>
 </table>
-<p>只做第一个维度是最常见的做法，也是最容易出事的做法——数据隔离做好了，但一个租户的大批量导出把整个库的 IO 打满，另一个租户的查询跟着变慢。<strong>数据隔离解决的是「谁看得见」，计算隔离解决的是「谁用得起」。</strong></p>
 <div class="mermaid">
 flowchart TB
     R["一次请求"] --> D["数据维度<br/>谁能看到哪些行"]
@@ -349,36 +324,50 @@ flowchart TB
     C --> C1["配额 · 背压 · 亲和"]
     F --> F1["资源池 · 故障域"]
 </div>
+<p>只做第一个维度是最常见的做法，也是最容易出事的做法。数据隔离做好了，一个租户的大批量导出仍然可以把整个库的 IO 打满。三个维度要一起设计，缺一个都会在规模上来之后补课。</p>
 
-<h3 id="platform-2-2-作用域要在查询层强制">2.2 作用域要在查询层强制</h3>
+<h2 id="platform-4-调度-租约与分离的新问题">4. 调度、租约与分离的新问题</h2>
 
-<p>数据隔离的强度取决于作用域在哪一层生效：</p>
+<h3 id="platform-4-1-亲和与均衡">4.1 亲和与均衡</h3>
+
+<p>执行者无状态之后，调度成了一个独立问题：</p>
 <table>
   <thead>
-    <tr><th scope="col">生效位置</th><th scope="col">表现</th></tr>
+    <tr><th scope="col">亲和维度</th><th scope="col">好处</th><th scope="col">代价</th></tr>
   </thead>
   <tbody>
-      <tr><td>查询层强制</td><td>忘记加条件的查询拿不到数据</td></tr>
-      <tr><td>应用层过滤</td><td>漏写一个过滤条件就跨域可见</td></tr>
-      <tr><td>展示层过滤</td><td>数据已经出了库，只是没显示</td></tr>
+      <tr><td>租户亲和</td><td>一个租户的负载不互相影响</td><td>负载不均</td></tr>
+      <tr><td>会话亲和</td><td>同一会话的步骤落在同一台</td><td>热点</td></tr>
+      <tr><td>无亲和</td><td>均衡</td><td>每次要重新装配上下文</td></tr>
   </tbody>
 </table>
-<p>展示层过滤是最危险的一种，因为它的代码看起来是对的——每个接口都检查了权限，只是检查发生在数据取回之后。</p>
-<p>当前实现的做法是<strong>租户与工作区两级作用域</strong>：会话、智能体、资产都在工作区之下，跨域引用一律拒绝。这条约束挡住了「拿总部的口径回答分公司的业务」这类问题。</p>
+<p>亲和与均衡是对立的，选哪个取决于瓶颈在哪。上下文装配很贵时倾向会话亲和；模型配额是瓶颈时倾向无亲和。这条判断没有普适答案，只有针对瓶颈的答案。先测出瓶颈在哪，再选亲和维度，反过来就会在解决一个不存在的问题。</p>
 
-<h3 id="platform-2-3-缓存是最容易破的地方">2.3 缓存是最容易破的地方</h3>
+<h3 id="platform-4-2-租约的两面">4.2 租约的两面</h3>
 
-<p>数据隔离在缓存上最容易失守，原因很简单：查询条件加了租户字段，缓存键忘了加。</p>
-<p><strong>一个按租户键的缓存，配错了键就是跨租户泄露。</strong> 而这类缺陷不会在开发环境暴露——开发环境通常只有一个租户。</p>
-<p>当前实现里有一处已知的缺口：沙箱工具的工作目录没有与租户绑定。这条限制不影响平台内置能力的隔离，但它说明<strong>沙箱这条路径上的隔离是不完整的</strong>——外部代码运行的那一段，文件级的租户边界目前没有落下。</p>
-<p>补这类缺口时的做法有两条约束：隔离要在<strong>写入侧</strong>做，不能只在读取侧做；同一份缓存键的派生规则要有唯一出处，不能各处各写一遍。</p>
-<hr>
+<p>租约用来防止两个执行者同时跑同一步，但它同时制造了重复执行的可能。租约写得短，执行者跑到一半被判定为过期，第二个执行者接手，同一步跑了两遍；租约写得长，挂掉的执行者留下的锁要等很久才释放。</p>
+<p>处置办法是让执行者主动续租，而不是让租约自然过期。租约的时长要按单步最长耗时定，不能按平均耗时定，否则长尾步骤永远在被接管的边缘。</p>
 
-<h2 id="platform-3-高并发-配额与背压">3. 高并发：配额与背压</h2>
+<h3 id="platform-4-3-版本错配与跨执行者幂等">4.3 版本错配与跨执行者幂等</h3>
 
-<h3 id="platform-3-1-硬闸与软闸">3.1 硬闸与软闸</h3>
+<p>分离不是免费的，它引入四类问题：</p>
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">原因</th><th scope="col">常见处置</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>状态与计算的版本错配</td><td>状态写完了，用的是旧版本</td><td>状态带版本号，读时校验</td></tr>
+      <tr><td>跨执行者的幂等</td><td>同一步被两个执行者跑</td><td>幂等键 + 租约</td></tr>
+      <tr><td>租约过期</td><td>执行者跑得比租约久</td><td>租约续期或心跳</td></tr>
+      <tr><td>故障域变大</td><td>一处故障影响多个执行者</td><td>亲和与故障域错开</td></tr>
+  </tbody>
+</table>
+<p>版本错配在滚动发布时最容易出现：控制面已经升级，执行面还是旧版本，读到的状态字段多了一个它不认识的。状态带版本号，读时校验，老执行者遇到新状态就拒绝，比静默按旧结构解析安全。</p>
 
-<p>配额是硬闸还是软闸，决定了并发行为：</p>
+<h2 id="platform-5-高并发-配额与背压">5. 高并发：配额与背压</h2>
+
+<h3 id="platform-5-1-硬闸与软闸">5.1 硬闸与软闸</h3>
+
 <table>
   <thead>
     <tr><th scope="col"></th><th scope="col">硬闸</th><th scope="col">软闸</th></tr>
@@ -389,12 +378,11 @@ flowchart TB
       <tr><td>风险</td><td>用户直接看到失败</td><td>延迟无上限地涨</td></tr>
   </tbody>
 </table>
-<p><strong>并发场景下必须有背压，否则排队长度会变成一个隐形的失败模式。</strong> 队列无限长的时候，用户看到的是「一直在转」，而不是「系统忙」。这两种体验对应的处置完全不同：前者让人一直等，后者让人改时间再来。</p>
+<p>并发场景下必须有背压，否则排队长度会变成一个隐形的失败模式。队列无限长的时候，用户看到的是「一直在转」，而不是「系统忙」。两种体验对应的处置完全不同：前者让人一直等，后者让人改时间再来。</p>
 <p>硬闸适合成本与额度，因为这两项超了必须有人买单；软闸适合突发流量，因为突发本来就要被吸收掉。</p>
 
-<h3 id="platform-3-2-背压落在哪一层">3.2 背压落在哪一层</h3>
+<h3 id="platform-5-2-背压落在哪一层">5.2 背压落在哪一层</h3>
 
-<p>背压的位置有讲究：</p>
 <table>
   <thead>
     <tr><th scope="col">位置</th><th scope="col">好处</th><th scope="col">代价</th></tr>
@@ -406,11 +394,11 @@ flowchart TB
   </tbody>
 </table>
 <p>常见做法是入口做粗判、执行前做硬判：入口按租户配额做一次粗筛，超了立刻回；进了执行流程再按实际排队情况做一次判断。</p>
-<p>当前实现的排队约束是两个数字：同一会话最多排 5 个，最多等 60 秒。超了分别抛出队列满与等待超时两类错误。<strong>它们的价值不在于数值本身，而在于把「忙」变成一句明确的话</strong>——用户收到的是「会话繁忙」，不是一段没有尽头的等待。</p>
+<p>当前实现的排队约束是两个数字：同一会话最多排五个，最多等六十秒。超了分别抛出队列满与等待超时两类错误。它们的价值不在数值本身，而在于把「忙」变成一句明确的话：用户收到的是「会话繁忙」，不是一段没有尽头的等待。</p>
 
-<h3 id="platform-3-3-并发预算">3.3 并发预算</h3>
+<h3 id="platform-5-3-并发预算">5.3 并发预算</h3>
 
-<p>一个租户能占掉多少资源，这件事要算清楚，否则配额就只能拍脑袋。</p>
+<p>一个租户能占掉多少资源，这件事要算清楚，否则配额只能拍脑袋。</p>
 <table>
   <thead>
     <tr><th scope="col">资源</th><th scope="col">被什么占住</th><th scope="col">失控的样子</th></tr>
@@ -422,15 +410,14 @@ flowchart TB
       <tr><td>存储与向量</td><td>一次检索</td><td>知识库变大之后检索变慢</td></tr>
   </tbody>
 </table>
-<p>这四项的共同点是<strong>占用时长差异极大</strong>。一次模型调用几秒，一个排队会话可能几分钟，一个沙箱实例几分钟到几十分钟。配额如果只按次数算，长任务会挤掉短任务——<strong>按占用时长折算成额度，比按次数算更贴近真实成本。</strong></p>
+<p>这四项的共同点是占用时长差异极大。一次模型调用几秒，一个排队会话可能几分钟，一个沙箱实例几分钟到几十分钟。配额如果只按次数算，长任务会挤掉短任务。按占用时长折算成额度，比按次数算更贴近真实成本。</p>
 <p>当前实现的会话级成本闸门已经带上了「本轮之前累计花掉的成本」，成本这一维有了会话级的口径。次数与并发这两维目前是固定的常量，还不是按租户配置的预算。</p>
-<hr>
 
-<h2 id="platform-4-高可用-降级与恢复">4. 高可用：降级与恢复</h2>
+<h2 id="platform-6-高可用-降级-故障域与演练">6. 高可用：降级、故障域与演练</h2>
 
-<h3 id="platform-4-1-降级层级">4.1 降级层级</h3>
+<h3 id="platform-6-1-降级层级">6.1 降级层级</h3>
 
-<p>高可用不是「永不故障」，而是「故障时退化而不是停摆」。降级要有明确的层级：</p>
+<p>高可用不是「永不故障」，是「故障时退化而不是停摆」。降级要有明确的层级：</p>
 <table>
   <thead>
     <tr><th scope="col">层级</th><th scope="col">退化到什么</th><th scope="col">用户看到</th></tr>
@@ -443,7 +430,6 @@ flowchart TB
       <tr><td>五级</td><td>明确不可用</td><td>明确的失败</td></tr>
   </tbody>
 </table>
-<p><strong>降级要有一个明确的方向：先牺牲能力的多样性，再牺牲响应体验，最后才是可用性。</strong> 反过来做（先关流式再关能力）会让用户在关键时刻发现最需要的能力没了。</p>
 <div class="mermaid">
 flowchart LR
     L1["一级<br/>关掉非核心扩展能力"] --> L2["二级<br/>模型降级"]
@@ -451,12 +437,11 @@ flowchart LR
     L3 --> L4["四级<br/>只读"]
     L4 --> L5["五级<br/>明确不可用"]
 </div>
-<p>每一级降级都要能被单独触发与验证，否则真故障时不敢用。</p>
-<p>平台里已经有两套概念与之对应：降级是「能用，但能力不如完整版」，不可用是「不能用，调用即失败」。未配置模型供应时，对话以 503 结束而不是返回一个看起来正常的假回答——<strong>明确的失败也是可用性的一种。</strong></p>
+<p>降级要有一个明确的方向：先牺牲能力的多样性，再牺牲响应体验，最后才是可用性。反过来做，先关流式再关能力，会让用户在关键时刻发现最需要的能力没了。</p>
+<p>每一级降级都要能被单独触发与验证，否则真故障时不敢用。平台里已经有两套概念与之对应：降级是「能用，但能力不如完整版」，不可用是「不能用，调用即失败」。未配置模型供应时，对话以 503 结束而不是返回一个看起来正常的假回答。明确的失败也是可用性的一种。</p>
 
-<h3 id="platform-4-2-故障域">4.2 故障域</h3>
+<h3 id="platform-6-2-故障域与亲和">6.2 故障域与亲和</h3>
 
-<p>故障域的大小决定了一次故障的影响面：</p>
 <table>
   <thead>
     <tr><th scope="col">故障域</th><th scope="col">例子</th><th scope="col">影响面</th></tr>
@@ -470,13 +455,12 @@ flowchart LR
       <tr><td>一个可用区</td><td>机房故障</td><td>一个可用区</td></tr>
   </tbody>
 </table>
-<p>故障域与亲和维度是一对：亲和把负载聚在一起，好处是上下文不用重复装配，代价是故障域跟着变大。<strong>这两个参数要一起调</strong>，分开调就会出现「亲和很好，一台机器挂掉全挂」的组合。</p>
+<p>故障域与亲和维度是一对：亲和把负载聚在一起，好处是上下文不用重复装配，代价是故障域跟着变大。两个参数要一起调，分开调就会出现「亲和很好，一台机器挂掉全挂」的组合。</p>
 
-<h3 id="platform-4-3-恢复演练">4.3 恢复演练</h3>
+<h3 id="platform-6-3-恢复演练">6.3 恢复演练</h3>
 
-<p><strong>恢复能力只能靠演练证明，不能靠代码审查证明。</strong> 演练要跑真实路径：真的备份、真的恢复、真的校验恢复出来的数据可用；只走一遍流程的演练证明不了任何事。</p>
-<p>演练要按故障域从大到小做。只演练「一次调用失败」而不演练「进程重启后未完成的会话怎么办」，等于没演练。</p>
-<p>演练要能回答三个问题：</p>
+<p>恢复能力只能靠演练证明，不能靠代码审查证明。演练要跑真实路径：真的备份、真的恢复、真的校验恢复出来的数据可用；只走一遍流程的演练证明不了任何事。</p>
+<p>演练要按故障域从大到小做。只演练「一次调用失败」而不演练「进程重启后未完成的会话怎么办」，等于没演练。演练要能回答三个问题：</p>
 <table>
   <thead>
     <tr><th scope="col">问题</th><th scope="col">答不上来说明</th></tr>
@@ -487,11 +471,10 @@ flowchart LR
       <tr><td>重建期间用户在看到什么</td><td>用户侧没有兜底设计</td></tr>
   </tbody>
 </table>
-<p>平台当前的持续集成里已经有一道备份恢复演练，它证明的是备份脚本与恢复脚本本身跑得通。<strong>它没有覆盖的是「进程挂掉后未完成的会话」这一类</strong>——那一类需要的不是备份恢复，是接管语义。</p>
+<p>平台当前的持续集成里已经有一道备份恢复演练，它证明的是备份脚本与恢复脚本本身跑得通。它没有覆盖「进程挂掉后未完成的会话」这一类，那一类需要的不是备份恢复，是接管语义。</p>
 
-<h3 id="platform-4-4-高可用的账">4.4 高可用的账</h3>
+<h3 id="platform-6-4-高可用的账">6.4 高可用的账</h3>
 
-<p>高可用是要花钱的，这笔账要摆出来：</p>
 <table>
   <thead>
     <tr><th scope="col">手段</th><th scope="col">成本</th><th scope="col">换来什么</th></tr>
@@ -504,15 +487,13 @@ flowchart LR
       <tr><td>恢复演练</td><td>人的时间</td><td>上面几条真的有效</td></tr>
   </tbody>
 </table>
-<p><strong>没有演练的高可用只是架构图。</strong> 而演练的成本主要在人的时间上，这一项往往没有出现在预算表里。</p>
-<p>还有一笔账很少被列出来：<strong>熔断的账</strong>。熔断按动作名计数，且必须是进程内共享的单例——多副本部署时，进程内共享只保证单副本内有效，跨副本的熔断当前没有。故障转移因此比预期慢。<strong>这一条要写进容量评估，而不是等真出事再算。</strong></p>
-<hr>
+<p>没有演练的高可用只是架构图。演练的成本主要在人的时间上，这一项往往没有出现在预算表里。</p>
+<p>还有一笔账很少被列出来：熔断的账。熔断按动作名计数，且必须是进程内共享的单例；多副本部署时，进程内共享只保证单副本内有效，跨副本的熔断当前没有，故障转移因此比预期慢。这一条要写进容量评估，而不是等真出事再算。</p>
 
-<h2 id="platform-5-判据">5. 判据</h2>
+<h2 id="platform-7-落地反思-缺口-次序与核心价值">7. 落地反思：缺口、次序与核心价值</h2>
 
-<h3 id="platform-5-1-五个问题">5.1 五个问题</h3>
+<h3 id="platform-7-1-五个判据">7.1 五个判据</h3>
 
-<p>判断这一层的能力到不到位，看五个问题：</p>
 <table>
   <thead>
     <tr><th scope="col">问题</th><th scope="col">答不上来意味着</th></tr>
@@ -525,11 +506,10 @@ flowchart LR
       <tr><td>每一级降级有没有单独演练过</td><td>真故障时不敢用</td></tr>
   </tbody>
 </table>
-<p>五个问题都能在一次演练或一次代码走查里得到答案。<strong>答不上来的那一条，就是接下来要排的工程债。</strong></p>
+<p>五个问题都能在一次演练或一次代码走查里得到答案。答不上来的那一条，就是接下来要排的工程债。</p>
 
-<h3 id="platform-5-2-当前实现的缺口清单">5.2 当前实现的缺口清单</h3>
+<h3 id="platform-7-2-当前实现的缺口清单">7.2 当前实现的缺口清单</h3>
 
-<p>按上面的问法，把当前实现的差距列成一张单子：</p>
 <table>
   <thead>
     <tr><th scope="col">缺口</th><th scope="col">影响面</th><th scope="col">属于哪类债</th></tr>
@@ -543,11 +523,10 @@ flowchart LR
       <tr><td>降级层级有定义，没有逐级演练</td><td>真故障时降级不敢开</td><td>高可用</td></tr>
   </tbody>
 </table>
-<p>这六条不是同一种债：前两条要改结构，中间两条要改实现，后两条要补流程与测试。<strong>把它们混在一张优先级表里排期，通常的做法是把前两条无限期推迟</strong>——因为它们都不影响功能演示。</p>
+<p>这六条不是同一种债：前两条要改结构，中间两条要改实现，后两条要补流程与测试。把它们混在一张优先级表里排期，通常的做法是把前两条无限期推迟，因为它们都不影响功能演示。</p>
 
-<h3 id="platform-5-3-推进的次序">5.3 推进的次序</h3>
+<h3 id="platform-7-3-推进的次序">7.3 推进的次序</h3>
 
-<p>如果要排一个次序，合理的顺序是：</p>
 <table>
   <thead>
     <tr><th scope="col">顺序</th><th scope="col">先做哪一件</th><th scope="col">理由</th></tr>
@@ -561,7 +540,12 @@ flowchart LR
   </tbody>
 </table>
 <p>第五条放在最后不是因为它不重要，而是因为<strong>在没有租约与接管的情况下拆开控制面，等于把状态从一处搬到两处</strong>，多出来的问题比解决的多。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-3" href="#platform-0-2-阅读路径建议">0.2 阅读路径建议</a><a class="reading-toc-link level-2" href="#platform-1-数算分离-控制面与执行面">1. 数算分离：控制面与执行面</a><a class="reading-toc-link level-3" href="#platform-1-1-分界在哪">1.1 分界在哪</a><a class="reading-toc-link level-3" href="#platform-1-2-无状态执行者的前提">1.2 无状态执行者的前提</a><a class="reading-toc-link level-3" href="#platform-1-3-调度与亲和">1.3 调度与亲和</a><a class="reading-toc-link level-3" href="#platform-1-4-分离带来的新问题">1.4 分离带来的新问题</a><a class="reading-toc-link level-2" href="#platform-2-多租户隔离">2. 多租户隔离</a><a class="reading-toc-link level-3" href="#platform-2-1-三个维度上的隔离">2.1 三个维度上的隔离</a><a class="reading-toc-link level-3" href="#platform-2-2-作用域要在查询层强制">2.2 作用域要在查询层强制</a><a class="reading-toc-link level-3" href="#platform-2-3-缓存是最容易破的地方">2.3 缓存是最容易破的地方</a><a class="reading-toc-link level-2" href="#platform-3-高并发-配额与背压">3. 高并发：配额与背压</a><a class="reading-toc-link level-3" href="#platform-3-1-硬闸与软闸">3.1 硬闸与软闸</a><a class="reading-toc-link level-3" href="#platform-3-2-背压落在哪一层">3.2 背压落在哪一层</a><a class="reading-toc-link level-3" href="#platform-3-3-并发预算">3.3 并发预算</a><a class="reading-toc-link level-2" href="#platform-4-高可用-降级与恢复">4. 高可用：降级与恢复</a><a class="reading-toc-link level-3" href="#platform-4-1-降级层级">4.1 降级层级</a><a class="reading-toc-link level-3" href="#platform-4-2-故障域">4.2 故障域</a><a class="reading-toc-link level-3" href="#platform-4-3-恢复演练">4.3 恢复演练</a><a class="reading-toc-link level-3" href="#platform-4-4-高可用的账">4.4 高可用的账</a><a class="reading-toc-link level-2" href="#platform-5-判据">5. 判据</a><a class="reading-toc-link level-3" href="#platform-5-1-五个问题">5.1 五个问题</a><a class="reading-toc-link level-3" href="#platform-5-2-当前实现的缺口清单">5.2 当前实现的缺口清单</a><a class="reading-toc-link level-3" href="#platform-5-3-推进的次序">5.3 推进的次序</a></nav></details></aside>
+
+<h3 id="platform-7-4-这套结构真正守住的是什么">7.4 这套结构真正守住的是什么</h3>
+
+<p>数算分离与三维隔离守住的不是「能扛多少并发」，是<strong>故障与负载的影响面可以被预先说清</strong>。一个租户的突发会影响谁、一台机器挂掉会丢什么、一次降级会牺牲哪一层能力，这些问题在事故发生前就有答案，而不是在事故复盘里才第一次被讨论。</p>
+<p>代价是结构复杂度上升：状态要外置、执行要无状态、租约与接管要单独设计。当前实现只走了其中一部分，把剩下的缺口列在明面上。这个选择让系统现在更简单，也让下一次扩容的边界可预期。真正危险的不是有缺口，是缺口没有被写下来。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-加机器解决不了的那部分">1. 引言：加机器解决不了的那部分</a><a class="reading-toc-link level-3" href="#platform-1-1-一个租户的大导出拖慢所有人">1.1 一个租户的大导出拖慢所有人</a><a class="reading-toc-link level-3" href="#platform-1-2-进程一挂-未完成的轮次停住">1.2 进程一挂，未完成的轮次停住</a><a class="reading-toc-link level-3" href="#platform-1-3-容量问题先要结构答案">1.3 容量问题先要结构答案</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-多租户就是加个字段吗">2. 方案瓶颈：多租户就是加个字段吗</a><a class="reading-toc-link level-3" href="#platform-2-1-只做数据隔离">2.1 只做数据隔离</a><a class="reading-toc-link level-3" href="#platform-2-2-缓存键漏了租户">2.2 缓存键漏了租户</a><a class="reading-toc-link level-3" href="#platform-2-3-副本数不等于高可用">2.3 副本数不等于高可用</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-数算分离与三维隔离">3. 架构破局：数算分离与三维隔离</a><a class="reading-toc-link level-3" href="#platform-3-1-控制面与执行面">3.1 控制面与执行面</a><a class="reading-toc-link level-3" href="#platform-3-2-无状态执行者的前提">3.2 无状态执行者的前提</a><a class="reading-toc-link level-3" href="#platform-3-3-三个隔离维度">3.3 三个隔离维度</a><a class="reading-toc-link level-2" href="#platform-4-调度-租约与分离的新问题">4. 调度、租约与分离的新问题</a><a class="reading-toc-link level-3" href="#platform-4-1-亲和与均衡">4.1 亲和与均衡</a><a class="reading-toc-link level-3" href="#platform-4-2-租约的两面">4.2 租约的两面</a><a class="reading-toc-link level-3" href="#platform-4-3-版本错配与跨执行者幂等">4.3 版本错配与跨执行者幂等</a><a class="reading-toc-link level-2" href="#platform-5-高并发-配额与背压">5. 高并发：配额与背压</a><a class="reading-toc-link level-3" href="#platform-5-1-硬闸与软闸">5.1 硬闸与软闸</a><a class="reading-toc-link level-3" href="#platform-5-2-背压落在哪一层">5.2 背压落在哪一层</a><a class="reading-toc-link level-3" href="#platform-5-3-并发预算">5.3 并发预算</a><a class="reading-toc-link level-2" href="#platform-6-高可用-降级-故障域与演练">6. 高可用：降级、故障域与演练</a><a class="reading-toc-link level-3" href="#platform-6-1-降级层级">6.1 降级层级</a><a class="reading-toc-link level-3" href="#platform-6-2-故障域与亲和">6.2 故障域与亲和</a><a class="reading-toc-link level-3" href="#platform-6-3-恢复演练">6.3 恢复演练</a><a class="reading-toc-link level-3" href="#platform-6-4-高可用的账">6.4 高可用的账</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-缺口-次序与核心价值">7. 落地反思：缺口、次序与核心价值</a><a class="reading-toc-link level-3" href="#platform-7-1-五个判据">7.1 五个判据</a><a class="reading-toc-link level-3" href="#platform-7-2-当前实现的缺口清单">7.2 当前实现的缺口清单</a><a class="reading-toc-link level-3" href="#platform-7-3-推进的次序">7.3 推进的次序</a><a class="reading-toc-link level-3" href="#platform-7-4-这套结构真正守住的是什么">7.4 这套结构真正守住的是什么</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/21/platform-40-event-driven-agent-os/"><small>← 上一篇</small><span>事件驱动 Agent OS 与长任务平台</span></a></div><div></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

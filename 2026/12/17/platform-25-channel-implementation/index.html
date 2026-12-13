@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 25 · 渠道接入实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="渠道这一块要把五个外部平台的入站消息归一化成一次内部对话，再把结果编码回各平台的格式。这一篇讲归一化、验签、服务账号、出站投递这四段。">
+  <meta name="description" content="渠道接入最危险的失败不是「消息没进来」，而是「消息进来了，身份是假的」：外部平台重投导致同一句话答两遍，所有渠道共用系统身份导致出事查不到人，对话成功了消息却没送出去。这一篇讲这套实现怎么把三个方向的口子收紧。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 25 · 渠道接入实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/17/platform-25-channel-implementation/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="渠道这一块要把五个外部平台的入站消息归一化成一次内部对话，再把结果编码回各平台的格式。这一篇讲归一化、验签、服务账号、出站投递这四段。">
+  <meta property="og:description" content="渠道接入最危险的失败不是「消息没进来」，而是「消息进来了，身份是假的」：外部平台重投导致同一句话答两遍，所有渠道共用系统身份导致出事查不到人，对话成功了消息却没送出去。这一篇讲这套实现怎么把三个方向的口子收紧。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-17T10:00:00.000Z">
@@ -209,55 +209,62 @@
 <h1>模块 25 · 渠道接入实现</h1>
 
 <blockquote>
-  <p>渠道这一块要把五个外部平台的入站消息归一化成一次内部对话，再把结果编码回各平台的格式。这一篇讲归一化、验签、服务账号、出站投递这四段。</p>
+  <p>渠道接入最危险的失败不是「消息没进来」，而是「消息进来了，身份是假的」：外部平台重投导致同一句话答两遍，所有渠道共用系统身份导致出事查不到人，对话成功了消息却没送出去。这一篇讲这套实现怎么把三个方向的口子收紧。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-渠道接错-错在-看起来正常">1. 引言：渠道接错，错在「看起来正常」</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>渠道的数据</td><td>三张表 · 端点</td><td>2 节</td></tr>
-      <tr><td>2</td><td>入站</td><td>五套适配 · 验签与解密 · 统一归一化</td><td>3 节</td></tr>
-      <tr><td>3</td><td>服务账号</td><td>为什么要有它 · 没登记会怎样</td><td>2 节</td></tr>
-      <tr><td>4</td><td>出站</td><td>外发队列 · 投递记录 · 密钥加密</td><td>3 节</td></tr>
-      <tr><td>5</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-重投让同一句话被回答两遍">1.1 重投让同一句话被回答两遍</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>外部平台的回调有超时限制。平台发出消息，等不到及时响应就判为失败，过一会儿再投一次。如果第一次其实已经处理成功，只是响应慢了，第二次就会把同一句话再送进对话。</p>
+<p>后果不只是重复回答。两轮对话各自扣一次额度，各自写一份审计，各自可能调用一次外部工具。用户看到两条相似的回答，财务看到两笔不该有的成本，排查时还要解释为什么同一条消息有两个轮次。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 渠道的数据"] --> B["2 入站"]
-    B --> C["3 服务账号"]
-    C --> D["4 出站"]
-    D --> E["5 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-五个渠道共用一个身份-出事查不到人">1.2 五个渠道共用一个身份，出事查不到人</h3>
 
-<h2 id="platform-1-渠道的数据">1. 渠道的数据</h2>
+<p>渠道消息没有真实用户。早期实现给所有渠道一个硬编码的系统用户标识与系统智能体标识，消息以这个身份发起对话。审计流水里全是同一个主体，分不清是哪个渠道、哪个工作区、哪一次配置。</p>
+<p>硬编码还把权限隔离堵死了。所有渠道共用一个身份，意味着没法按渠道限制「这个渠道只能访问哪些知识库」。渠道越多，这个身份越像一把万能钥匙。</p>
 
-<h3 id="platform-1-1-三张表">1.1 三张表</h3>
+<h3 id="platform-1-3-对话成功了-消息可能没送出去">1.3 对话成功了，消息可能没送出去</h3>
+
+<p>出站如果走同步请求，外部平台响应慢会直接拖住对话。改成异步之后，对话先完成，消息进队列等待投递；投递失败与对话成功就分开了。</p>
+<p>用户看到智能体「正在输入」，随后什么都没收到；系统里这一轮却是成功的。没有投递记录，这个缺口无法对账。</p>
+<p>三个问题的共同点是：系统状态看起来正常，外部世界看到的结果不对。渠道层的设计要围绕「对账」来做，而不是围绕「能收发」来做。</p>
+
+<h2 id="platform-2-方案瓶颈-为什么不能为每个平台写一条完整链路">2. 方案瓶颈：为什么不能为每个平台写一条完整链路</h2>
+
+<h3 id="platform-2-1-五套格式-五套签名-复制五遍就是五套逻辑">2.1 五套格式、五套签名，复制五遍就是五套逻辑</h3>
+
+<p>飞书、钉钉、企业微信、Web、接口，五个入口的消息格式不同、签名算法不同、加解密方式不同。最直接的做法是每家写一条完整链路：验签、解析、驱动对话、编码回复、发送。</p>
+<p>第一条链路两周写完，第二条复制一份改字段，第三条发现前两条的幂等处理不一样。五个平台五套逻辑，加一个平台要再复制一遍，改一个公共规则要改五处。渠道层要先解决的是「把差异收在一处」。</p>
+
+<h3 id="platform-2-2-同步处理回调-超时会把平台逼成重投">2.2 同步处理回调，超时会把平台逼成重投</h3>
+
+<p>回调端点如果同步跑完整个对话，外部平台等的是几十秒甚至几分钟。大多数平台等不了这么久，超时后判为失败并重投，重投又撞上幂等。</p>
+<p>同步处理还会把外部平台的抖动传进来：平台慢，对话就慢；平台重试，对话就跑两遍。入站需要一个「先收下、再处理」的边界。</p>
+
+<h3 id="platform-2-3-出站同步会拖住对话">2.3 出站同步会拖住对话</h3>
+
+<p>回复要发回外部平台，同步发送意味着对话的完成时间取决于对方的接口。对方限流、超时、维护，都会让这一轮对话卡在最后一步。</p>
+<p>把发送挪到异步队列能解决拖住的问题，代价是「对话成功」与「消息送达」不再是同一件事。这个代价必须用投递记录来补，否则用户与运维都看不到消息到底送没送出去。</p>
+
+<h2 id="platform-3-架构破局-入站归一化-出站编码分离">3. 架构破局：入站归一化，出站编码分离</h2>
+
+<h3 id="platform-3-1-三张表与两个方向的配置">3.1 三张表与两个方向的配置</h3>
 
 <table>
   <thead>
     <tr><th scope="col">表</th><th scope="col">职责</th><th scope="col">关键列</th></tr>
   </thead>
   <tbody>
-      <tr><td><code>channels</code></td><td>渠道定义</td><td>id / tenant_id / type / status / inbound_config / outbound_config / <strong>service_account</strong>(JSONB)</td></tr>
+      <tr><td><code>channels</code></td><td>渠道定义</td><td>id / tenant_id / type / status / inbound_config / outbound_config / service_account(JSONB)</td></tr>
       <tr><td><code>channel_deliveries</code></td><td>投递记录</td><td>id / channel_id / external_message_id / status / payload / error / delivered_at</td></tr>
       <tr><td><code>channel_secrets</code></td><td>回调密钥</td><td>channel_id / encrypted_secret / key_version</td></tr>
   </tbody>
 </table>
-<p>入站配置与出站配置分开两列，因为两个方向的配置内容完全不同——入站是验签密钥与加解密参数，出站是应用凭证与发送参数。</p>
-<p>投递记录带外部消息标识，这是与外部平台对账的依据：平台说发出去了，外部平台说收到了，用这个标识对上。</p>
-
-<h3 id="platform-1-2-端点">1.2 端点</h3>
-
+<p>入站配置与出站配置分开两列，因为两个方向的配置内容完全不同：入站是验签密钥与加解密参数，出站是应用凭证与发送参数。</p>
+<p>投递记录带外部消息标识，这是与外部平台对账的依据。平台说发出去了，外部平台说收到了，用这个标识对上。</p>
+<p>端点按方向分开：</p>
 <table>
   <thead>
     <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">用途</th></tr>
@@ -271,7 +278,9 @@ flowchart LR
       <tr><td>POST</td><td><code>/v1/channels/{id}/send</code></td><td>出站发送</td></tr>
   </tbody>
 </table>
-<p>入站回调<strong>立刻返回 202</strong>，真正的处理异步做。外部平台的回调有超时限制，同步处理一旦慢就会被判为失败，然后重投——重投又会撞上幂等。</p>
+
+<h3 id="platform-3-2-入站链路-先收下-再处理">3.2 入站链路：先收下，再处理</h3>
+
 <div class="mermaid">
 flowchart LR
     EXT["外部平台"] -->|回调| WH["入站端点"]
@@ -284,18 +293,13 @@ flowchart LR
     OUT --> DISP["异步投递"]
     DISP --> DEL["投递记录"]
 </div>
+<p>入站回调立刻返回 202，真正的处理异步做。外部平台的回调有超时限制，同步处理一旦慢就会被判为失败，然后重投，重投又会撞上幂等。先收下、再处理把这段不确定性挡在对话之外。</p>
 <p>入站与出站都是异步的，中间那段同步。归一化之后五个平台的消息在驱动层看起来完全一样，驱动层不知道消息来自哪里。</p>
 
-<h2 id="platform-2-入站">2. 入站</h2>
+<h3 id="platform-3-3-五套适配器-验签是真的在做">3.3 五套适配器，验签是真的在做</h3>
 
-<h3 id="platform-2-1-五套适配">2.1 五套适配</h3>
-
-<p>入站适配器有五个：飞书、钉钉、企业微信、Web、接口。</p>
-<p>每个平台的消息格式不同、签名算法不同、加解密方式不同，所以每家一套适配器。</p>
-
-<h3 id="platform-2-2-验签与解密是真的在做">2.2 验签与解密是真的在做</h3>
-
-<p>这不是占位实现：</p>
+<p>入站适配器有五个：飞书、钉钉、企业微信、Web、接口。每个平台的消息格式不同、签名算法不同、加解密方式不同，所以每家一套适配器。</p>
+<p>验签与解密不是占位实现：</p>
 <table>
   <thead>
     <tr><th scope="col">平台</th><th scope="col">方式</th></tr>
@@ -306,71 +310,84 @@ flowchart LR
       <tr><td>飞书</td><td>按平台规范验签</td></tr>
   </tbody>
 </table>
-<p><strong>验签失败的回调被直接丢弃</strong>，不进入对话流程。这条是安全边界——不验签意味着任何人都能伪造一条「用户发来的消息」，让智能体替他们干活。</p>
+<p>验签失败的回调被直接丢弃，不进入对话流程。这条是安全边界：不验签意味着任何人都能伪造一条「用户发来的消息」，让智能体替他们干活。</p>
 
-<h3 id="platform-2-3-统一归一化">2.3 统一归一化</h3>
+<h3 id="platform-3-4-归一化-驱动层不知道消息来自哪">3.4 归一化：驱动层不知道消息来自哪</h3>
 
-<p>五个渠道的原始消息经同一个门面归一化。归一化后的字段里，<strong>除了渠道类型与原始元数据，其它字段完全一致</strong>。</p>
-<p>这是整条链路能收敛成一个流程的原因。后面驱动对话、装配上下文、写审计的代码不需要知道消息是从哪个平台来的。</p>
-<p>原始元数据保留着，用于排查——外部平台的报错码、请求标识这些信息在归一化后会被丢掉，但排查时往往需要。</p>
+<p>五个渠道的原始消息经同一个门面归一化。归一化后的字段里，除了渠道类型与原始元数据，其它字段完全一致。</p>
+<p>这是整条链路能收敛成一个流程的原因。后面驱动对话、装配上下文、写审计的代码不需要知道消息是从哪个平台来的。加第六个平台，只需要加一套适配器与一个编码器，驱动层不动。</p>
+<p>原始元数据保留着，用于排查。外部平台的报错码、请求标识这些信息在归一化后容易被丢掉，但排查时往往需要。</p>
 
-<h3 id="platform-2-4-幂等在同一个表里">2.4 幂等在同一个表里</h3>
+<h2 id="platform-4-身份与幂等">4. 身份与幂等</h2>
 
-<p>入站幂等用的是 <code>session_inbox</code> 表，与会话接口共用。</p>
-<p>渠道消息会被外部平台重投，重复处理会导致同一句话被回答两遍、额度被扣两次。跨进程可见的原子认领挡住了这一点。</p>
+<h3 id="platform-4-1-服务账号物化">4.1 服务账号物化</h3>
 
-<h2 id="platform-3-服务账号">3. 服务账号</h2>
+<p>渠道进来的消息没有真实用户。这套实现的做法是服务账号物化：渠道配置里登记一个服务账号，消息以这个账号的身份发起对话。</p>
+<p>这一列是迁移 0049 加的，取代了早期硬编码的系统用户标识与系统智能体标识。硬编码的问题是所有渠道共用一个身份，审计流水里全是一个主体，出事查不到人，而且没法按渠道做权限隔离。</p>
 
-<h3 id="platform-3-1-渠道消息以谁的身份发起">3.1 渠道消息以谁的身份发起</h3>
+<h3 id="platform-4-2-没登记就不跑">4.2 没登记就不跑</h3>
 
-<p>渠道进来的消息没有真实用户。平台的做法是<strong>服务账号物化</strong>：渠道配置里登记一个服务账号，消息以这个账号的身份发起对话。</p>
-<p>这列是迁移 0049 加的，取代了早期硬编码的系统用户标识与系统智能体标识。</p>
-<p>硬编码的问题是所有渠道共用一个身份，审计流水里全是一个主体，出事查不到人，而且没法按渠道做权限隔离。</p>
+<p>渠道没有登记服务账号，这一轮不跑，并留一条错误日志。</p>
+<p>不跑而不是用默认账号跑，是因为默认账号会让对话「看起来正常」——用户在工作群里发了消息，机器人有回应，但这个回应不属于任何人，出了问题没人认领。留错误日志是让管理员能发现「我的渠道配了但没生效」。</p>
 
-<h3 id="platform-3-2-没登记就不跑">3.2 没登记就不跑</h3>
+<h3 id="platform-4-3-入站幂等在同一张表里">4.3 入站幂等在同一张表里</h3>
 
-<p><strong>渠道没有登记服务账号，这一轮不跑</strong>，并留一条错误日志。</p>
-<p>不跑而不是用默认账号跑，是因为默认账号会让对话「看起来正常」——用户在工作群里发了消息，机器人有回应，但这个回应不属于任何人，出了问题没人认领。</p>
-<p>留错误日志是让管理员能发现「我的渠道配了但没生效」。</p>
+<p>入站幂等用的是 <code>session_inbox</code> 表，与会话接口共用。渠道消息会被外部平台重投，重复处理会导致同一句话被回答两遍、额度被扣两次。跨进程可见的原子认领挡住了这一点。</p>
+<p>共用一张表的好处是幂等口径统一：不管消息从渠道来还是从会话接口来，同一个标识只认一次。代价是这张表同时承担两种流量，容量规划要按两者之和算。</p>
 
-<h2 id="platform-4-出站">4. 出站</h2>
+<h2 id="platform-5-出站与凭据">5. 出站与凭据</h2>
 
-<h3 id="platform-4-1-外发队列">4.1 外发队列</h3>
+<h3 id="platform-5-1-外发队列与投递记录">5.1 外发队列与投递记录</h3>
 
-<p>出站不走同步请求，走一个外发队列：结果先进队列，由派发器异步投递。</p>
-<p>投递状态落在 <code>channel_deliveries</code> 表里。</p>
-<p>异步的收益是外部平台的响应慢不会拖住对话。代价是投递失败与对话成功是分开的——对话已经回答了，消息可能没送出去。</p>
+<p>出站不走同步请求，走一个外发队列：结果先进队列，由派发器异步投递，投递状态落在 <code>channel_deliveries</code> 表里。</p>
+<div class="mermaid">
+flowchart LR
+    R["一轮对话的结果"] --> Q["外发队列"]
+    Q --> ENC["按平台编码"]
+    ENC --> DISP["派发器投递"]
+    DISP --> REC["channel_deliveries · 投递记录"]
+    DISP -.->|失败| ERR["错误与状态落库"]
+</div>
+<p>异步的收益是外部平台的响应慢不会拖住对话。代价是投递失败与对话成功分开——对话已经回答了，消息可能没送出去。投递记录是补这个缺口的唯一凭据。</p>
 
-<h3 id="platform-4-2-编码与投递分开">4.2 编码与投递分开</h3>
+<h3 id="platform-5-2-编码与投递分开">5.2 编码与投递分开</h3>
 
-<p><code>adapter/outbound/</code> 下按平台分编码器，另有一个统一的编码入口与一个结果落点。</p>
-<p>分开的理由与入站归一化是对称的：出站也要在多个平台格式之间做一次转换，转换逻辑与投递逻辑分开，加一个新平台只加一个编码器。</p>
+<p><code>adapter/outbound/</code> 下按平台分编码器，另有一个统一的编码入口与一个结果落点。分开的理由与入站归一化对称：出站也要在多个平台格式之间做一次转换，转换逻辑与投递逻辑分开，加一个新平台只加一个编码器。</p>
 
-<h3 id="platform-4-3-回调密钥加密">4.3 回调密钥加密</h3>
+<h3 id="platform-5-3-回调密钥加密与主密钥解析链">5.3 回调密钥加密与主密钥解析链</h3>
 
-<p>回调密钥用 AES-GCM 加密后存，密钥版本单独一列。</p>
-<p>主密钥走的是与模型凭据同一套引用解析链——从环境变量、文件、密钥服务或容器挂载里解析，配置项名统一带引用前缀。</p>
-<p>复用同一套解析链的好处是运维只有一套凭据注入流程。</p>
+<p>回调密钥用 AES-GCM 加密后存，密钥版本单独一列。加密器是 <code>AesGcmWebhookCipher</code>，与模型凭据加密器不是同一个类，但用同一种算法与同一把主密钥。</p>
+<p>不共用一个类，是因为附加认证数据不同：模型凭据绑的是协议与地址，回调密钥没有这个约束。</p>
+<p>主密钥走的是与模型凭据同一套引用解析链，从环境变量、文件、密钥服务或容器挂载里解析，配置项名统一带引用前缀。复用同一套解析链的好处是运维只有一套凭据注入流程，坏处是主密钥一换，模型凭据与回调密钥要一起轮换。</p>
 
-<h3 id="platform-4-4-回调密钥的加密器">4.4 回调密钥的加密器</h3>
+<h2 id="platform-6-落地反思-渠道的代价与已知限制">6. 落地反思：渠道的代价与已知限制</h2>
 
-<p>加密器是 <code>AesGcmWebhookCipher</code>，与模型凭据加密器不是同一个类，但用的是同一种算法与同一把主密钥。</p>
-<p>不共用一个类是因为附加认证数据不同——模型凭据绑的是协议与地址，回调密钥没有这个约束。</p>
+<h3 id="platform-6-1-已知限制">6.1 已知限制</h3>
 
-<h2 id="platform-5-已知限制">5. 已知限制</h2>
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现与影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>外发重放没有实现</td><td><code>adapter/outbound/result_sink.py:97</code> 的 <code>replay()</code> 明确抛未实现异常</td></tr>
+      <tr><td>两个平台的解密失败会回落占位内容</td><td>钉钉与企业微信解密失败时回落到占位实现，不报错；排查时很难看出是解密出了问题</td></tr>
+      <tr><td>有一个遗留的租户解析函数直接抛运行时错误</td><td><code>adapter/http/router.py</code> 底部的 <code>_tenant_from_channel</code> 被调用到就会崩</td></tr>
+      <tr><td>出站适配器启动时携带空占位凭据</td><td>真正的凭据要从渠道的出站配置里读，凭据装配不完整</td></tr>
+      <tr><td>编码器里留有未接管的标记</td><td><code>adapter/outbound/encoder.py:97</code> 有一行「会话方案第五阶段」的未接管标记</td></tr>
+  </tbody>
+</table>
 
-<h3 id="platform-5-1-五处">5.1 五处</h3>
+<h3 id="platform-6-2-这套设计的代价">6.2 这套设计的代价</h3>
 
-<p><strong>外发重放没有实现。</strong> <code>adapter/outbound/result_sink.py:97</code> 的 <code>replay()</code> 明确抛未实现异常。</p>
-<p><strong>两个平台的解密失败会回落占位内容。</strong> 钉钉与企业微信在解密失败时回落到一个占位实现，而不是报错。排查时很难看出是解密出了问题。</p>
-<p><strong>有一个遗留的租户解析函数直接抛运行时错误。</strong> <code>adapter/http/router.py</code> 底部的 <code>_tenant_from_channel</code> 是个遗留辅助函数，被调用到就会崩。</p>
-<p><strong>出站适配器启动时携带空占位凭据。</strong> 真正的凭据要从渠道的出站配置里读，凭据装配不完整。</p>
-<p><strong>编码器里留有未接管的标记。</strong> <code>adapter/outbound/encoder.py:97</code> 有一行「会话方案第五阶段」的未接管标记，说明这里曾经有过一套没接完的方案。</p>
+<p>归一化把五个平台收成一条流程，代价是归一化层要理解每个平台的语义。某个平台的消息字段在归一化时被压平，后面的驱动层就拿不到；想补回来，只能在原始元数据里塞，或者改归一化契约。</p>
+<p>异步出站换来了对话的响应速度，代价是「已回复」与「已送达」不再等价。投递记录能对账，但不能自动重发——重放接口还没实现，失败的消息要人工处理。</p>
+<p>服务账号让每条渠道消息有了明确归属，代价是每个渠道都要配一次，配漏了整条渠道不工作。这个失败是显式的，比共用一个默认身份要好，但它把配置责任明确压给了管理员。</p>
 
-<h3 id="platform-5-2-没覆盖的部分">5.2 没覆盖的部分</h3>
+<h3 id="platform-6-3-核心价值">6.3 核心价值</h3>
 
-<p>这一篇讲渠道。渠道驱动的对话回合与审批策略，归模块 16 与模块 26。凭据解析链的实现，归模块 14。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-渠道的数据">1. 渠道的数据</a><a class="reading-toc-link level-3" href="#platform-1-1-三张表">1.1 三张表</a><a class="reading-toc-link level-3" href="#platform-1-2-端点">1.2 端点</a><a class="reading-toc-link level-2" href="#platform-2-入站">2. 入站</a><a class="reading-toc-link level-3" href="#platform-2-1-五套适配">2.1 五套适配</a><a class="reading-toc-link level-3" href="#platform-2-2-验签与解密是真的在做">2.2 验签与解密是真的在做</a><a class="reading-toc-link level-3" href="#platform-2-3-统一归一化">2.3 统一归一化</a><a class="reading-toc-link level-3" href="#platform-2-4-幂等在同一个表里">2.4 幂等在同一个表里</a><a class="reading-toc-link level-2" href="#platform-3-服务账号">3. 服务账号</a><a class="reading-toc-link level-3" href="#platform-3-1-渠道消息以谁的身份发起">3.1 渠道消息以谁的身份发起</a><a class="reading-toc-link level-3" href="#platform-3-2-没登记就不跑">3.2 没登记就不跑</a><a class="reading-toc-link level-2" href="#platform-4-出站">4. 出站</a><a class="reading-toc-link level-3" href="#platform-4-1-外发队列">4.1 外发队列</a><a class="reading-toc-link level-3" href="#platform-4-2-编码与投递分开">4.2 编码与投递分开</a><a class="reading-toc-link level-3" href="#platform-4-3-回调密钥加密">4.3 回调密钥加密</a><a class="reading-toc-link level-3" href="#platform-4-4-回调密钥的加密器">4.4 回调密钥的加密器</a><a class="reading-toc-link level-2" href="#platform-5-已知限制">5. 已知限制</a><a class="reading-toc-link level-3" href="#platform-5-1-五处">5.1 五处</a><a class="reading-toc-link level-3" href="#platform-5-2-没覆盖的部分">5.2 没覆盖的部分</a></nav></details></aside>
+<p>渠道层真正守住的是<strong>边界上的三件事</strong>：进来之前验签，重复的只认一次，出去之后留一条可对账的记录。</p>
+<p>渠道接入的价值不在支持多少平台。平台数量可以加，真正难的是加完之后驱动层不需要知道又多了一个来源。归一化、幂等、投递记录，三件事把外部世界的不确定性挡在对话之外，让智能体只需要处理一种消息。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-渠道接错-错在-看起来正常">1. 引言：渠道接错，错在「看起来正常」</a><a class="reading-toc-link level-3" href="#platform-1-1-重投让同一句话被回答两遍">1.1 重投让同一句话被回答两遍</a><a class="reading-toc-link level-3" href="#platform-1-2-五个渠道共用一个身份-出事查不到人">1.2 五个渠道共用一个身份，出事查不到人</a><a class="reading-toc-link level-3" href="#platform-1-3-对话成功了-消息可能没送出去">1.3 对话成功了，消息可能没送出去</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-为什么不能为每个平台写一条完整链路">2. 方案瓶颈：为什么不能为每个平台写一条完整链路</a><a class="reading-toc-link level-3" href="#platform-2-1-五套格式-五套签名-复制五遍就是五套逻辑">2.1 五套格式、五套签名，复制五遍就是五套逻辑</a><a class="reading-toc-link level-3" href="#platform-2-2-同步处理回调-超时会把平台逼成重投">2.2 同步处理回调，超时会把平台逼成重投</a><a class="reading-toc-link level-3" href="#platform-2-3-出站同步会拖住对话">2.3 出站同步会拖住对话</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-入站归一化-出站编码分离">3. 架构破局：入站归一化，出站编码分离</a><a class="reading-toc-link level-3" href="#platform-3-1-三张表与两个方向的配置">3.1 三张表与两个方向的配置</a><a class="reading-toc-link level-3" href="#platform-3-2-入站链路-先收下-再处理">3.2 入站链路：先收下，再处理</a><a class="reading-toc-link level-3" href="#platform-3-3-五套适配器-验签是真的在做">3.3 五套适配器，验签是真的在做</a><a class="reading-toc-link level-3" href="#platform-3-4-归一化-驱动层不知道消息来自哪">3.4 归一化：驱动层不知道消息来自哪</a><a class="reading-toc-link level-2" href="#platform-4-身份与幂等">4. 身份与幂等</a><a class="reading-toc-link level-3" href="#platform-4-1-服务账号物化">4.1 服务账号物化</a><a class="reading-toc-link level-3" href="#platform-4-2-没登记就不跑">4.2 没登记就不跑</a><a class="reading-toc-link level-3" href="#platform-4-3-入站幂等在同一张表里">4.3 入站幂等在同一张表里</a><a class="reading-toc-link level-2" href="#platform-5-出站与凭据">5. 出站与凭据</a><a class="reading-toc-link level-3" href="#platform-5-1-外发队列与投递记录">5.1 外发队列与投递记录</a><a class="reading-toc-link level-3" href="#platform-5-2-编码与投递分开">5.2 编码与投递分开</a><a class="reading-toc-link level-3" href="#platform-5-3-回调密钥加密与主密钥解析链">5.3 回调密钥加密与主密钥解析链</a><a class="reading-toc-link level-2" href="#platform-6-落地反思-渠道的代价与已知限制">6. 落地反思：渠道的代价与已知限制</a><a class="reading-toc-link level-3" href="#platform-6-1-已知限制">6.1 已知限制</a><a class="reading-toc-link level-3" href="#platform-6-2-这套设计的代价">6.2 这套设计的代价</a><a class="reading-toc-link level-3" href="#platform-6-3-核心价值">6.3 核心价值</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/17/platform-24-workflow-engine/"><small>← 上一篇</small><span>工作流引擎实现</span></a></div><div><a href="/2026/12/17/platform-26-governance-implementation/"><small>下一篇 →</small><span>治理实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

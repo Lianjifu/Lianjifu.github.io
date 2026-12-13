@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 17 · Agent Loop 与工具回路 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。">
+  <meta name="description" content="循环是平台最核心的一段代码，也是最容易失控的一段：模型可以一直调工具，工具可以失败，审批可以挂起，客户端可以中途断开。这段代码要保证的是，无论从哪条路退出，状态、用量与错误都落在同一个地方。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 17 · Agent Loop 与工具回路">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/14/platform-17-agent-loop/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。">
+  <meta property="og:description" content="循环是平台最核心的一段代码，也是最容易失控的一段：模型可以一直调工具，工具可以失败，审批可以挂起，客户端可以中途断开。这段代码要保证的是，无论从哪条路退出，状态、用量与错误都落在同一个地方。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-14T10:00:00.000Z">
@@ -209,43 +209,47 @@
 <h1>模块 17 · Agent Loop 与工具回路</h1>
 
 <blockquote>
-  <p>循环本体是平台最核心的一段代码：模型推理、判定要不要继续、要不要人批准、执行工具、把结果喂回去。这一篇讲循环的五个动作、终止判定为什么收在一点、以及上下文与工具这两条回路的细节。</p>
+  <p>循环是平台最核心的一段代码，也是最容易失控的一段：模型可以一直调工具，工具可以失败，审批可以挂起，客户端可以中途断开。这段代码要保证的是，无论从哪条路退出，状态、用量与错误都落在同一个地方。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-循环失控是默认结局">1. 引言：循环失控是默认结局</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>循环的五个动作</td><td>推理 → 判定 → 审批 → 调用 → 观察 · 状态对象</td><td>2 节</td></tr>
-      <tr><td>2</td><td>终止判定收在一点</td><td>八条判定 · 判定器的参数 · 分散判定的代价</td><td>3 节</td></tr>
-      <tr><td>3</td><td>三道时间闸门</td><td>单步 / 整轮 / 调用失败 · 超时卡在哪</td><td>2 节</td></tr>
-      <tr><td>4</td><td>上下文装配</td><td>六级优先级 · 预算口径同源 · 丢弃顺序</td><td>3 节</td></tr>
-      <tr><td>5</td><td>工具回路</td><td>执行顺序 · 并行与串行 · 审批判定</td><td>3 节</td></tr>
-      <tr><td>6</td><td>三道资源闸门</td><td>会话级成本闸 · 工具配额数的是请求 · 步数上限</td><td>3 节</td></tr>
-      <tr><td>7</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-模型不会自己停">1.1 模型不会自己停</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>一次推理给出一个工具调用，工具返回结果，模型看到结果再推理。这个回路只要没有外力打断，理论上可以一直转下去。模型可能反复调用同一个工具确认同一件事，可能在一轮里请求几十个调用，也可能因为上下文越来越长而越跑越慢。</p>
+<p>指望模型自己判断「该停了」不成立。它没有全局的成本概念，也不知道这一次调用已经把工作区的额度用掉多少。停止条件必须由运行时给出，而且要在每一圈都检查。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 循环的五个动作"] --> B["2 终止判定"]
-    B --> C["3 时间闸门"]
-    C --> D["4 上下文装配"]
-    D --> E["5 工具回路"]
-    E --> F["6 资源闸门"]
-    F --> G["7 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-失败发生在半途">1.2 失败发生在半途</h3>
 
-<h2 id="platform-1-循环的五个动作">1. 循环的五个动作</h2>
+<p>循环跑到一半失败，是最难处理的形态。模型已经吐了一部分文本，工具已经执行了两次，成本已经记了一部分，这时候上游模型超时或者进程收到取消信号。</p>
+<p>如果异常直接穿透，客户端看到的是连接断开，服务端看到的是这一轮没有终态。已经产生的文本丢了，已经花掉的成本没记上，下一轮恢复时不知道该从哪里接。失败本身不可怕，失败之后状态对不上才是问题。</p>
 
-<h3 id="platform-1-1-五个动作">1.1 五个动作</h3>
+<h3 id="platform-1-3-状态散落就没有真相">1.3 状态散落就没有真相</h3>
+
+<p>循环里有太多东西需要跨步骤携带：走了几步、花了多少钱、有没有待审批、同一个工具连续调了几次。这些东西如果分别存在各个分支的局部变量里，任何一处判断都只能看到自己那一小块。</p>
+<p>判定要不要停，需要同时知道步数、成本、审批与空转；结算用量，需要知道这一轮累计花了多少；恢复挂起的审批，需要知道当时请求的是哪一次调用、参数是什么。这些信息必须落在同一个对象上，否则每个出口都要重新拼一次真相。</p>
+<p>这一篇回答三个问题：五个动作怎么串，终止判定为什么只能有一个出口，时间与资源两类闸门各拦什么。</p>
+
+<h2 id="platform-2-方案瓶颈-把判定写在每个分支里">2. 方案瓶颈：把判定写在每个分支里</h2>
+
+<h3 id="platform-2-1-同一个终止条件-两个检查点两个结果">2.1 同一个终止条件，两个检查点两个结果</h3>
+
+<p>步数上限如果在工具调用之后检查，实际允许的步数会比在推理之后检查多一次工具调用。两种写法单独看都说得通，放在同一个循环里就会让「最多八步」这句话失去准确含义。</p>
+<p>分散判定的代价不是多写几行代码，是同一个终止条件在不同路径下行为不一致。测试也很难覆盖，因为触发路径不同，断言写在哪一层都只能证明某一条路径。</p>
+
+<h3 id="platform-2-2-超时按整段生成算-慢客户端会被误杀">2.2 超时按整段生成算，慢客户端会被误杀</h3>
+
+<p>单步超时如果按「整段生成的总时长」计时，一个本身正常、只是客户端消费得慢的请求会被判超时。流式场景里客户端处理速度不受服务端控制，按总时长计时等于把客户端的性能算进了服务端的健康度。</p>
+<p>计时口径必须落在「服务端等下一段输出」上，客户端已经收到但还没处理完的时间不计入。这个口径不改，慢网络下的误杀会一直存在。</p>
+
+<h3 id="platform-2-3-异常穿透-内容与成本一起丢">2.3 异常穿透，内容与成本一起丢</h3>
+
+<p>循环里任何一步抛异常，最省事的做法是让它穿到最外层。穿透的代价不是一次报错，是这一轮的用量结算、滚动摘要、记忆写入全部跳过。用户看到连接断开，后台留下一条没有成本的记录，恢复时也找不到已经生成的内容。半途失败要留下完整证据，异常就不能直接穿出去。</p>
+
+<h2 id="platform-3-架构破局-一个状态对象-一个判定器">3. 架构破局：一个状态对象，一个判定器</h2>
+
+<h3 id="platform-3-1-五个动作与五个文件">3.1 五个动作与五个文件</h3>
 
 <p>循环本体在 <code>backend/runtimes/agent_runtime/src/qzdap_agent_runtime/agent_loop/</code>，五个文件对应五个动作：</p>
 <table>
@@ -261,11 +265,23 @@ flowchart LR
       <tr><td><code>state.py</code></td><td>状态：贯穿整个循环的可变状态</td></tr>
   </tbody>
 </table>
-<p>一轮循环的形状是固定的：<strong>推理 → 判定 → 审批判定 → 调用 → 观察</strong>。</p>
+<p>一轮循环的形状固定：<strong>推理 → 判定 → 审批判定 → 调用 → 观察</strong>。</p>
+<div class="mermaid">
+flowchart LR
+    R["推理"] --> E{"判定"}
+    E -->|继续| AP{"需要审批?"}
+    AP -->|是| HANG["挂起"]
+    AP -->|否| INV["调用工具"]
+    INV --> O["观察结果"]
+    O --> R
+    E -->|退出| DONE["结束"]
+    E -->|中止| ABORT["中止 · 错误事件"]
+</div>
+<p>推理与调用之间夹着判定点，判定点读的是同一个状态对象。退出与中止走两条不同的出口：退出是正常收尾，中止要发错误事件并且照样结算用量。</p>
 
-<h3 id="platform-1-2-状态对象贯穿全程">1.2 状态对象贯穿全程</h3>
+<h3 id="platform-3-2-loopstate-记什么">3.2 LoopState 记什么</h3>
 
-<p>循环的状态放在 <code>state.py</code> 的 <code>LoopState</code> 里。它在整轮内累积：</p>
+<p>循环的状态放在 <code>state.py</code> 的 <code>LoopState</code> 里，整轮累积：</p>
 <table>
   <thead>
     <tr><th scope="col">字段</th><th scope="col">记什么</th></tr>
@@ -280,23 +296,9 @@ flowchart LR
       <tr><td>已产出的内容</td><td>累积的文本与工具结果</td></tr>
   </tbody>
 </table>
-<p>判定器读这个状态，执行器写这个状态。这是「判定收在一点」能成立的前提——所有可能终止循环的信息都在同一个对象上。</p>
-<div class="mermaid">
-flowchart LR
-    R["推理"] --> E{"判定"}
-    E -->|继续| AP{"需要审批?"}
-    AP -->|是| HANG["挂起"]
-    AP -->|否| INV["调用工具"]
-    INV --> O["观察结果"]
-    O --> R
-    E -->|退出| DONE["结束"]
-    E -->|中止| ABORT["中止 · 错误事件"]
-</div>
-<p>推理与调用之间夹着判定点，判定点读的是同一个状态对象。退出与中止走两条不同的出口——退出是正常的收尾，中止要发错误事件并且照样结算用量。</p>
+<p>判定器读这个状态，执行器写这个状态。所有可能终止循环的信息都在同一个对象上，这是「判定收在一点」能成立的前提。</p>
 
-<h2 id="platform-2-终止判定收在一点">2. 终止判定收在一点</h2>
-
-<h3 id="platform-2-1-八条判定">2.1 八条判定</h3>
+<h3 id="platform-3-3-八条判定一次判完">3.3 八条判定一次判完</h3>
 
 <p><code>agent_loop/evaluate.py</code> 的 <code>Evaluator.evaluate</code> 一次性判八条：</p>
 <table>
@@ -314,11 +316,10 @@ flowchart LR
       <tr><td>工具空转</td><td><code>state.stall_count &gt;= stall_limit</code></td><td>退出，带明确错误</td></tr>
   </tbody>
 </table>
-<p>文件头的注释里有一张表，逐条列出了判定依据与结果动作。这张表是这份代码的说明书。</p>
+<p>文件头的注释里有一张表，逐条列出判定依据与结果动作。这张表是这份代码的说明书，改判定顺序之前先读它。</p>
 
-<h3 id="platform-2-2-判定器的参数">2.2 判定器的参数</h3>
+<h3 id="platform-3-4-判定器的参数决定了默认行为">3.4 判定器的参数决定了默认行为</h3>
 
-<p>判定器的构造参数决定了默认行为：</p>
 <table>
   <thead>
     <tr><th scope="col">参数</th><th scope="col">默认</th><th scope="col">含义</th></tr>
@@ -330,18 +331,14 @@ flowchart LR
       <tr><td><code>stall_limit</code></td><td>2</td><td>连续空转几次算空转</td></tr>
   </tbody>
 </table>
-<p><code>base_cost_usd</code> 是这一组参数里最容易被忽略的一个。它的存在让成本闸门从「单轮预算」变成「会话预算」。</p>
+<p><code>base_cost_usd</code> 最容易被忽略。它的存在让成本闸门从「单轮预算」变成「会话预算」，判定器看到的成本与用户实际花掉的钱是同一个口径。</p>
+<p>代码注释里写明了八条判定为什么必须收在一处：<strong>分散正是上一次重构失败的模式</strong>。收在一点之后，任何终止都从同一个函数出来，轮次终态、用量结算、错误事件跟着统一处理。</p>
 
-<h3 id="platform-2-3-为什么不能分散">2.3 为什么不能分散</h3>
+<h2 id="platform-4-时间与资源-两类闸门各拦什么">4. 时间与资源：两类闸门各拦什么</h2>
 
-<p>代码注释里明确写了为什么八条判定要收在一个地方：<strong>分散正是上一次重构失败的模式</strong>。</p>
-<p>分散的后果不是「多写几行」，而是<strong>同一个终止条件在不同分支下行为不一致</strong>。比如步数上限在工具调用之后检查和在推理之后检查，差一次工具调用，结果就不同。这类问题在测试里很难被覆盖，因为触发路径不一样。</p>
-<p>收在一点之后，任何终止都从同一个函数出来，轮次终态、用量结算、错误事件都跟着统一处理。</p>
+<h3 id="platform-4-1-单步超时卡在等下一片">4.1 单步超时卡在等下一片</h3>
 
-<h2 id="platform-3-三道时间闸门">3. 三道时间闸门</h2>
-
-<h3 id="platform-3-1-三个位置">3.1 三个位置</h3>
-
+<p>三道时间闸门的位置与默认值：</p>
 <table>
   <thead>
     <tr><th scope="col">闸门</th><th scope="col">位置</th><th scope="col">默认</th><th scope="col">错误码</th></tr>
@@ -355,14 +352,19 @@ flowchart LR
 <p>两个超时值在 <code>composition/qzdap_app/src/qzdap/composition/settings.py</code> 里配置：</p>
 <pre><code class="language-python">agent_turn_timeout_seconds: float = 300.0
 agent_step_timeout_seconds: float = 120.0</code></pre>
+<p>单步超时的计时口径是等待下一段输出的时间，客户端处理已收到内容的时间不计入。整轮超时是兜底，防的是循环因为反复重试而无限延长。</p>
+<div class="mermaid">
+flowchart TB
+    A["推理 / 调用"] --> B{"单步 120 秒"}
+    B -->|超时| C["AGENT_STEP_TIMEOUT"]
+    B -->|通过| D{"整轮 300 秒"}
+    D -->|超时| E["AGENT_TURN_TIMEOUT"]
+    D -->|通过| F{"成本 / 配额 / 步数"}
+    F -->|超限| G["中止并结算"]
+    F -->|通过| H["下一圈"]
+</div>
 
-<h3 id="platform-3-2-超时卡在等下一片上">3.2 超时卡在等下一片上</h3>
-
-<p>单步超时的计时口径是<strong>等待下一段输出的时间</strong>，不是整段生成的总时长。</p>
-<p>消费者（客户端）处理已经收到的内容所花的时间不计入。这个口径的差别在流式场景里很要紧——一个慢速客户端接一份长回答，如果不按这个口径算，客户端越慢越容易被误杀。</p>
-<p>整轮超时是兜底。它防的是循环因为反复重试而无限延长。</p>
-
-<h3 id="platform-3-3-模型调用失败不当场判死">3.3 模型调用失败不当场判死</h3>
+<h3 id="platform-4-2-模型调用失败不当场判死">4.2 模型调用失败不当场判死</h3>
 
 <p><code>reason.py</code> 之前的版本没有异常处理，上游一抖异常就穿透、整轮死掉。现在的规则分两种情况：</p>
 <table>
@@ -374,15 +376,28 @@ agent_step_timeout_seconds: float = 120.0</code></pre>
       <tr><td>已经吐过东西</td><td>就地收尾</td></tr>
   </tbody>
 </table>
-<p><strong>没吐过就抛出去</strong>，是因为传输层需要能用状态码表达失败。返回一个 200 再在里面塞一个错误事件，对客户端是骗人的——很多客户端只看状态码。</p>
-<p><strong>已经吐过就就地收尾</strong>，是因为内容已经出去了。异常穿透会让已产生的内容丢失，用户看到的是「什么都没有」，而服务端其实已经算过了。</p>
-<p>就地收尾的具体动作是：错误进 <code>state.fatal_error</code> → 判定器中止 → 发错误事件 → <strong>这一轮的用量、滚动摘要、记忆写入照常落库</strong>。</p>
-<p>最后半句是关键。之前异常穿透会把落库步骤全跳过，成本根本没记上，对话上下文里也少了该留的部分。</p>
-<p>轮次终态也跟着改：收到过错误事件的轮次落 <code>failed</code>，不再落 <code>succeeded</code>。改之前的现象是用户看到报错、后台记成功，排查时两边对不上。</p>
+<p>没吐过就抛出去，是因为传输层需要能用状态码表达失败。返回 200 再在里面塞一个错误事件，对只看状态码的客户端是骗人的。</p>
+<p>已经吐过就就地收尾，是因为内容已经出去了。异常穿透会让已产生的内容丢失，用户看到「什么都没有」，服务端其实已经算过账。</p>
+<p>就地收尾的动作是：错误进 <code>state.fatal_error</code> → 判定器中止 → 发错误事件 → <strong>这一轮的用量、滚动摘要、记忆写入照常落库</strong>。之前异常穿透会把这些步骤全部跳过，成本没记上，对话上下文里也少了该留的部分。</p>
+<p>轮次终态也跟着改：收到过错误事件的轮次落 <code>failed</code>，不再落 <code>succeeded</code>。改之前用户看到报错、后台记成功，排查时两边对不上。</p>
 
-<h2 id="platform-4-上下文装配">4. 上下文装配</h2>
+<h3 id="platform-4-3-成本闸门按会话累计">4.3 成本闸门按会话累计</h3>
 
-<h3 id="platform-4-1-六级优先级">4.1 六级优先级</h3>
+<p>成本上限来自智能体配置里的 <code>profile.maxCostUsd</code>，存放在配置画像的自由格式 JSONB 字段里，没有单独的表列。</p>
+<p>判定时用的是会话累计成本：</p>
+<pre><code class="language-python">session_cost = self._base_cost_usd + state.cost_usd</code></pre>
+<p><code>base_cost_usd</code> 是之前那些轮次已经花掉的金额，由会话成本存储对 <code>session_turns.cost_usd</code> 求和得到。改成会话级之前只看单轮，一个会话可以烧掉单轮预算的 N 倍而没有一处拦住它。</p>
+<p>计价回调在循环内按本步用量结算，累积进 <code>state.cost_usd</code>。上限为零表示不限，判定器与成本闸门用同一个口径。</p>
+
+<h3 id="platform-4-4-工具配额数请求-步数上限数循环">4.4 工具配额数请求，步数上限数循环</h3>
+
+<p>工具调用配额来自 <code>profile.maxToolCalls</code>，默认 24。它数的是<strong>模型请求的</strong>调用数，不是执行数。模型一次吐一百个调用，全部执行的话成本与副作用都放大一百倍，数请求数才能在最前面拦住。</p>
+<p>超了直接中止，错误码 <code>AGENT_TOOL_QUOTA_EXCEEDED</code>。这个错误码在两处出现：判定器里，以及 <code>session/turn_runner.py</code> 的另一处检查。</p>
+<p><code>max_steps</code> 默认 8，超过就中止，理由写进错误信息。它和工具配额是两个不同的闸：步数限制循环走了多少轮，配额限制累计请求了多少次工具调用。一个智能体可能步数不多但每步请求很多工具，也可能步数很多但每步都不调工具。</p>
+
+<h2 id="platform-5-上下文装配">5. 上下文装配</h2>
+
+<h3 id="platform-5-1-六级优先级">5.1 六级优先级</h3>
 
 <p><code>context/builder.py</code> 的装配按固定优先级排六级：</p>
 <table>
@@ -398,17 +413,16 @@ agent_step_timeout_seconds: float = 120.0</code></pre>
       <tr><td>6</td><td>本轮输入与工具结果</td></tr>
   </tbody>
 </table>
-<p>第 1、2、6 级<strong>永不降级</strong>。第 6 级最重要——工具结果丢了，模型就是在编。</p>
-<p>专家的指令单独成段，来源标记为 <code>expert</code>，与智能体的五段提示词分开溯源。这样看上下文时能分清哪一段是智能体本身的设定、哪一段是每步选出来的专家的设定。</p>
+<p>第 1、2、6 级<strong>永不降级</strong>。第 6 级最要紧——工具结果丢了，模型就是在编。</p>
+<p>专家的指令单独成段，来源标记为 <code>expert</code>，与智能体的五段提示词分开溯源。看上下文时能分清哪一段是智能体本身的设定，哪一段是每步选出来的专家的设定。</p>
 
-<h3 id="platform-4-2-预算口径同源">4.2 预算口径同源</h3>
+<h3 id="platform-5-2-预算口径同源">5.2 预算口径同源</h3>
 
 <p>预算比例是模型上下文窗口的七成：</p>
 <pre><code class="language-python">BUDGET_RATIO = 0.70</code></pre>
-<p>注释里记着这段的历史：<strong>之前这里是硬编码 8000</strong>，与压缩器按窗口乘 0.7 是两套口径。同一段内容在装配环节和压缩环节按不同标准判断，会出现「装配时放过了、压缩时判定超限」这类不一致。</p>
-<p>现在装配与压缩共用同一个比例常量，两个环节对「超没超」的判断一致。</p>
+<p>注释里记着这段的历史：之前这里是硬编码 8000，与压缩器按窗口乘 0.7 是两套口径。同一段内容在装配环节和压缩环节按不同标准判断，会出现「装配时放过了、压缩时判定超限」这类不一致。现在两个环节共用同一个比例常量。</p>
 
-<h3 id="platform-4-3-丢弃顺序">4.3 丢弃顺序</h3>
+<h3 id="platform-5-3-丢弃顺序按可再生性">5.3 丢弃顺序按可再生性</h3>
 
 <p>超预算时按固定顺序丢：</p>
 <table>
@@ -422,25 +436,25 @@ agent_step_timeout_seconds: float = 120.0</code></pre>
       <tr><td>4</td><td>租户与用户上下文</td></tr>
   </tbody>
 </table>
-<p>丢弃时带上原因标记（<code>filtered_reason="over_budget"</code>），这样能查清一段内容是被裁掉的还是本来就没有。</p>
-<p>顺序的依据是可再生性：知识片段丢了这次答不全，下次还能再召回；租户上下文丢了，模型不知道在替谁办事。</p>
+<p>丢弃时带上原因标记（<code>filtered_reason="over_budget"</code>），能查清一段内容是被裁掉的还是本来就没有。</p>
+<p>顺序的依据是可再生性：知识片段这次丢了下次还能再召回；租户上下文丢了，模型不知道在替谁办事。</p>
 
-<h3 id="platform-4-4-降级标记">4.4 降级标记</h3>
+<h3 id="platform-5-4-降级标记不是错误码">5.4 降级标记不是错误码</h3>
 
 <p>召回失败时给这次回复打降级标记，透传到流式输出的每一块上。</p>
-<p>降级标记与错误码是<strong>分开的两个概念</strong>。错误码是错误，进了错误码枚举；降级标记是「这次回答可能不完整」，不进错误码枚举，前端按策略折叠或提示。</p>
-<p>混在一起会有一个实际问题：前端按错误码做统一的错误处理，而降级不是错误——用户仍然拿到了回答，只是可能不完整。把它当错误处理会让一段可用的回答变成一片红。</p>
+<p>降级标记与错误码是两个概念。错误码进错误码枚举；降级标记表示「这次回答可能不完整」，不进枚举，前端按策略折叠或提示。</p>
+<p>混在一起会出问题：前端按错误码做统一错误处理，而降级不是错误——用户仍然拿到了回答。把它当错误处理，一段可用的回答会变成一片红。</p>
 
-<h2 id="platform-5-工具回路">5. 工具回路</h2>
+<h2 id="platform-6-工具回路">6. 工具回路</h2>
 
-<h3 id="platform-5-1-执行顺序固定">5.1 执行顺序固定</h3>
+<h3 id="platform-6-1-技能-沙箱-目录工具-单口执行">6.1 技能 → 沙箱 → 目录工具，单口执行</h3>
 
 <p>工具执行走 <code>adapter/graph/tools.py</code> 的 <code>ModuleToolRuntime</code>，顺序是：</p>
 <pre><code class="language-text">技能 → 沙箱 → 目录工具</code></pre>
-<p><strong>同名时技能先执行。</strong> 这个顺序在业务篇讲过：管理员特意上传的东西比平台自带的东西更能代表工作区的意图。</p>
-<p>落到工具模块时只有<strong>一个执行口</strong>。所有风险判定、审计、幂等都发生在这个口上，不因为走了哪个分支而绕过。</p>
+<p>同名时技能先执行。管理员特意上传的东西比平台自带的东西更能代表工作区的意图。</p>
+<p>落到工具模块时只有一个执行口。风险判定、审计、幂等都发生在这个口上，不因为走了哪个分支而绕过。</p>
 
-<h3 id="platform-5-2-并行与串行">5.2 并行与串行</h3>
+<h3 id="platform-6-2-只读并行-其余串行">6.2 只读并行，其余串行</h3>
 
 <p>一轮里模型返回多个工具调用时：</p>
 <table>
@@ -453,16 +467,11 @@ agent_step_timeout_seconds: float = 120.0</code></pre>
       <tr><td>有副作用 / 高风险 / 需审批</td><td>串行执行</td></tr>
   </tbody>
 </table>
-<p>结果按<strong>模型请求的顺序</strong>还原，不是按完成顺序——模型可能按请求里的先后关系理解结果。</p>
-<p>只读的判据是三条同时成立：无副作用、风险等级为低、不需要审批。<strong>判不出来就串行。</strong></p>
+<p>结果按<strong>模型请求的顺序</strong>还原，不按完成顺序——模型可能按请求里的先后关系理解结果。只读的判据是三条同时成立：无副作用、风险等级为低、不需要审批。判不出来就串行。</p>
 
-<h3 id="platform-5-3-审批判定">5.3 审批判定</h3>
+<h3 id="platform-6-3-审批挂起与四项校验">6.3 审批挂起与四项校验</h3>
 
-<p>审批的判定在 <code>agent_loop/runner.py</code> 的 <code>_approval_for</code>，走策略守卫得出结论。</p>
-<p>需要审批的绑定由 <code>adapter/tools/tool_binding_adapter.py:161</code> 标注——两个条件满足其一：绑定声明了需要确认，或者风险等级不是低。</p>
-
-<h3 id="platform-5-4-挂起与恢复">5.4 挂起与恢复</h3>
-
+<p>审批判定在 <code>agent_loop/runner.py</code> 的 <code>_approval_for</code>，走策略守卫得出结论。需要审批的绑定由 <code>adapter/tools/tool_binding_adapter.py:161</code> 标注，两个条件满足其一：绑定声明了需要确认，或者风险等级不是低。</p>
 <p>挂起路径：<code>graph/runner.py:566</code> → <code>_request_approval</code> → 发审批事件 → 写 <code>session_turns.pending_approval</code>。</p>
 <p>恢复路径：<code>session_router.py:525/546</code> → <code>CopilotSessionService.decide_approval</code> → 四项校验 → 带续跑标记重跑 → <code>_finish_pending</code> 执行被批的那次调用。</p>
 <p>四项校验是：</p>
@@ -477,50 +486,34 @@ agent_step_timeout_seconds: float = 120.0</code></pre>
       <tr><td>参数摘要一致</td><td>参数被改过的不执行</td></tr>
   </tbody>
 </table>
-<p>最后一项在业务篇讲过：挂起与恢复之间隔着时间，参数可能被改过。指纹挡住了执行的不是用户批准的那次调用。</p>
+<p>最后一项针对的是挂起与恢复之间的时间差：参数可能被改过，指纹挡住执行的不是用户批准的那次调用。</p>
 
-<h3 id="platform-5-5-渠道下不挂起">5.5 渠道下不挂起</h3>
+<h3 id="platform-6-4-渠道下不暴露需审批工具">6.4 渠道下不暴露需审批工具</h3>
 
-<p>消息渠道里，需要审批的工具<strong>不暴露给模型</strong>。</p>
-<p>这条判断在工具绑定那层做——绑定读取时就把这类工具滤掉，模型看不到就不会请求。</p>
+<p>消息渠道里，需要审批的工具不暴露给模型。这条判断在工具绑定那层做——绑定读取时就把这类工具滤掉，模型看不到就不会请求。</p>
+<p>渠道没有审批界面，用户也无法在一次消息里完成「挂起—批准—续跑」。把工具藏起来比事后拒绝更干净，模型不会因为请求被拒而反复重试。</p>
 
-<h2 id="platform-6-三道资源闸门">6. 三道资源闸门</h2>
+<h2 id="platform-7-落地反思-循环的边界">7. 落地反思：循环的边界</h2>
 
-<h3 id="platform-6-1-成本闸门是会话级的">6.1 成本闸门是会话级的</h3>
-
-<p>成本上限来自智能体配置里的 <code>profile.maxCostUsd</code>。这个字段在配置画像里，是一个自由格式的 JSONB 字段，没有单独的表列。</p>
-<p>判定时用的是会话累计成本：</p>
-<pre><code class="language-python">session_cost = self._base_cost_usd + state.cost_usd</code></pre>
-<p><code>base_cost_usd</code> 是<strong>之前那些轮次</strong>已经花掉的，由会话成本存储对 <code>session_turns.cost_usd</code> 求和得到。</p>
-<p>改成会话级之前，只看单轮。一个会话可以烧掉预算是单轮预算的 N 倍，而没有任何一处拦住它。</p>
-<p>计价回调在循环内按「本步用量」结算，累积进 <code>state.cost_usd</code>。</p>
-<p>上限为零表示不限。判定器与成本闸门用同一个口径。</p>
-
-<h3 id="platform-6-2-工具配额数的是请求">6.2 工具配额数的是请求</h3>
-
-<p>工具调用配额来自 <code>profile.maxToolCalls</code>，默认 24。</p>
-<p>它数的是<strong>模型请求的</strong>调用数，不是执行数。模型一次吐一百个调用，全部执行的话成本与副作用都放大一百倍。所以数请求数是对的。</p>
-<p>超了直接中止，错误码 <code>AGENT_TOOL_QUOTA_EXCEEDED</code>。这个错误码在两处出现：判定器里，以及 <code>session/turn_runner.py</code> 的另一处检查。</p>
-
-<h3 id="platform-6-3-步数上限">6.3 步数上限</h3>
-
-<p><code>max_steps</code> 默认 8。超过就中止，理由写进错误信息里。</p>
-<p>步数上限与工具配额是两个不同的闸：步数限制的是「循环走了多少轮」，工具配额限制的是「累计请求了多少次工具调用」。一个智能体可能步数不多但每步请求很多工具，也可能步数很多但每步都不调工具。</p>
-
-<h2 id="platform-7-已知限制">7. 已知限制</h2>
-
-<h3 id="platform-7-1-五处">7.1 五处</h3>
+<h3 id="platform-7-1-五处已知限制">7.1 五处已知限制</h3>
 
 <p><strong>成本上限只能通过配置画像配。</strong> 前端的智能体表单没有这个字段，只能通过接口更新智能体配置时传。</p>
 <p><strong>上下文超限这条判定在循环内实际不可达。</strong> 判定器有 <code>context_overflow</code> 参数，但压缩器自己处理超限——走的是「压缩后仍超限就抛 <code>CONTEXT_TOO_LARGE</code>」，不是循环的终止条件。</p>
-<p><strong>没有反思与自我修正机制。</strong> 工具失败时只是把错误文本回灌给模型，让它自己决定换不换策略。平台只在「同样的工具连续空转」时插一句提示。</p>
+<p><strong>没有反思与自我修正机制。</strong> 工具失败时只是把错误文本回灌给模型，让它自己决定换不换策略。平台只在同样的工具连续空转时插一句提示。</p>
 <p><strong>空转守卫只在连续调用完全相同的工具时触发。</strong> 换了工具但同样失败，不算空转。</p>
 <p><strong>专家重选每一步都做。</strong> 第一步沿用已装好的专家，之后每步重选。装配失败时沿用当前专家。</p>
 
-<h3 id="platform-7-2-没覆盖的部分">7.2 没覆盖的部分</h3>
+<h3 id="platform-7-2-这些限制说明什么">7.2 这些限制说明什么</h3>
 
-<p>这一篇讲循环本体。事件种类与帧格式的细节在下一篇。委派的深度校验与子会话创建，归模块 19。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-循环的五个动作">1. 循环的五个动作</a><a class="reading-toc-link level-3" href="#platform-1-1-五个动作">1.1 五个动作</a><a class="reading-toc-link level-3" href="#platform-1-2-状态对象贯穿全程">1.2 状态对象贯穿全程</a><a class="reading-toc-link level-2" href="#platform-2-终止判定收在一点">2. 终止判定收在一点</a><a class="reading-toc-link level-3" href="#platform-2-1-八条判定">2.1 八条判定</a><a class="reading-toc-link level-3" href="#platform-2-2-判定器的参数">2.2 判定器的参数</a><a class="reading-toc-link level-3" href="#platform-2-3-为什么不能分散">2.3 为什么不能分散</a><a class="reading-toc-link level-2" href="#platform-3-三道时间闸门">3. 三道时间闸门</a><a class="reading-toc-link level-3" href="#platform-3-1-三个位置">3.1 三个位置</a><a class="reading-toc-link level-3" href="#platform-3-2-超时卡在等下一片上">3.2 超时卡在等下一片上</a><a class="reading-toc-link level-3" href="#platform-3-3-模型调用失败不当场判死">3.3 模型调用失败不当场判死</a><a class="reading-toc-link level-2" href="#platform-4-上下文装配">4. 上下文装配</a><a class="reading-toc-link level-3" href="#platform-4-1-六级优先级">4.1 六级优先级</a><a class="reading-toc-link level-3" href="#platform-4-2-预算口径同源">4.2 预算口径同源</a><a class="reading-toc-link level-3" href="#platform-4-3-丢弃顺序">4.3 丢弃顺序</a><a class="reading-toc-link level-3" href="#platform-4-4-降级标记">4.4 降级标记</a><a class="reading-toc-link level-2" href="#platform-5-工具回路">5. 工具回路</a><a class="reading-toc-link level-3" href="#platform-5-1-执行顺序固定">5.1 执行顺序固定</a><a class="reading-toc-link level-3" href="#platform-5-2-并行与串行">5.2 并行与串行</a><a class="reading-toc-link level-3" href="#platform-5-3-审批判定">5.3 审批判定</a><a class="reading-toc-link level-3" href="#platform-5-4-挂起与恢复">5.4 挂起与恢复</a><a class="reading-toc-link level-3" href="#platform-5-5-渠道下不挂起">5.5 渠道下不挂起</a><a class="reading-toc-link level-2" href="#platform-6-三道资源闸门">6. 三道资源闸门</a><a class="reading-toc-link level-3" href="#platform-6-1-成本闸门是会话级的">6.1 成本闸门是会话级的</a><a class="reading-toc-link level-3" href="#platform-6-2-工具配额数的是请求">6.2 工具配额数的是请求</a><a class="reading-toc-link level-3" href="#platform-6-3-步数上限">6.3 步数上限</a><a class="reading-toc-link level-2" href="#platform-7-已知限制">7. 已知限制</a><a class="reading-toc-link level-3" href="#platform-7-1-五处">7.1 五处</a><a class="reading-toc-link level-3" href="#platform-7-2-没覆盖的部分">7.2 没覆盖的部分</a></nav></details></aside>
+<p>五处限制指向同一个取舍：循环保持小，把策略留给外层。自我修正、专家稳定性、成本配置的入口，都可以做成循环之外的一层，但那样会让循环的状态对象多出一批它不该知道的东西。</p>
+<p>另一个观察是，两道最有效的闸门都不是「让模型变聪明」，而是硬性计数：步数与工具请求数。模型无法感知这两笔账，只有运行时替它记。把控制点放在模型看不见的地方，比在提示词里写「不要调太多次」可靠。</p>
+
+<h3 id="platform-7-3-循环真正守住的东西">7.3 循环真正守住的东西</h3>
+
+<p>这套循环守住的不是「模型能调工具」，而是<strong>任何一次退出都有据可查</strong>：为什么停、停在哪一步、花了多少、有没有待审批、已产出的内容有没有落库。八条判定收在一点、状态对象贯穿全程、半途失败仍然结算，都是为了这一件事。</p>
+<p>代价是循环本体不能太聪明。它不反思、不规划、不替模型选择策略，只负责推进与记账。这些能力放在外层，换实现时循环不用动。</p>
+<p>事件种类与帧格式的细节归模块 18，委派的深度校验与子会话创建归模块 19。循环不替外层做决定，它只保证每个决定都能被追溯到一次具体的推理或调用。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-循环失控是默认结局">1. 引言：循环失控是默认结局</a><a class="reading-toc-link level-3" href="#platform-1-1-模型不会自己停">1.1 模型不会自己停</a><a class="reading-toc-link level-3" href="#platform-1-2-失败发生在半途">1.2 失败发生在半途</a><a class="reading-toc-link level-3" href="#platform-1-3-状态散落就没有真相">1.3 状态散落就没有真相</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-把判定写在每个分支里">2. 方案瓶颈：把判定写在每个分支里</a><a class="reading-toc-link level-3" href="#platform-2-1-同一个终止条件-两个检查点两个结果">2.1 同一个终止条件，两个检查点两个结果</a><a class="reading-toc-link level-3" href="#platform-2-2-超时按整段生成算-慢客户端会被误杀">2.2 超时按整段生成算，慢客户端会被误杀</a><a class="reading-toc-link level-3" href="#platform-2-3-异常穿透-内容与成本一起丢">2.3 异常穿透，内容与成本一起丢</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-一个状态对象-一个判定器">3. 架构破局：一个状态对象，一个判定器</a><a class="reading-toc-link level-3" href="#platform-3-1-五个动作与五个文件">3.1 五个动作与五个文件</a><a class="reading-toc-link level-3" href="#platform-3-2-loopstate-记什么">3.2 LoopState 记什么</a><a class="reading-toc-link level-3" href="#platform-3-3-八条判定一次判完">3.3 八条判定一次判完</a><a class="reading-toc-link level-3" href="#platform-3-4-判定器的参数决定了默认行为">3.4 判定器的参数决定了默认行为</a><a class="reading-toc-link level-2" href="#platform-4-时间与资源-两类闸门各拦什么">4. 时间与资源：两类闸门各拦什么</a><a class="reading-toc-link level-3" href="#platform-4-1-单步超时卡在等下一片">4.1 单步超时卡在等下一片</a><a class="reading-toc-link level-3" href="#platform-4-2-模型调用失败不当场判死">4.2 模型调用失败不当场判死</a><a class="reading-toc-link level-3" href="#platform-4-3-成本闸门按会话累计">4.3 成本闸门按会话累计</a><a class="reading-toc-link level-3" href="#platform-4-4-工具配额数请求-步数上限数循环">4.4 工具配额数请求，步数上限数循环</a><a class="reading-toc-link level-2" href="#platform-5-上下文装配">5. 上下文装配</a><a class="reading-toc-link level-3" href="#platform-5-1-六级优先级">5.1 六级优先级</a><a class="reading-toc-link level-3" href="#platform-5-2-预算口径同源">5.2 预算口径同源</a><a class="reading-toc-link level-3" href="#platform-5-3-丢弃顺序按可再生性">5.3 丢弃顺序按可再生性</a><a class="reading-toc-link level-3" href="#platform-5-4-降级标记不是错误码">5.4 降级标记不是错误码</a><a class="reading-toc-link level-2" href="#platform-6-工具回路">6. 工具回路</a><a class="reading-toc-link level-3" href="#platform-6-1-技能-沙箱-目录工具-单口执行">6.1 技能 → 沙箱 → 目录工具，单口执行</a><a class="reading-toc-link level-3" href="#platform-6-2-只读并行-其余串行">6.2 只读并行，其余串行</a><a class="reading-toc-link level-3" href="#platform-6-3-审批挂起与四项校验">6.3 审批挂起与四项校验</a><a class="reading-toc-link level-3" href="#platform-6-4-渠道下不暴露需审批工具">6.4 渠道下不暴露需审批工具</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-循环的边界">7. 落地反思：循环的边界</a><a class="reading-toc-link level-3" href="#platform-7-1-五处已知限制">7.1 五处已知限制</a><a class="reading-toc-link level-3" href="#platform-7-2-这些限制说明什么">7.2 这些限制说明什么</a><a class="reading-toc-link level-3" href="#platform-7-3-循环真正守住的东西">7.3 循环真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/14/platform-16-turn-orchestration/"><small>← 上一篇</small><span>会话与轮次编排实现</span></a></div><div><a href="/2026/12/15/platform-18-sse-protocol/"><small>下一篇 →</small><span>SSE 流式协议</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

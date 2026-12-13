@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 21 · 技能与沙箱实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="技能是管理员上传的代码包，跑在沙箱里。这一篇讲技能与工具怎么在同一个入口上共存、沙箱容器怎么加固、以及当前隔离强度到哪为止。">
+  <meta name="description" content="技能是管理员上传的代码包，平台替它起容器、给资源、放网络。上传者可信不代表代码可信，技能包里的声明更不可信。这一篇讲技能怎么和工具共用一个入口、沙箱怎么在声明之外重新校验、容器加固到哪一步，以及当前隔离强度到哪里为止。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 21 · 技能与沙箱实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/16/platform-21-skill-sandbox/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="技能是管理员上传的代码包，跑在沙箱里。这一篇讲技能与工具怎么在同一个入口上共存、沙箱容器怎么加固、以及当前隔离强度到哪为止。">
+  <meta property="og:description" content="技能是管理员上传的代码包，平台替它起容器、给资源、放网络。上传者可信不代表代码可信，技能包里的声明更不可信。这一篇讲技能怎么和工具共用一个入口、沙箱怎么在声明之外重新校验、容器加固到哪一步，以及当前隔离强度到哪里为止。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-16T10:00:00.000Z">
@@ -209,75 +209,86 @@
 <h1>模块 21 · 技能与沙箱实现</h1>
 
 <blockquote>
-  <p>技能是管理员上传的代码包，跑在沙箱里。这一篇讲技能与工具怎么在同一个入口上共存、沙箱容器怎么加固、以及当前隔离强度到哪为止。</p>
+  <p>技能是管理员上传的代码包，平台替它起容器、给资源、放网络。上传者可信不代表代码可信，技能包里的声明更不可信。这一篇讲技能怎么和工具共用一个入口、沙箱怎么在声明之外重新校验、容器加固到哪一步，以及当前隔离强度到哪里为止。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-上传的代码要在平台里跑">1. 引言：上传的代码要在平台里跑</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>技能是什么</td><td>两张表 · 与工具的统一入口 · 网络策略三档</td><td>3 节</td></tr>
-      <tr><td>2</td><td>沙箱运行时</td><td>两种执行器 · 容器加固 · 镜像白名单 · 作业校验</td><td>4 节</td></tr>
-      <tr><td>3</td><td>工具协议接入</td><td>JSON-RPC · 探测接口</td><td>2 节</td></tr>
-      <tr><td>4</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-技能不是配置-是代码">1.1 技能不是配置，是代码</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>工具是平台自己实现的动作，技能是管理员上传的代码包。它可以在容器里读文件、跑命令、发网络请求。一个写错的技能会拖垮宿主，一个恶意的技能会尝试提权、读凭据、把数据发出去。</p>
+<p>平台对技能的第一道判断不是「它想做什么」，而是「它能碰到什么」。这道判断不能由技能包自己声明。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 技能是什么"] --> B["2 沙箱运行时"]
-    B --> C["3 工具协议接入"]
-    C --> D["4 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-声明来自上传者-不可信">1.2 声明来自上传者，不可信</h3>
 
-<h2 id="platform-1-技能是什么">1. 技能是什么</h2>
+<p>技能包会声明自己需要多少 CPU、多少内存、要不要网络。这些声明是配置的一部分，写在上传的清单里。</p>
+<p>上传者可能填错，也可能故意填大。平台如果直接按声明分配资源，一个声明「不受限」的技能就拿到了出网权限；如果按声明决定要不要断网，低风险技能也可能给自己开一个口子。</p>
 
-<h3 id="platform-1-1-两张表">1.1 两张表</h3>
+<h3 id="platform-1-3-出网是最难收回的权限">1.3 出网是最难收回的权限</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">表</th><th scope="col">职责</th><th scope="col">关键列</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>admin_skill_packages</code></td><td>技能包</td><td>id / tenant_id / name / version / manifest(JSONB) / <strong>network_policy</strong>(ENUM) / cpu_quota / memory_bytes / timeout_seconds / status</td></tr>
-      <tr><td><code>admin_skill_invocations</code></td><td>调用记录</td><td>id / skill_id / turn_id / status / input / output / duration_ms</td></tr>
-  </tbody>
-</table>
-<p>技能包的关键列里，四个是资源约束：网络策略、CPU 配额、内存上限、超时时间。这四个在创建时就必须声明完整。</p>
+<p>文件读写、进程执行、资源占用，这些都能在容器边界内收住。出网不一样：一旦容器能连外网，数据就可以离开平台，攻击面从容器内部扩展到整个互联网。</p>
+<p>网络策略因此不能只有「开」和「关」两个状态，还要有「谁能开、开到什么程度、开了之后记不记」。这一篇回答：技能与工具怎么共存、沙箱侧怎么重新校验、容器加固与网络收窄各挡什么。</p>
+
+<h2 id="platform-2-方案瓶颈-普通容器加信任声明">2. 方案瓶颈：普通容器加信任声明</h2>
+
+<h3 id="platform-2-1-普通容器挡不住模型生成的代码">2.1 普通容器挡不住模型生成的代码</h3>
+
+<p>用一个普通 Docker 容器跑技能，能隔离文件系统与进程，但容器共享宿主内核。内核漏洞、危险的系统调用、错误的挂载配置，都可能让容器里的代码影响到宿主。</p>
+<p>技能代码的来源比普通业务代码更不可控：它可能由管理员手写，也可能由模型辅助生成。隔离强度要按「代码可能主动尝试越界」来设计，不能按「代码会乖乖做事」来设计。</p>
+
+<h3 id="platform-2-2-信任技能包里的资源声明">2.2 信任技能包里的资源声明</h3>
+
+<p>按技能包声明的 CPU、内存、超时直接创建容器，实现最简单。声明为 0 或负数时容器起不来，声明一个极大的值时会挤占其它工作区。</p>
+<p>资源声明只能作为上限参考，实际分配必须有一层下限保护与范围校验。校验放在沙箱侧，不能放在技能侧——技能侧传什么都不算数。</p>
+
+<h3 id="platform-2-3-网络策略只有开关-没有目标">2.3 网络策略只有开关，没有目标</h3>
+
+<p>只做「断网 / 出网」两档，出网之后不限定目标，等于把整个互联网暴露给技能。域名级白名单是更合理的形态，但它需要一套出站代理与域名解析，当前代码还没有落地。</p>
+<p>在两档之内，能做的是把「开」的范围收窄到可出网，而不是字面意义的「不受限」；再对低风险技能强制断网，把不需要网络的技能挡在敞口之外。</p>
+
+<h2 id="platform-3-架构破局-统一入口-沙箱侧重新校验">3. 架构破局：统一入口，沙箱侧重新校验</h2>
+
+<h3 id="platform-3-1-技能与工具同一张白名单">3.1 技能与工具同一张白名单</h3>
+
+<p>智能体的工具白名单里，技能与工具统一进同一个字段，都通过绑定读取器取出来。</p>
+<p>执行时的顺序是技能 → 沙箱 → 目录工具，同名时技能先执行。这样智能体的配置格式统一——「这个智能体会哪些动作」是一个列表，不需要区分两类。代价是命名冲突要靠执行顺序解决，而顺序规则只有一条，管理员看不出自己踩了坑。</p>
+
+<h3 id="platform-3-2-声明侧收窄一次-执行侧再收窄一次">3.2 声明侧收窄一次，执行侧再收窄一次</h3>
+
 <p><code>network_policy</code> 是建表时定义的枚举，在迁移 0005 里，取值三种：<code>none</code> / <code>default</code> / <code>unrestricted</code>。</p>
-<p>调用记录带轮次标识，所以能查出「这次对话调了哪个技能」。</p>
-
-<h3 id="platform-1-2-与工具共用一个入口">1.2 与工具共用一个入口</h3>
-
-<p>智能体的工具白名单里，<strong>技能与工具统一进同一个字段</strong>，都通过绑定读取器取出来。</p>
-<p>执行时的顺序是技能 → 沙箱 → 目录工具，同名时技能先执行。</p>
-<p>这样设计的收益是智能体的配置格式统一——「这个智能体会哪些动作」是一个列表，不需要区分两类。代价是命名冲突要靠执行顺序解决，而顺序规则只有一条，管理员看不出自己踩了坑。</p>
-
-<h3 id="platform-1-3-网络策略的三档与收窄">1.3 网络策略的三档与收窄</h3>
-
-<p>声明的三档是：<code>none</code>（完全断开）、<code>default</code>（默认）、<code>unrestricted</code>（不受限）。</p>
-<p><strong>运行时实际只认两档。</strong> 沙箱服务的作业校验里：</p>
+<p>运行时实际只认两档。沙箱服务的作业校验里：</p>
 <pre><code class="language-python">network = str(limits_raw.get("network") or "none")
 if network not in {"none", "bridge"}:
     network = "none"</code></pre>
-<p>不在允许集合里的一律收窄成完全断开。这是一条<strong>白名单式收窄</strong>——声明的权限只能被收紧，不能被放宽。</p>
-<p>而 <code>unrestricted</code> 这个取值在运行时会被映射成 <code>bridge</code>（可出网），不是字面意思的「不受限」。</p>
+<p>不在允许集合里的一律收窄成完全断开。这是白名单式收窄——声明的权限只能被收紧，不能被放宽。<code>unrestricted</code> 在运行时会被映射成 <code>bridge</code>（可出网），不是字面意思的「不受限」。</p>
+<p>容器创建时再收一次：</p>
+<pre><code class="language-python">network = "none" if job.limits.network != "bridge" else "bridge"</code></pre>
+<p>同一条规则执行两次：声明侧把未知值收成断网，执行侧把非 <code>bridge</code> 的值收成断网。</p>
 
-<h3 id="platform-1-4-低风险技能强制断网">1.4 低风险技能强制断网</h3>
+<h3 id="platform-3-3-低风险技能强制断网">3.3 低风险技能强制断网</h3>
 
-<p>还有一条覆盖规则：<strong>风险等级为低的技能，强制完全断网</strong>，不管它声明了什么。</p>
-<p>理由是低风险技能不需要出网——它做的是本地计算类的动作。给一个不需要网络的技能开网络，是纯粹的敞口。</p>
+<p>还有一条覆盖规则：风险等级为低的技能，强制完全断网，不管它声明了什么。</p>
+<p>低风险技能做的是本地计算类动作，不需要出网。给一个不需要网络的技能开网络，是纯粹的敞口。这条规则把「低风险」从一个展示标签变成了一个执行约束。</p>
 
-<h2 id="platform-2-沙箱运行时">2. 沙箱运行时</h2>
+<h3 id="platform-3-4-权限只减不增">3.4 权限只减不增</h3>
 
-<h3 id="platform-2-1-两种执行器">2.1 两种执行器</h3>
+<div class="mermaid">
+flowchart LR
+    D["技能包声明<br/>none / default / unrestricted"] --> N{"沙箱侧收窄"}
+    N -->|"未知值"| X["强制 none"]
+    N -->|"unrestricted"| B["映射为 bridge"]
+    N -->|"none"| X
+    B --> R{"风险等级"}
+    R -->|"低"| X
+    R -->|"非低"| C["容器 network=bridge"]
+    X --> C2["容器 network=none"]
+</div>
+<p>三条规则叠在一起，结果是：声明只提供上限，沙箱侧只做减法，低风险直接归零。没有任何一条路径能把权限放大到声明之外。</p>
+
+<h2 id="platform-4-沙箱运行时">4. 沙箱运行时</h2>
+
+<h3 id="platform-4-1-两种执行器">4.1 两种执行器</h3>
 
 <p>沙箱运行时在 <code>backend/runtimes/sandbox_runtime/src/qzdap/runtimes/sandbox_runtime/</code>：</p>
 <table>
@@ -293,10 +304,9 @@ if network not in {"none", "bridge"}:
       <tr><td><code>app.py</code></td><td>运行时应用</td></tr>
   </tbody>
 </table>
-<p><code>executor.py</code> 里有两种实现：一个通过 Docker 引擎接口跑 gVisor 容器，一个在内存里跑的桩。</p>
-<p>桩用于本地开发——它不真的起容器，但能跑通整条链路。</p>
+<p><code>executor.py</code> 里有两种实现：一个通过 Docker 引擎接口跑 gVisor 容器，一个在内存里跑的桩。桩用于本地开发——它不真的起容器，但能跑通整条链路。</p>
 
-<h3 id="platform-2-2-容器加固">2.2 容器加固</h3>
+<h3 id="platform-4-2-容器加固的六项">4.2 容器加固的六项</h3>
 
 <p>gVisor 执行器创建容器时给的配置：</p>
 <pre><code class="language-python">"NetworkDisabled": network == "none",
@@ -329,8 +339,7 @@ if network not in {"none", "bridge"}:
       <tr><td>非特权模式</td><td>最后一道</td></tr>
   </tbody>
 </table>
-<p>临时目录那行还带了 <code>nosuid</code> 与 <code>nodev</code>——禁止执行其中的文件、禁止创建设备节点。</p>
-<p>工作目录挂载为读写，且是唯一可写的位置。</p>
+<p>临时目录那行还带了 <code>nosuid</code> 与 <code>nodev</code>——禁止执行其中的文件、禁止创建设备节点。工作目录挂载为读写，且是唯一可写的位置。</p>
 <div class="mermaid">
 flowchart TB
     PKG["管理员上传的技能包"] --> CHECK["沙箱侧重新校验"]
@@ -345,15 +354,13 @@ flowchart TB
 </div>
 <p>校验在沙箱侧而不是技能侧——技能包里的声明来自上传者，不可信。容器里的六项加固互相独立，任意一项被绕过，其余几项仍然挡着。</p>
 
-<h3 id="platform-2-3-镜像白名单">2.3 镜像白名单</h3>
+<h3 id="platform-4-3-镜像白名单是准入不是审计">4.3 镜像白名单是准入不是审计</h3>
 
-<p>白名单在 <code>settings.py</code> 的 <code>QZDAP_SANDBOX_IMAGES</code> 里，逗号分隔。</p>
-<p>校验在 <code>service.py:34</code>，执行之前：</p>
+<p>白名单在 <code>settings.py</code> 的 <code>QZDAP_SANDBOX_IMAGES</code> 里，逗号分隔。校验在 <code>service.py:34</code>，执行之前：</p>
 <pre><code class="language-python">raise JobRejected("SANDBOX_IMAGE_DENIED", f"image {image} is not allowed")</code></pre>
-<p>这是<strong>准入</strong>而不是审计。不在名单里的镜像直接拒绝执行。</p>
-<p>白名单挡住的是「技能包指定一个带恶意镜像的地址」这类攻击。管理员上传技能时只能从允许的镜像里选。</p>
+<p>不在名单里的镜像直接拒绝执行。白名单挡住的是「技能包指定一个带恶意镜像的地址」这类攻击——管理员上传技能时只能从允许的镜像里选。</p>
 
-<h3 id="platform-2-4-作业校验的六道">2.4 作业校验的六道</h3>
+<h3 id="platform-4-4-作业校验的六道">4.4 作业校验的六道</h3>
 
 <p><code>service.py</code> 在接受作业时逐项校验，每一项都有独立的错误码：</p>
 <table>
@@ -369,42 +376,31 @@ flowchart TB
       <tr><td>单个文件不超过上限</td><td><code>SANDBOX_FILE_TOO_LARGE</code></td></tr>
   </tbody>
 </table>
-<p>这些校验在<strong>沙箱侧</strong>做，不在技能侧。技能侧传什么都不算数，沙箱侧重新判一遍。</p>
+<p>这些校验在沙箱侧做，不在技能侧。技能侧传什么都不算数，沙箱侧重新判一遍。</p>
 
-<h3 id="platform-2-5-gvisor-不可用时直接失败">2.5 gVisor 不可用时直接失败</h3>
-
-<p>执行前会调 <code>ensure_runsc</code>，查 Docker 的运行时列表，没有 <code>runsc</code> 就抛 <code>SANDBOX_RUNSC_UNAVAILABLE</code>。</p>
-<p>Docker 本身不可用时抛 <code>SANDBOX_DOCKER_UNAVAILABLE</code>。</p>
-<p>这条规则让「本地开发需要 Docker 支持 gVisor」变成一个明确的启动错误，而不是运行到一半才发现。</p>
-
-<h3 id="platform-2-6-资源下限">2.6 资源下限</h3>
+<h3 id="platform-4-5-资源下限与启动失败">4.5 资源下限与启动失败</h3>
 
 <p>创建容器时对资源做了下限保护：</p>
 <pre><code class="language-python">memory_bytes = max(32, job.limits.memory_mb) * 1024 * 1024
 nano_cpus = max(100, job.limits.cpu_millis) * 1_000_000</code></pre>
 <p>内存至少 32 MB，CPU 至少 100 毫核。声明成 0 或者负数不会导致容器起不来。</p>
+<p>执行前会调 <code>ensure_runsc</code>，查 Docker 的运行时列表，没有 <code>runsc</code> 就抛 <code>SANDBOX_RUNSC_UNAVAILABLE</code>。Docker 本身不可用时抛 <code>SANDBOX_DOCKER_UNAVAILABLE</code>。这条规则让「本地开发需要 Docker 支持 gVisor」变成一个明确的启动错误，而不是运行到一半才发现。</p>
 
-<h3 id="platform-2-7-网络模式只有两档">2.7 网络模式只有两档</h3>
+<h2 id="platform-5-工具协议接入">5. 工具协议接入</h2>
 
-<p>容器创建时：</p>
-<pre><code class="language-python">network = "none" if job.limits.network != "bridge" else "bridge"</code></pre>
-<p>只有 <code>bridge</code> 之外的任何值都变成完全断网。这与 1.3 节的收窄规则是同一条规则的两次执行——声明侧收窄一次，执行侧再收窄一次。</p>
-
-<h2 id="platform-3-工具协议接入">3. 工具协议接入</h2>
-
-<h3 id="platform-3-1-json-rpc">3.1 JSON-RPC</h3>
+<h3 id="platform-5-1-json-rpc-客户端">5.1 JSON-RPC 客户端</h3>
 
 <p>技能可以登记一个工具协议服务器。客户端在 <code>adapter/mcp/mcp_client.py</code>，按 JSON-RPC 通信。</p>
-<p>登记时平台会探测一次服务器，确认它能响应、有哪些工具。</p>
+<p>登记时平台会探测一次服务器，确认它能响应、有哪些工具。这一步把「地址填对了」与「服务真的可用」分开：地址能保存，不代表调用时能用。</p>
 
-<h3 id="platform-3-2-探测接口">3.2 探测接口</h3>
+<h3 id="platform-5-2-保存之前先探测">5.2 保存之前先探测</h3>
 
 <p>探测走 <code>POST /api/admin/skills/mcp/probe</code>。管理员填了服务器地址之后先探一次，探通了再保存。</p>
-<p>探测在保存之前做，避免把一个连不上的地址存进配置里。</p>
+<p>探测在保存之前做，避免把一个连不上的地址存进配置里。代价是保存动作依赖外部服务可用性，网络抖动时管理员会看到保存失败，而不是保存成功、运行时才发现连不上。</p>
 
-<h2 id="platform-4-已知限制">4. 已知限制</h2>
+<h2 id="platform-6-落地反思-隔离强度的边界">6. 落地反思：隔离强度的边界</h2>
 
-<h3 id="platform-4-1-五处">4.1 五处</h3>
+<h3 id="platform-6-1-五处已知限制">6.1 五处已知限制</h3>
 
 <p><strong>出站没有域名级白名单。</strong> 网络策略只有断网与出网两档，出网档不能限定目标域名。方案写在 <code>docs/planned/sandbox-network-egress-control.md</code>，代码还没落地。</p>
 <p><strong>「不受限」这个声明值实际上不存在。</strong> 它在运行时被映射成可出网。</p>
@@ -412,10 +408,17 @@ nano_cpus = max(100, job.limits.cpu_millis) * 1_000_000</code></pre>
 <p><strong>沙箱工作目录没有绑定租户工作区。</strong> 沙箱侧看到的是一次性的工作目录，路径与租户工作区无关。</p>
 <p><strong>没有出站流量的域名记录。</strong> 工具侧记了出站事件，但沙箱容器自身的出站没有按域名留痕。</p>
 
-<h3 id="platform-4-2-没覆盖的部分">4.2 没覆盖的部分</h3>
+<h3 id="platform-6-2-这些限制里哪一条最危险">6.2 这些限制里哪一条最危险</h3>
 
-<p>这一篇讲技能与沙箱。工具侧的调用入口与可靠性保障，归模块 20。知识源的同步与索引，归模块 22。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-技能是什么">1. 技能是什么</a><a class="reading-toc-link level-3" href="#platform-1-1-两张表">1.1 两张表</a><a class="reading-toc-link level-3" href="#platform-1-2-与工具共用一个入口">1.2 与工具共用一个入口</a><a class="reading-toc-link level-3" href="#platform-1-3-网络策略的三档与收窄">1.3 网络策略的三档与收窄</a><a class="reading-toc-link level-3" href="#platform-1-4-低风险技能强制断网">1.4 低风险技能强制断网</a><a class="reading-toc-link level-2" href="#platform-2-沙箱运行时">2. 沙箱运行时</a><a class="reading-toc-link level-3" href="#platform-2-1-两种执行器">2.1 两种执行器</a><a class="reading-toc-link level-3" href="#platform-2-2-容器加固">2.2 容器加固</a><a class="reading-toc-link level-3" href="#platform-2-3-镜像白名单">2.3 镜像白名单</a><a class="reading-toc-link level-3" href="#platform-2-4-作业校验的六道">2.4 作业校验的六道</a><a class="reading-toc-link level-3" href="#platform-2-5-gvisor-不可用时直接失败">2.5 gVisor 不可用时直接失败</a><a class="reading-toc-link level-3" href="#platform-2-6-资源下限">2.6 资源下限</a><a class="reading-toc-link level-3" href="#platform-2-7-网络模式只有两档">2.7 网络模式只有两档</a><a class="reading-toc-link level-2" href="#platform-3-工具协议接入">3. 工具协议接入</a><a class="reading-toc-link level-3" href="#platform-3-1-json-rpc">3.1 JSON-RPC</a><a class="reading-toc-link level-3" href="#platform-3-2-探测接口">3.2 探测接口</a><a class="reading-toc-link level-2" href="#platform-4-已知限制">4. 已知限制</a><a class="reading-toc-link level-3" href="#platform-4-1-五处">4.1 五处</a><a class="reading-toc-link level-3" href="#platform-4-2-没覆盖的部分">4.2 没覆盖的部分</a></nav></details></aside>
+<p>出网没有域名白名单，是五条里唯一会直接放大数据外泄面的。其余四条要么影响开发体验，要么影响可追溯性，不会让一次调用本身越界。</p>
+<p>它的解法也不在沙箱内核里，而在出站代理：容器只连代理，代理按域名放行并记录。这套方案需要额外的网络组件，当前规模下没有落地。在它落地之前，能做的是把出网档收窄到最少的工作区，并让低风险技能一律断网。</p>
+
+<h3 id="platform-6-3-沙箱真正守住的东西">6.3 沙箱真正守住的东西</h3>
+
+<p>这套实现守住的不是「技能跑得起来」，是<strong>上传的代码只能碰到平台允许它碰的东西</strong>：镜像来自白名单，根文件系统只读，内核能力全丢，进程与资源有上限，网络只减不增，所有校验在沙箱侧重做一遍。</p>
+<p>代价是技能的能力被压得很低：不能装依赖、不能写系统目录、出网范围有限、本地开发还要 gVisor。这些限制让技能更适合做短小的本地计算，而不是通用脚本环境。把它当成一个轻量执行器，边界是清楚的；把它当成一台可随意配置的机器，会不断撞上这些限制。</p>
+<p>工具侧的调用入口与可靠性保障归模块 20；知识源的同步与索引归模块 22。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-上传的代码要在平台里跑">1. 引言：上传的代码要在平台里跑</a><a class="reading-toc-link level-3" href="#platform-1-1-技能不是配置-是代码">1.1 技能不是配置，是代码</a><a class="reading-toc-link level-3" href="#platform-1-2-声明来自上传者-不可信">1.2 声明来自上传者，不可信</a><a class="reading-toc-link level-3" href="#platform-1-3-出网是最难收回的权限">1.3 出网是最难收回的权限</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-普通容器加信任声明">2. 方案瓶颈：普通容器加信任声明</a><a class="reading-toc-link level-3" href="#platform-2-1-普通容器挡不住模型生成的代码">2.1 普通容器挡不住模型生成的代码</a><a class="reading-toc-link level-3" href="#platform-2-2-信任技能包里的资源声明">2.2 信任技能包里的资源声明</a><a class="reading-toc-link level-3" href="#platform-2-3-网络策略只有开关-没有目标">2.3 网络策略只有开关，没有目标</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-统一入口-沙箱侧重新校验">3. 架构破局：统一入口，沙箱侧重新校验</a><a class="reading-toc-link level-3" href="#platform-3-1-技能与工具同一张白名单">3.1 技能与工具同一张白名单</a><a class="reading-toc-link level-3" href="#platform-3-2-声明侧收窄一次-执行侧再收窄一次">3.2 声明侧收窄一次，执行侧再收窄一次</a><a class="reading-toc-link level-3" href="#platform-3-3-低风险技能强制断网">3.3 低风险技能强制断网</a><a class="reading-toc-link level-3" href="#platform-3-4-权限只减不增">3.4 权限只减不增</a><a class="reading-toc-link level-2" href="#platform-4-沙箱运行时">4. 沙箱运行时</a><a class="reading-toc-link level-3" href="#platform-4-1-两种执行器">4.1 两种执行器</a><a class="reading-toc-link level-3" href="#platform-4-2-容器加固的六项">4.2 容器加固的六项</a><a class="reading-toc-link level-3" href="#platform-4-3-镜像白名单是准入不是审计">4.3 镜像白名单是准入不是审计</a><a class="reading-toc-link level-3" href="#platform-4-4-作业校验的六道">4.4 作业校验的六道</a><a class="reading-toc-link level-3" href="#platform-4-5-资源下限与启动失败">4.5 资源下限与启动失败</a><a class="reading-toc-link level-2" href="#platform-5-工具协议接入">5. 工具协议接入</a><a class="reading-toc-link level-3" href="#platform-5-1-json-rpc-客户端">5.1 JSON-RPC 客户端</a><a class="reading-toc-link level-3" href="#platform-5-2-保存之前先探测">5.2 保存之前先探测</a><a class="reading-toc-link level-2" href="#platform-6-落地反思-隔离强度的边界">6. 落地反思：隔离强度的边界</a><a class="reading-toc-link level-3" href="#platform-6-1-五处已知限制">6.1 五处已知限制</a><a class="reading-toc-link level-3" href="#platform-6-2-这些限制里哪一条最危险">6.2 这些限制里哪一条最危险</a><a class="reading-toc-link level-3" href="#platform-6-3-沙箱真正守住的东西">6.3 沙箱真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/15/platform-20-tool-implementation/"><small>← 上一篇</small><span>工具注册与执行实现</span></a></div><div><a href="/2026/12/16/platform-22-knowledge-implementation/"><small>下一篇 →</small><span>知识库与召回实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

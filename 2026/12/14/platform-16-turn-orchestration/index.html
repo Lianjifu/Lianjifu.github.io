@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 16 · 会话与轮次编排实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="一次对话请求进入之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、入站幂等与排队的具体机制。">
+  <meta name="description" content="一条消息进来之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、去重表为什么必须跨进程、原子认领怎么决定谁执行，以及长任务为什么会在问答队列里卡住。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 16 · 会话与轮次编排实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/14/platform-16-turn-orchestration/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="一次对话请求进入之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、入站幂等与排队的具体机制。">
+  <meta property="og:description" content="一条消息进来之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、去重表为什么必须跨进程、原子认领怎么决定谁执行，以及长任务为什么会在问答队列里卡住。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-14T10:00:00.000Z">
@@ -209,41 +209,47 @@
 <h1>模块 16 · 会话与轮次编排实现</h1>
 
 <blockquote>
-  <p>一次对话请求进入之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、入站幂等与排队的具体机制。</p>
+  <p>一条消息进来之后，平台先把它归一化成身份与幂等键，再排队、认领、执行、落库、投递。这一篇讲这条链路上的四个门面、去重表为什么必须跨进程、原子认领怎么决定谁执行，以及长任务为什么会在问答队列里卡住。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-请求进来之后-在哪一步丢的">1. 引言：请求进来之后，在哪一步丢的</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>应用层的四个门面</td><td>各管什么 · 契约层放在哪 · 契约的形态</td><td>3 节</td></tr>
-      <tr><td>2</td><td>一次轮次的链路</td><td>六个阶段 · 落库先于投递</td><td>2 节</td></tr>
-      <tr><td>3</td><td>入站幂等</td><td>去重表 · 四种键的派生 · 原子认领</td><td>3 节</td></tr>
-      <tr><td>4</td><td>排队</td><td>深度与等待上限 · 原子状态迁移 · 队列满时的行为 · 长任务的落点</td><td>6 节</td></tr>
-      <tr><td>5</td><td>数据模型</td><td>七张表 · 两列已退役</td><td>2 节</td></tr>
-      <tr><td>6</td><td>已知限制</td><td>四处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-同一条消息被投递两次">1.1 同一条消息被投递两次</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>渠道重投、客户端重试、用户连点两次发送，都会让同一条消息到达平台两次。如果平台不认这个重复，一次提问会跑出两轮回答，记忆写入两次，额度扣两次。</p>
+<p>去重不能靠前端。用户的重试发生在请求已经发出之后，前端的按钮状态管不到服务端。去重必须发生在入站处，而且要跨进程可见。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 应用层的四个门面"] --> B["2 一次轮次的链路"]
-    B --> C["3 入站幂等"]
-    C --> D["4 排队"]
-    D --> E["5 数据模型"]
-    E --> F["6 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-客户端先收到-库里没有">1.2 客户端先收到，库里没有</h3>
 
-<h2 id="platform-1-应用层的四个门面">1. 应用层的四个门面</h2>
+<p>流式响应最容易做反顺序：先把内容推给客户端，再找时间落库。进程在推流途中崩掉，客户端已经看到回答，库里没有这次轮次的记录。用户刷新页面，对话消失了。</p>
+<p>落库先于投递，解决的是「看到了但查不到」。用户收到流式内容时，数据库里已经有了这一轮的主体记录。</p>
 
-<h3 id="platform-1-1-各管什么">1.1 各管什么</h3>
+<h3 id="platform-1-3-同一会话两个轮次并发">1.3 同一会话两个轮次并发</h3>
+
+<p>多个执行者同时拿到同一个会话的新轮次，各自认为该自己执行。两个循环并发跑，记忆写入顺序、额度扣减顺序、会话当前轮次指针都会乱。</p>
+<p>并发控制不能靠「查一下状态是不是 queued 再执行」，查询与执行之间有空隙。状态迁移必须原子。引言留下的问题是：幂等、顺序、认领这三件事，在这一层由哪几个组件分别负责？</p>
+
+<h2 id="platform-2-方案瓶颈-三种朴素实现各自漏在哪">2. 方案瓶颈：三种朴素实现各自漏在哪</h2>
+
+<h3 id="platform-2-1-进程内-lru-去重">2.1 进程内 LRU 去重</h3>
+
+<p>用进程内的 LRU 缓存记住最近见过的键，实现简单，单进程下好用。多进程部署后，两个进程各自不知道自己见过这个键，同一请求落在不同进程上会执行两次。</p>
+<p>进程内去重还有一个重启问题：进程重启，缓存清空，所有在途键都被当成新的。</p>
+
+<h3 id="platform-2-2-先推流再落库">2.2 先推流再落库</h3>
+
+<p>先推流的好处是首字延迟低，库里写入慢一点用户也感觉不到。代价是失败语义丢了：客户端已经消费了内容，服务端没有记录，重试时无法判断这一轮到底算不算发生过。</p>
+<p>顺序反过来，落库先于投递，首字延迟会多一次写库的时间。这个代价换的是可恢复性——进程崩了，至少知道崩之前发生过什么。</p>
+
+<h3 id="platform-2-3-读到-queued-就执行">2.3 读到 queued 就执行</h3>
+
+<p>执行者读到轮次状态是 <code>queued</code>，就认为执行权归自己。两个执行者同时读，同时看到 <code>queued</code>，同时开始执行。</p>
+<p>加一把进程内的锁只能解决单进程内的竞争。多进程部署下，锁不在同一个内存里。要真正互斥，必须有一个所有执行者共享的原子操作。</p>
+
+<h2 id="platform-3-架构破局-门面分工-契约独立-状态机收口">3. 架构破局：门面分工、契约独立、状态机收口</h2>
+
+<h3 id="platform-3-1-四个应用门面各管一段">3.1 四个应用门面各管一段</h3>
 
 <p><code>backend/modules/agent_runtime/src/qzdap/modules/agent_runtime/application/</code> 下有四个服务门面：</p>
 <table>
@@ -257,11 +263,11 @@ flowchart LR
       <tr><td><code>ChannelTurnService</code></td><td>消息渠道的回合驱动</td></tr>
   </tbody>
 </table>
-<p><code>CopilotSessionService</code> 是主入口。它的方法名本身就是设计说明——认领、幂等、取消、审批这四件事被合在一个门面上，而不是散在四个地方。</p>
+<p><code>CopilotSessionService</code> 是主入口。它的方法名本身就是设计说明：认领、幂等、取消、审批这四件事合在一个门面上，不散在四个地方。</p>
 
-<h3 id="platform-1-2-契约层放在运行时包里">1.2 契约层放在运行时包里</h3>
+<h3 id="platform-3-2-契约层放在运行时包里">3.2 契约层放在运行时包里</h3>
 
-<p>循环本体不在能力域里，而在 <code>backend/runtimes/agent_runtime/src/qzdap_agent_runtime/</code>：</p>
+<p>循环本体不在能力域里，在 <code>backend/runtimes/agent_runtime/src/qzdap_agent_runtime/</code>：</p>
 <pre><code class="language-text">agent_loop/    runner · reason · evaluate · observe · expert · state
 context/       builder · compressor · prompts · tokens
 session/       turn_runner · state · completion · queue · claim · approval
@@ -270,27 +276,9 @@ router/        strategy · session_key
 memory/        retrieval · writer · eviction · promotion · policy
 execution/     chat_model · llm_client · tool_binding</code></pre>
 <p>拆成两个命名空间（<code>qzdap.modules.*</code> 与 <code>qzdap_agent_runtime</code>）的意义在模块 12 讲过：导入图上一眼能看出后者是契约而不是能力域。</p>
-<p>这样做还有一个好处：<strong>能力域依赖契约，契约不依赖能力域</strong>。对话运行时实现契约里的接口，契约本身不知道有谁在用。</p>
+<p>这样拆还有一个好处：能力域依赖契约，契约不依赖能力域。对话运行时实现契约里的接口，契约本身不知道有谁在用。</p>
 
-<h3 id="platform-1-3-契约的形态">1.3 契约的形态</h3>
-
-<p>契约层定义的是协议（Python 的 Protocol 类型）与状态机，不是具体实现。</p>
-<table>
-  <thead>
-    <tr><th scope="col">契约</th><th scope="col">职责</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>TurnRunner</code></td><td>幂等 → 排队 → 执行 → 落库 → 投递</td></tr>
-      <tr><td><code>AgentLoopRunner</code></td><td>循环本体：推理 → 判定 → 审批 → 执行 → 观察</td></tr>
-      <tr><td><code>Evaluator</code></td><td>终止条件的单一判定点</td></tr>
-      <tr><td><code>ContextBuilder</code></td><td>上下文按固定优先级装配</td></tr>
-      <tr><td><code>IdempotencyGuard</code></td><td>入站去重</td></tr>
-  </tbody>
-</table>
-
-<h2 id="platform-2-一次轮次的链路">2. 一次轮次的链路</h2>
-
-<h3 id="platform-2-1-六个阶段">2.1 六个阶段</h3>
+<h3 id="platform-3-3-一次轮次穿过六个阶段">3.3 一次轮次穿过六个阶段</h3>
 
 <p>一次流式轮次请求的完整路径：</p>
 <pre><code class="language-text">POST /api/sessions/{id}/turns/stream
@@ -300,25 +288,42 @@ execution/     chat_model · llm_client · tool_binding</code></pre>
   → SessionGraphRunner           装配上下文 → 压缩 → 选专家 → 跑循环
   → AgentLoopRunner.run          推理 → 判定 → 审批判定 → 调用 → 观察
   → ModuleToolRuntime            技能 → 沙箱 → 目录工具，落到工具模块唯一执行口</code></pre>
+<div class="mermaid">
+flowchart LR
+    R["请求进入"] --> N["归一化身份与幂等键"]
+    N --> I{"幂等命中?"}
+    I -->|是| DONE["返回已有结果"]
+    I -->|否| Q["认领 / 排队"]
+    Q --> X["执行轮次"]
+    X --> DB[("先落库")]
+    DB --> OUT["再投递流式事件"]
+</div>
 <p><code>adapter/graph/runner.py</code> 的 <code>SessionGraphRunner</code> 是这一层的编排器。它自己不实现循环，循环交给 <code>AgentLoopRunner</code>。</p>
 
-<h3 id="platform-2-2-落库先于投递">2.2 落库先于投递</h3>
+<h3 id="platform-3-4-落库先于投递">3.4 落库先于投递</h3>
 
-<p>链路里那句「落库先于投递」是刻意的顺序：<strong>先把轮次状态与产出写进数据库，再推给客户端</strong>。</p>
-<p>反过来做（先推给客户端再落库）会有两个问题。第一个是客户端已经收到内容、库里却没有记录，崩溃后这段对话消失。第二个是用户刷新页面看到的与服务端记的不一致。</p>
-<p>「先落库」也意味着用户收到流式内容时，数据库里已经有了这次轮次的主体记录。</p>
+<p>链路里「落库先于投递」是刻意的顺序：先把轮次状态与产出写进数据库，再推给客户端。</p>
+<p>反过来做有两个问题。客户端已经收到内容、库里却没有记录，崩溃后这段对话消失；用户刷新页面看到的与服务端记的不一致。落库在前还让重试有据：同一请求再次到达时，幂等键能查到已完成的轮次，直接返回结果。</p>
 
-<h2 id="platform-3-入站幂等">3. 入站幂等</h2>
+<h2 id="platform-4-拆解-入站幂等">4. 拆解：入站幂等</h2>
 
-<h3 id="platform-3-1-去重表">3.1 去重表</h3>
+<h3 id="platform-4-1-去重表是跨进程的唯一权威">4.1 去重表是跨进程的唯一权威</h3>
 
-<p>幂等的权威不在进程内，而在 <code>session_inbox</code> 表。仓储在 <code>adapter/persistence/idempotency_store.py</code>。</p>
-<p>跨进程可见是这里的关键：早先进程内的 LRU 去重方案，在多进程部署下会漏——两个进程各自不知道自己见过这个键。</p>
+<p>幂等的权威不在进程内，在 <code>session_inbox</code> 表，仓储在 <code>adapter/persistence/idempotency_store.py</code>。跨进程可见是这里的关键：进程内 LRU 在多进程部署下会漏，两个进程各自不知道自己见过这个键。</p>
 <p><code>session_inbox</code> 的幂等键列长度是 128 字符，超出的键要压进去。</p>
+<div class="mermaid">
+flowchart LR
+    REQ["同一条消息"] --> P1["进程 A"]
+    REQ --> P2["进程 B"]
+    P1 --> T[("session_inbox")]
+    P2 --> T
+    T -->|认领成功| RUN["只执行一次"]
+    T -->|认领失败| SKIP["读取已有结果"]
+</div>
 
-<h3 id="platform-3-2-四种键的派生">3.2 四种键的派生</h3>
+<h3 id="platform-4-2-四种键各有用途">4.2 四种键各有用途</h3>
 
-<p>运行时包的 <code>gateway/idempotency.py</code> 里提供了四种派生方式：</p>
+<p>运行时包的 <code>gateway/idempotency.py</code> 提供四种派生方式：</p>
 <table>
   <thead>
     <tr><th scope="col">函数</th><th scope="col">用途</th></tr>
@@ -330,13 +335,16 @@ execution/     chat_model · llm_client · tool_binding</code></pre>
       <tr><td><code>payload_fingerprint_key</code></td><td>按载荷内容派生的键</td></tr>
   </tbody>
 </table>
-<p><code>payload_hash_of</code> 负责算出载荷的指纹。</p>
-<p><strong>审批键的派生方式值得单独说。</strong> 审批恢复的键从审批标识派生，<strong>不掺原轮次的键</strong>。原因是审批恢复时原轮次的状态已经推进，原来的键取不到，用原键会导致键漂移、连续点击两次批准会执行两次。</p>
+<p><code>payload_hash_of</code> 负责算载荷指纹。</p>
 
-<h3 id="platform-3-3-原子认领">3.3 原子认领</h3>
+<h3 id="platform-4-3-审批键不掺原轮次的键">4.3 审批键不掺原轮次的键</h3>
 
-<p>存储接口上的 <code>claim</code> 是<strong>原子</strong>的：多个执行者同时拿同一个键，只有一个能拿到执行权。</p>
-<p>接口有四个方法：</p>
+<p>审批恢复的键从审批标识派生，不掺原轮次的键。审批恢复时原轮次的状态已经推进，原来的键取不到；用原键会导致键漂移，连续点两次批准会执行两次。</p>
+<p>这条派生规则单独拎出来讲，是因为它容易写错。一个自然的写法是「恢复就是继续原轮次，用原轮次的键」，恰好把幂等做反了。</p>
+
+<h3 id="platform-4-4-原子认领与弱去重">4.4 原子认领与弱去重</h3>
+
+<p>存储接口上的 <code>claim</code> 是原子的：多个执行者同时拿同一个键，只有一个能拿到执行权。</p>
 <table>
   <thead>
     <tr><th scope="col">方法</th><th scope="col">用途</th></tr>
@@ -349,11 +357,11 @@ execution/     chat_model · llm_client · tool_binding</code></pre>
   </tbody>
 </table>
 <p><code>release</code> 的存在是因为执行过程中可能出错。执行者出错时释放认领，下一次同键的请求能重试；执行成功时标记完成，后来的同键请求直接拿结果。</p>
-<p>弱去重是另一条路：它只记一条痕迹，不阻止执行。适合「同一平台消息可能被多个渠道重复投递」这类场景。</p>
+<p>弱去重是另一条路：只记一条痕迹，不阻止执行。适合「同一平台消息可能被多个渠道重复投递」这类场景。</p>
 
-<h2 id="platform-4-排队">4. 排队</h2>
+<h2 id="platform-5-拆解-排队与原子迁移">5. 拆解：排队与原子迁移</h2>
 
-<h3 id="platform-4-1-深度与等待上限">4.1 深度与等待上限</h3>
+<h3 id="platform-5-1-深度与等待上限">5.1 深度与等待上限</h3>
 
 <p><code>session/queue.py</code> 里两个常量：</p>
 <table>
@@ -367,13 +375,13 @@ execution/     chat_model · llm_client · tool_binding</code></pre>
 </table>
 <p><code>wait_for_turn_slot</code> 用这两个值控制等待。</p>
 
-<h3 id="platform-4-2-原子状态迁移">4.2 原子状态迁移</h3>
+<h3 id="platform-5-2-从-queued-到-running-只有一次迁移需要原子">5.2 从 queued 到 running 只有一次迁移需要原子</h3>
 
-<p>队列的核心规则写在 <code>session/queue.py</code> 的文件头注释里：</p>
+<p>队列的规则写在 <code>session/queue.py</code> 的文件头注释里：</p>
 <blockquote>
   <p><code>status</code> 从 <code>queued</code> <strong>原子地</strong>改成 <code>running</code> 的那个 worker 才能执行</p>
 </blockquote>
-<p>这个「原子地」是整个排队机制的支点。轮次记录的状态是 <code>queued</code>，某个执行者把状态改成 <code>running</code> 的那一刻，它就获得执行权。</p>
+<p>这个「原子地」是整个排队机制的支点。轮次记录的状态是 <code>queued</code>，某个执行者把状态改成 <code>running</code> 的那一刻，它获得执行权。</p>
 <div class="mermaid">
 stateDiagram-v2
     [*] --> queued: 请求到达 · 写入入站序号
@@ -385,59 +393,23 @@ stateDiagram-v2
     pending_approval --> running: 审批恢复 · 带续跑标记重跑
     running --> cancelled: 用户取消
 </div>
-<p>从排队到运行是唯一的一次状态迁移，也是唯一需要原子性的那一次。后面的分支都不涉及竞争——只有一个执行者持有这轮的执行权。</p>
-<p>如果状态迁移不是原子的，两个执行者可能同时读到 <code>queued</code>，都认为自己该执行——同一会话里两个轮次并发跑，记忆写入顺序、额度扣减顺序都会乱。</p>
-<p>入队时同时写入一个入站序号（<code>ingress_seq</code>），这个序号定义了同一会话里多个排队的先后顺序。</p>
+<p>从排队到运行是唯一需要原子性的迁移。后面的分支不涉及竞争——只有一个执行者持有这轮的执行权。如果状态迁移不是原子的，两个执行者可能同时读到 <code>queued</code>，都认为自己该执行，同一会话里两个轮次并发跑，记忆写入顺序、额度扣减顺序都会乱。</p>
+<p>入队时同时写入一个入站序号（<code>ingress_seq</code>），这个序号定义同一会话里多个排队的先后顺序。</p>
 
-<h3 id="platform-4-3-队列满时的行为">4.3 队列满时的行为</h3>
+<h3 id="platform-5-3-队列满是可观测的事件">5.3 队列满是可观测的事件</h3>
 
 <p>队列满时抛 <code>QueueFullError</code>，等待超时抛 <code>QueueTimeoutError</code>，取消时抛 <code>QueueCancelled</code>。</p>
-<p>队列满这个事件还会被记进指标：<code>record_router_concurrency_rejected(reason="queue_full")</code>。这是值班手册里「路由拒绝率偏高」那条告警的数据来源。</p>
+<p>队列满还会被记进指标：<code>record_router_concurrency_rejected(reason="queue_full")</code>。这是值班手册里「路由拒绝率偏高」那条告警的数据来源。</p>
+<p>入队之后会发出一个排队事件，客户端据此显示「排队中」。这不是可选提示：排队是用户可感知的等待，界面上什么都不显示，用户会以为请求没发出去。</p>
 
-<h3 id="platform-4-4-排队状态会推给客户端">4.4 排队状态会推给客户端</h3>
-
-<p>入队之后会发出一个排队事件，客户端据此显示「排队中」。</p>
-<p>这不是可选的提示。排队是用户可感知的等待，如果界面上什么都不显示，用户会以为请求没发出去。</p>
-
-<h3 id="platform-4-5-审批与排队的交互">4.5 审批与排队的交互</h3>
+<h3 id="platform-5-4-审批挂起会卡住整个会话">5.4 审批挂起会卡住整个会话</h3>
 
 <p>审批挂起与排队是两回事。审批挂起时轮次停在原地等用户，队列里的后续轮次仍然在排队。</p>
-<p>这意味着<strong>一个待审批的动作会卡住整个会话的后续消息</strong>。用户批不批，后面的消息就一直在等。</p>
+<p>这意味着一个待审批的动作会卡住整个会话的后续消息。用户批不批，后面的消息一直在等。这个行为在问答场景里可以接受，在长任务里会变成阻塞。</p>
 
-<h3 id="platform-4-6-长任务在这一层的样子">4.6 长任务在这一层的样子</h3>
+<h2 id="platform-6-拆解-会话-轮次与事件的数据形状">6. 拆解：会话、轮次与事件的数据形状</h2>
 
-<p>排队模块的两个上限——深度 5、等待 60 秒——是为「一问一答」调的。一项跑十几分钟的批量核对，或者一份等人工签字再继续的报告，走的是同一套队列，撞的是同一个 60 秒。</p>
-<p>这不是缺陷，是这两件事的形状本来就不同。问答要的是快进快出，长任务要的是挂得住。平台当前让长任务挂得住的地方收敛在三处：</p>
-<table>
-  <thead>
-    <tr><th scope="col">机制</th><th scope="col">落在哪</th><th scope="col">覆盖什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>轮次停在待审批</td><td>轮次状态机</td><td>一次人工放行</td></tr>
-      <tr><td>恢复键单独派生</td><td>入站幂等</td><td>连点两下不重复执行</td></tr>
-      <tr><td>恢复前的四项校验</td><td>审批门</td><td>放行的是不是同一件事</td></tr>
-  </tbody>
-</table>
-<p>第一处是唯一让长任务真正离开连接的地方。轮次停在待审批时，用户可以关掉页面，几小时后回来点同意，这一轮接着往下跑——它跨过了会话的空闲期。</p>
-<p>第二处是键的派生规则。审批的键从审批记录本身派生，不从原轮次派生。原轮次的状态在恢复时已经推进过了，拿它当键会出现漂移，连点两下批准就放行了两次。</p>
-<p>第三处里最容易被漏掉的是「参数摘要一致」这一项。恢复前只确认批准属于这个会话是不够的：挂起期间参数被改过的话，原批准会被套用到新参数上，人批的是一件事，落地的是另一件。</p>
-<p>按可恢复的三个级别对照，这一层做到的是第二级的一部分——能续跑，但续跑的范围是「一次被批准的调用」，不是「整个任务的第几步」。第一级的可重放靠幂等键兜住，第三级的接管在这一层没有对应机制。</p>
-<p>要在这一层支撑真正的长任务，还缺三样：</p>
-<table>
-  <thead>
-    <tr><th scope="col">缺什么</th><th scope="col">缺了会怎样</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>步骤级检查点</td><td>中途失败只能从头重跑，昂贵的那几步白做</td></tr>
-      <tr><td>会话级额度闸</td><td>一项任务跑一百轮，每轮都合法，账单却失控</td></tr>
-      <tr><td>跨进程接管</td><td>进程挂掉后，那一轮就没人再推进了</td></tr>
-  </tbody>
-</table>
-<p>第三样决定的是「能不能扛住故障」，前两样决定的是「做得好不好」。两件事的优先级不同，不能互相顶替。</p>
-
-<h2 id="platform-5-数据模型">5. 数据模型</h2>
-
-<h3 id="platform-5-1-七张表">5.1 七张表</h3>
+<h3 id="platform-6-1-七张表">6.1 七张表</h3>
 
 <table>
   <thead>
@@ -453,11 +425,9 @@ stateDiagram-v2
       <tr><td><code>copilot_attachments</code></td><td>附件</td><td>session_id / name / mime / size / storage_key</td></tr>
   </tbody>
 </table>
-<p><code>agent_sessions</code> 上的智能体标识与版本标识两列是「会话绑定某个智能体的某个版本」这条规则的落点。</p>
-<p><code>session_turns</code> 上的待审批标识、取消请求标识、路由决策、智能体决策、模型版本，是一次轮次执行过程的全部快照。</p>
-<p><code>session_events</code> 带序号，是断线重放的依据。</p>
+<p><code>agent_sessions</code> 上的智能体标识与版本标识两列，是「会话绑定某个智能体的某个版本」这条规则的落点。<code>session_turns</code> 上的待审批标识、取消请求标识、路由决策、智能体决策、模型版本，是一次轮次执行过程的全部快照。<code>session_events</code> 带序号，是断线重放的依据。</p>
 
-<h3 id="platform-5-2-两列已退役">5.2 两列已退役</h3>
+<h3 id="platform-6-2-两列已退役">6.2 两列已退役</h3>
 
 <p><code>session_turns.wait_status</code> 与 <code>agent_sessions.graph_state</code> 两列已退役。</p>
 <table>
@@ -471,21 +441,55 @@ stateDiagram-v2
 </table>
 <p>退役用数据库迁移完成。留着两列但不再更新，比删掉更危险——读代码的人会以为它们还有意义。</p>
 
-<h2 id="platform-6-已知限制">6. 已知限制</h2>
+<h2 id="platform-7-落地反思-长任务与这一层的距离">7. 落地反思：长任务与这一层的距离</h2>
 
-<h3 id="platform-6-1-六处">6.1 六处</h3>
+<h3 id="platform-7-1-长任务撞上问答的队列">7.1 长任务撞上问答的队列</h3>
 
-<p><strong>待审批会卡住整个会话。</strong> 详见 4.5 节。</p>
-<p><strong>会话目录与工厂目录可能漂移。</strong> 发布事件投递失败时两侧不一致，当前没有对账机制。详见模块 15。</p>
-<p><strong>执行器出错时依赖释放认领。</strong> 释放逻辑如果本身出错，认领会卡住，后续同键请求全部超时。</p>
-<p><strong>路由决策有两份。</strong> <code>session_turns</code> 上有路由决策与智能体决策两列，加上 <code>agent_sessions</code> 上绑定的路由标识，三处信息可能不一致。当前没有一致性校验。</p>
-<p><strong>排队上限没有为长任务让路。</strong> 深度 5、等待 60 秒是按问答的节奏定的，长任务撞上的是同一组数字。详见 4.6 节。</p>
-<p><strong>恢复目前只在审批这一种情形下成立。</strong> 步骤级检查点与跨进程接管都还没有，第三级恢复语义没有承载体。详见 4.6 节。</p>
+<p>排队模块的两个上限——深度 5、等待 60 秒——是按「一问一答」调的。一项跑十几分钟的批量核对，或者一份等人工签字再继续的报告，走同一套队列，撞同一个 60 秒。</p>
+<p>这不是缺陷，是两件事的形状不同。问答要快进快出，长任务要挂得住。平台当前让长任务挂得住的地方收在三处：</p>
+<table>
+  <thead>
+    <tr><th scope="col">机制</th><th scope="col">落在哪</th><th scope="col">覆盖什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>轮次停在待审批</td><td>轮次状态机</td><td>一次人工放行</td></tr>
+      <tr><td>恢复键单独派生</td><td>入站幂等</td><td>连点两下不重复执行</td></tr>
+      <tr><td>恢复前的四项校验</td><td>审批门</td><td>放行的是不是同一件事</td></tr>
+  </tbody>
+</table>
+<p>第一处是唯一让长任务真正离开连接的地方。轮次停在待审批时，用户可以关掉页面，几小时后回来点同意，这一轮接着跑，它跨过了会话的空闲期。</p>
+<p>第三处里最容易被漏掉的是「参数摘要一致」。恢复前只确认批准属于这个会话不够：挂起期间参数被改过的话，原批准会被套用到新参数上，人批的是一件事，落地的是另一件。</p>
 
-<h3 id="platform-6-2-没覆盖的部分">6.2 没覆盖的部分</h3>
+<h3 id="platform-7-2-还缺三样">7.2 还缺三样</h3>
 
-<p>这一篇讲编排。循环本体的推理、判定、观察三个阶段，归模块 17。上下文装配的六级优先级与压缩顺序，归模块 17。流式事件的帧格式与十七种事件种类，归模块 18。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-应用层的四个门面">1. 应用层的四个门面</a><a class="reading-toc-link level-3" href="#platform-1-1-各管什么">1.1 各管什么</a><a class="reading-toc-link level-3" href="#platform-1-2-契约层放在运行时包里">1.2 契约层放在运行时包里</a><a class="reading-toc-link level-3" href="#platform-1-3-契约的形态">1.3 契约的形态</a><a class="reading-toc-link level-2" href="#platform-2-一次轮次的链路">2. 一次轮次的链路</a><a class="reading-toc-link level-3" href="#platform-2-1-六个阶段">2.1 六个阶段</a><a class="reading-toc-link level-3" href="#platform-2-2-落库先于投递">2.2 落库先于投递</a><a class="reading-toc-link level-2" href="#platform-3-入站幂等">3. 入站幂等</a><a class="reading-toc-link level-3" href="#platform-3-1-去重表">3.1 去重表</a><a class="reading-toc-link level-3" href="#platform-3-2-四种键的派生">3.2 四种键的派生</a><a class="reading-toc-link level-3" href="#platform-3-3-原子认领">3.3 原子认领</a><a class="reading-toc-link level-2" href="#platform-4-排队">4. 排队</a><a class="reading-toc-link level-3" href="#platform-4-1-深度与等待上限">4.1 深度与等待上限</a><a class="reading-toc-link level-3" href="#platform-4-2-原子状态迁移">4.2 原子状态迁移</a><a class="reading-toc-link level-3" href="#platform-4-3-队列满时的行为">4.3 队列满时的行为</a><a class="reading-toc-link level-3" href="#platform-4-4-排队状态会推给客户端">4.4 排队状态会推给客户端</a><a class="reading-toc-link level-3" href="#platform-4-5-审批与排队的交互">4.5 审批与排队的交互</a><a class="reading-toc-link level-3" href="#platform-4-6-长任务在这一层的样子">4.6 长任务在这一层的样子</a><a class="reading-toc-link level-2" href="#platform-5-数据模型">5. 数据模型</a><a class="reading-toc-link level-3" href="#platform-5-1-七张表">5.1 七张表</a><a class="reading-toc-link level-3" href="#platform-5-2-两列已退役">5.2 两列已退役</a><a class="reading-toc-link level-2" href="#platform-6-已知限制">6. 已知限制</a><a class="reading-toc-link level-3" href="#platform-6-1-六处">6.1 六处</a><a class="reading-toc-link level-3" href="#platform-6-2-没覆盖的部分">6.2 没覆盖的部分</a></nav></details></aside>
+<p>按可恢复的三个级别对照，这一层做到的是第二级的一部分——能续跑，但续跑范围是「一次被批准的调用」，不是「整个任务的第几步」。第一级的可重放靠幂等键兜住，第三级的接管在这一层没有对应机制。</p>
+<p>要在这一层支撑真正的长任务，还缺：</p>
+<table>
+  <thead>
+    <tr><th scope="col">缺什么</th><th scope="col">缺了会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>步骤级检查点</td><td>中途失败只能从头重跑，昂贵的那几步白做</td></tr>
+      <tr><td>会话级额度闸</td><td>一项任务跑一百轮，每轮都合法，账单却失控</td></tr>
+      <tr><td>跨进程接管</td><td>进程挂掉后，那一轮没人再推进</td></tr>
+  </tbody>
+</table>
+<p>第三样决定「能不能扛住故障」，前两样决定「做得好不好」。两件事的优先级不同，不能互相顶替。</p>
+
+<h3 id="platform-7-3-六处已知限制">7.3 六处已知限制</h3>
+
+<p><strong>待审批会卡住整个会话。</strong> 后续消息一直等在队列里。</p>
+<p><strong>会话目录与工厂目录可能漂移。</strong> 发布事件投递失败时两侧不一致，没有对账机制。</p>
+<p><strong>执行器出错时依赖释放认领。</strong> 释放逻辑本身出错，认领会卡住，后续同键请求全部超时。</p>
+<p><strong>路由决策有两份。</strong> <code>session_turns</code> 上的路由决策与智能体决策两列，加上 <code>agent_sessions</code> 上绑定的路由标识，三处信息可能不一致，当前没有一致性校验。</p>
+<p><strong>排队上限没有为长任务让路。</strong> 深度 5、等待 60 秒是按问答节奏定的。</p>
+<p><strong>恢复只在审批这一种情形下成立。</strong> 步骤级检查点与跨进程接管都没有，第三级恢复语义没有承载体。</p>
+
+<h3 id="platform-7-4-这一层真正守住的东西">7.4 这一层真正守住的东西</h3>
+
+<p>编排层的价值不在「能把消息跑完」，在<strong>把重复、顺序、归属这三件事收在入口</strong>。幂等键跨进程可见，同一条消息只执行一次；落库先于投递，崩了也知道发生过什么；状态迁移原子，同一会话只有一个执行者；轮次记录带完整快照，审计有据可查。</p>
+<p>代价是路径长，一次请求穿过网关、入口服务、轮次运行器、图编排器、循环本体五层。任何一层出问题，表现都是「对话没反应」，定位要沿链路逐段看。这套结构的可靠程度取决于最弱的那个原子操作，而不是最厚的那个状态机。循环本体的推理、判定、观察三个阶段归模块 17，上下文装配的六级优先级与压缩顺序归模块 17，流式事件的帧格式与十七种事件种类归模块 18。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-请求进来之后-在哪一步丢的">1. 引言：请求进来之后，在哪一步丢的</a><a class="reading-toc-link level-3" href="#platform-1-1-同一条消息被投递两次">1.1 同一条消息被投递两次</a><a class="reading-toc-link level-3" href="#platform-1-2-客户端先收到-库里没有">1.2 客户端先收到，库里没有</a><a class="reading-toc-link level-3" href="#platform-1-3-同一会话两个轮次并发">1.3 同一会话两个轮次并发</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-三种朴素实现各自漏在哪">2. 方案瓶颈：三种朴素实现各自漏在哪</a><a class="reading-toc-link level-3" href="#platform-2-1-进程内-lru-去重">2.1 进程内 LRU 去重</a><a class="reading-toc-link level-3" href="#platform-2-2-先推流再落库">2.2 先推流再落库</a><a class="reading-toc-link level-3" href="#platform-2-3-读到-queued-就执行">2.3 读到 queued 就执行</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-门面分工-契约独立-状态机收口">3. 架构破局：门面分工、契约独立、状态机收口</a><a class="reading-toc-link level-3" href="#platform-3-1-四个应用门面各管一段">3.1 四个应用门面各管一段</a><a class="reading-toc-link level-3" href="#platform-3-2-契约层放在运行时包里">3.2 契约层放在运行时包里</a><a class="reading-toc-link level-3" href="#platform-3-3-一次轮次穿过六个阶段">3.3 一次轮次穿过六个阶段</a><a class="reading-toc-link level-3" href="#platform-3-4-落库先于投递">3.4 落库先于投递</a><a class="reading-toc-link level-2" href="#platform-4-拆解-入站幂等">4. 拆解：入站幂等</a><a class="reading-toc-link level-3" href="#platform-4-1-去重表是跨进程的唯一权威">4.1 去重表是跨进程的唯一权威</a><a class="reading-toc-link level-3" href="#platform-4-2-四种键各有用途">4.2 四种键各有用途</a><a class="reading-toc-link level-3" href="#platform-4-3-审批键不掺原轮次的键">4.3 审批键不掺原轮次的键</a><a class="reading-toc-link level-3" href="#platform-4-4-原子认领与弱去重">4.4 原子认领与弱去重</a><a class="reading-toc-link level-2" href="#platform-5-拆解-排队与原子迁移">5. 拆解：排队与原子迁移</a><a class="reading-toc-link level-3" href="#platform-5-1-深度与等待上限">5.1 深度与等待上限</a><a class="reading-toc-link level-3" href="#platform-5-2-从-queued-到-running-只有一次迁移需要原子">5.2 从 queued 到 running 只有一次迁移需要原子</a><a class="reading-toc-link level-3" href="#platform-5-3-队列满是可观测的事件">5.3 队列满是可观测的事件</a><a class="reading-toc-link level-3" href="#platform-5-4-审批挂起会卡住整个会话">5.4 审批挂起会卡住整个会话</a><a class="reading-toc-link level-2" href="#platform-6-拆解-会话-轮次与事件的数据形状">6. 拆解：会话、轮次与事件的数据形状</a><a class="reading-toc-link level-3" href="#platform-6-1-七张表">6.1 七张表</a><a class="reading-toc-link level-3" href="#platform-6-2-两列已退役">6.2 两列已退役</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-长任务与这一层的距离">7. 落地反思：长任务与这一层的距离</a><a class="reading-toc-link level-3" href="#platform-7-1-长任务撞上问答的队列">7.1 长任务撞上问答的队列</a><a class="reading-toc-link level-3" href="#platform-7-2-还缺三样">7.2 还缺三样</a><a class="reading-toc-link level-3" href="#platform-7-3-六处已知限制">7.3 六处已知限制</a><a class="reading-toc-link level-3" href="#platform-7-4-这一层真正守住的东西">7.4 这一层真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/14/platform-15-agent-factory-implementation/"><small>← 上一篇</small><span>智能体工厂实现</span></a></div><div><a href="/2026/12/14/platform-17-agent-loop/"><small>下一篇 →</small><span>Agent Loop 与工具回路</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 26 · 治理实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。这一篇讲策略判定、审批流与审计订阅的实现。">
+  <meta name="description" content="治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。它最怕的状态不是「没有策略」，而是「配了等于没配」——额度字段在表里但判定器不读，策略改完要等三十秒，审批单过期了还能恢复。这一篇讲这套实现怎么把这些口子逐个收住，以及哪些口子还开着。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 26 · 治理实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/17/platform-26-governance-implementation/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。这一篇讲策略判定、审批流与审计订阅的实现。">
+  <meta property="og:description" content="治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。它最怕的状态不是「没有策略」，而是「配了等于没配」——额度字段在表里但判定器不读，策略改完要等三十秒，审批单过期了还能恢复。这一篇讲这套实现怎么把这些口子逐个收住，以及哪些口子还开着。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-17T10:00:00.000Z">
@@ -209,43 +209,47 @@
 <h1>模块 26 · 治理实现</h1>
 
 <blockquote>
-  <p>治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。这一篇讲策略判定、审批流与审计订阅的实现。</p>
+  <p>治理域管三件事：动作能不能做、高风险动作谁放行、做过的事有没有留下痕迹。它最怕的状态不是「没有策略」，而是「配了等于没配」——额度字段在表里但判定器不读，策略改完要等三十秒，审批单过期了还能恢复。这一篇讲这套实现怎么把这些口子逐个收住，以及哪些口子还开着。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-治理最怕-配了等于没配">1. 引言：治理最怕「配了等于没配」</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>策略</td><td>四张表 · 规则的四个部分 · 默认放行 · 优先级</td><td>3 节</td></tr>
-      <tr><td>2</td><td>判定</td><td>三种效果 · 拒绝是终局 · 缓存</td><td>3 节</td></tr>
-      <tr><td>3</td><td>审批</td><td>审批单 · 四个防护 · 过期清理</td><td>3 节</td></tr>
-      <tr><td>4</td><td>审计</td><td>订阅式 · 脱敏名单 · 判定留痕</td><td>3 节</td></tr>
-      <tr><td>5</td><td>配额、背压与降级</td><td>三层配额 · 排队不在判定效果里 · 降级的五级</td><td>3 节</td></tr>
-      <tr><td>6</td><td>数据主体请求</td><td>导出与删除 · 按范围分发</td><td>2 节</td></tr>
-      <tr><td>7</td><td>已知限制</td><td>六处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-默认拒绝会让平台刚上线就不可用">1.1 默认拒绝会让平台刚上线就不可用</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>策略引擎的默认效果如果设成拒绝，平台部署完的第一天，所有动作都被拦住。管理员得先写一堆放行规则，业务才能跑起来。规则写得越细，上线前的配置工作越重。</p>
+<p>默认放行把启动成本降下来，代价是「没有规则覆盖的动作」默认被允许。这个取舍必须让管理员知道：策略表不是一张白名单，它只约束写下来的部分。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 策略"] --> B["2 判定"]
-    B --> C["3 审批"]
-    C --> D["4 审计"]
-    D --> E["5 配额背压降级"]
-    E --> F["6 数据主体请求"]
-    F --> G["7 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-拒绝如果能被审批覆盖-审批就成了后门">1.2 拒绝如果能被审批覆盖，审批就成了后门</h3>
 
-<h2 id="platform-1-策略">1. 策略</h2>
+<p>拒绝与需审批是两种不同的效果。如果一条规则判了拒绝，审批流仍然可以把它放行，那么审批就从「高风险动作的人工闸」变成了「绕过拒绝的通道」。管理员写了一条拒绝规则，实际效果取决于有没有人愿意点批准。</p>
+<p>拒绝必须是终局。判定器命中拒绝后直接结束，不铸审批单。这条规则没有例外，否则策略表上的拒绝只是一句建议。</p>
 
-<h3 id="platform-1-1-四张表">1.1 四张表</h3>
+<h3 id="platform-1-3-额度字段在表里-判定器不读">1.3 额度字段在表里，判定器不读</h3>
+
+<p>策略表上有一个额度字段，能配、能存、能展示。判定器不读它，真正的额度扣减在模型侧。管理员在界面上配了一个租户级额度，以为超了会被拦住，实际什么都不会发生。</p>
+<p>这比没有这个功能更容易出事。没有功能，管理员会去找别的办法；字段存在，管理员会相信它已经生效。治理域里最危险的状态就是这种「看起来已经配好」的空实现。</p>
+
+<h2 id="platform-2-方案瓶颈-把判定散在调用点会怎样">2. 方案瓶颈：把判定散在调用点会怎样</h2>
+
+<h3 id="platform-2-1-漏写一处就绕过">2.1 漏写一处就绕过</h3>
+
+<p>判定如果由每个调用点自己写，工具调用写一遍、智能体启动写一遍、渠道消息再写一遍，总有一处会漏。漏掉的那一处不会报错，它只是不经过策略，动作照常执行。</p>
+<p>判定被包成装饰器 <code>policy_check</code>，用在动作执行前。用装饰器而不是在每个调用点手写，好处是判定不会因为某个调用点忘了写而被绕过。这个形态把「是否判定」从调用者的记性变成了代码结构。</p>
+
+<h3 id="platform-2-2-判定与审计混在一张表-两种查询互相拖累">2.2 判定与审计混在一张表，两种查询互相拖累</h3>
+
+<p>判定留痕记的是「这次判定得出了什么结论、命中了哪条规则、耗时多少」，审计流水记的是「发生了什么」。两类数据的查询模式不同：前者按规则与决策查，后者按时间倒序翻。</p>
+<p>塞进一张表，两种查询都要扫全表。拆成 <code>decision_events</code> 与 <code>audit_log</code> 两张表，索引才能各自按查询模式建。</p>
+
+<h3 id="platform-2-3-审批没有过期-幂等与参数校验-挂起会变永久放行">2.3 审批没有过期、幂等与参数校验，挂起会变永久放行</h3>
+
+<p>审批单在判定结果为「需审批」时铸出。挂起与恢复之间隔着时间，这段时间里可能发生三件事：审批单过期了、同一次决策被重复提交、参数已经被改过。</p>
+<p>三个口子分别对应三道防护：过期不执行、幂等键防重复、参数摘要防串。少任何一道，审批都会从「人工确认」退化成「一次点击永久放行」。</p>
+
+<h2 id="platform-3-架构破局-一次判定-三种效果">3. 架构破局：一次判定、三种效果</h2>
+
+<h3 id="platform-3-1-四张表与职责划分">3.1 四张表与职责划分</h3>
 
 <table>
   <thead>
@@ -258,11 +262,6 @@ flowchart LR
       <tr><td><code>audit_log</code></td><td>审计流水</td><td>id / actor_id / event_type / payload(JSONB)</td></tr>
   </tbody>
 </table>
-<p>判定留痕与审计流水是两张表。前者记「这次判定得出了什么结论、命中了哪条规则、耗时多少」，后者记「发生了什么」。</p>
-<p>拆开的理由是查询模式不同——判定留痕按规则与决策查，审计流水按时间倒序翻。</p>
-
-<h3 id="platform-1-2-规则的四个部分">1.2 规则的四个部分</h3>
-
 <p>一条策略由四部分组成：</p>
 <table>
   <thead>
@@ -275,33 +274,10 @@ flowchart LR
       <tr><td>优先级</td><td>多条命中时谁说了算</td></tr>
   </tbody>
 </table>
-<p>加上启用开关与「是否需要审批」的标记。</p>
+<p>再加上启用开关与「是否需要审批」的标记。匹配逻辑在 <code>domain/policy_match.py</code>，效果枚举在 <code>domain/value_objects.py</code>。判定器只取启用的规则来匹配。</p>
 
-<h3 id="platform-1-3-匹配">1.3 匹配</h3>
+<h3 id="platform-3-2-判定链路">3.2 判定链路</h3>
 
-<p>匹配逻辑在 <code>domain/policy_match.py</code>。效果枚举在 <code>domain/value_objects.py</code>。</p>
-<p>判定器只取<strong>启用的</strong>规则来匹配。</p>
-
-<h2 id="platform-2-判定">2. 判定</h2>
-
-<h3 id="platform-2-1-判定器">2.1 判定器</h3>
-
-<p><code>application/policy_evaluator.py</code> 的 <code>PolicyEvaluator</code> 是判定核心。它的 <code>evaluate</code> 返回三种结果之一：允许、拒绝、需审批。</p>
-
-<h3 id="platform-2-2-默认放行">2.2 默认放行</h3>
-
-<p><strong>没有匹配到任何策略时返回允许。</strong></p>
-<p>判定器的默认行为是收紧而不是许可。这条在业务篇讲过原因——默认拒绝会让平台刚部署时所有动作都被拦住，管理员得先写一堆放行规则才能用。</p>
-
-<h3 id="platform-2-3-拒绝是终局">2.3 拒绝是终局</h3>
-
-<p>命中拒绝的规则，判定直接结束，<strong>不进入审批流</strong>。</p>
-<p>这条堵的是一个具体的漏洞：拒绝如果可以被审批覆盖，审批就成了绕过拒绝的通道。</p>
-
-<h3 id="platform-2-4-优先级选一条">2.4 优先级选一条</h3>
-
-<p>命中多条时由优先级决定胜出者，其余规则不再参与判定。</p>
-<p>规则集的取回在判定器的 <code>_fetch_enabled</code> 里完成，只取启用的规则。</p>
 <div class="mermaid">
 flowchart LR
     ACT["一次动作"] --> CACHE{"规则缓存里有吗?"}
@@ -315,33 +291,30 @@ flowchart LR
     EFF -->|拒绝| DENY["拒绝 · 终局"]
     EFF -->|需审批| MINT["铸审批单"]
 </div>
+<p><code>application/policy_evaluator.py</code> 的 <code>PolicyEvaluator</code> 是判定核心，<code>evaluate</code> 返回三种结果之一：允许、拒绝、需审批。</p>
 <p>缓存这条支路是链路上唯一的性能优化，其余步骤每次都做。缓存没有在改策略时失效，所以策略变更最长要等一个缓存周期才生效。</p>
 
-<h3 id="platform-2-5-规则缓存">2.5 规则缓存</h3>
+<h3 id="platform-3-3-默认放行与拒绝终局">3.3 默认放行与拒绝终局</h3>
 
-<p>判定器有一个规则缓存，默认存活三十秒：</p>
+<p>没有匹配到任何策略时返回允许。判定器的默认行为是放行，不是收紧。这条在业务 08 讲过取舍，这里只记机制：默认拒绝会让刚部署的平台不可用，默认放行让平台先跑起来，再由管理员逐步补规则。</p>
+<p>命中拒绝的规则，判定直接结束，不进入审批流。这条堵的是一个具体的漏洞：拒绝如果可以被审批覆盖，审批就成了绕过拒绝的通道。</p>
+<p>命中多条时由优先级决定胜出者，其余规则不再参与判定。规则集的取回在判定器的 <code>_fetch_enabled</code> 里完成，只取启用的规则。</p>
+
+<h3 id="platform-3-4-规则缓存与它的三十秒">3.4 规则缓存与它的三十秒</h3>
+
 <pre><code class="language-python">_DEFAULT_TTL_SECONDS = 30</code></pre>
-<p>缓存用 <code>time.monotonic()</code> 计时。缓存项的键是租户标识，取的时候顺手判断是否过期。</p>
-<p>判定器上<strong>有一个按租户失效的方法</strong>：</p>
+<p>缓存用 <code>time.monotonic()</code> 计时，缓存项的键是租户标识，取的时候顺手判断是否过期。</p>
+<p>判定器上有一个按租户失效的方法：</p>
 <pre><code class="language-python">def invalidate(self, *, tenant_id: Any) -&gt; None:
     self._cache.invalidate(tenant_id)</code></pre>
-<p>但<strong>生产路径上没有调用它</strong>——全仓库只有测试在用这个方法。策略的新增、修改、删除都不会触发失效。</p>
-<p>结果是：改完一条策略，最长三十秒之后才生效。这条延迟是固定的，不是「视情况」。</p>
+<p>生产路径上没有调用它，全仓库只有测试在用。策略的新增、修改、删除都不会触发失效。结果是：改完一条策略，最长三十秒之后才生效。这条延迟是固定的，不是「视情况」。</p>
+<p>三十秒在多数场景下可以接受，在应急场景下不行。发现一条策略写错、要立刻拦住某个动作，管理员改完之后还得等一个缓存周期，这期间动作仍然按旧规则执行。</p>
 
-<h3 id="platform-2-6-装饰器形态">2.6 装饰器形态</h3>
+<h2 id="platform-4-审批与审计">4. 审批与审计</h2>
 
-<p>判定被包成一个装饰器 <code>policy_check</code>，用在动作执行前。</p>
-<p>用装饰器而不是在每个调用点手写判定，好处是判定不会因为某个调用点忘了写而被绕过。</p>
+<h3 id="platform-4-1-审批单与四个防护">4.1 审批单与四个防护</h3>
 
-<h2 id="platform-3-审批">3. 审批</h2>
-
-<h3 id="platform-3-1-审批单">3.1 审批单</h3>
-
-<p><code>application/approval_service.py</code> 的 <code>ApprovalService</code> 有五个方法：创建、批准、拒绝、过期清理、列出待处理。</p>
-<p>审批单在判定结果为「需审批」时铸出，判定器里的 <code>_mint_approval</code> 负责。</p>
-
-<h3 id="platform-3-2-四个防护">3.2 四个防护</h3>
-
+<p><code>application/approval_service.py</code> 的 <code>ApprovalService</code> 有五个方法：创建、批准、拒绝、过期清理、列出待处理。审批单在判定结果为「需审批」时铸出，判定器里的 <code>_mint_approval</code> 负责。</p>
 <table>
   <thead>
     <tr><th scope="col">防护</th><th scope="col">实现</th></tr>
@@ -353,37 +326,33 @@ flowchart LR
       <tr><td>归属校验</td><td>审批与会话要对应得上</td></tr>
   </tbody>
 </table>
-<p>参数摘要这一条在业务篇与模块 16 都提过——挂起与恢复之间隔着时间，参数可能已经被改过。</p>
+<div class="mermaid">
+sequenceDiagram
+    participant D as 判定器
+    participant A as 审批服务
+    participant P as 审批人
+    participant R as 恢复执行
+    D->>A: 铸审批单 · 存参数指纹
+    A->>P: 列出待处理
+    P->>A: 批准或拒绝
+    A->>R: 恢复前校验过期 / 幂等 / 指纹
+    R->>R: 一致则继续，不一致重新审批
+</div>
+<p>参数摘要这一条在业务篇与模块 16 都提过：挂起与恢复之间隔着时间，参数可能已经被改过。恢复时只认指纹一致的那一份，改过的参数要重新走审批。</p>
+<p>审批单有独立的存活时长配置，与规则缓存的三十秒不是一回事。过期清理由服务上的一个方法负责，定期把过期审批置为过期态。</p>
 
-<h3 id="platform-3-3-审批-ttl">3.3 审批 TTL</h3>
+<h3 id="platform-4-2-订阅式审计与脱敏">4.2 订阅式审计与脱敏</h3>
 
-<p>审批单有独立的存活时长配置，与规则缓存的三十秒不是一回事。</p>
-<p>过期清理由服务上的一个方法负责，定期把过期审批置为过期态。</p>
-
-<h3 id="platform-3-4-判定留痕">3.4 判定留痕</h3>
-
-<p>每次判定都写一条判定留痕，带判定结果、命中规则、关联审批与判定耗时。</p>
-<p>判定耗时这一列的价值是性能排查——如果某条规则的判定明显慢，说明它的匹配逻辑有问题。</p>
-
-<h2 id="platform-4-审计">4. 审计</h2>
-
-<h3 id="platform-4-1-订阅式写入">4.1 订阅式写入</h3>
-
-<p><code>application/audit_recorder.py</code> 的 <code>AuditRecorder</code> 订阅领域事件，把事件落成审计流水。</p>
-<p>模块本身不需要主动调审计接口。这是模块 08 讲过的那个缺口——<strong>模块没发事件就没有记录</strong>。</p>
-
-<h3 id="platform-4-2-脱敏名单">4.2 脱敏名单</h3>
-
+<p><code>application/audit_recorder.py</code> 的 <code>AuditRecorder</code> 订阅领域事件，把事件落成审计流水。模块本身不需要主动调审计接口。</p>
 <p>写库之前，载荷会被清洗：</p>
 <pre><code class="language-python">sensitive = {"password", "api_key", "secret", "token", "authorization"}</code></pre>
-<p>命中的字段被改名为原名加后缀，值置为三颗星。</p>
-<p>有两个细节值得注意。</p>
-<p><strong>以引用后缀结尾的字段被排除。</strong> 调用方存的是指向密钥服务的指针，不是密钥本身，这个指针要保留——审计记录里有了它才能追溯凭据的来源。</p>
-<p><strong>名单是手写的。</strong> 新增敏感字段不会被自动识别，必须手动加进这个集合。</p>
+<p>命中的字段被改名为原名加后缀，值置为三颗星。有两个边界要记清：</p>
+<p>以引用后缀结尾的字段被排除。调用方存的是指向密钥服务的指针，不是密钥本身，这个指针要保留——审计记录里有了它才能追溯凭据的来源。</p>
+<p>名单是手写的。新增敏感字段不会被自动识别，必须手动加进这个集合。漏加一个字段，它的值会以明文进审计表。</p>
 
-<h3 id="platform-4-3-审计事件的覆盖面">4.3 审计事件的覆盖面</h3>
+<h3 id="platform-4-3-审计覆盖面的两半">4.3 审计覆盖面的两半</h3>
 
-<p>审计订阅的清单里，有五类事件<strong>永远不会有记录</strong>：</p>
+<p>审计订阅的清单里，有五类事件永远不会有记录：</p>
 <table>
   <thead>
     <tr><th scope="col">事件</th><th scope="col">为什么没有</th></tr>
@@ -396,19 +365,13 @@ flowchart LR
       <tr><td>模型调用相关</td><td>模型模块没有领域事件定义</td></tr>
   </tbody>
 </table>
-<p>这五个模块的适配器目录下只有 HTTP 与持久化，没有事件文件。</p>
-<p>有一个判定事件类存在但从未被发布，可观测侧对应的分支是死代码。</p>
-
-<h3 id="platform-4-4-工具调用另有全覆盖">4.4 工具调用另有全覆盖</h3>
-
-<p>工具调用不走这条订阅路径，它在工具模块里直接写审计流水。</p>
-<p>所以「审计覆盖了什么」这个问题的答案要分两半说：<strong>工具调用是全的，跨模块的运行痕迹只有一部分。</strong></p>
+<p>这五个模块的适配器目录下只有 HTTP 与持久化，没有事件文件。有一个判定事件类存在但从未被发布，可观测侧对应的分支是死代码。</p>
+<p>工具调用不走这条订阅路径，它在工具模块里直接写审计流水。所以「审计覆盖了什么」要分两半说：工具调用是全的，跨模块的运行痕迹只有一部分。</p>
 
 <h2 id="platform-5-配额-背压与降级">5. 配额、背压与降级</h2>
 
 <h3 id="platform-5-1-三层配额">5.1 三层配额</h3>
 
-<p>配额在这套实现里分三层，落地程度不一样：</p>
 <table>
   <thead>
     <tr><th scope="col">层</th><th scope="col">拦什么</th><th scope="col">落在哪</th></tr>
@@ -419,49 +382,62 @@ flowchart LR
       <tr><td>租户级</td><td>一个租户的总量</td><td>策略表上的额度字段，判定器不读</td></tr>
   </tbody>
 </table>
-<p>第三行是已知限制里那条「策略上的额度字段是死的」的展开。字段在表里、能配、但不参与判定——<strong>这比没有这个功能更容易出事</strong>，因为配置的人以为它生效了。</p>
-<p>真正的额度在模型侧，扣减点也在那里。治理域这一层能做的，是把动作从可用集合里剔掉，管不到成本。</p>
+<p>第三行是那句「配了等于没配」的具体位置。字段在表里、能配、但不参与判定。真正的额度在模型侧，扣减点也在那里。治理域这一层能做的，是把动作从可用集合里剔掉，管不到成本。</p>
 
 <h3 id="platform-5-2-排队不在判定效果里">5.2 排队不在判定效果里</h3>
 
-<p>治理的判定有三种效果：放行、挂起、拒绝。<strong>排队不在其中。</strong></p>
+<p>治理的判定有三种效果：放行、挂起、拒绝。排队不在其中。</p>
 <p>这不是遗漏，是分层的自然结果：排队是执行侧的资源问题，判定是策略问题。策略说「这个动作可以做」，至于它现在有没有槽位，是另一件事。</p>
-<p>但两者的交界必须写清楚。<strong>背压落在入口还是落在执行前，决定了被拒的用户看到什么</strong>——入口拒绝看到的是「系统忙」，执行前拒绝看到的是「已经在跑，请稍候」。这两种体验对应的处置完全不同。</p>
+<p>两者的交界必须写清楚。背压落在入口还是落在执行前，决定了被拒的用户看到什么：入口拒绝看到的是「系统忙」，执行前拒绝看到的是「已经在跑，请稍候」。这两种体验对应的处置完全不同。</p>
 <p>当前的排队约束是两个数字：同一会话最多排 5 个，最多等 60 秒，超了分别给出队列满与等待超时两类错误。它们的价值不在数值，而在于把「忙」变成一句明确的话。</p>
 
 <h3 id="platform-5-3-降级是五级不是一档">5.3 降级是五级不是一档</h3>
 
 <p>降级有明确的层级，顺序是：先牺牲能力的多样性，再牺牲响应体验，最后才是可用性。每一级都要能被单独触发与验证。</p>
-<p>治理域在这一层能做的只有一件事：<strong>把不该在这个状态下执行的动作剔掉。</strong> 装配期剔除未受保护的副作用动作，这条规则对降级同样成立。</p>
-<p>剩下的不在治理域：什么时候切档、切到哪一档、切档期间用户看到什么，这些要靠运行期的观测与告警，不是靠策略表。降级层级与故障域的完整讨论在 参考 41。</p>
+<p>治理域在这一层能做的只有一件事：把不该在这个状态下执行的动作剔掉。装配期剔除未受保护的副作用动作，这条规则对降级同样成立。</p>
+<p>剩下的不在治理域：什么时候切档、切到哪一档、切档期间用户看到什么，这些要靠运行期的观测与告警，不是靠策略表。降级层级与故障域的完整讨论在参考 41。</p>
 
 <h2 id="platform-6-数据主体请求">6. 数据主体请求</h2>
 
-<h3 id="platform-6-1-导出与删除">6.1 导出与删除</h3>
+<h3 id="platform-6-1-按范围分发">6.1 按范围分发</h3>
 
 <p><code>application/data_subject.py</code> 的 <code>DataSubjectService</code> 提供两个操作：导出与删除。</p>
-<p>数据主体请求的通用模式是<strong>按范围分发</strong>：治理域负责接收请求并识别范围，各域自己实现这个范围里要删什么、导出什么。</p>
+<p>数据主体请求的通用模式是按范围分发：治理域负责接收请求并识别范围，各域自己实现这个范围里要删什么、导出什么。治理域不替别的域决定数据边界，它只负责把请求送到。</p>
 
 <h3 id="platform-6-2-当前只有一个范围">6.2 当前只有一个范围</h3>
 
-<p>组合根的生命周期脚本里<strong>只注册了一个范围实现</strong>——记忆范围。</p>
-<p>知识、会话、评测这些域都没有注册自己的范围，分发时找不到对应的处理器。</p>
+<p>组合根的生命周期脚本里只注册了一个范围实现——记忆范围。知识、会话、评测这些域都没有注册自己的范围，分发时找不到对应的处理器。</p>
+<p>这意味着一个「删除我的全部数据」的请求，当前只能覆盖记忆。请求本身会成功，返回的是一份不完整的结果。管理员如果按「已删除」理解，就会低估残留范围。</p>
 
-<h2 id="platform-7-已知限制">7. 已知限制</h2>
+<h2 id="platform-7-落地反思-治理的代价与已知限制">7. 落地反思：治理的代价与已知限制</h2>
 
-<h3 id="platform-7-1-六处">7.1 六处</h3>
+<h3 id="platform-7-1-已知限制">7.1 已知限制</h3>
 
-<p><strong>规则缓存不在改策略时失效。</strong> 详见 2.5 节。</p>
-<p><strong>策略上的额度字段是死的。</strong> 判定器不读它，真正的额度在模型侧。</p>
-<p><strong>五类运行事件没有发布方。</strong> 详见 4.3 节。</p>
-<p><strong>数据主体请求只有一个范围实现。</strong> 详见 6.2 节。</p>
-<p><strong>脱敏名单靠手写。</strong> 新增敏感字段要手动加。</p>
-<p><strong>租户级额度不可用。</strong> 策略表上的额度字段不参与判定，配了等于没配。详见 5.1 节。</p>
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现与影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>规则缓存不在改策略时失效</td><td>策略变更最长三十秒后生效，应急拦截有窗口</td></tr>
+      <tr><td>策略上的额度字段是死的</td><td>判定器不读它，真正的额度在模型侧</td></tr>
+      <tr><td>五类运行事件没有发布方</td><td>技能、记忆、知识、工作流、模型没有领域事件，审计缺口固定存在</td></tr>
+      <tr><td>数据主体请求只有一个范围实现</td><td>知识、会话、评测等域的分发找不到处理器</td></tr>
+      <tr><td>脱敏名单靠手写</td><td>新增敏感字段要手动加，漏加即明文入表</td></tr>
+      <tr><td>租户级额度不可用</td><td>策略表上的额度字段不参与判定，配了等于没配</td></tr>
+  </tbody>
+</table>
 
-<h3 id="platform-7-2-没覆盖的部分">7.2 没覆盖的部分</h3>
+<h3 id="platform-7-2-这套设计的代价">7.2 这套设计的代价</h3>
 
-<p>这一篇讲治理。额度在调用前的扣减点，归模块 14。审批在对话循环里的挂起与恢复，归模块 17。背压、配额与降级在多租户场景下的完整口径，归参考 41。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-策略">1. 策略</a><a class="reading-toc-link level-3" href="#platform-1-1-四张表">1.1 四张表</a><a class="reading-toc-link level-3" href="#platform-1-2-规则的四个部分">1.2 规则的四个部分</a><a class="reading-toc-link level-3" href="#platform-1-3-匹配">1.3 匹配</a><a class="reading-toc-link level-2" href="#platform-2-判定">2. 判定</a><a class="reading-toc-link level-3" href="#platform-2-1-判定器">2.1 判定器</a><a class="reading-toc-link level-3" href="#platform-2-2-默认放行">2.2 默认放行</a><a class="reading-toc-link level-3" href="#platform-2-3-拒绝是终局">2.3 拒绝是终局</a><a class="reading-toc-link level-3" href="#platform-2-4-优先级选一条">2.4 优先级选一条</a><a class="reading-toc-link level-3" href="#platform-2-5-规则缓存">2.5 规则缓存</a><a class="reading-toc-link level-3" href="#platform-2-6-装饰器形态">2.6 装饰器形态</a><a class="reading-toc-link level-2" href="#platform-3-审批">3. 审批</a><a class="reading-toc-link level-3" href="#platform-3-1-审批单">3.1 审批单</a><a class="reading-toc-link level-3" href="#platform-3-2-四个防护">3.2 四个防护</a><a class="reading-toc-link level-3" href="#platform-3-3-审批-ttl">3.3 审批 TTL</a><a class="reading-toc-link level-3" href="#platform-3-4-判定留痕">3.4 判定留痕</a><a class="reading-toc-link level-2" href="#platform-4-审计">4. 审计</a><a class="reading-toc-link level-3" href="#platform-4-1-订阅式写入">4.1 订阅式写入</a><a class="reading-toc-link level-3" href="#platform-4-2-脱敏名单">4.2 脱敏名单</a><a class="reading-toc-link level-3" href="#platform-4-3-审计事件的覆盖面">4.3 审计事件的覆盖面</a><a class="reading-toc-link level-3" href="#platform-4-4-工具调用另有全覆盖">4.4 工具调用另有全覆盖</a><a class="reading-toc-link level-2" href="#platform-5-配额-背压与降级">5. 配额、背压与降级</a><a class="reading-toc-link level-3" href="#platform-5-1-三层配额">5.1 三层配额</a><a class="reading-toc-link level-3" href="#platform-5-2-排队不在判定效果里">5.2 排队不在判定效果里</a><a class="reading-toc-link level-3" href="#platform-5-3-降级是五级不是一档">5.3 降级是五级不是一档</a><a class="reading-toc-link level-2" href="#platform-6-数据主体请求">6. 数据主体请求</a><a class="reading-toc-link level-3" href="#platform-6-1-导出与删除">6.1 导出与删除</a><a class="reading-toc-link level-3" href="#platform-6-2-当前只有一个范围">6.2 当前只有一个范围</a><a class="reading-toc-link level-2" href="#platform-7-已知限制">7. 已知限制</a><a class="reading-toc-link level-3" href="#platform-7-1-六处">7.1 六处</a><a class="reading-toc-link level-3" href="#platform-7-2-没覆盖的部分">7.2 没覆盖的部分</a></nav></details></aside>
+<p>默认放行换来了部署当天可用，代价是未覆盖的动作默认被允许。管理员必须知道策略表不是白名单，否则会把「没写规则」误解成「已经禁止」。</p>
+<p>规则缓存换来了判定延迟，代价是应急响应有三十秒的窗口。把失效方法接到策略写路径上能解决，当前没接。</p>
+<p>订阅式审计换来了模块解耦，代价是没发事件的模块没有记录。五类事件的缺口不是配置问题，是各模块没有定义事件，补起来要逐个域改造。</p>
+
+<h3 id="platform-7-3-核心价值">7.3 核心价值</h3>
+
+<p>治理域真正守住的是<strong>判定与证据的一致</strong>：每一次判定都留一条带规则与耗时的记录，每一次审批都带过期、幂等与参数指纹，每一次拒绝都不给审批留后门。</p>
+<p>治理的价值不在策略写得多全。规则可以慢慢补，真正难的是让「允许、拒绝、需审批」三种结果在执行前只有一条出口，并且每一种结果都能被事后复核。这套实现把出口收在了一个判定器上，剩下的缺口也就有了明确的清单。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-治理最怕-配了等于没配">1. 引言：治理最怕「配了等于没配」</a><a class="reading-toc-link level-3" href="#platform-1-1-默认拒绝会让平台刚上线就不可用">1.1 默认拒绝会让平台刚上线就不可用</a><a class="reading-toc-link level-3" href="#platform-1-2-拒绝如果能被审批覆盖-审批就成了后门">1.2 拒绝如果能被审批覆盖，审批就成了后门</a><a class="reading-toc-link level-3" href="#platform-1-3-额度字段在表里-判定器不读">1.3 额度字段在表里，判定器不读</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-把判定散在调用点会怎样">2. 方案瓶颈：把判定散在调用点会怎样</a><a class="reading-toc-link level-3" href="#platform-2-1-漏写一处就绕过">2.1 漏写一处就绕过</a><a class="reading-toc-link level-3" href="#platform-2-2-判定与审计混在一张表-两种查询互相拖累">2.2 判定与审计混在一张表，两种查询互相拖累</a><a class="reading-toc-link level-3" href="#platform-2-3-审批没有过期-幂等与参数校验-挂起会变永久放行">2.3 审批没有过期、幂等与参数校验，挂起会变永久放行</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-一次判定-三种效果">3. 架构破局：一次判定、三种效果</a><a class="reading-toc-link level-3" href="#platform-3-1-四张表与职责划分">3.1 四张表与职责划分</a><a class="reading-toc-link level-3" href="#platform-3-2-判定链路">3.2 判定链路</a><a class="reading-toc-link level-3" href="#platform-3-3-默认放行与拒绝终局">3.3 默认放行与拒绝终局</a><a class="reading-toc-link level-3" href="#platform-3-4-规则缓存与它的三十秒">3.4 规则缓存与它的三十秒</a><a class="reading-toc-link level-2" href="#platform-4-审批与审计">4. 审批与审计</a><a class="reading-toc-link level-3" href="#platform-4-1-审批单与四个防护">4.1 审批单与四个防护</a><a class="reading-toc-link level-3" href="#platform-4-2-订阅式审计与脱敏">4.2 订阅式审计与脱敏</a><a class="reading-toc-link level-3" href="#platform-4-3-审计覆盖面的两半">4.3 审计覆盖面的两半</a><a class="reading-toc-link level-2" href="#platform-5-配额-背压与降级">5. 配额、背压与降级</a><a class="reading-toc-link level-3" href="#platform-5-1-三层配额">5.1 三层配额</a><a class="reading-toc-link level-3" href="#platform-5-2-排队不在判定效果里">5.2 排队不在判定效果里</a><a class="reading-toc-link level-3" href="#platform-5-3-降级是五级不是一档">5.3 降级是五级不是一档</a><a class="reading-toc-link level-2" href="#platform-6-数据主体请求">6. 数据主体请求</a><a class="reading-toc-link level-3" href="#platform-6-1-按范围分发">6.1 按范围分发</a><a class="reading-toc-link level-3" href="#platform-6-2-当前只有一个范围">6.2 当前只有一个范围</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-治理的代价与已知限制">7. 落地反思：治理的代价与已知限制</a><a class="reading-toc-link level-3" href="#platform-7-1-已知限制">7.1 已知限制</a><a class="reading-toc-link level-3" href="#platform-7-2-这套设计的代价">7.2 这套设计的代价</a><a class="reading-toc-link level-3" href="#platform-7-3-核心价值">7.3 核心价值</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/17/platform-25-channel-implementation/"><small>← 上一篇</small><span>渠道接入实现</span></a></div><div><a href="/2026/12/18/platform-27-observability-implementation/"><small>下一篇 →</small><span>可观测实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

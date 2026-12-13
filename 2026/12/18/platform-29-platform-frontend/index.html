@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 29 · 平台设置与前端工作台 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="这一篇讲最后两块：租户级的平台配置与管理台的通用存储，以及前端工作台的结构和前后端契约怎么被守住。">
+  <meta name="description" content="平台设置看起来只是几张配置表，前端工作台看起来只是页面集合。真正难的是两件事：配置挂在哪一层，页面怎么加才不把路由和表结构撑爆。这一篇讲这两个问题的实现，以及前后端契约靠什么守住。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 29 · 平台设置与前端工作台">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/18/platform-29-platform-frontend/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="这一篇讲最后两块：租户级的平台配置与管理台的通用存储，以及前端工作台的结构和前后端契约怎么被守住。">
+  <meta property="og:description" content="平台设置看起来只是几张配置表，前端工作台看起来只是页面集合。真正难的是两件事：配置挂在哪一层，页面怎么加才不把路由和表结构撑爆。这一篇讲这两个问题的实现，以及前后端契约靠什么守住。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-18T10:00:00.000Z">
@@ -209,39 +209,47 @@
 <h1>模块 29 · 平台设置与前端工作台</h1>
 
 <blockquote>
-  <p>这一篇讲最后两块：租户级的平台配置与管理台的通用存储，以及前端工作台的结构和前后端契约怎么被守住。</p>
+  <p>平台设置看起来只是几张配置表，前端工作台看起来只是页面集合。真正难的是两件事：配置挂在哪一层，页面怎么加才不把路由和表结构撑爆。这一篇讲这两个问题的实现，以及前后端契约靠什么守住。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-配置散-页面多-接口对不上">1. 引言：配置散、页面多、接口对不上</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>平台设置</td><td>套餐与订阅 · 租户设置 · 租户级唯一</td><td>2 节</td></tr>
-      <tr><td>2</td><td>管理台的通用存储</td><td>三十一个集合 · 批量注册路由 · 变更走同一个服务</td><td>3 节</td></tr>
-      <tr><td>3</td><td>运营看板的数据</td><td>种子被删了 · 现在全是零值 · 成本聚合转发</td><td>3 节</td></tr>
-      <tr><td>4</td><td>前端工作台</td><td>五个包与十七个功能域 · 双侧结构 · 路径翻译表 · 两个契约测试</td><td>4 节</td></tr>
-      <tr><td>5</td><td>已知限制</td><td>五处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-租户设置散落在各处">1.1 租户设置散落在各处</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>套餐、订阅、租户开关，最初可能按工作区存，也可能一部分在代码里写死。等到要给某个租户开一个功能，发现要改三个地方；要查当前租户买了什么套餐，得先问清「工作区标识从哪来」。</p>
+<p>配置的层级一乱，后面所有判断都跟着乱。额度按工作区算，订阅却按工作区买，租户层就没有一个统一入口回答「这个客户能用什么」。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 平台设置"] --> B["2 管理台的通用存储"]
-    B --> C["3 运营看板的数据"]
-    C --> D["4 前端工作台"]
-    D --> E["5 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-每加一个管理页面就要写一套-crud">1.2 每加一个管理页面就要写一套 CRUD</h3>
 
-<h2 id="platform-1-平台设置">1. 平台设置</h2>
+<p>管理台有通知、审计、评测、模型、用户、额度等一批页面。如果每个页面都建一张表、写四个端点，页面数量一多，表结构和路由数量一起膨胀。</p>
+<p>更麻烦的是行为不一致：A 页面支持批量删除，B 页面只能单条删；C 页面导入走 JSON，D 页面只认 CSV。用户在不同页面之间切换，要重新学一遍操作方式。</p>
 
-<h3 id="platform-1-1-四张表">1.1 四张表</h3>
+<h3 id="platform-1-3-前端调了后端没有">1.3 前端调了后端没有</h3>
+
+<p>前端加一个按钮，调用一个路径，后端没实现，联调时才发现。路径映射表本来是为了处理前后端命名不同，结果表本身没人校验，时间一长，表里留着已经下线的路径，真实调用点又漏在表外。</p>
+<p>这一篇要回答的是：租户级配置放在哪、管理页面怎么共用一套存储、前端到后端的路径靠什么保证不漂。</p>
+
+<h2 id="platform-2-方案瓶颈-为什么不能一页一表-一页一路由">2. 方案瓶颈：为什么不能一页一表、一页一路由</h2>
+
+<h3 id="platform-2-1-表结构随着页面膨胀">2.1 表结构随着页面膨胀</h3>
+
+<p>每个管理页面一张表，字段跟着页面需求走。页面下线，表还在；字段改名，旧数据没有迁移路径。几十个页面之后，数据库里会出现一批只被一个页面读写、彼此没有关系的表。</p>
+<p>这些表的结构差异并不承载业务差异，只承载页面差异。页面是易变的，表结构是难改的，把两者绑在一起，变更成本会持续上升。</p>
+
+<h3 id="platform-2-2-路由数量与页面数量一起涨">2.2 路由数量与页面数量一起涨</h3>
+
+<p>一个页面四个端点，三十个页面就是一百多个路由。路由一多，权限配置、审计埋点、错误处理都要逐条重复。重复到一定程度，总有几个路由漏了鉴权或漏了审计。</p>
+<p>路由的形态其实高度重复：局部更新、删除、导入、批量动作、读单个字段、执行动作。把这六种形态抽出来，页面数量增长就不会带来路由数量同比例增长。</p>
+
+<h3 id="platform-2-3-前后端各维护一份路径">2.3 前后端各维护一份路径</h3>
+
+<p>前端按自己的习惯命名路径，后端按资源模型命名路径。两套命名之间靠一张翻译表连接。翻译表没有测试时，它只是一份手写文档：前端改了路径，表不一定改；后端删了接口，表里的记录还留着。</p>
+<p>路径漂移不会立刻报错，它会在某个用户点击按钮时暴露。排查时先怀疑网络，再怀疑权限，最后才发现路径根本不存在。</p>
+
+<h2 id="platform-3-架构破局-设置归租户-页面归通用存储-契约归测试">3. 架构破局：设置归租户，页面归通用存储，契约归测试</h2>
+
+<h3 id="platform-3-1-四张表">3.1 四张表</h3>
 
 <table>
   <thead>
@@ -256,14 +264,10 @@ flowchart LR
 </table>
 <p>套餐状态三个：启用、隐藏、已退役。隐藏与已退役的区别是隐藏的套餐仍然可以被直接订阅，已退役的不行。</p>
 
-<h3 id="platform-1-2-订阅与设置都是租户级唯一">1.2 订阅与设置都是租户级唯一</h3>
+<h3 id="platform-3-2-订阅与设置都是租户级唯一">3.2 订阅与设置都是租户级唯一</h3>
 
-<p><strong>订阅曾经按工作区划分，迁移 0060 把工作区标识删掉了。</strong></p>
-<p>改这一点的判断是层级：一个租户买一份套餐，套餐里的额度再分给工作区。订阅挂在租户上，额度挂在工作区上，两层各归其位。</p>
+<p>订阅曾经按工作区划分，迁移 0060 把工作区标识删掉了。改这一点的判断是层级：一个租户买一份套餐，套餐里的额度再分给工作区。订阅挂在租户上，额度挂在工作区上，两层各归其位。</p>
 <p>租户设置表上有租户级唯一约束，键值对形式，值是自由格式的文档。</p>
-
-<h3 id="platform-1-3-端点">1.3 端点</h3>
-
 <table>
   <thead>
     <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">用途</th></tr>
@@ -277,18 +281,34 @@ flowchart LR
       <tr><td>PUT</td><td><code>/v1/platform/settings/{key}</code></td><td>写设置</td></tr>
   </tbody>
 </table>
-<p>「当前」的订阅与设置，走的是「我」的口径，不需要传租户标识——租户从令牌里取。</p>
+<p>「当前」的订阅与设置走「我」的口径，不需要传租户标识，租户从令牌里取。少了这个参数，前端就无法用请求头覆盖自己的租户。</p>
 
-<h2 id="platform-2-管理台的通用存储">2. 管理台的通用存储</h2>
+<h3 id="platform-3-3-三十一个集合共用一套存储">3.3 三十一个集合共用一套存储</h3>
 
-<h3 id="platform-2-1-三十一个集合">2.1 三十一个集合</h3>
+<p>管理台的页面集合共用一套通用存储。每个集合对应 <code>admin_ops_docs</code> 表里的一种集合标记，载荷是一个自由格式的文档。</p>
+<p>这个选择让管理台能快速加页面：加一个集合，往通用存储里写几条记录，前端就能显示。代价是每个集合的字段形状不受约束，一个集合里少一个字段、多个字段，代码层面查不出来。</p>
 
-<p>这些页面集合<strong>共用一套通用存储</strong>。每个集合对应 <code>admin_ops_docs</code> 表里的一种集合标记，载荷是一个自由格式的文档。</p>
-<p>这个选择的好处是管理台能快速加页面：加一个集合，往通用存储里写几条记录，前端就能显示。坏处是<strong>每个集合的字段形状不受约束</strong>——一个集合里少一个字段、多个字段，代码层面查不出来。</p>
+<h3 id="platform-3-4-一条配置-一个页面-一条调用链">3.4 一条配置、一个页面、一条调用链</h3>
 
-<h3 id="platform-2-2-批量注册路由">2.2 批量注册路由</h3>
+<div class="mermaid">
+flowchart TB
+    UI["管理台 / 用户侧"] --> PS["平台设置 · plans / subscriptions / tenant_settings"]
+    UI --> OPS["通用存储 · admin_ops_docs"]
+    UI --> OB["可观测 · 成本聚合"]
+    PS --> Q["额度与功能开关"]
+    OPS --> D["三十一个集合"]
+    OB --> C["成本视图"]
+    FE["前端调用点"] --> PT{"路径在翻译表?"}
+    PT -->|是| BE["后端真实路由"]
+    PT -->|否| BE
+</div>
+<p>图里上半部分是按数据归属拆的三条链，下半部分是前端到后端的路径判定。两条链合起来才是工作台的完整形状。</p>
 
-<p>运营变更的路由不是一个个写的，是用 <code>add_api_route</code> <strong>批量注册</strong>的：</p>
+<h2 id="platform-4-拆解一-通用存储与批量路由">4. 拆解一：通用存储与批量路由</h2>
+
+<h3 id="platform-4-1-六种路由形态">4.1 六种路由形态</h3>
+
+<p>运营变更的路由不是一个个写的，是用 <code>add_api_route</code> 批量注册的：</p>
 <table>
   <thead>
     <tr><th scope="col">路由形态</th><th scope="col">用途</th></tr>
@@ -302,44 +322,38 @@ flowchart LR
       <tr><td><code>POST {资源}/{文档标识}/{动作}</code></td><td>单个文档上执行动作</td></tr>
   </tbody>
 </table>
-<p>六种形态覆盖了所有集合的变更需求。三十一个集合乘六种形态本来要一百八十多个路由，现在只有六个。</p>
+<p>六种形态覆盖了所有集合的变更需求。三十一个集合乘六种形态本来要一百八十多个路由，现在只有六个。路由少了，鉴权、审计、错误处理都只需要在一处写对。</p>
 
-<h3 id="platform-2-3-变更走同一个服务">2.3 变更走同一个服务</h3>
+<h3 id="platform-4-2-变更走同一个服务">4.2 变更走同一个服务</h3>
 
-<p>批量注册的那六种路由背后是 <code>application/ops_service.py</code> 的 <code>AdminOpsService</code>，对应六个服务方法：局部更新、动作、批量、复制、导入、运行集合。</p>
-<p>走同一个服务意味着这六种操作的行为是一致的——比如批量动作与单个动作走的是同一段逻辑，只是集合范围不同。</p>
+<p>批量注册的六种路由背后是 <code>application/ops_service.py</code> 的 <code>AdminOpsService</code>，对应六个服务方法：局部更新、动作、批量、复制、导入、运行集合。</p>
+<p>走同一个服务意味着这六种操作的行为一致。批量动作与单个动作走同一段逻辑，只是集合范围不同；导入与手写创建走同一套校验，只是入口不同。</p>
 
-<h3 id="platform-2-4-导入的格式与限制">2.4 导入的格式与限制</h3>
+<h3 id="platform-4-3-导入格式与专用创建器">4.3 导入格式与专用创建器</h3>
 
-<p>导入支持四种格式：JSON、JSONL、YAML、CSV。</p>
-<p><strong>只有五个集合有专用的创建器</strong>，其余走通用创建。专用创建器意味着这些集合有额外的字段校验与默认值填充。</p>
+<p>导入支持四种格式：JSON、JSONL、YAML、CSV。只有五个集合有专用的创建器，其余走通用创建。专用创建器意味着这些集合有额外的字段校验与默认值填充。</p>
+<p>通用创建器不校验字段形状，导入一份字段缺失的文档也会成功。这个缺口由使用方承担，接口层不兜。</p>
 
-<h2 id="platform-3-运营看板的数据">3. 运营看板的数据</h2>
+<h2 id="platform-5-拆解二-运营看板的数据链">5. 拆解二：运营看板的数据链</h2>
 
-<h3 id="platform-3-1-种子被删了">3.1 种子被删了</h3>
+<h3 id="platform-5-1-种子被删了">5.1 种子被删了</h3>
 
-<p>运营看板的数据<strong>主要来自一份种子文档</strong>，不是从真实运行记录聚合而来。</p>
-<p>演示环境退役的时候，演示用的种子函数一起删掉了。剩下那份种子文件<strong>没有生产调用方</strong>——仓库里搜不到谁调它。</p>
+<p>运营看板的数据主要来自一份种子文档，不是从真实运行记录聚合而来。演示环境退役时，演示用的种子函数一起删掉了。剩下的种子文件没有生产调用方，仓库里搜不到谁调它。</p>
 <p>结果是 <code>admin_ops_docs</code> 是空的。</p>
 
-<h3 id="platform-3-2-现在算出来全是零值">3.2 现在算出来全是零值</h3>
+<h3 id="platform-5-2-现在算出来全是零值">5.2 现在算出来全是零值</h3>
 
-<p>看板的总览汇总是从这些集合里算出来的。集合是空的，算出来自然是零——看它的布局与字段设计有意义，看它的数字没有意义。</p>
-<p>这不是「还没接数据源」——数据源是通的（真实运行记录会流进可观测侧），而是<strong>这个看板读的是另一个来源</strong>。</p>
+<p>看板的总览汇总从这些集合里算出来。集合为空时，汇总值只能是零。总览页的排版与字段能说明前端准备展示什么，页面上的具体数字要等数据接入之后才有意义。</p>
+<p>这不等于数据源没接。真实运行记录会流进可观测侧，问题在于这个看板读的是另一个来源。把「看板为零」理解成「平台没有数据」，会走错排查方向。</p>
 
-<h3 id="platform-3-3-成本聚合是转发的">3.3 成本聚合是转发的</h3>
+<h3 id="platform-5-3-成本聚合是转发的">5.3 成本聚合是转发的</h3>
 
-<p>成本聚合这一项是例外——它转发给可观测侧，平台模块自己不存成本。</p>
-<p>可观测侧没接上时，这个调用不报错，直接给一个空列表。注释里写明这是为了让接口仍返回 200。</p>
-<p>代价是「没接」与「真的没有成本」返回同一个结果，管理员看到零成本分不清是没花钱还是没接线。</p>
+<p>成本聚合这一项是例外，它转发给可观测侧，平台模块自己不存成本。可观测侧没接上时，这个调用不报错，直接给一个空列表。注释里写明这是为了让接口仍返回 200。</p>
+<p>代价是「没接」与「真的没有成本」返回同一个结果。管理员看到零成本，分不清是没花钱还是没接线。运营服务里还有一个「运行集合」的方法，在执行器没接上时抛未实现异常，这一类缺口至少会显式失败。</p>
 
-<h3 id="platform-3-4-一个接口没有实现">3.4 一个接口没有实现</h3>
+<h2 id="platform-6-拆解三-前端工作台">6. 拆解三：前端工作台</h2>
 
-<p>运营服务里有一个「运行集合」的方法，在执行器没接上时抛未实现异常。</p>
-
-<h2 id="platform-4-前端工作台">4. 前端工作台</h2>
-
-<h3 id="platform-4-1-五个包与十七个功能域">4.1 五个包与十七个功能域</h3>
+<h3 id="platform-6-1-五个包与十七个功能域">6.1 五个包与十七个功能域</h3>
 
 <p>前端是 pnpm 工作区，五个共享包加一个应用：</p>
 <table>
@@ -354,10 +368,9 @@ flowchart LR
       <tr><td>utils</td><td>工具函数</td></tr>
   </tbody>
 </table>
-<p>应用侧有<strong>十七个功能域</strong>：智能体、审计、鉴权、评测、反馈、知识、记忆、指标、模型、通知、总览、额度、回归、设置、技能、用户、工作流。</p>
-<p>每个功能域是一个目录，里面有页面、组件、数据获取钩子与类型。</p>
+<p>应用侧有十七个功能域：智能体、审计、鉴权、评测、反馈、知识、记忆、指标、模型、通知、总览、额度、回归、设置、技能、用户、工作流。每个功能域是一个目录，里面有页面、组件、数据获取钩子与类型。</p>
 
-<h3 id="platform-4-2-双侧结构">4.2 双侧结构</h3>
+<h3 id="platform-6-2-双侧结构">6.2 双侧结构</h3>
 
 <p>工作台分两侧：</p>
 <table>
@@ -369,20 +382,19 @@ flowchart LR
       <tr><td>管理侧</td><td><code>/admin</code></td><td>管理员</td></tr>
   </tbody>
 </table>
-<p>两侧共用组件包与钩子包，但页面与数据获取是分开的。</p>
+<p>两侧共用组件包与钩子包，页面与数据获取分开。共用的是展示与请求能力，分开的是信息架构与权限入口。</p>
 
-<h3 id="platform-4-3-路径翻译表">4.3 路径翻译表</h3>
+<h3 id="platform-6-3-路径翻译表">6.3 路径翻译表</h3>
 
-<p>前端有一张路径映射表在接口包里。它把前端的路径映射到后端的真实路径。</p>
-<p>两种情况：前端路径与后端路径相同的，<strong>不进这张表</strong>，原样透传；不同的才登记成一条规则。</p>
-<p>每条规则带方法、后端路径，以及一个「未匹配」标记——标了这个的路径表示后端确实没实现。</p>
+<p>前端有一张路径映射表在接口包里，把前端路径映射到后端真实路径。前端路径与后端路径相同的，不进这张表，原样透传；不同的才登记成一条规则。</p>
+<p>每条规则带方法、后端路径，以及一个「未匹配」标记。标了这个标记的路径表示后端确实没实现，前端调用会落在一个明确的缺口上，而不是随机报错。</p>
 
-<h3 id="platform-4-4-两个契约测试">4.4 两个契约测试</h3>
+<h3 id="platform-6-4-两个契约测试">6.4 两个契约测试</h3>
 
 <p>路径映射表有两条守门，都是后端的测试，跑在后端的测试套件里。</p>
-<p><strong>第一条守翻译表这一侧。</strong> 翻译表侧有两条断言：声明了后端路径的规则，该路径必须出现在后端的真实路由表里；标了「未匹配」的规则，该路径必须查不到。后一条防止后端补上实现之后，模拟清单里还留着一条假的。</p>
-<p>这个测试的注释里记着一段历史：那套「路径必须对得上」的规矩之前只是一次性手工审计的记录，<strong>没有任何测试在执行它</strong>，所以表一直在漂。</p>
-<p><strong>第二条守真实调用这一侧。</strong> 扫描前端源码里所有真实的接口调用点，抽出方法与路径；不走翻译表的那些，必须原样存在于后端的接口描述里。</p>
+<p>第一条守翻译表这一侧。声明了后端路径的规则，该路径必须出现在后端的真实路由表里；标了「未匹配」的规则，该路径必须查不到。后一条防止后端补上实现之后，模拟清单里还留着一条假的。</p>
+<p>这个测试的注释里记着一段历史：那套「路径必须对得上」的规矩之前只是一次性手工审计的记录，没有任何测试在执行它，所以表一直在漂。</p>
+<p>第二条守真实调用这一侧。扫描前端源码里所有真实的接口调用点，抽出方法与路径；不走翻译表的那些，必须原样存在于后端的接口描述里。</p>
 <div class="mermaid">
 flowchart TB
     FE["前端调用点"] --> Q{"路径在翻译表里?"}
@@ -392,39 +404,37 @@ flowchart TB
     Q -->|否| P["原样透传"]
     P --> C["后端接口描述里必须存在"]
 </div>
-<p>两条支路合起来覆盖了前端到后端的全部调用方式。已知缺口写进一张表，后端补上之后从表里删掉。</p>
-<p>第二条的存在理由是：翻译表只覆盖「前端路径不等于后端路径」的那些调用。前端绝大多数管理端调用是原样透传的，根本不进翻译表——「前端调了、后端没有」这一类漂移没人守。</p>
-<p>已知缺口写进一张表，附理由，后端补上后从表里删掉即可。</p>
+<p>两条支路合起来覆盖了前端到后端的全部调用方式。第二条的存在理由是：翻译表只覆盖前端路径不等于后端路径的调用，绝大多数管理端调用是原样透传的，根本不进翻译表。只守表，等于漏掉大头。</p>
+<p>已知缺口写进一张表，附理由，后端补上后从表里删掉。</p>
 
-<h3 id="platform-4-5-共享的三件小事">4.5 共享的三件小事</h3>
+<h2 id="platform-7-落地反思-通用存储的代价">7. 落地反思：通用存储的代价</h2>
 
-<p>接口共享层里有三个小模块：</p>
+<h3 id="platform-7-1-五处已知限制">7.1 五处已知限制</h3>
+
 <table>
   <thead>
-    <tr><th scope="col">模块</th><th scope="col">作用</th></tr>
+    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
   </thead>
   <tbody>
-      <tr><td>错误归一</td><td>把后端错误、请求库错误、普通异常、字符串统一成一个带状态码与消息的形状</td></tr>
-      <tr><td>分页参数</td><td>集中约定列表查询参数怎么序列化与默认值</td></tr>
-      <tr><td>查询键</td><td>集中管理缓存键</td></tr>
+      <tr><td>运营看板是空的</td><td>读的是没有生产调用方的种子文档</td><td>总览数字全为零</td></tr>
+      <tr><td>通用文档不约束字段形状</td><td>集合字段由调用方自己保证</td><td>少字段、多字段在代码层查不出</td></tr>
+      <tr><td>运行集合没有实现</td><td>执行器没接上时抛未实现异常</td><td>该入口不可用</td></tr>
+      <tr><td>成本聚合的两种空结果不可区分</td><td>未接线与零成本都返回空列表</td><td>管理员无法判断是没花钱还是没接</td></tr>
+      <tr><td>品牌与成员管理不在这里</td><td>全库没有品牌路由，成员在身份域</td><td>前端品牌配置只是样式变量</td></tr>
   </tbody>
 </table>
-<p>错误归一是前端能用统一方式展示错误的前提——四个不同的错误来源，如果各页面各处理一遍，展示口径会不一致。</p>
 
-<h2 id="platform-5-已知限制">5. 已知限制</h2>
+<h3 id="platform-7-2-哪些是权宜-哪些是设计">7.2 哪些是权宜，哪些是设计</h3>
 
-<h3 id="platform-5-1-五处">5.1 五处</h3>
+<p>通用存储是设计，不是权宜。管理台页面天然多变，用统一文档存储换页面迭代速度，代价是字段约束转移到调用方。这个交换在小团队、快迭代的阶段成立。</p>
+<p>运营看板读种子文档是权宜，而且是一处没有收口的权宜。演示环境退役时删了种子函数，却留下一个读种子的看板。它不会报错，只会安静地显示零。这类「看起来正常」的缺口比显式失败更危险。</p>
 
-<p><strong>运营看板是空的。</strong> 详见 3.2 节。</p>
-<p><strong>通用文档存储不约束字段形状。</strong> 各集合的字段由调用方自己保证。</p>
-<p><strong>运行集合没有实现。</strong> 执行器没接上时抛未实现异常。</p>
-<p><strong>成本聚合的两种空结果不可区分。</strong> 详见 3.3 节。</p>
-<p><strong>品牌与成员管理不在这个模块。</strong> 全库没有品牌相关的路由，前端的品牌配置只是样式变量；成员管理在身份域。</p>
+<h3 id="platform-7-3-这套结构守住的东西">7.3 这套结构守住的东西</h3>
 
-<h3 id="platform-5-2-没覆盖的部分">5.2 没覆盖的部分</h3>
-
-<p>这一篇讲平台与前端。身份域的成员管理，归模块 13。运营看板的指标定义与告警阈值，归模块 27 与业务 10。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-平台设置">1. 平台设置</a><a class="reading-toc-link level-3" href="#platform-1-1-四张表">1.1 四张表</a><a class="reading-toc-link level-3" href="#platform-1-2-订阅与设置都是租户级唯一">1.2 订阅与设置都是租户级唯一</a><a class="reading-toc-link level-3" href="#platform-1-3-端点">1.3 端点</a><a class="reading-toc-link level-2" href="#platform-2-管理台的通用存储">2. 管理台的通用存储</a><a class="reading-toc-link level-3" href="#platform-2-1-三十一个集合">2.1 三十一个集合</a><a class="reading-toc-link level-3" href="#platform-2-2-批量注册路由">2.2 批量注册路由</a><a class="reading-toc-link level-3" href="#platform-2-3-变更走同一个服务">2.3 变更走同一个服务</a><a class="reading-toc-link level-3" href="#platform-2-4-导入的格式与限制">2.4 导入的格式与限制</a><a class="reading-toc-link level-2" href="#platform-3-运营看板的数据">3. 运营看板的数据</a><a class="reading-toc-link level-3" href="#platform-3-1-种子被删了">3.1 种子被删了</a><a class="reading-toc-link level-3" href="#platform-3-2-现在算出来全是零值">3.2 现在算出来全是零值</a><a class="reading-toc-link level-3" href="#platform-3-3-成本聚合是转发的">3.3 成本聚合是转发的</a><a class="reading-toc-link level-3" href="#platform-3-4-一个接口没有实现">3.4 一个接口没有实现</a><a class="reading-toc-link level-2" href="#platform-4-前端工作台">4. 前端工作台</a><a class="reading-toc-link level-3" href="#platform-4-1-五个包与十七个功能域">4.1 五个包与十七个功能域</a><a class="reading-toc-link level-3" href="#platform-4-2-双侧结构">4.2 双侧结构</a><a class="reading-toc-link level-3" href="#platform-4-3-路径翻译表">4.3 路径翻译表</a><a class="reading-toc-link level-3" href="#platform-4-4-两个契约测试">4.4 两个契约测试</a><a class="reading-toc-link level-3" href="#platform-4-5-共享的三件小事">4.5 共享的三件小事</a><a class="reading-toc-link level-2" href="#platform-5-已知限制">5. 已知限制</a><a class="reading-toc-link level-3" href="#platform-5-1-五处">5.1 五处</a><a class="reading-toc-link level-3" href="#platform-5-2-没覆盖的部分">5.2 没覆盖的部分</a></nav></details></aside>
+<p>平台设置守住的是一条层级线：订阅在租户，额度在工作区。层级定清楚，后面所有「这个客户能用什么」的判断都有唯一入口。</p>
+<p>工作台守住的是两条契约：管理页面共用一套存储与六种路由形态，前端到后端的路径由测试而不是人工核对。前者让页面数量增长不拖垮表结构，后者让路径漂移在持续集成里暴露。</p>
+<p>这两条都比「多做一个页面」重要。页面可以后补，层级错了要迁移数据，路径漂了要等用户点击才发现。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-配置散-页面多-接口对不上">1. 引言：配置散、页面多、接口对不上</a><a class="reading-toc-link level-3" href="#platform-1-1-租户设置散落在各处">1.1 租户设置散落在各处</a><a class="reading-toc-link level-3" href="#platform-1-2-每加一个管理页面就要写一套-crud">1.2 每加一个管理页面就要写一套 CRUD</a><a class="reading-toc-link level-3" href="#platform-1-3-前端调了后端没有">1.3 前端调了后端没有</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-为什么不能一页一表-一页一路由">2. 方案瓶颈：为什么不能一页一表、一页一路由</a><a class="reading-toc-link level-3" href="#platform-2-1-表结构随着页面膨胀">2.1 表结构随着页面膨胀</a><a class="reading-toc-link level-3" href="#platform-2-2-路由数量与页面数量一起涨">2.2 路由数量与页面数量一起涨</a><a class="reading-toc-link level-3" href="#platform-2-3-前后端各维护一份路径">2.3 前后端各维护一份路径</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-设置归租户-页面归通用存储-契约归测试">3. 架构破局：设置归租户，页面归通用存储，契约归测试</a><a class="reading-toc-link level-3" href="#platform-3-1-四张表">3.1 四张表</a><a class="reading-toc-link level-3" href="#platform-3-2-订阅与设置都是租户级唯一">3.2 订阅与设置都是租户级唯一</a><a class="reading-toc-link level-3" href="#platform-3-3-三十一个集合共用一套存储">3.3 三十一个集合共用一套存储</a><a class="reading-toc-link level-3" href="#platform-3-4-一条配置-一个页面-一条调用链">3.4 一条配置、一个页面、一条调用链</a><a class="reading-toc-link level-2" href="#platform-4-拆解一-通用存储与批量路由">4. 拆解一：通用存储与批量路由</a><a class="reading-toc-link level-3" href="#platform-4-1-六种路由形态">4.1 六种路由形态</a><a class="reading-toc-link level-3" href="#platform-4-2-变更走同一个服务">4.2 变更走同一个服务</a><a class="reading-toc-link level-3" href="#platform-4-3-导入格式与专用创建器">4.3 导入格式与专用创建器</a><a class="reading-toc-link level-2" href="#platform-5-拆解二-运营看板的数据链">5. 拆解二：运营看板的数据链</a><a class="reading-toc-link level-3" href="#platform-5-1-种子被删了">5.1 种子被删了</a><a class="reading-toc-link level-3" href="#platform-5-2-现在算出来全是零值">5.2 现在算出来全是零值</a><a class="reading-toc-link level-3" href="#platform-5-3-成本聚合是转发的">5.3 成本聚合是转发的</a><a class="reading-toc-link level-2" href="#platform-6-拆解三-前端工作台">6. 拆解三：前端工作台</a><a class="reading-toc-link level-3" href="#platform-6-1-五个包与十七个功能域">6.1 五个包与十七个功能域</a><a class="reading-toc-link level-3" href="#platform-6-2-双侧结构">6.2 双侧结构</a><a class="reading-toc-link level-3" href="#platform-6-3-路径翻译表">6.3 路径翻译表</a><a class="reading-toc-link level-3" href="#platform-6-4-两个契约测试">6.4 两个契约测试</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-通用存储的代价">7. 落地反思：通用存储的代价</a><a class="reading-toc-link level-3" href="#platform-7-1-五处已知限制">7.1 五处已知限制</a><a class="reading-toc-link level-3" href="#platform-7-2-哪些是权宜-哪些是设计">7.2 哪些是权宜，哪些是设计</a><a class="reading-toc-link level-3" href="#platform-7-3-这套结构守住的东西">7.3 这套结构守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/18/platform-28-evaluation-implementation/"><small>← 上一篇</small><span>评测与自进化实现</span></a></div><div><a href="/2026/12/18/platform-30-extension-pluginization/"><small>下一篇 →</small><span>扩展点与插件化实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

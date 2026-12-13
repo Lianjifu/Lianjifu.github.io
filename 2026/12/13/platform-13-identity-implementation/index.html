@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 13 · 身份链路实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、进来的凭据对不对。这一篇讲这三件事分别落在哪几个文件上，以及隔离是怎么在 ORM 层被强制执行的。">
+  <meta name="description" content="身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、凭据错了在哪一步被挡住。这一篇讲认证中间件、租户守卫与 JWT / 接口密钥三条路径，以及隔离为什么要在 ORM 层强制执行。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 13 · 身份链路实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/13/platform-13-identity-implementation/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、进来的凭据对不对。这一篇讲这三件事分别落在哪几个文件上，以及隔离是怎么在 ORM 层被强制执行的。">
+  <meta property="og:description" content="身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、凭据错了在哪一步被挡住。这一篇讲认证中间件、租户守卫与 JWT / 接口密钥三条路径，以及隔离为什么要在 ORM 层强制执行。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-13T10:00:00.000Z">
@@ -209,42 +209,49 @@
 <h1>模块 13 · 身份链路实现</h1>
 
 <blockquote>
-  <p>身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、进来的凭据对不对。这一篇讲这三件事分别落在哪几个文件上，以及隔离是怎么在 ORM 层被强制执行的。</p>
+  <p>身份链路要保证三件事：请求带着什么身份进来、这个身份限定了哪些数据、凭据错了在哪一步被挡住。这一篇讲认证中间件、租户守卫与 JWT / 接口密钥三条路径，以及隔离为什么要在 ORM 层强制执行。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-一次工具调用的身份从哪来">1. 引言：一次工具调用的身份从哪来</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>请求进入时</td><td>认证中间件做的三件事 · 无效凭据为什么不当场拒绝 · 上下文的复位</td><td>3 节</td></tr>
-      <tr><td>2</td><td>租户隔离</td><td>上下文变量 · ORM 层自动过滤 · 标记类的陷阱 · 显式断言</td><td>4 节</td></tr>
-      <tr><td>3</td><td>令牌与密钥</td><td>签发校验 · 开发密钥与算法的约束 · 接口密钥的摘要格式</td><td>3 节</td></tr>
-      <tr><td>4</td><td>身份域的数据</td><td>七张表 · 聚合根与状态迁移 · 组织属性的收敛</td><td>3 节</td></tr>
-      <tr><td>5</td><td>已知问题</td><td>三处待收口的地方</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-三个必须先答的问题">1.1 三个必须先答的问题</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>智能体调一次工具，审计流水里至少要能填出三栏：谁发起的、作用在哪个工作区的数据上、成本记给谁。任何一栏空着，事后追查就断在同一个地方。</p>
+<p>登录只回答了第一栏的一半。用户登录之后，平台还要知道这次动作属于哪个租户、哪个工作区，以及这个用户在那个工作区里是什么角色。这三件事不解决，工具调用要么没法授权，要么授权了也没法追责。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 请求进入时"] --> B["2 租户隔离"]
-    B --> C["3 令牌与密钥"]
-    C --> D["4 身份域的数据"]
-    D --> E["5 已知问题"]
-</div>
-<hr>
+<h3 id="platform-1-2-凭据错了不能等到查库才发现">1.2 凭据错了不能等到查库才发现</h3>
 
-<h2 id="platform-1-请求进入时">1. 请求进入时</h2>
+<p>最省事的写法是在每个仓储方法里检查一次租户。看起来直接，实际把安全判断散进了几十个方法：新增一个查询忘记加条件，跨租户数据就漏出去；某个后台任务没有请求上下文，条件又该不该加，每个方法都要重新想一遍。</p>
+<p>身份链路的第一个目标是把判断收在入口。请求进来时解析一次，后面所有代码从上下文取，不再各自校验。</p>
 
-<h3 id="platform-1-1-中间件做三件事">1.1 中间件做三件事</h3>
+<h3 id="platform-1-3-上下文变量会跨请求串">1.3 上下文变量会跨请求串</h3>
 
-<p>认证中间件在 <code>backend/libs/auth/src/qzdap_auth/middleware.py</code>，是一个纯 ASGI 中间件，实现 ASGI 的三参数调用约定（<code>scope</code>、<code>receive</code>、<code>send</code>）。</p>
-<p>它在一个请求里做三件事：</p>
+<p>异步服务里，上下文变量跟着任务走。一个请求结束后不复位，下一个请求可能读到上一个请求的租户标识。这类串租户不会稳定复现，往往在并发升高后才出现，排查时看到的是「偶尔查到别人的数据」。</p>
+<p>链路要处理的第三个问题是复位。绑定和复位必须成对出现，并且复位要放在异常也会经过的位置。引言留下的问题是：这三件事分别落在哪几个文件上，隔离靠什么机制做到「不靠人记」？</p>
+
+<h2 id="platform-2-方案瓶颈-三种常见写法各自的漏洞">2. 方案瓶颈：三种常见写法各自的漏洞</h2>
+
+<h3 id="platform-2-1-每个仓储手写租户条件">2.1 每个仓储手写租户条件</h3>
+
+<p>手写条件的可靠性取决于写代码的人当天是否记得。代码评审能拦住大部分遗漏，拦不住三类情况：老代码改造时漏改、新同事不熟悉约定、后台任务与请求路径共用仓储。</p>
+<p>更麻烦的是，手写条件无法表达「这条查询本来就不该带租户」。有些系统级查询需要跨租户，这时又要加一个例外分支。例外一多，条件本身的可信度就没了。</p>
+
+<h3 id="platform-2-2-租户标识从请求头取">2.2 租户标识从请求头取</h3>
+
+<p>客户端在请求头里带 <code>X-Tenant-Id</code>，服务端照着查库，看起来比解析令牌简单。问题在于请求头是客户端可控的：任何人把这一栏改成别的租户，服务端就替他去查别人的数据。</p>
+<p>租户与工作区必须来自服务端签发的令牌声明。请求头可以用来传追踪标识这类无权限含义的值，不能用来传身份。</p>
+
+<h3 id="platform-2-3-无身份时直接拒绝所有请求">2.3 无身份时直接拒绝所有请求</h3>
+
+<p>另一种极端是中间件遇到无效令牌就返回 401。健康检查、登录接口这些公开端点也要经过中间件，为了放行它们，中间件里得维护一份公开端点清单，每加一个端点改一次中间件。</p>
+<p>把「解析身份」和「要求身份」混在中间件里，还会让鉴权位置变得模糊：有的路由在中间件拦，有的在依赖里拦，排查一次 401 要读两处代码。</p>
+
+<h2 id="platform-3-架构破局-入口解析一次-隔离下沉到-orm">3. 架构破局：入口解析一次，隔离下沉到 ORM</h2>
+
+<h3 id="platform-3-1-中间件只做三件事">3.1 中间件只做三件事</h3>
+
+<p>认证中间件在 <code>backend/libs/auth/src/qzdap_auth/middleware.py</code>，是一个纯 ASGI 中间件，实现 <code>scope</code>、<code>receive</code>、<code>send</code> 三参数约定。它在一个请求里做三件事：</p>
 <table>
   <thead>
     <tr><th scope="col">动作</th><th scope="col">落点</th></tr>
@@ -255,7 +262,7 @@ flowchart LR
       <tr><td>把租户与工作区绑到会话</td><td><code>bind_tenant_to_session(ap.tenant_id)</code></td></tr>
   </tbody>
 </table>
-<p>校验通过之后，主体信息、租户标识、工作区标识、追踪标识一起写进请求状态对象。后面所有能力域从状态里取，不再各自解析令牌。</p>
+<p>校验通过后，主体信息、租户标识、工作区标识、追踪标识一起写进请求状态对象。后面所有能力域从状态里取，不再各自解析令牌。</p>
 <div class="mermaid">
 flowchart LR
     REQ["请求进入"] --> MW["认证中间件"]
@@ -267,108 +274,92 @@ flowchart LR
     ROUTE -.->|"不会走到这一步"| SCOPE
     SCOPE --> BIZ["能力域 · 从上下文取身份"]
 </div>
-<p>两条路径都通向业务之前就分开了：有效的那条带上租户条件，无效的那条在路由依赖处被挡住。中间那段虚线是「无效凭据不会误伤租户过滤」的原因——没有绑定租户时，过滤条件不成立，但请求也走不到查库那一步。</p>
+<p>两条路径在进入业务之前就分开：有效的那条带上租户条件，无效的那条在路由依赖处被挡住。虚线表示无效请求不会误伤租户过滤——没有绑定租户时过滤条件不成立，请求也走不到查库那一步。</p>
 
-<h3 id="platform-1-2-无效凭据不直接拒绝">1.2 无效凭据不直接拒绝</h3>
+<h3 id="platform-3-2-无效令牌放行-由路由决定要不要身份">3.2 无效令牌放行，由路由决定要不要身份</h3>
 
-<p>中间件对无效令牌的处理是<strong>放行</strong>，而不是返回 401：</p>
+<p>中间件对无效令牌的处理是放行，不返回 401：</p>
 <pre><code class="language-python">except AuthenticationError:
     # No valid JWT — let the route decide (public healthz
     # endpoints stay reachable; protected routes will raise
     # 401 via `require_authenticated`).
     tenant_token = None</code></pre>
-<p>这么处理有三层理由。</p>
-<p><strong>第一，健康检查等公开端点要能通。</strong> 中间件如果一律拒绝，就得在中间件里维护一份公开端点清单，每加一个公开端点就要改中间件。</p>
-<p><strong>第二，鉴权位置要单一。</strong> 中间件只负责解析身份，要不要身份由路由决定。路由上挂 <code>require_authenticated</code> 依赖，就是需要身份的地方。</p>
-<p><strong>第三，租户过滤不能在没有身份时误伤。</strong> 令牌无效时 <code>tenant_token</code> 保持为空，ORM 层的租户过滤不生效。这看着像个漏洞，实际上请求会在路由依赖处被 401 掉，走不到查库那一步。</p>
+<p>这样做有三层理由。</p>
+<p>健康检查等公开端点要能通。中间件一律拒绝的话，公开端点清单就得写在中间件里，每加一个端点改一次。鉴权位置要单一：中间件只解析身份，要不要身份由路由上的 <code>require_authenticated</code> 依赖决定。租户过滤不能在没有身份时误伤：令牌无效时 <code>tenant_token</code> 为空，ORM 过滤不生效，请求会在路由依赖处被 401 掉。</p>
 
-<h3 id="platform-1-3-上下文在-finally-里复位">1.3 上下文在 finally 里复位</h3>
+<h3 id="platform-3-3-上下文变量是租户隔离的唯一入口">3.3 上下文变量是租户隔离的唯一入口</h3>
 
-<p>绑定用的是上下文变量，重置放在 <code>finally</code> 里：</p>
-<pre><code class="language-python">finally:
-    if tenant_token is not None:
-        reset_tenant_to_session(tenant_token)
-    reset_trace_id(trace_token)</code></pre>
-<p>这一段的作用是防止<strong>上下文变量跨请求泄漏</strong>。上下文变量在异步任务里跟着任务走，一个请求结束后如果不复位，下一个请求可能读到上一个请求的租户标识。</p>
-<p>复位放在 <code>finally</code> 而不是正常路径末尾，意味着请求抛异常时也会复位。</p>
-
-<h3 id="platform-1-4-请求头与令牌的关系">1.4 请求头与令牌的关系</h3>
-
-<p>中间件的文件头注释列了四个请求头：</p>
-<pre><code>Authorization: Bearer &lt;jwt&gt;
-X-Tenant-Id:    &lt;uuid&gt;
-X-Workspace-Id: &lt;uuid&gt;  (optional)
-X-Trace-Id:     &lt;id&gt;     (optional — falls back to generated)</code></pre>
-<p>但实现里，中间件只从请求头读 <code>authorization</code> 与 <code>x-trace-id</code> 两项。<strong>租户与工作区来自令牌里的声明</strong>，不是来自请求头。</p>
-<p>这是安全上的关键差别：请求头是客户端可控的，令牌里的声明是服务端签发的。租户如果来自请求头，任何人都能声称自己是别的租户。</p>
-<p>工作区标识同理——它由令牌携带，客户端不能在请求里改。</p>
-
-<h2 id="platform-2-租户隔离">2. 租户隔离</h2>
-
-<h3 id="platform-2-1-上下文变量是唯一入口">2.1 上下文变量是唯一入口</h3>
-
-<p>租户隔离的实现集中在 <code>backend/libs/persistence/src/qzdap_persistence/tenant_guard.py</code>。文件头写明它是「永不出现跨租户查询」的唯一执行点。</p>
+<p>租户隔离集中在 <code>backend/libs/persistence/src/qzdap_persistence/tenant_guard.py</code>。文件头写明它是「永不出现跨租户查询」的唯一执行点。</p>
 <p>核心是一个上下文变量：</p>
 <pre><code class="language-python">tenant_id_var: ContextVar[UUID | None] = ContextVar("qzdap_tenant_id", default=None)</code></pre>
-<p>配套三个函数：绑定、复位、显式断言。</p>
+<p>配套三个函数：绑定、复位、显式断言。业务代码不直接读写这个变量，只通过这三个函数。</p>
 
-<h3 id="platform-2-2-orm-层自动追加过滤">2.2 ORM 层自动追加过滤</h3>
+<h3 id="platform-3-4-orm-钩子在-sql-编译前追加条件">3.4 ORM 钩子在 SQL 编译前追加条件</h3>
 
-<p>过滤不靠每个查询手写条件，靠 SQLAlchemy 的机制。</p>
-<p>实现方式是给 ORM 类加一个<strong>标记基类</strong> <code>TenantScopedLoader</code>，再通过 <code>with_loader_criteria</code> 把过滤条件挂上去，钩子在 SQL 编译前触发。ORM 类通过继承 <code>qzdap_persistence.base</code> 里的 <code>TenantScopedMixin</code> 来启用。</p>
-<p>效果是：凡是继承了这个混入的表，<strong>任何查询</strong>都会自动带上租户条件。写查询时不需要想这件事，也就不可能忘记。</p>
-<p>这比在每个仓储方法里手写租户条件可靠得多——后者依赖人不忘，前者依赖框架。</p>
+<p>过滤不靠每个查询手写，靠 SQLAlchemy 的 <code>with_loader_criteria</code>。实现方式是给 ORM 类加一个标记基类 <code>TenantScopedLoader</code>，把过滤条件挂在 SQL 编译前的钩子上；ORM 类通过继承 <code>qzdap_persistence.base</code> 里的 <code>TenantScopedMixin</code> 启用。</p>
+<p>凡是继承了这个混入的表，任何查询都会自动带上租户条件。写查询时不需要想这件事，也就不可能忘记。这比在每个仓储方法里手写条件可靠，后者依赖人不忘，前者依赖框架。</p>
 
-<h3 id="platform-2-3-标记类为什么不能有类属性">2.3 标记类为什么不能有类属性</h3>
+<h3 id="platform-3-5-显式断言补上自动过滤够不着的地方">3.5 显式断言补上自动过滤够不着的地方</h3>
 
-<p><code>TenantScopedLoader</code> 的文档字符串里有一段专门的说明：</p>
-<blockquote>
-  <p>Intentionally has no class attributes: subclasses supply their own <code>tenant_id</code> mapped column (via <code>TenantScopedMixin</code>), and a class-level <code>tenant_id: UUID | None = None</code> here would collide with SQLAlchemy's mapper and silently shadow the real column.</p>
-</blockquote>
-<p>这句话的意思是：如果这个标记基类上写一个 <code>tenant_id = None</code> 的类属性，SQLAlchemy 的映射器会把它当成一个已映射的列，<strong>真实的那一列被静默遮蔽</strong>。查询会拿 <code>None</code> 去比对，所有行都匹配不上。</p>
-<p>这个坑的特点是<strong>不报错</strong>。所以这里选择把说明写进代码，而不是靠代码审查记住。</p>
-
-<h3 id="platform-2-4-显式断言">2.4 显式断言</h3>
-
-<p>除了自动过滤，还有一个显式断言函数：</p>
+<p>有些场合知道目标租户标识，比如跨租户的管理操作，或者调用方指定租户的入口。这时用一个显式断言：</p>
 <pre><code class="language-python">def assert_tenant_scope(tenant_id: UUID) -&gt; None:
     bound = current_tenant_id()
     if bound is not None and bound != tenant_id:
         raise ForbiddenError("cross-tenant access attempted",
                              code=ErrorCode.TENANT_DENIED.value)</code></pre>
-<p>它用在<strong>知道目标租户标识</strong>的场合，比如跨租户的管理操作，或者由调用方指定租户的入口。</p>
-<p>判断里的 <code>bound is not None</code> 值得注意：没有绑定租户时不报错。这是有意的——有些后台任务不在请求上下文里运行，它们没有请求级租户，隔离靠别的方式保证。</p>
+<p>判断里的 <code>bound is not None</code> 是有意的：没有绑定租户时不报错。部分后台任务不在请求上下文里运行，没有请求级租户，隔离靠别的方式保证。</p>
 
-<h2 id="platform-3-令牌与密钥">3. 令牌与密钥</h2>
+<h2 id="platform-4-拆解-令牌-密钥与请求头">4. 拆解：令牌、密钥与请求头</h2>
 
-<h3 id="platform-3-1-签发与校验">3.1 签发与校验</h3>
+<h3 id="platform-4-1-签发与校验分两个类">4.1 签发与校验分两个类</h3>
 
-<p>令牌的实现分两个类：<code>JWTIssuer</code> 负责签发，<code>JWTVerifier</code> 负责校验。</p>
-<p>默认算法是 HS256，对称签名——签发方与校验方共享同一个密钥。载荷里带租户标识、工作区标识、主体标识与过期时间。</p>
+<p>令牌实现分两个类：<code>JWTIssuer</code> 负责签发，<code>JWTVerifier</code> 负责校验。默认算法 HS256，对称签名，签发方与校验方共享同一个密钥。载荷带租户标识、工作区标识、主体标识与过期时间。</p>
 <p>过期令牌被翻译成一个带错误码的认证异常：</p>
 <pre><code class="language-python">except ExpiredSignatureError:
     raise AuthenticationError("token expired", code=ErrorCode.TOKEN_EXPIRED.value)</code></pre>
 
-<h3 id="platform-3-2-开发密钥与算法的约束">3.2 开发密钥与算法的约束</h3>
+<h3 id="platform-4-2-开发密钥不能配非对称算法">4.2 开发密钥不能配非对称算法</h3>
 
 <p><code>JWTConfig</code> 的初始化里有一条校验：</p>
 <pre><code class="language-python">if self.algorithm != "HS256" and self.secret.startswith("dev-"):
     raise ...("Refusing to use a dev-prefixed secret with a non-HS256 algorithm.")</code></pre>
-<p>带 <code>dev-</code> 前缀的密钥是仓库里的开发默认值。配置校验拒绝把它用在非 HS256 算法上。</p>
-<p>这条校验防的是一个具体的配置事故：有人把算法改成 RS256 或者 EdDSA，密钥没换，签名方式与预期不符，令牌要么验不过、要么能被伪造。</p>
+<p>带 <code>dev-</code> 前缀的是仓库里的开发默认值。这条校验防一个具体的配置事故：有人把算法改成 RS256 或 EdDSA，密钥没换，签名方式与预期不符，令牌要么验不过、要么能被伪造。</p>
 
-<h3 id="platform-3-3-接口密钥的摘要格式">3.3 接口密钥的摘要格式</h3>
+<h3 id="platform-4-3-接口密钥只存自描述摘要">4.3 接口密钥只存自描述摘要</h3>
 
 <p>接口密钥走 argon2id，存储格式是一个自描述的字符串：</p>
 <pre><code class="language-text">argon2id$v=19$m=...,t=...,p=...$&lt;salt&gt;$&lt;hash&gt;</code></pre>
 <p>实现类是 <code>ApiKeyHasher</code>，默认参数是时间成本 3、内存成本 64 MB、并行度 4。</p>
-<p>自描述格式的好处是<strong>参数可以随记录一起演进</strong>：将来把内存成本从 64 MB 提到 128 MB，老记录里存着旧参数，校验时按记录里的参数走，不需要迁移。</p>
-<p>校验走 argon2 的常量时间比较。摘要不匹配与其它异常都返回 <code>False</code>，不向外泄露是哪一步失败。</p>
-<p>明文只在签发的那一次响应里返回一次，库里没有。</p>
+<p>自描述格式让参数可以随记录演进：将来把内存成本提到 128 MB，老记录里存着旧参数，校验时按记录里的参数走，不需要迁移。校验用 argon2 的常量时间比较，摘要不匹配与其它异常都返回 <code>False</code>，不向外泄露是哪一步失败。明文只在签发的那一次响应里返回，库里没有。</p>
 
-<h2 id="platform-4-身份域的数据">4. 身份域的数据</h2>
+<h3 id="platform-4-4-请求头只读两项-租户来自令牌">4.4 请求头只读两项，租户来自令牌</h3>
 
-<h3 id="platform-4-1-七张表">4.1 七张表</h3>
+<p>中间件的文件头注释列了四个请求头：</p>
+<pre><code class="language-text">Authorization: Bearer &lt;jwt&gt;
+X-Tenant-Id:    &lt;uuid&gt;
+X-Workspace-Id: &lt;uuid&gt;  (optional)
+X-Trace-Id:     &lt;id&gt;     (optional — falls back to generated)</code></pre>
+<p>实现里只从请求头读 <code>authorization</code> 与 <code>x-trace-id</code>。租户与工作区来自令牌里的声明，不来自请求头。请求头是客户端可控的，令牌声明是服务端签发的；租户如果来自请求头，任何人都能声称自己是别的租户。工作区同理，客户端不能在请求里改。</p>
+<div class="mermaid">
+flowchart LR
+    H["请求头 · authorization / x-trace-id"] --> MW["认证中间件"]
+    T["令牌声明 · tenant / workspace / subject"] --> MW
+    MW --> CTX["请求状态 · 主体 / 租户 / 工作区 / 追踪标识"]
+    CTX --> ORM["ORM 租户过滤"]
+</div>
+
+<h3 id="platform-4-5-上下文在-finally-里复位">4.5 上下文在 finally 里复位</h3>
+
+<p>绑定用的是上下文变量，重置放在 <code>finally</code>：</p>
+<pre><code class="language-python">finally:
+    if tenant_token is not None:
+        reset_tenant_to_session(tenant_token)
+    reset_trace_id(trace_token)</code></pre>
+<p>复位放在 <code>finally</code> 而不是正常路径末尾，意味着请求抛异常时也会复位。上下文变量跨请求泄漏的后果是下一个请求读到上一个请求的租户标识，这类错误在低并发时几乎不出现。</p>
+
+<h2 id="platform-5-拆解-身份域的数据与端点">5. 拆解：身份域的数据与端点</h2>
+
+<h3 id="platform-5-1-七张表">5.1 七张表</h3>
 
 <table>
   <thead>
@@ -386,21 +377,18 @@ X-Trace-Id:     &lt;id&gt;     (optional — falls back to generated)</code></pr
 </table>
 <p><code>user_workspaces</code> 承载角色标注，是「一个人在不同工作区有不同角色」的数据基础。</p>
 
-<h3 id="platform-4-2-聚合根与状态迁移">4.2 聚合根与状态迁移</h3>
+<h3 id="platform-5-2-四个聚合根都不可变">5.2 四个聚合根都不可变</h3>
 
-<p>领域层有四个聚合根：<code>Tenant</code>、<code>Workspace</code>、<code>User</code>、<code>APIKey</code>。都是不可变数据类，带状态迁移方法。</p>
-<p>模块门面是 <code>IdentityService</code>，聚合各个用例。用例包括建租户、注册用户、建工作区、签发与吊销密钥、登录。</p>
-<p>聚合根不可变这一点和业务篇讲的一致：状态迁移返回新对象，而不是原地修改。这让「对象在某一时刻是什么」可以被确定地表达。</p>
+<p>领域层有四个聚合根：<code>Tenant</code>、<code>Workspace</code>、<code>User</code>、<code>APIKey</code>。都是不可变数据类，带状态迁移方法；迁移返回新对象，而不是原地修改。这样「对象在某一时刻是什么」可以被确定地表达，审计记录指向的状态不会在事后被改掉。</p>
+<p>模块门面是 <code>IdentityService</code>，聚合建租户、注册用户、建工作区、签发与吊销密钥、登录这些用例。</p>
 
-<h3 id="platform-4-3-组织属性收敛成一个端口">4.3 组织属性收敛成一个端口</h3>
+<h3 id="platform-5-3-组织属性收敛成一个端口">5.3 组织属性收敛成一个端口</h3>
 
-<p>用户记录上的 <code>metadata</code> 字段里放着部门、标签、角色。<code>adapter/persistence</code> 里有一个 <code>IdentityUserDirectory</code>，把这些自由格式的字段<strong>收敛成一个 <code>UserAttributes</code> 端口</strong>。</p>
-<p>收敛的意义是让上层不依赖存储形状。以后部门信息换成独立表，<code>UserAttributes</code> 的形状不变，上层不动。</p>
-<p>但收敛本身不解决按部门过滤的问题——过滤仍然发生在应用层，读出来的数据量没有减少。</p>
+<p>用户记录上的 <code>metadata</code> 字段里放着部门、标签、角色。<code>adapter/persistence</code> 里的 <code>IdentityUserDirectory</code> 把这些自由格式字段收敛成一个 <code>UserAttributes</code> 端口。</p>
+<p>收敛的意义是让上层不依赖存储形状。以后部门信息换成独立表，<code>UserAttributes</code> 的形状不变，上层不动。收敛本身不解决按部门过滤的问题——过滤仍然发生在应用层，读出来的数据量没有减少。</p>
 
-<h3 id="platform-4-4-端点分布">4.4 端点分布</h3>
+<h3 id="platform-5-4-端点分成领域接口与产品接口">5.4 端点分成领域接口与产品接口</h3>
 
-<p>身份相关的端点分两组：</p>
 <table>
   <thead>
     <tr><th scope="col">前缀</th><th scope="col">用途</th></tr>
@@ -410,21 +398,30 @@ X-Trace-Id:     &lt;id&gt;     (optional — falls back to generated)</code></pr
       <tr><td><code>/api/*</code></td><td>账号设置读写、工作区成员与邀请、首页洞察、控制面审计</td></tr>
   </tbody>
 </table>
-<p>前一组是身份域自己的接口，后一组是挂在平台路由上的对外接口。两者走同一个门面，但路由前缀不同——前者是领域接口，后者是产品接口。</p>
+<p>前一组是身份域自己的接口，后一组是挂在平台路由上的对外接口。两组走同一个门面，路由前缀不同：前者是领域接口，后者是产品接口。</p>
 
-<h2 id="platform-5-已知问题">5. 已知问题</h2>
+<h2 id="platform-6-落地反思-隔离成立了-边界还有缝">6. 落地反思：隔离成立了，边界还有缝</h2>
 
-<h3 id="platform-5-1-三处待收口">5.1 三处待收口</h3>
+<h3 id="platform-6-1-三处待收口">6.1 三处待收口</h3>
 
-<p><strong>成员关系读取取首条。</strong> <code>adapter/persistence/repositories.py:154</code> 留有一个待办：同一用户匹配多条成员关系时取第一条，而不是报错。读路径遇到多条匹配时直接取第一条，没有做校验。</p>
-<p><strong>首页洞察跨模块直查。</strong> <code>GET /api/home/insights</code> 直接查了对话运行时的 <code>session_turns</code> 表（<code>adapter/http/account_router.py:419</code>）。这是模块间只走事件与端口的约定被打破的地方，属于越层依赖。只读，影响面小，但它说明这条约定在实现便利面前会被绕开。</p>
+<p><strong>成员关系读取取首条。</strong> <code>adapter/persistence/repositories.py:154</code> 留有一个待办：同一用户匹配多条成员关系时取第一条，而不是报错。读路径没有做防御。</p>
+<p><strong>首页洞察跨模块直查。</strong> <code>GET /api/home/insights</code> 直接查了对话运行时的 <code>session_turns</code> 表（<code>adapter/http/account_router.py:419</code>）。这是模块间只走事件与端口的约定被打破的地方。只读，影响面小，但它说明约定在实现便利面前会被绕开。</p>
 <p><strong>路由里的权限辅助是占位。</strong> <code>adapter/http/router.py:54-58</code> 的 <code>_require_actor</code> 与 <code>_require_admin</code> 是占位实现，靠组合根的依赖覆盖替换成真正的实现。</p>
 
-<h3 id="platform-5-2-没覆盖的部分">5.2 没覆盖的部分</h3>
+<h3 id="platform-6-2-标记基类的陷阱写进代码而不是脑子">6.2 标记基类的陷阱写进代码而不是脑子</h3>
 
-<p>这一篇只讲身份链路。令牌里工作区声明的完整载荷、邀请记录的状态机、成员列表接口的返回结构，需要直接读对应文件。</p>
+<p><code>TenantScopedLoader</code> 的文档字符串里有一段专门的说明：</p>
+<blockquote>
+  <p>Intentionally has no class attributes: subclasses supply their own <code>tenant_id</code> mapped column (via <code>TenantScopedMixin</code>), and a class-level <code>tenant_id: UUID | None = None</code> here would collide with SQLAlchemy's mapper and silently shadow the real column.</p>
+</blockquote>
+<p>如果标记基类上写一个 <code>tenant_id = None</code> 的类属性，SQLAlchemy 的映射器会把它当成一个已映射的列，真实的那一列被静默遮蔽。查询拿 <code>None</code> 去比对，所有行都匹配不上，而且不报错。这类坑的说明只能写进代码，靠代码审查记住不现实。</p>
+
+<h3 id="platform-6-3-这条链路真正守住的东西">6.3 这条链路真正守住的东西</h3>
+
+<p>身份链路的价值不在「能登录」，在<strong>把隔离变成默认行为</strong>。租户条件由 ORM 钩子追加，业务代码没有机会忘记；身份只在入口解析一次，后面取的是同一份上下文；凭据只存摘要，数据库被读走也拿不到可直接使用的密钥。</p>
+<p>代价是链路变长，排查时要多读一层。某个请求莫名 401，可能来自中间件放行后的路由依赖；某条查询返回空，可能是租户上下文没有绑定。这些都不是缺陷，是隔离下沉之后必须理解的路径。</p>
 <p>模型凭据的加密与主密钥解析在模块 14，智能体工厂的发布门禁在模块 15。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-请求进入时">1. 请求进入时</a><a class="reading-toc-link level-3" href="#platform-1-1-中间件做三件事">1.1 中间件做三件事</a><a class="reading-toc-link level-3" href="#platform-1-2-无效凭据不直接拒绝">1.2 无效凭据不直接拒绝</a><a class="reading-toc-link level-3" href="#platform-1-3-上下文在-finally-里复位">1.3 上下文在 finally 里复位</a><a class="reading-toc-link level-3" href="#platform-1-4-请求头与令牌的关系">1.4 请求头与令牌的关系</a><a class="reading-toc-link level-2" href="#platform-2-租户隔离">2. 租户隔离</a><a class="reading-toc-link level-3" href="#platform-2-1-上下文变量是唯一入口">2.1 上下文变量是唯一入口</a><a class="reading-toc-link level-3" href="#platform-2-2-orm-层自动追加过滤">2.2 ORM 层自动追加过滤</a><a class="reading-toc-link level-3" href="#platform-2-3-标记类为什么不能有类属性">2.3 标记类为什么不能有类属性</a><a class="reading-toc-link level-3" href="#platform-2-4-显式断言">2.4 显式断言</a><a class="reading-toc-link level-2" href="#platform-3-令牌与密钥">3. 令牌与密钥</a><a class="reading-toc-link level-3" href="#platform-3-1-签发与校验">3.1 签发与校验</a><a class="reading-toc-link level-3" href="#platform-3-2-开发密钥与算法的约束">3.2 开发密钥与算法的约束</a><a class="reading-toc-link level-3" href="#platform-3-3-接口密钥的摘要格式">3.3 接口密钥的摘要格式</a><a class="reading-toc-link level-2" href="#platform-4-身份域的数据">4. 身份域的数据</a><a class="reading-toc-link level-3" href="#platform-4-1-七张表">4.1 七张表</a><a class="reading-toc-link level-3" href="#platform-4-2-聚合根与状态迁移">4.2 聚合根与状态迁移</a><a class="reading-toc-link level-3" href="#platform-4-3-组织属性收敛成一个端口">4.3 组织属性收敛成一个端口</a><a class="reading-toc-link level-3" href="#platform-4-4-端点分布">4.4 端点分布</a><a class="reading-toc-link level-2" href="#platform-5-已知问题">5. 已知问题</a><a class="reading-toc-link level-3" href="#platform-5-1-三处待收口">5.1 三处待收口</a><a class="reading-toc-link level-3" href="#platform-5-2-没覆盖的部分">5.2 没覆盖的部分</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-一次工具调用的身份从哪来">1. 引言：一次工具调用的身份从哪来</a><a class="reading-toc-link level-3" href="#platform-1-1-三个必须先答的问题">1.1 三个必须先答的问题</a><a class="reading-toc-link level-3" href="#platform-1-2-凭据错了不能等到查库才发现">1.2 凭据错了不能等到查库才发现</a><a class="reading-toc-link level-3" href="#platform-1-3-上下文变量会跨请求串">1.3 上下文变量会跨请求串</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-三种常见写法各自的漏洞">2. 方案瓶颈：三种常见写法各自的漏洞</a><a class="reading-toc-link level-3" href="#platform-2-1-每个仓储手写租户条件">2.1 每个仓储手写租户条件</a><a class="reading-toc-link level-3" href="#platform-2-2-租户标识从请求头取">2.2 租户标识从请求头取</a><a class="reading-toc-link level-3" href="#platform-2-3-无身份时直接拒绝所有请求">2.3 无身份时直接拒绝所有请求</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-入口解析一次-隔离下沉到-orm">3. 架构破局：入口解析一次，隔离下沉到 ORM</a><a class="reading-toc-link level-3" href="#platform-3-1-中间件只做三件事">3.1 中间件只做三件事</a><a class="reading-toc-link level-3" href="#platform-3-2-无效令牌放行-由路由决定要不要身份">3.2 无效令牌放行，由路由决定要不要身份</a><a class="reading-toc-link level-3" href="#platform-3-3-上下文变量是租户隔离的唯一入口">3.3 上下文变量是租户隔离的唯一入口</a><a class="reading-toc-link level-3" href="#platform-3-4-orm-钩子在-sql-编译前追加条件">3.4 ORM 钩子在 SQL 编译前追加条件</a><a class="reading-toc-link level-3" href="#platform-3-5-显式断言补上自动过滤够不着的地方">3.5 显式断言补上自动过滤够不着的地方</a><a class="reading-toc-link level-2" href="#platform-4-拆解-令牌-密钥与请求头">4. 拆解：令牌、密钥与请求头</a><a class="reading-toc-link level-3" href="#platform-4-1-签发与校验分两个类">4.1 签发与校验分两个类</a><a class="reading-toc-link level-3" href="#platform-4-2-开发密钥不能配非对称算法">4.2 开发密钥不能配非对称算法</a><a class="reading-toc-link level-3" href="#platform-4-3-接口密钥只存自描述摘要">4.3 接口密钥只存自描述摘要</a><a class="reading-toc-link level-3" href="#platform-4-4-请求头只读两项-租户来自令牌">4.4 请求头只读两项，租户来自令牌</a><a class="reading-toc-link level-3" href="#platform-4-5-上下文在-finally-里复位">4.5 上下文在 finally 里复位</a><a class="reading-toc-link level-2" href="#platform-5-拆解-身份域的数据与端点">5. 拆解：身份域的数据与端点</a><a class="reading-toc-link level-3" href="#platform-5-1-七张表">5.1 七张表</a><a class="reading-toc-link level-3" href="#platform-5-2-四个聚合根都不可变">5.2 四个聚合根都不可变</a><a class="reading-toc-link level-3" href="#platform-5-3-组织属性收敛成一个端口">5.3 组织属性收敛成一个端口</a><a class="reading-toc-link level-3" href="#platform-5-4-端点分成领域接口与产品接口">5.4 端点分成领域接口与产品接口</a><a class="reading-toc-link level-2" href="#platform-6-落地反思-隔离成立了-边界还有缝">6. 落地反思：隔离成立了，边界还有缝</a><a class="reading-toc-link level-3" href="#platform-6-1-三处待收口">6.1 三处待收口</a><a class="reading-toc-link level-3" href="#platform-6-2-标记基类的陷阱写进代码而不是脑子">6.2 标记基类的陷阱写进代码而不是脑子</a><a class="reading-toc-link level-3" href="#platform-6-3-这条链路真正守住的东西">6.3 这条链路真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/13/platform-12-engineering-skeleton/"><small>← 上一篇</small><span>工程骨架与组合根</span></a></div><div><a href="/2026/12/13/platform-14-model-implementation/"><small>下一篇 →</small><span>模型接入实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

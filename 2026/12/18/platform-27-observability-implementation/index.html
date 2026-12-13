@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 27 · 可观测实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="可观测这一块要把运行记录与成本记录落到能查的地方，同时不能拖累业务。这一篇讲它订阅什么、怎么记、以及当前的实际覆盖范围。">
+  <meta name="description" content="平台每天产生大量运行事件，能回答「谁在什么时候做了什么、花了多少」的记录却没有想象中多。这一篇讲记录器订阅了什么、哪些事件根本没有发布方、成本怎么对上账，以及故障影响面为什么只能靠记录而不是链路。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 27 · 可观测实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/18/platform-27-observability-implementation/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="可观测这一块要把运行记录与成本记录落到能查的地方，同时不能拖累业务。这一篇讲它订阅什么、怎么记、以及当前的实际覆盖范围。">
+  <meta property="og:description" content="平台每天产生大量运行事件，能回答「谁在什么时候做了什么、花了多少」的记录却没有想象中多。这一篇讲记录器订阅了什么、哪些事件根本没有发布方、成本怎么对上账，以及故障影响面为什么只能靠记录而不是链路。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-18T10:00:00.000Z">
@@ -209,41 +209,47 @@
 <h1>模块 27 · 可观测实现</h1>
 
 <blockquote>
-  <p>可观测这一块要把运行记录与成本记录落到能查的地方，同时不能拖累业务。这一篇讲它订阅什么、怎么记、以及当前的实际覆盖范围。</p>
+  <p>平台每天产生大量运行事件，能回答「谁在什么时候做了什么、花了多少」的记录却没有想象中多。这一篇讲记录器订阅了什么、哪些事件根本没有发布方、成本怎么对上账，以及故障影响面为什么只能靠记录而不是链路。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-三条链断了-观测就只剩日志">1. 引言：三条链断了，观测就只剩日志</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>数据</td><td>两张表 · 九种运行类型</td><td>2 节</td></tr>
-      <tr><td>2</td><td>订阅</td><td>十个事件名 · 处理函数永不抛异常 · 六类事件没有发布方</td><td>3 节</td></tr>
-      <tr><td>3</td><td>成本</td><td>定价表与兜底 · 归属维度 · 聚合口径</td><td>3 节</td></tr>
-      <tr><td>4</td><td>链路与指标</td><td>开放遥测的跨度 · 指标端点 · 两者的分工</td><td>2 节</td></tr>
-      <tr><td>5</td><td>多租户与高可用的观测面</td><td>租户这条硬约束 · 故障影响面怎么数 · 熔断与降级不可见</td><td>3 节</td></tr>
-      <tr><td>6</td><td>已知限制</td><td>四处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-一次工具调用-事后找不到记录">1.1 一次工具调用，事后找不到记录</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>用户反馈智能体执行失败，值班打开日志，能看到的只有模型输出的一段文字。工具是谁发起的、落在哪个工作区、跑了多久、风险等级是多少，这些字段在日志里没有固定位置。要按工作区聚合、按风险等级筛选，文本日志做不到。</p>
+<p>运行记录要能当账本用，前提是每一列都有确定含义。日志是给人读的，字段靠约定；记录是给查询用的，字段靠表结构。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 数据"] --> B["2 订阅"]
-    B --> C["3 成本"]
-    C --> D["4 链路与指标"]
-    D --> E["5 多租户与高可用的观测面"]
-    E --> F["6 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-成本账单和业务归属对不上">1.2 成本账单和业务归属对不上</h3>
 
-<h2 id="platform-1-数据">1. 数据</h2>
+<p>模型供应商按月给一张总数，平台内部没有按工作区、模型、成本类型拆开的账。财务问哪个部门花的，管理员只能按用量人工估。估算一旦出错，下一次预算还是错的。</p>
+<p>成本记录必须挂在一次具体运行上。没有运行标识，成本就只是平台的一笔总支出，无法回溯到智能体、工作区或某一次轮次。</p>
 
-<h3 id="platform-1-1-两张表">1.1 两张表</h3>
+<h3 id="platform-1-3-故障之后数不清影响面">1.3 故障之后数不清影响面</h3>
+
+<p>模型供应商抖动一次，要回答哪些租户受影响、影响多大。调用链路是逐次请求的采样视图，采样率之外的请求看不见；运行记录是全量的，但前提是对应事件真的被发布出来。</p>
+<p>三件事指向同一个基础设施：一张按租户隔离、字段固定的运行账本。账本要从哪里来，哪些运行根本不会进来，是这一篇要回答的问题。</p>
+
+<h2 id="platform-2-方案瓶颈-为什么-日志-apm-不够">2. 方案瓶颈：为什么「日志 + APM」不够</h2>
+
+<h3 id="platform-2-1-日志是给排查看的-不是给聚合看的">2.1 日志是给排查看的，不是给聚合看的</h3>
+
+<p>日志非结构化，同一类事件在不同模块里的写法不一样。按工作区聚合要先写解析器，按模型拆分要再写一套。保留期通常只有几天到几周，撑不起月度成本核算。</p>
+<p>运行记录需要固定列与枚举值，让「按租户数影响面」变成一条 SQL，而不是一次文本清洗。</p>
+
+<h3 id="platform-2-2-链路采样回答不了容量与影响面">2.2 链路采样回答不了容量与影响面</h3>
+
+<p>链路追踪回答「这一次请求慢在哪」，采样率可配，存储成本可控。故障影响面回答「多少租户被拒、损失多少」，要求全量。</p>
+<p>把两者合成一个系统，结果是采样视图被当成全量证据。容量评估时看到链路里只有几十条请求，不能据此判断只影响了几十个租户。</p>
+
+<h3 id="platform-2-3-观测组件拖垮业务是最贵的事故">2.3 观测组件拖垮业务是最贵的事故</h3>
+
+<p>记录器如果向上抛异常，一次序列化失败就能让一次对话失败。观测必须挂在旁路：记录失败、字段缺失、序列化出错，都不能让主流程跟着失败。</p>
+<p>代价是记录会静默丢失。完整性只能靠另一条链路保证，比如值班手册里的阈值能发现「记录突然没了」。</p>
+
+<h2 id="platform-3-架构破局-事件驱动的运行账本">3. 架构破局：事件驱动的运行账本</h2>
+
+<h3 id="platform-3-1-两张表-运行与成本">3.1 两张表：运行与成本</h3>
 
 <table>
   <thead>
@@ -254,12 +260,10 @@ flowchart LR
       <tr><td><code>cost_records</code></td><td>成本记录</td><td>id / run_id(FK RESTRICT) / cost_type / amount_usd(NUMERIC 12,6) / quantity / unit / model_id</td></tr>
   </tbody>
 </table>
-<p>成本记录的外键是<strong>限制删除</strong>的——有成本挂着的运行记录不能被物理删除。</p>
-<p>金额用定点数（十二位小数、六位标度），不用浮点。成本要能对上账，浮点累加的误差在总量上会显出来。</p>
+<p>成本记录的外键是限制删除的，有成本挂着的运行记录不能被物理删除。金额用定点数，十二位精度、六位标度，不用浮点。成本要能对上账，浮点累加的误差在总量上会显出来。</p>
 
-<h3 id="platform-1-2-九种运行类型">1.2 九种运行类型</h3>
+<h3 id="platform-3-2-九种运行类型">3.2 九种运行类型</h3>
 
-<p>运行类型是一个枚举，取值九种：</p>
 <table>
   <thead>
     <tr><th scope="col">类型</th><th scope="col">对应什么</th></tr>
@@ -276,11 +280,37 @@ flowchart LR
       <tr><td>治理</td><td>一次治理判定</td></tr>
   </tbody>
 </table>
-<p>每条记录带来源标识与操作者，所以能回答「这次调用是谁发起的、对应哪个来源对象」。</p>
+<p>每条记录带来源标识与操作者。来源标识指向被调用的对象，操作者指向发起人，两者合起来才能回答「谁对什么做了一次动作」。</p>
 
-<h2 id="platform-2-订阅">2. 订阅</h2>
+<h3 id="platform-3-3-三套观测面各回答一个问题">3.3 三套观测面各回答一个问题</h3>
 
-<h3 id="platform-2-1-十个事件名">2.1 十个事件名</h3>
+<div class="mermaid">
+flowchart LR
+    EV["领域事件"] --> SUB["记录器订阅"]
+    SUB --> RUN["run_records"]
+    SUB --> COST["cost_records"]
+    RUN --> AGG["聚合 · 类型 / 工作区 / 模型"]
+    COST --> AGG
+    AGG --> DASH["运营总览"]
+    RUN --> Q["质量分查询"]
+    TR["追踪后端"] -. "逐次请求 · 采样" .-> Q
+    MET["/metrics"] -. "告警阈值" .-> DASH
+</div>
+<table>
+  <thead>
+    <tr><th scope="col">手段</th><th scope="col">回答</th><th scope="col">存储</th><th scope="col">覆盖</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>调用链路</td><td>这一次请求经过了哪些环节</td><td>追踪后端</td><td>逐次、采样</td></tr>
+      <tr><td>运行与成本记录</td><td>一段时间内谁做了什么、花了多少</td><td>关系库</td><td>全量、按租户</td></tr>
+      <tr><td>指标端点</td><td>现在有没有越过阈值</td><td>指标系统</td><td>聚合、低基数</td></tr>
+  </tbody>
+</table>
+<p>三者的分工不能互换。排障看链路，算账看记录，告警看指标。把成本算在链路上会漏采样，把告警建在记录上会慢一个采集周期。</p>
+
+<h2 id="platform-4-拆解一-订阅面">4. 拆解一：订阅面</h2>
+
+<h3 id="platform-4-1-十个事件-六个没有发布方">4.1 十个事件，六个没有发布方</h3>
 
 <p><code>application/recorder.py</code> 的记录器订阅十个事件：</p>
 <table>
@@ -300,103 +330,76 @@ flowchart LR
       <tr><td>判定已记录</td><td>无</td></tr>
   </tbody>
 </table>
-<p><strong>十个里有六个没有发布方。</strong> 相关模块根本没有定义领域事件，也没有地方发布。</p>
-<p>所以订阅清单看起来覆盖九种运行类型，实际能记下来的只有工具调用、渠道投递、评测这三类。</p>
+<p>十个里有六个没有发布方。相关模块没有定义领域事件，也没有地方发布。订阅清单看起来覆盖九种运行类型，实际能记下来的只有工具调用、渠道投递、评测这三类。</p>
+<div class="mermaid">
+flowchart LR
+    P["有发布方的模块"] --> E["事件总线"]
+    E --> R["记录器"]
+    R --> DB["运行与成本记录"]
+    N["模型 / 技能 / 记忆 / 知识 / 工作流 / 判定"] -. "没有领域事件" .-> X["记录缺口"]
+</div>
+<p>这条缺口不是记录器能补的。记录器只能订阅已经存在的事件，发布方要在各自模块里补。</p>
 
-<h3 id="platform-2-2-处理函数永不抛异常">2.2 处理函数永不抛异常</h3>
+<h3 id="platform-4-2-处理函数永不抛异常">4.2 处理函数永不抛异常</h3>
 
 <p>记录器的处理函数带一句契约：</p>
 <pre><code class="language-python">"""EventBus handler. Never raises back to the bus."""</code></pre>
-<p>整个函数体包在异常捕获里。</p>
-<p>这是观测组件的通用要求：<strong>观测不能拖垮业务</strong>。记录失败、字段缺失、序列化出错，都不能让业务流程跟着失败。</p>
-<p>代价是记录会静默丢失。可观测侧的完整性靠别的方式保证——比如值班手册里的告警阈值能发现「记录突然没了」。</p>
+<p>整个函数体包在异常捕获里。记录失败、字段缺失、序列化出错，都停在记录器内部。</p>
+<p>这是观测组件的通用要求：旁路组件不能改变主流程的结果。代价是记录会静默丢失，可观测侧的完整性靠告警阈值兜底。</p>
 
-<h3 id="platform-2-3-缺租户就丢弃">2.3 缺租户就丢弃</h3>
+<h3 id="platform-4-3-缺租户就丢弃">4.3 缺租户就丢弃</h3>
 
-<p>处理函数检查事件里有没有租户标识，<strong>没有就丢弃这条事件</strong>。</p>
-<p>理由是运行记录带租户标识是硬约束——没有租户的记录没法按作用域查询，等于废数据。</p>
-<p>丢弃而不是补一个空租户，是为了不让无归属的记录混进有归属的记录里。</p>
+<p>处理函数检查事件里有没有租户标识，没有就丢弃这条事件。</p>
+<p>运行记录带租户标识是硬约束。没有租户的记录没法按作用域查询，等于废数据。丢弃而不是补一个空租户，是为了不让无归属的记录混进有归属的统计里。</p>
 
-<h3 id="platform-2-4-事件名有两种形式">2.4 事件名有两种形式</h3>
+<h3 id="platform-4-4-两套事件命名并存">4.4 两套事件命名并存</h3>
 
-<p>订阅用的是<strong>类名</strong>，不是主题名。评测模块的主题名是点分形式（形如「评测.运行.完成」），而事件封装用的是类名。</p>
-<p>两套命名并存：治理侧的订阅表按主题名记录，可观测侧按类名订阅。</p>
-<p>订阅端按类名订阅是对的：事件封装里带的就是类名，点分主题名只用于传输层的路由。</p>
+<p>订阅用的是类名，不是主题名。评测模块的主题名是点分形式，事件封装里带的却是类名。治理侧的订阅表按主题名记录，可观测侧按类名订阅。</p>
+<p>两套命名并存，读代码时容易以为订阅错了对象。订阅端按类名是对的，点分主题名只用于传输层路由。</p>
 
-<h2 id="platform-3-成本">3. 成本</h2>
+<h2 id="platform-5-拆解二-成本">5. 拆解二：成本</h2>
 
-<h3 id="platform-3-1-定价表与兜底">3.1 定价表与兜底</h3>
+<h3 id="platform-5-1-定价表与兜底">5.1 定价表与兜底</h3>
 
-<p><code>application/pricing.py</code> 的 <code>PricingCatalog</code> 按模型版本记录单价，<code>ModelPricing</code> 是单条定价。</p>
-<p><code>llm_cost</code> 对<strong>未登记的模型回落到一档默认定价</strong>。</p>
-<p>这条兜底保证新模型上线后不会有一段成本空白期。</p>
+<p><code>application/pricing.py</code> 的 <code>PricingCatalog</code> 按模型版本记录单价，<code>ModelPricing</code> 是单条定价。<code>llm_cost</code> 对未登记的模型回落到一档默认定价。</p>
+<p>这条兜底保证新模型上线后不会有一段成本空白期。代价是新模型在登记前按默认价计，账单会偏低或偏高，需要在模型接入时尽快补定价。</p>
 
-<h3 id="platform-3-2-归属维度">3.2 归属维度</h3>
+<h3 id="platform-5-2-六个归属维度">5.2 六个归属维度</h3>
 
-<p>成本与用量数据带六个归属维度，与模型侧的用量事件口径一致，所以从成本明细能直接回溯到具体哪一次运行。</p>
+<p>成本与用量数据带六个归属维度，与模型侧的用量事件口径一致。从成本明细能直接回溯到具体哪一次运行，不需要再按时间窗口猜。</p>
+<p>归属维度与运行记录的外键约束一起，构成了成本对账的最小链条：一次运行、一个模型、一个工作区、一笔金额，四者能互相指向。</p>
 
-<h3 id="platform-3-3-三种聚合口径">3.3 三种聚合口径</h3>
-
-<p>成本查询端点支持三种分组方式：按成本类型、按工作区、按模型。</p>
-<p>三种口径对应三种问题：钱花在哪类动作上、哪个部门花的、哪个模型贵。</p>
-<p>成本记录挂在运行记录下，外键限制删除，所以一条运行有成本时不能被删。</p>
-
-<h3 id="platform-3-4-服务工厂">3.4 服务工厂</h3>
-
-<p><code>ObservabilityService.from_parts</code> 是这个模块的规范工厂，接受运行仓储、成本仓储、定价表与评测跨模块端口，装配出各个用例的闭包。</p>
-<p>HTTP 依赖通过它拿到 <code>.list_runs()</code>、<code>.list_costs()</code>、<code>.aggregate_costs()</code>、<code>.get_quality_score()</code> 这些方法。</p>
-
-<h2 id="platform-4-链路与指标">4. 链路与指标</h2>
-
-<h3 id="platform-4-1-链路用开放遥测">4.1 链路用开放遥测</h3>
-
-<p>链路追踪用开放遥测的标准格式。跨度由 <code>backend/libs/observability/src/qzdap_observability/tracing.py</code> 的 <code>get_tracer</code> 打出。</p>
-<p>可观测模块负责把关键事件<strong>持久化</strong>成可查询的记录，链路本身由追踪后端承接。</p>
-
-<h3 id="platform-4-2-指标端点">4.2 指标端点</h3>
-
-<p>指标通过 <code>/metrics</code> 暴露，格式是 Prometheus 的文本格式。</p>
-
-<h3 id="platform-4-3-两者的分工">4.3 两者的分工</h3>
+<h3 id="platform-5-3-三种聚合口径">5.3 三种聚合口径</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">手段</th><th scope="col">回答</th><th scope="col">存储</th></tr>
+    <tr><th scope="col">分组</th><th scope="col">回答的问题</th></tr>
   </thead>
   <tbody>
-      <tr><td>调用链路</td><td>这一次请求经过了哪些环节</td><td>追踪后端</td></tr>
-      <tr><td>运行与成本记录</td><td>一段时间内谁做了什么、花了多少</td><td>关系库</td></tr>
+      <tr><td>按成本类型</td><td>钱花在哪类动作上</td></tr>
+      <tr><td>按工作区</td><td>哪个部门花的</td></tr>
+      <tr><td>按模型</td><td>哪个模型贵</td></tr>
   </tbody>
 </table>
-<p>链路是<strong>逐次请求</strong>的，采样与否取决于配置；记录是<strong>全量的</strong>，只要事件发布了就一定落库。</p>
-<p>这个差别决定了用途：排障看链路，算账看记录。</p>
-<div class="mermaid">
-flowchart LR
-    EV["领域事件"] --> SUB["订阅器"]
-    SUB --> RUN["运行记录表"]
-    SUB --> COST["成本记录表"]
-    RUN --> AGG["聚合 · 按类型 / 工作区 / 模型"]
-    COST --> AGG
-    AGG --> DASH["运营总览"]
-    RUN --> Q["质量分查询"]
-    EV -. "缺发布方的六类事件到此为止" .-> X["没有记录"]
-</div>
-<p>图里那条虚线是当前最大的缺口：五个模块没有领域事件定义，订阅器收不到那些事件，那部分运行在记录里完全不存在。</p>
+<p>三种口径由同一个查询端点切换，不需要各建一张汇总表。聚合发生在查询时，明细始终保留，事后还能换一个维度重算。</p>
 
-<h2 id="platform-5-多租户与高可用的观测面">5. 多租户与高可用的观测面</h2>
+<h3 id="platform-5-4-服务工厂与查询入口">5.4 服务工厂与查询入口</h3>
 
-<h3 id="platform-5-1-租户是硬约束">5.1 租户是硬约束</h3>
+<p><code>ObservabilityService.from_parts</code> 是这个模块的规范工厂，接受运行仓储、成本仓储、定价表与评测跨模块端口，装配出各个用例的闭包。HTTP 依赖通过它拿到 <code>.list_runs()</code>、<code>.list_costs()</code>、<code>.aggregate_costs()</code>、<code>.get_quality_score()</code>。</p>
+<p>工厂参数里有一个评测端口，组合根构造服务时没有传。质量分查询因此恒定返回「找不到」，这一条留到落地反思里说。</p>
 
-<p>运行记录带租户标识，事件里没有租户标识的直接丢弃。<strong>这条规则是多租户隔离在观测层的落点</strong>：没有归属的记录不进库。</p>
-<p>之所以不补一个空租户，是因为按租户聚合出来的数字一旦掺进无归属的记录，结论就没法用了。</p>
-<p>代价要说清楚：<strong>事件源漏带租户，那一次运行在记录里完全不存在。</strong> 丢掉比补空租户好，但对排障来说，「完全没有记录」和「有记录但字段不对」是两种不同的断法。前者更难查，因为首先要想到「可能是租户字段没带」。</p>
+<h2 id="platform-6-拆解三-多租户与故障面">6. 拆解三：多租户与故障面</h2>
 
-<h3 id="platform-5-2-故障影响面怎么数">5.2 故障影响面怎么数</h3>
+<h3 id="platform-6-1-租户是硬约束">6.1 租户是硬约束</h3>
 
-<p>一次故障之后要回答的问题是「哪些租户受了影响、影响多大」。这个问题靠运行记录回答，不靠链路。</p>
+<p>运行记录带租户标识，事件里没有租户标识的直接丢弃。这条规则是多租户隔离在观测层的落点：没有归属的记录不进库。</p>
+<p>不补空租户，是因为按租户聚合出来的数字一旦掺进无归属记录，结论就没法用。代价要说清楚：事件源漏带租户，那一次运行在记录里完全不存在。对排障来说，「完全没有记录」比「字段不对」更难查，因为首先要想到可能是租户字段没带。</p>
+
+<h3 id="platform-6-2-故障影响面怎么数">6.2 故障影响面怎么数</h3>
+
 <table>
   <thead>
-    <tr><th scope="col">手段</th><th scope="col">能不能回答这个问题</th></tr>
+    <tr><th scope="col">手段</th><th scope="col">能不能回答「哪些租户受影响」</th></tr>
   </thead>
   <tbody>
       <tr><td>运行记录</td><td>能，全量落库，按租户标识数</td></tr>
@@ -404,12 +407,11 @@ flowchart LR
       <tr><td>调用链路</td><td>不一定，采样与否取决于配置</td></tr>
   </tbody>
 </table>
-<p>第三行是选记录而不是链路的理由。<strong>链路是逐次请求的采样视图，容量与影响面评估要的是全量。</strong></p>
-<p>聚合维度里也没有租户这一档，多租户的容量评估要自己按归属字段拆一遍。这是接口少开了一档，不是能力缺失。</p>
+<p>第三行是选记录而不是链路的理由。链路是逐次请求的采样视图，容量与影响面评估要的是全量。聚合维度里没有租户这一档，多租户容量评估要自己按归属字段拆一遍。</p>
 
-<h3 id="platform-5-3-熔断与降级目前不可见">5.3 熔断与降级目前不可见</h3>
+<h3 id="platform-6-3-熔断与降级目前不可见">6.3 熔断与降级目前不可见</h3>
 
-<p>九种运行类型里没有熔断，也没有降级。这两件事在运行记录里的表现是这样的：</p>
+<p>九种运行类型里没有熔断，也没有降级。这两件事在记录里的表现：</p>
 <table>
   <thead>
     <tr><th scope="col">现象</th><th scope="col">记录里的样子</th><th scope="col">真实原因</th></tr>
@@ -420,22 +422,35 @@ flowchart LR
       <tr><td>队列拒绝</td><td>没有运行记录</td><td>压根没进执行</td></tr>
   </tbody>
 </table>
-<p>第三行尤其要注意：被队列拒掉的请求不产生运行记录，所以<strong>「路由拒绝率偏高」这条告警的数据来源是指标，不是记录</strong>。值班手册里的八条阈值，有一条走的是这条路。</p>
+<p>第三行尤其要注意。被队列拒掉的请求不产生运行记录，「路由拒绝率偏高」这条告警的数据来源是指标，不是记录。值班手册里的八条阈值，有一条走的是这条路。</p>
 <p>熔断与降级要能被看见，需要在运行类型里各加一项，或者在调用记录上补一个状态标记。当前没有。</p>
 
-<h2 id="platform-6-已知限制">6. 已知限制</h2>
+<h2 id="platform-7-落地反思-账本的缺口与代价">7. 落地反思：账本的缺口与代价</h2>
 
-<h3 id="platform-6-1-四处">6.1 四处</h3>
+<h3 id="platform-7-1-四处已知限制">7.1 四处已知限制</h3>
 
-<p><strong>六个订阅的事件没有发布方。</strong> 详见 2.1 节。</p>
-<p><strong>质量分查询恒定返回「找不到」。</strong> <code>get_quality_score</code> 依赖评测模块的跨模块端口，而组合根构造这个服务时<strong>只传了运行仓储、成本仓储与定价表，没传评测端口</strong>。所以查询走进去必然找不到。</p>
-<p><strong>事件名有两套命名。</strong> 治理侧的订阅表记的是点分主题名，可观测侧订阅的是类名，两边对不上。</p>
-<p><strong>熔断与降级不在运行类型里。</strong> 熔断打开与降级切档在记录里与普通失败混在一起，事后要靠别的信号还原。详见 5.3 节。</p>
+<table>
+  <thead>
+    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>六个事件没有发布方</td><td>模型、技能、记忆、知识、工作流、判定不进记录</td><td>九种运行类型实际只覆盖三类</td></tr>
+      <tr><td>质量分查询恒定返回「找不到」</td><td>组合根没有传评测端口</td><td>运营视图拿不到质量分</td></tr>
+      <tr><td>事件命名有两套</td><td>治理侧记点分主题名，可观测侧订阅类名</td><td>对照订阅关系时要多查一层</td></tr>
+      <tr><td>熔断与降级不在运行类型里</td><td>记录里与普通失败混在一起</td><td>事后要靠指标或日志还原</td></tr>
+  </tbody>
+</table>
 
-<h3 id="platform-6-2-没覆盖的部分">6.2 没覆盖的部分</h3>
+<h3 id="platform-7-2-当前实现覆盖到哪">7.2 当前实现覆盖到哪</h3>
 
-<p>这一篇讲可观测。运行事件的发布方缺失，涉及模型、技能、记忆、知识、编排五个模块的领域事件定义。告警阈值与值班手册，归业务 10。降级层级、故障域与多租户容量评估的完整口径，归参考 41。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-数据">1. 数据</a><a class="reading-toc-link level-3" href="#platform-1-1-两张表">1.1 两张表</a><a class="reading-toc-link level-3" href="#platform-1-2-九种运行类型">1.2 九种运行类型</a><a class="reading-toc-link level-2" href="#platform-2-订阅">2. 订阅</a><a class="reading-toc-link level-3" href="#platform-2-1-十个事件名">2.1 十个事件名</a><a class="reading-toc-link level-3" href="#platform-2-2-处理函数永不抛异常">2.2 处理函数永不抛异常</a><a class="reading-toc-link level-3" href="#platform-2-3-缺租户就丢弃">2.3 缺租户就丢弃</a><a class="reading-toc-link level-3" href="#platform-2-4-事件名有两种形式">2.4 事件名有两种形式</a><a class="reading-toc-link level-2" href="#platform-3-成本">3. 成本</a><a class="reading-toc-link level-3" href="#platform-3-1-定价表与兜底">3.1 定价表与兜底</a><a class="reading-toc-link level-3" href="#platform-3-2-归属维度">3.2 归属维度</a><a class="reading-toc-link level-3" href="#platform-3-3-三种聚合口径">3.3 三种聚合口径</a><a class="reading-toc-link level-3" href="#platform-3-4-服务工厂">3.4 服务工厂</a><a class="reading-toc-link level-2" href="#platform-4-链路与指标">4. 链路与指标</a><a class="reading-toc-link level-3" href="#platform-4-1-链路用开放遥测">4.1 链路用开放遥测</a><a class="reading-toc-link level-3" href="#platform-4-2-指标端点">4.2 指标端点</a><a class="reading-toc-link level-3" href="#platform-4-3-两者的分工">4.3 两者的分工</a><a class="reading-toc-link level-2" href="#platform-5-多租户与高可用的观测面">5. 多租户与高可用的观测面</a><a class="reading-toc-link level-3" href="#platform-5-1-租户是硬约束">5.1 租户是硬约束</a><a class="reading-toc-link level-3" href="#platform-5-2-故障影响面怎么数">5.2 故障影响面怎么数</a><a class="reading-toc-link level-3" href="#platform-5-3-熔断与降级目前不可见">5.3 熔断与降级目前不可见</a><a class="reading-toc-link level-2" href="#platform-6-已知限制">6. 已知限制</a><a class="reading-toc-link level-3" href="#platform-6-1-四处">6.1 四处</a><a class="reading-toc-link level-3" href="#platform-6-2-没覆盖的部分">6.2 没覆盖的部分</a></nav></details></aside>
+<p>这套可观测能支撑三类问题：按工作区算成本、按运行类型看工具与渠道的调用、按租户评估一次故障的影响面。前提是这些运行的事件已经发布。</p>
+<p>它撑不起的问题同样明确：模型调用、技能、记忆、知识、工作流的运行明细目前不在账本里；质量分没有接线；熔断与降级只能从指标侧间接判断。把这些当成「观测已经全覆盖」，会在第一次跨模块复盘时暴露。</p>
+
+<h3 id="platform-7-3-这套实现真正守住的东西">7.3 这套实现真正守住的东西</h3>
+
+<p>可观测的价值不在仪表盘多少块，在三条纪律：记录必须按租户隔离，金额必须用定点数，旁路组件不许改变主流程。这三条守住了，账本才可信；仪表盘可以后补，账本补不回来。</p>
+<p>如果重做，优先级应该是先补六个发布方，再给熔断与降级加运行状态，最后才是质量分接线。记录缺口是源头问题，展示层的问题都可以等。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-三条链断了-观测就只剩日志">1. 引言：三条链断了，观测就只剩日志</a><a class="reading-toc-link level-3" href="#platform-1-1-一次工具调用-事后找不到记录">1.1 一次工具调用，事后找不到记录</a><a class="reading-toc-link level-3" href="#platform-1-2-成本账单和业务归属对不上">1.2 成本账单和业务归属对不上</a><a class="reading-toc-link level-3" href="#platform-1-3-故障之后数不清影响面">1.3 故障之后数不清影响面</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-为什么-日志-apm-不够">2. 方案瓶颈：为什么「日志 + APM」不够</a><a class="reading-toc-link level-3" href="#platform-2-1-日志是给排查看的-不是给聚合看的">2.1 日志是给排查看的，不是给聚合看的</a><a class="reading-toc-link level-3" href="#platform-2-2-链路采样回答不了容量与影响面">2.2 链路采样回答不了容量与影响面</a><a class="reading-toc-link level-3" href="#platform-2-3-观测组件拖垮业务是最贵的事故">2.3 观测组件拖垮业务是最贵的事故</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-事件驱动的运行账本">3. 架构破局：事件驱动的运行账本</a><a class="reading-toc-link level-3" href="#platform-3-1-两张表-运行与成本">3.1 两张表：运行与成本</a><a class="reading-toc-link level-3" href="#platform-3-2-九种运行类型">3.2 九种运行类型</a><a class="reading-toc-link level-3" href="#platform-3-3-三套观测面各回答一个问题">3.3 三套观测面各回答一个问题</a><a class="reading-toc-link level-2" href="#platform-4-拆解一-订阅面">4. 拆解一：订阅面</a><a class="reading-toc-link level-3" href="#platform-4-1-十个事件-六个没有发布方">4.1 十个事件，六个没有发布方</a><a class="reading-toc-link level-3" href="#platform-4-2-处理函数永不抛异常">4.2 处理函数永不抛异常</a><a class="reading-toc-link level-3" href="#platform-4-3-缺租户就丢弃">4.3 缺租户就丢弃</a><a class="reading-toc-link level-3" href="#platform-4-4-两套事件命名并存">4.4 两套事件命名并存</a><a class="reading-toc-link level-2" href="#platform-5-拆解二-成本">5. 拆解二：成本</a><a class="reading-toc-link level-3" href="#platform-5-1-定价表与兜底">5.1 定价表与兜底</a><a class="reading-toc-link level-3" href="#platform-5-2-六个归属维度">5.2 六个归属维度</a><a class="reading-toc-link level-3" href="#platform-5-3-三种聚合口径">5.3 三种聚合口径</a><a class="reading-toc-link level-3" href="#platform-5-4-服务工厂与查询入口">5.4 服务工厂与查询入口</a><a class="reading-toc-link level-2" href="#platform-6-拆解三-多租户与故障面">6. 拆解三：多租户与故障面</a><a class="reading-toc-link level-3" href="#platform-6-1-租户是硬约束">6.1 租户是硬约束</a><a class="reading-toc-link level-3" href="#platform-6-2-故障影响面怎么数">6.2 故障影响面怎么数</a><a class="reading-toc-link level-3" href="#platform-6-3-熔断与降级目前不可见">6.3 熔断与降级目前不可见</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-账本的缺口与代价">7. 落地反思：账本的缺口与代价</a><a class="reading-toc-link level-3" href="#platform-7-1-四处已知限制">7.1 四处已知限制</a><a class="reading-toc-link level-3" href="#platform-7-2-当前实现覆盖到哪">7.2 当前实现覆盖到哪</a><a class="reading-toc-link level-3" href="#platform-7-3-这套实现真正守住的东西">7.3 这套实现真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/17/platform-26-governance-implementation/"><small>← 上一篇</small><span>治理实现</span></a></div><div><a href="/2026/12/18/platform-28-evaluation-implementation/"><small>下一篇 →</small><span>评测与自进化实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>

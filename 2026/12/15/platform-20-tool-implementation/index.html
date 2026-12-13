@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 20 · 工具注册与执行实现 | 企智搭 · 智能中台产品设计手记</title>
-  <meta name="description" content="工具是智能体「动手」的落点。这一篇讲工具的三种协议形态、参数契约怎么变成模型看得见的 schema、执行路径上的可靠性保障，以及审计覆盖到什么程度。">
+  <meta name="description" content="工具是智能体唯一能「动手」的通道。模型看到的参数契约、执行时的风险判定、失败后的重试与熔断、事后审计里的操作者，这四件事只要有一处不一致，工具调用就会变成一条说不清责任的路径。这一篇讲三种协议怎么收进一个执行口，以及这个口上挂了哪些可靠性约束。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 20 · 工具注册与执行实现">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/15/platform-20-tool-implementation/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="工具是智能体「动手」的落点。这一篇讲工具的三种协议形态、参数契约怎么变成模型看得见的 schema、执行路径上的可靠性保障，以及审计覆盖到什么程度。">
+  <meta property="og:description" content="工具是智能体唯一能「动手」的通道。模型看到的参数契约、执行时的风险判定、失败后的重试与熔断、事后审计里的操作者，这四件事只要有一处不一致，工具调用就会变成一条说不清责任的路径。这一篇讲三种协议怎么收进一个执行口，以及这个口上挂了哪些可靠性约束。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-15T10:00:00.000Z">
@@ -209,39 +209,48 @@
 <h1>模块 20 · 工具注册与执行实现</h1>
 
 <blockquote>
-  <p>工具是智能体「动手」的落点。这一篇讲工具的三种协议形态、参数契约怎么变成模型看得见的 schema、执行路径上的可靠性保障，以及审计覆盖到什么程度。</p>
+  <p>工具是智能体唯一能「动手」的通道。模型看到的参数契约、执行时的风险判定、失败后的重试与熔断、事后审计里的操作者，这四件事只要有一处不一致，工具调用就会变成一条说不清责任的路径。这一篇讲三种协议怎么收进一个执行口，以及这个口上挂了哪些可靠性约束。</p>
 </blockquote>
 <hr>
 
-<h2 id="platform-0-目录">0. 目录</h2>
+<h2 id="platform-1-引言-工具坏了-整轮就断了">1. 引言：工具坏了，整轮就断了</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>工具的形状</td><td>三种协议 · 参数契约的来源 · 风险与确认</td><td>3 节</td></tr>
-      <tr><td>2</td><td>内置的三十一个</td><td>声明与执行分离 · 分类 · 种子写入</td><td>3 节</td></tr>
-      <tr><td>3</td><td>执行</td><td>唯一执行口 · 失败不抛穿 · 重试 · 熔断 · 幂等</td><td>4 节</td></tr>
-      <tr><td>4</td><td>审计</td><td>每次调用都留痕 · 网络出站单独记 · 发起人必须是真实的</td><td>3 节</td></tr>
-      <tr><td>5</td><td>已知限制</td><td>六处</td><td>2 节</td></tr>
-  </tbody>
-</table>
+<h3 id="platform-1-1-一次工具失败会拖垮一整轮">1.1 一次工具失败会拖垮一整轮</h3>
 
-<h3 id="platform-0-1-章节导航">0.1 章节导航</h3>
+<p>模型推理很少直接失败，工具调用却经常失败：参数填错、目标接口超时、文件不存在、鉴权过期。工具失败如果按异常处理，整轮终止，用户拿到的是「什么都没发生」，模型连换个参数重试的机会都没有。</p>
+<p>工具的执行路径因此要比推理路径更耐错。失败要变成模型能读懂的结果，重试要只针对瞬时故障，连续失败要能熔断，同一个请求重复到达要能去重。这些都不是业务逻辑，是执行链路的地基。</p>
 
-<div class="mermaid">
-flowchart LR
-    A["1 工具的形状"] --> B["2 内置的三十一个"]
-    B --> C["3 执行"]
-    C --> D["4 审计"]
-    D --> E["5 已知限制"]
-</div>
-<hr>
+<h3 id="platform-1-2-模型看到的契约必须就是执行时的契约">1.2 模型看到的契约必须就是执行时的契约</h3>
 
-<h2 id="platform-1-工具的形状">1. 工具的形状</h2>
+<p>模型根据 JSON Schema 填参数。如果给模型看的 schema 是从工具声明里读的，执行时却按另一套规则解析，模型填对的参数会在执行时被判错。更隐蔽的情况是两套 schema 都「能跑」，只是可选字段与默认值不同，错得悄无声息。</p>
+<p>参数契约必须只有一个来源，模型看到的形状与实际调用的形状由同一个函数生成。</p>
 
-<h3 id="platform-1-1-三种协议">1.1 三种协议</h3>
+<h3 id="platform-1-3-审计只记-调用了-不够">1.3 审计只记「调用了」不够</h3>
+
+<p>一条工具调用审计至少要回答四件事：谁发起的、在哪个工作区、花了多久、风险多高。少了操作者，出事查不到人；少了工作区，成本归不了属；少了耗时，性能问题定位不了；少了风险等级，复盘时分不清哪些调用本该走审批。</p>
+<p>网络工具还要多记一层：数据往哪个地址去了。这一层与「谁调了什么」的查询模式不同，混在一张流水里，两种查询都要扫全表。</p>
+<p>这一篇回答：三种协议怎么统一、契约从哪里来、执行口上挂了哪些约束、审计覆盖到什么程度。</p>
+
+<h2 id="platform-2-方案瓶颈-把工具写成一段执行函数">2. 方案瓶颈：把工具写成一段执行函数</h2>
+
+<h3 id="platform-2-1-声明与执行绑死-改实现就碰契约">2.1 声明与执行绑死，改实现就碰契约</h3>
+
+<p>最直接的做法是一个工具一个函数，函数签名就是契约，函数体就是执行。小规模时很顺手，工具多起来之后，改一次实现就可能动到模型看到的参数形状。</p>
+<p>声明与执行的变更节奏不同：声明是给模型看的契约，相对稳定；执行体会跟着接口、文件格式、外部服务改。绑在一起，每次改执行都要重新确认契约没变，而这件事靠人记。</p>
+
+<h3 id="platform-2-2-异常穿出去-模型失去纠正机会">2.2 异常穿出去，模型失去纠正机会</h3>
+
+<p>工具执行抛异常，最外层的循环只能把整轮判失败。模型本来可以根据错误信息换一个路径：文件不存在就换目录，接口超时就换参数。异常穿透把这些可能性全部切断。</p>
+<p>工具失败应当是返回值，不是控制流。错误码与错误描述回灌给模型，由它决定下一步。这个选择把纠错能力留在了循环里。</p>
+
+<h3 id="platform-2-3-每个请求各算各的熔断">2.3 每个请求各算各的熔断</h3>
+
+<p>熔断器如果跟着请求走，失败计数就只活在一次请求里。下游已经连续报错，每个新请求仍然会再打一次，因为没有任何一处记得刚才发生过什么。熔断要成立，计数必须跨请求共享。</p>
+<p>熔断器必须是进程内共享的单例，按工具名计数。这条约束听起来像实现细节，实际决定了熔断能不能起作用。</p>
+
+<h2 id="platform-3-架构破局-三种协议-一份契约-一个执行口">3. 架构破局：三种协议、一份契约、一个执行口</h2>
+
+<h3 id="platform-3-1-三种协议共用外壳">3.1 三种协议共用外壳</h3>
 
 <p><code>backend/modules/tool/src/qzdap/modules/tool/</code> 按协议分派到三种实现：</p>
 <table>
@@ -255,8 +264,19 @@ flowchart LR
   </tbody>
 </table>
 <p>外壳是共用的：每种协议的实现都要提供参数契约、幂等标记、风险等级，并承担审计写入。请求的序列化与响应的反序列化各走各的适配器。</p>
+<div class="mermaid">
+flowchart LR
+    M["模型请求工具"] --> P{"协议类型"}
+    P --> B["内置 · 三十一个"]
+    P --> H["接口契约 · HTTP"]
+    P --> J["工具协议 · JSON-RPC"]
+    B --> G["唯一执行口"]
+    H --> G
+    J --> G
+    G --> A["风险 · 幂等 · 审计 · 重试"]
+</div>
 
-<h3 id="platform-1-2-参数契约从哪来">1.2 参数契约从哪来</h3>
+<h3 id="platform-3-2-参数契约只有一个来源">3.2 参数契约只有一个来源</h3>
 
 <p><code>application/tool_schema.py</code> 里的 <code>schema_from_spec</code> 按协议类型取参数定义：</p>
 <table>
@@ -281,62 +301,19 @@ flowchart LR
       <tr><td><code>tool_needs_confirm</code></td><td>是否需要确认</td></tr>
   </tbody>
 </table>
-<p><code>tool_needs_confirm</code> 单独成函数而不是内联在别处，是因为<strong>它同时被两处用到</strong>：一处是给模型看的绑定标记，一处是执行前的审批判定。两处必须一致，所以收在一处。</p>
+<p><code>tool_needs_confirm</code> 单独成函数而不是内联在别处，因为它同时被两处用到：一处是给模型看的绑定标记，一处是执行前的审批判定。两处必须一致，所以收在一处。</p>
 
-<h3 id="platform-1-3-风险与确认">1.3 风险与确认</h3>
+<h3 id="platform-3-3-风险与确认收在绑定层">3.3 风险与确认收在绑定层</h3>
 
 <p>每个工具声明一个风险等级，取值低、中、高。</p>
-<p><strong>风险等级不是低就要走人工审批。</strong> 这条规则写在工具绑定那层，由 <code>tool_binding_adapter.py:161</code> 标注。绑定同时看两个信号：工具自己声明的等级，以及工具是否声明了需要确认。</p>
+<p>风险等级不是低就要走人工审批。这条规则写在工具绑定那层，由 <code>tool_binding_adapter.py:161</code> 标注。绑定同时看两个信号：工具自己声明的等级，以及工具是否声明了需要确认。</p>
+<p>把判定放在绑定层而不是工具实现里，新增一种工具时不需要重复写审批逻辑。绑定读取的那一刻决定这个工具在当前工作区里要不要人工放行。</p>
 
-<h2 id="platform-2-内置的三十一个">2. 内置的三十一个</h2>
-
-<h3 id="platform-2-1-声明与执行分离">2.1 声明与执行分离</h3>
-
-<p>内置工具的<strong>声明</strong>在 <code>application/tool_catalog.py</code> 的 <code>BUILTIN_TOOL_SPECS</code> 里，<strong>执行体</strong>在 <code>adapter/adapters/builtin_extra_tools.py</code>。</p>
-<p>分开的原因是两份内容的变更节奏不同。声明是给模型看的契约 relatively 稳定；执行体是具体实现，会跟着需求改。放在一起会让改一个实现时碰到契约。</p>
-<p>每个声明包含三样东西：</p>
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">作用</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>参数</td><td>JSON Schema，模型据此填参数</td></tr>
-      <tr><td>是否幂等</td><td>决定重试与去重策略</td></tr>
-      <tr><td>风险等级</td><td>决定要不要人工审批</td></tr>
-  </tbody>
-</table>
-
-<h3 id="platform-2-2-分类">2.2 分类</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">类别</th><th scope="col">工具</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>自检</td><td><code>echo</code> <code>reverse</code> <code>clock</code></td></tr>
-      <tr><td>网络</td><td><code>web_search</code> <code>http_fetch</code> <code>fetch_url_with_auth</code></td></tr>
-      <tr><td>文件读写</td><td><code>bash</code> <code>read_file</code> <code>write_file</code> <code>edit_file</code> <code>ls</code> <code>glob</code> <code>grep</code> <code>apply_patch</code> <code>diff</code></td></tr>
-      <tr><td>内容处理</td><td><code>image_view</code> <code>pdf_read</code> <code>json_query</code> <code>csv_query</code> <code>convert_format</code> <code>calculator</code></td></tr>
-      <tr><td>代码库</td><td><code>git_status</code> <code>git_diff</code> <code>git_log</code> <code>code_search</code></td></tr>
-      <tr><td>平台交互</td><td><code>ask_user_question</code> <code>notify_user</code> <code>plan_submit</code> <code>todo_write</code> <code>write_artifact</code> <code>delegate_to_agent</code></td></tr>
-  </tbody>
-</table>
-<p>自检那一类是为平台自身的调试准备的：三个动作没有任何外部依赖，用它们可以确认「工具调用链路本身通不通」，而不用碰真实的文件或网络。</p>
-
-<h3 id="platform-2-3-种子写入">2.3 种子写入</h3>
-
-<p>内置工具由 <code>composition/qzdap_app/src/qzdap/composition/seeds.py</code> 的 <code>seed_builtin_tools</code> 写库。</p>
-<p>写进库里的 <code>spec</code> 字段是空的——真正的定义在代码里，库里存的是引用。这样升级内置工具的行为不需要数据迁移。</p>
-<p>模型看到的是 <code>tool_schema.py</code> 生成的 JSON Schema，从库里读出来再生成，与直接读代码生成的是同一条路径。</p>
-
-<h2 id="platform-3-执行">3. 执行</h2>
-
-<h3 id="platform-3-1-唯一执行口">3.1 唯一执行口</h3>
+<h3 id="platform-3-4-三条路径汇到一个执行口">3.4 三条路径汇到一个执行口</h3>
 
 <p>工具执行落到 <code>adapter/graph/agent_loop.py</code> 的 <code>ModuleToolRuntime</code>。顺序是：</p>
 <pre><code class="language-text">技能 → 沙箱 → 目录工具</code></pre>
 <p>同名时技能先执行。</p>
-<p>落到工具模块后只有<strong>一个执行口</strong>。风险判定、审计、幂等、重试、熔断全部发生在这个口上——不管从哪个分支进来，规则都一样。</p>
 <div class="mermaid">
 flowchart TB
     CALL["一次工具调用"] --> ORDER{"按顺序找实现"}
@@ -351,21 +328,63 @@ flowchart TB
 </div>
 <p>三条查找路径汇到一个执行口，横切规则只在执行口这一处实现。走哪条路径不影响它被怎样审计、怎样重试、怎样判幂等。</p>
 
-<h3 id="platform-3-2-失败不抛穿">3.2 失败不抛穿</h3>
+<h2 id="platform-4-内置的三十一个">4. 内置的三十一个</h2>
 
-<p>工具失败时返回一条<strong>带错误码的结果</strong>，不抛异常。</p>
-<p>模型看到的是类似「ERROR 某某错误码: 错误描述」的形式，能据此自己纠正——换个参数、换个路径、或者直接告诉用户做不到。</p>
-<p>异常穿透的话，一次工具失败会终止整轮，用户拿到的是「什么都没发生」，而模型连尝试纠正的机会都没有。</p>
+<h3 id="platform-4-1-声明与执行分离">4.1 声明与执行分离</h3>
 
-<h3 id="platform-3-3-重试">3.3 重试</h3>
+<p>内置工具的声明在 <code>application/tool_catalog.py</code> 的 <code>BUILTIN_TOOL_SPECS</code> 里，执行体在 <code>adapter/adapters/builtin_extra_tools.py</code>。</p>
+<p>分开是因为两份内容的变更节奏不同。声明是给模型看的契约，相对稳定；执行体会跟着需求改。放在一起，改一个实现时就要碰到契约。</p>
+<p>每个声明包含三样东西：</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">作用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>参数</td><td>JSON Schema，模型据此填参数</td></tr>
+      <tr><td>是否幂等</td><td>决定重试与去重策略</td></tr>
+      <tr><td>风险等级</td><td>决定要不要人工审批</td></tr>
+  </tbody>
+</table>
+
+<h3 id="platform-4-2-六类工具">4.2 六类工具</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">工具</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>自检</td><td><code>echo</code> <code>reverse</code> <code>clock</code></td></tr>
+      <tr><td>网络</td><td><code>web_search</code> <code>http_fetch</code> <code>fetch_url_with_auth</code></td></tr>
+      <tr><td>文件读写</td><td><code>bash</code> <code>read_file</code> <code>write_file</code> <code>edit_file</code> <code>ls</code> <code>glob</code> <code>grep</code> <code>apply_patch</code> <code>diff</code></td></tr>
+      <tr><td>内容处理</td><td><code>image_view</code> <code>pdf_read</code> <code>json_query</code> <code>csv_query</code> <code>convert_format</code> <code>calculator</code></td></tr>
+      <tr><td>代码库</td><td><code>git_status</code> <code>git_diff</code> <code>git_log</code> <code>code_search</code></td></tr>
+      <tr><td>平台交互</td><td><code>ask_user_question</code> <code>notify_user</code> <code>plan_submit</code> <code>todo_write</code> <code>write_artifact</code> <code>delegate_to_agent</code></td></tr>
+  </tbody>
+</table>
+<p>自检那一类是为平台自身调试准备的：三个动作没有任何外部依赖，用它们可以确认工具调用链路本身通不通，而不用碰真实文件或网络。</p>
+
+<h3 id="platform-4-3-种子写入只存引用">4.3 种子写入只存引用</h3>
+
+<p>内置工具由 <code>composition/qzdap_app/src/qzdap/composition/seeds.py</code> 的 <code>seed_builtin_tools</code> 写库。</p>
+<p>写进库里的 <code>spec</code> 字段是空的——真正的定义在代码里，库里存的是引用。这样升级内置工具的行为不需要数据迁移。</p>
+<p>模型看到的是 <code>tool_schema.py</code> 生成的 JSON Schema，从库里读出来再生成，与直接读代码生成的是同一条路径。</p>
+
+<h2 id="platform-5-执行链路的可靠性">5. 执行链路的可靠性</h2>
+
+<h3 id="platform-5-1-失败返回-不抛穿">5.1 失败返回，不抛穿</h3>
+
+<p>工具失败时返回一条带错误码的结果，不抛异常。</p>
+<p>模型看到的是类似「ERROR 某某错误码: 错误描述」的形式，能据此自己纠正：换个参数、换个路径，或者直接告诉用户做不到。异常穿透的话，一次工具失败会终止整轮，而模型连尝试纠正的机会都没有。</p>
+
+<h3 id="platform-5-2-重试只针对瞬时失败">5.2 重试只针对瞬时失败</h3>
 
 <p><code>application/use_cases/invoke_tool.py</code> 的 <code>_run_with_retry</code> 负责重试，最大尝试次数 3。</p>
-<p>哪些失败可以重试，由 <code>application/reliability.py</code> 的 <code>is_transient</code> 判定——限流、服务端错误、连接错误、超时属于瞬时失败，参数错误与鉴权错误不属于。</p>
-<p>退避间隔由 <code>retry_delay_ms</code> 算，指数退避加随机抖动。</p>
+<p>哪些失败可以重试，由 <code>application/reliability.py</code> 的 <code>is_transient</code> 判定：限流、服务端错误、连接错误、超时属于瞬时失败，参数错误与鉴权错误不属于。退避间隔由 <code>retry_delay_ms</code> 算，指数退避加随机抖动。</p>
+<p>把不可重试的错误排除在外，是为了避免把一次参数错误放大成三次无效调用。重试次数再多，错误的参数也不会自己变对。</p>
 
-<h3 id="platform-3-4-熔断">3.4 熔断</h3>
+<h3 id="platform-5-3-熔断按工具名-进程内单例">5.3 熔断按工具名，进程内单例</h3>
 
-<p><code>application/reliability.py</code> 的 <code>CircuitBreaker</code> 按<strong>工具名</strong>计数：</p>
+<p><code>application/reliability.py</code> 的 <code>CircuitBreaker</code> 按工具名计数：</p>
 <table>
   <thead>
     <tr><th scope="col">方法</th><th scope="col">作用</th></tr>
@@ -378,49 +397,53 @@ flowchart TB
       <tr><td><code>failures</code></td><td>当前的失败计数</td></tr>
   </tbody>
 </table>
-<p><strong>熔断器必须是进程内共享的单例。</strong> 每个请求各维护一份计数的话，熔断等于没有——三个请求各失败两次，谁都没达到阈值。</p>
+<p>熔断器必须是进程内共享的单例。每个请求各维护一份计数，熔断等于没有——三个请求各失败两次，谁都没达到阈值。</p>
 
-<h3 id="platform-3-5-幂等">3.5 幂等</h3>
+<h3 id="platform-5-4-幂等指纹与冲突">5.4 幂等指纹与冲突</h3>
 
 <p>幂等的权威不在工具模块，在 <code>tool_executions</code> 表，由智能体执行轴写入。</p>
-<p>工具模块这边通过 <code>application/idempotency.py</code> 复用 <code>qzdap_kernel.digest.request_hash</code> 计算参数指纹。</p>
-<p><strong>同一个幂等键配不同参数会抛 <code>TOOL_IDEMPOTENCY_CONFLICT</code></strong>，不静默执行。</p>
-<p>工具侧不做这种取舍——两种静默处理都会破坏调用方的意图，所以直接抛冲突。</p>
+<p>工具模块这边通过 <code>application/idempotency.py</code> 复用 <code>qzdap_kernel.digest.request_hash</code> 计算参数指纹。同一个幂等键配不同参数会抛 <code>TOOL_IDEMPOTENCY_CONFLICT</code>，不静默执行。</p>
+<p>工具侧不做这种取舍：静默复用旧结果或静默覆盖，都会破坏调用方的意图，所以直接抛冲突。</p>
 
-<h2 id="platform-4-审计">4. 审计</h2>
+<h2 id="platform-6-审计">6. 审计</h2>
 
-<h3 id="platform-4-1-每次调用都留痕">4.1 每次调用都留痕</h3>
+<h3 id="platform-6-1-四个维度全覆盖">6.1 四个维度全覆盖</h3>
 
 <p>所有工具调用都写审计流水，带四个维度：操作者、工作区、耗时、风险等级。</p>
-<p>这条是<strong>全覆盖</strong>的——不依赖事件订阅，工具模块自己写。</p>
-<p>事件订阅那条路在业务篇讲过有缺口，工具调用这条没有。</p>
+<p>这条是全覆盖的——不依赖事件订阅，工具模块自己写。事件订阅那条路在业务篇讲过有缺口，工具调用这条没有。</p>
 
-<h3 id="platform-4-2-网络出站单独记">4.2 网络出站单独记</h3>
+<h3 id="platform-6-2-网络出站单独记">6.2 网络出站单独记</h3>
 
 <p>工具侧的网络出站另记一个事件。</p>
-<p>分开记的原因是<strong>审计流水回答「谁调了什么」，出站事件回答「数据往哪去了」</strong>。两者的查询模式不同：审计按操作者与时间查，出站按目标地址查。</p>
+<p>分开记的原因：审计流水回答「谁调了什么」，出站事件回答「数据往哪去了」。两者的查询模式不同——审计按操作者与时间查，出站按目标地址查。塞进一张表，两种查询都要扫全表。</p>
 
-<h3 id="platform-4-3-发起人必须是真实的">4.3 发起人必须是真实的</h3>
+<h3 id="platform-6-3-发起人必须是真实的">6.3 发起人必须是真实的</h3>
 
 <p><code>ModuleToolRuntime.invoke</code> 会校验发起人确实存在、且与当前租户一致。</p>
-<p>这条校验防的是<strong>用系统账号代跑所有工具</strong>。如果执行时用的是一个通用账号，下游系统看到的审计记录里全是同一个主体，出事查不到人。</p>
-<p>工具执行用的是发起人的身份，也就是谁的权限就用谁的账号。</p>
+<p>这条校验防的是用系统账号代跑所有工具。如果执行时用通用账号，下游系统看到的审计记录里全是同一个主体，出事查不到人。工具执行用发起人的身份，谁的权限就用谁的账号。</p>
 
-<h2 id="platform-5-已知限制">5. 已知限制</h2>
+<h2 id="platform-7-落地反思-工具的边界">7. 落地反思：工具的边界</h2>
 
-<h3 id="platform-5-1-六处">5.1 六处</h3>
+<h3 id="platform-7-1-六处已知限制">7.1 六处已知限制</h3>
 
 <p><strong>三个交互类工具是纯前端桩。</strong> 向用户提问、通知用户、提交计划这三个动作在工具端没有真实执行体，只产出一段载荷交给前端。</p>
 <p><strong>任务清单工具是双重的。</strong> 前端把它渲染成待办卡片，同时它的输出带一个约定前缀，循环解析后写进循环状态，并把未完成项回灌成一段系统消息——清单是真的。别的三个桩没有这一层。</p>
-<p>网络搜索工具直接取搜索引擎的网页返回。代码注释里留了替换成专门搜索接口的待办。</p>
+<p><strong>网络搜索工具直接取搜索引擎的网页返回。</strong> 代码注释里留了替换成专门搜索接口的待办。</p>
 <p><strong>沙箱的工作目录没有绑定工作区。</strong> <code>adapter/workspace_paths.py:7</code> 还没读工作区的沙箱路径，技能在沙箱里看到的路径与租户工作区无关。</p>
 <p><strong>产物写入有一兆上限，类型是固定白名单。</strong></p>
 <p><strong>网络出站没有域名级白名单。</strong> 网络工具只做内容类型白名单、一兆上限与三次重定向的限制。</p>
 
-<h3 id="platform-5-2-没覆盖的部分">5.2 没覆盖的部分</h3>
+<h3 id="platform-7-2-桩与真执行体的界线">7.2 桩与真执行体的界线</h3>
 
-<p>这一篇讲工具。技能包的上传、镜像白名单校验、沙箱加固，归模块 21。审计事件在治理侧的订阅与脱敏，归模块 26。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#platform-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#platform-1-工具的形状">1. 工具的形状</a><a class="reading-toc-link level-3" href="#platform-1-1-三种协议">1.1 三种协议</a><a class="reading-toc-link level-3" href="#platform-1-2-参数契约从哪来">1.2 参数契约从哪来</a><a class="reading-toc-link level-3" href="#platform-1-3-风险与确认">1.3 风险与确认</a><a class="reading-toc-link level-2" href="#platform-2-内置的三十一个">2. 内置的三十一个</a><a class="reading-toc-link level-3" href="#platform-2-1-声明与执行分离">2.1 声明与执行分离</a><a class="reading-toc-link level-3" href="#platform-2-2-分类">2.2 分类</a><a class="reading-toc-link level-3" href="#platform-2-3-种子写入">2.3 种子写入</a><a class="reading-toc-link level-2" href="#platform-3-执行">3. 执行</a><a class="reading-toc-link level-3" href="#platform-3-1-唯一执行口">3.1 唯一执行口</a><a class="reading-toc-link level-3" href="#platform-3-2-失败不抛穿">3.2 失败不抛穿</a><a class="reading-toc-link level-3" href="#platform-3-3-重试">3.3 重试</a><a class="reading-toc-link level-3" href="#platform-3-4-熔断">3.4 熔断</a><a class="reading-toc-link level-3" href="#platform-3-5-幂等">3.5 幂等</a><a class="reading-toc-link level-2" href="#platform-4-审计">4. 审计</a><a class="reading-toc-link level-3" href="#platform-4-1-每次调用都留痕">4.1 每次调用都留痕</a><a class="reading-toc-link level-3" href="#platform-4-2-网络出站单独记">4.2 网络出站单独记</a><a class="reading-toc-link level-3" href="#platform-4-3-发起人必须是真实的">4.3 发起人必须是真实的</a><a class="reading-toc-link level-2" href="#platform-5-已知限制">5. 已知限制</a><a class="reading-toc-link level-3" href="#platform-5-1-六处">5.1 六处</a><a class="reading-toc-link level-3" href="#platform-5-2-没覆盖的部分">5.2 没覆盖的部分</a></nav></details></aside>
+<p>四个交互类工具里，只有任务清单是真执行体。区别在于它有一条循环能读的回灌路径：输出被解析进循环状态，未完成项变成系统消息，模型下一轮能看到。</p>
+<p>其余三个桩只把载荷交给前端，循环不读回执。这个差别在实现上是刻意的：提问与通知的结果由用户在前端产生，循环没有等待它们的语义；提交计划则由模型自己续写，不需要工具回灌。把桩当成真执行体来设计，会造出一段没有消费者的等待。</p>
+
+<h3 id="platform-7-3-工具真正守住的东西">7.3 工具真正守住的东西</h3>
+
+<p>这套实现守住的不是「工具数量多」，是<strong>每一次动手都有契约、有风险判定、有失败语义、有操作者</strong>。三条路径汇到一个执行口，是为了让这些约束只有一处实现；声明与执行分离，是为了让契约不随实现漂移；审计全覆盖，是为了让事后复盘不依赖事件订阅是否可靠。</p>
+<p>代价是工具模块比「一个函数」重得多：要维护契约推导、重试分类、熔断状态、幂等指纹。工具少的时候这些是负担，工具多到三十一个、接入方不止平台自己时，它们是唯一能把行为收住的东西。</p>
+<p>技能包的上传、镜像白名单校验、沙箱加固归模块 21；审计事件在治理侧的订阅与脱敏归模块 26。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#platform-1-引言-工具坏了-整轮就断了">1. 引言：工具坏了，整轮就断了</a><a class="reading-toc-link level-3" href="#platform-1-1-一次工具失败会拖垮一整轮">1.1 一次工具失败会拖垮一整轮</a><a class="reading-toc-link level-3" href="#platform-1-2-模型看到的契约必须就是执行时的契约">1.2 模型看到的契约必须就是执行时的契约</a><a class="reading-toc-link level-3" href="#platform-1-3-审计只记-调用了-不够">1.3 审计只记「调用了」不够</a><a class="reading-toc-link level-2" href="#platform-2-方案瓶颈-把工具写成一段执行函数">2. 方案瓶颈：把工具写成一段执行函数</a><a class="reading-toc-link level-3" href="#platform-2-1-声明与执行绑死-改实现就碰契约">2.1 声明与执行绑死，改实现就碰契约</a><a class="reading-toc-link level-3" href="#platform-2-2-异常穿出去-模型失去纠正机会">2.2 异常穿出去，模型失去纠正机会</a><a class="reading-toc-link level-3" href="#platform-2-3-每个请求各算各的熔断">2.3 每个请求各算各的熔断</a><a class="reading-toc-link level-2" href="#platform-3-架构破局-三种协议-一份契约-一个执行口">3. 架构破局：三种协议、一份契约、一个执行口</a><a class="reading-toc-link level-3" href="#platform-3-1-三种协议共用外壳">3.1 三种协议共用外壳</a><a class="reading-toc-link level-3" href="#platform-3-2-参数契约只有一个来源">3.2 参数契约只有一个来源</a><a class="reading-toc-link level-3" href="#platform-3-3-风险与确认收在绑定层">3.3 风险与确认收在绑定层</a><a class="reading-toc-link level-3" href="#platform-3-4-三条路径汇到一个执行口">3.4 三条路径汇到一个执行口</a><a class="reading-toc-link level-2" href="#platform-4-内置的三十一个">4. 内置的三十一个</a><a class="reading-toc-link level-3" href="#platform-4-1-声明与执行分离">4.1 声明与执行分离</a><a class="reading-toc-link level-3" href="#platform-4-2-六类工具">4.2 六类工具</a><a class="reading-toc-link level-3" href="#platform-4-3-种子写入只存引用">4.3 种子写入只存引用</a><a class="reading-toc-link level-2" href="#platform-5-执行链路的可靠性">5. 执行链路的可靠性</a><a class="reading-toc-link level-3" href="#platform-5-1-失败返回-不抛穿">5.1 失败返回，不抛穿</a><a class="reading-toc-link level-3" href="#platform-5-2-重试只针对瞬时失败">5.2 重试只针对瞬时失败</a><a class="reading-toc-link level-3" href="#platform-5-3-熔断按工具名-进程内单例">5.3 熔断按工具名，进程内单例</a><a class="reading-toc-link level-3" href="#platform-5-4-幂等指纹与冲突">5.4 幂等指纹与冲突</a><a class="reading-toc-link level-2" href="#platform-6-审计">6. 审计</a><a class="reading-toc-link level-3" href="#platform-6-1-四个维度全覆盖">6.1 四个维度全覆盖</a><a class="reading-toc-link level-3" href="#platform-6-2-网络出站单独记">6.2 网络出站单独记</a><a class="reading-toc-link level-3" href="#platform-6-3-发起人必须是真实的">6.3 发起人必须是真实的</a><a class="reading-toc-link level-2" href="#platform-7-落地反思-工具的边界">7. 落地反思：工具的边界</a><a class="reading-toc-link level-3" href="#platform-7-1-六处已知限制">7.1 六处已知限制</a><a class="reading-toc-link level-3" href="#platform-7-2-桩与真执行体的界线">7.2 桩与真执行体的界线</a><a class="reading-toc-link level-3" href="#platform-7-3-工具真正守住的东西">7.3 工具真正守住的东西</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/15/platform-19-delegation-implementation/"><small>← 上一篇</small><span>多智能体委派实现</span></a></div><div><a href="/2026/12/16/platform-21-skill-sandbox/"><small>下一篇 →</small><span>技能与沙箱实现</span></a></div><a class="article-series-return" href="/categories/agent-platform/">返回企智搭 · 智能中台产品设计手记 ↗</a></nav>
   </article>
