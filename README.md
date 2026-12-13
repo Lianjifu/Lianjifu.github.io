@@ -61,7 +61,7 @@
 | --- | ---: | --- | --- |
 | 智能安全运营产品设计手记 | 31 | 安全感知、事件研判、攻击溯源、影响评估与 SOC 运营 | [安全运营专题](https://lianjifu.cn/categories/observable-security/) |
 | 智能系统运维产品设计手记 | 27 | 拓扑感知、故障诊断、根因分析、决策、自动执行与 SRE Agent | [系统运维专题](https://lianjifu.cn/categories/observable-ops/) |
-| OpenClaw 源码手记 | 10 | 网关与信任边界、通道协议、模型与会话、工具与钩子、端到端链路、性能与降级 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
+| OpenClaw 源码手记 | 10 | 网关而非模型、启动与九级路由、通道插件、四层身份与候选链、会话键与上下文、工具调用与钩子、一条消息的九个阶段、九段耗时、五类失败与源码目录 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
 | Claude Code 源码手记 | 28 | 启动、类型系统、工具、MCP、Agent 运行时、权限与工程实践 | [章节目录](https://lianjifu.cn/categories/claude-code/) |
 | DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，四辑二十三篇：骨架（01–06）→ 一次请求的一生（07–13）→ 请求之外（14–18）→ 类型（19–23），一条从「有哪些东西」到「一次调用怎么走」再到「类型怎么保证」的学习线 | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
 | 企智搭 · 管理中枢产品设计手记 | 22 | 企业级 AI 网关控制面 DaHub：定位、失控形态、使用者、租户与权限、接入到出账的五个阶段十一个业务篇，总体架构与十个业务域逐域拆解十一个功能篇 | [章节目录](https://lianjifu.cn/categories/hub-platform/) |
@@ -69,8 +69,8 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
 | AI 智能体系统设计手记 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
-| 软件系统设计手记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
-| 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
+| 软件系统设计手记 | 64 | 七组递进：架构设计基础、京东/闲鱼/美团八个真实系统的架构演进复盘、分布式系统、微服务系统、领域驱动设计、AI 时代的架构设计、AI 时代的分布式系统；每篇从一个具体场景或评审现场开篇，再摊开原理、代价与验收口径 | [分组目录](https://lianjifu.cn/categories/system-design/) |
+| 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台；正文按事故现场开篇，沿排查顺序展开 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
 
@@ -96,7 +96,7 @@
 
 | 层次 | 当前实现 |
 | --- | --- |
-| 站点来源 | 早期文章页由 Hexo 生成，后五辑专题页由本仓库的生成脚本产出；两者共用同一套页面外壳与样式 |
+| 站点来源 | 早期文章页由 Hexo 生成，后七辑专题页由本仓库的生成脚本产出；两者共用同一套页面外壳与样式 |
 | 页面层 | 独立 HTML、CSS 与原生 JavaScript，无构建步骤 |
 | 首页场景 | 本地 Three.js 0.169.0（MIT），只在首页按需加载 |
 | 文章图示 | Mermaid，按需加载，CDN 优先、本地资源回退 |
@@ -186,6 +186,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/deepseek-harness-roadmap.md](./docs/deepseek-harness-roadmap.md) | 同一专题的路线图：四辑的递进与每篇读完能回答什么 |
 | [docs/deepseek-harness-glossary.md](./docs/deepseek-harness-glossary.md) | 同一专题的术语表：跨篇反复出现的词，每个词只定义一次 |
 | [docs/deepseek-harness-expansion-map.md](./docs/deepseek-harness-expansion-map.md) | 这个专题还能写什么：上游子系统的可写性地图与加值检验 |
+| [docs/deepseek-harness-writing-spec.md](./docs/deepseek-harness-writing-spec.md) | 同一专题的写作规范：每篇沿哪条线推演、哪些写法不许出现 |
 | [docs/article-manifest.json](./docs/article-manifest.json) | 文章文件、正文长度和 SHA-256 基准 |
 | [lib/three/README.md](./lib/three/README.md) | 本地 Three.js 来源和许可证 |
 
