@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>参考 34 · 确定性流程编排 | 企智搭 · 数字伙伴产品设计手记</title>
-  <meta name="description" content="这一章讲平台里那条「不靠模型发挥」的路径：把业务执行路径画成图、试运行、发布成技能、被伙伴引用。重点在分工、幂等与失败语义——**确定性不是让模型更听话，而是让关键路径根本不经过模型**。">
+  <meta name="description" content="一条跑通的付款流程，在一次超时重试之后给供应商付了两次款；图没有问题，幂等键用错了。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="参考 34 · 确定性流程编排">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/09/partner-34-workflow-orchestration/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="这一章讲平台里那条「不靠模型发挥」的路径：把业务执行路径画成图、试运行、发布成技能、被伙伴引用。重点在分工、幂等与失败语义——**确定性不是让模型更听话，而是让关键路径根本不经过模型**。">
+  <meta property="og:description" content="一条跑通的付款流程，在一次超时重试之后给供应商付了两次款；图没有问题，幂等键用错了。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-09T10:00:00.000Z">
@@ -207,11 +207,14 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>这一章讲平台里那条「不靠模型发挥」的路径：把业务执行路径画成图、试运行、发布成技能、被伙伴引用。重点在分工、幂等与失败语义——<strong>确定性不是让模型更听话，而是让关键路径根本不经过模型</strong>。</p>
+  <p>一条跑通的付款流程，在一次超时重试之后给供应商付了两次款；图没有问题，幂等键用错了。</p>
 </blockquote>
 <hr>
+<p>财务对账流程上线三个月，一直很稳。第四个月，一个外部支付接口超时，流程按配置重试了一次。第一次请求其实已经成功，只是回包丢了；第二次请求带着新的请求标识重新发起，对方系统没有去重，于是同一笔款付了两遍。</p>
+<p>事后看图，节点、顺序、审批都对；看运行记录，两次运行都显示成功。问题出在幂等键：它用的是请求标识，而不是业务单号。重试带着新标识，幂等自然失效。</p>
+<p>确定性路径的价值不是「更智能」，而是每次跑出来一样、每一步都能查。但「跑得一样」有个前提：外部副作用要被幂等约束住。流程与 Agent 的分工、执行引擎的选择、幂等与失败语义，最终都要落到一个现实问题：这条流程能不能接进企业已有的系统，而不绕过原审批。</p>
 
-<h2 id="partner-1-流程与-agent-的分工">1. 流程与 Agent 的分工</h2>
+<h2 id="partner-1-什么时候必须用流程">1. 什么时候必须用流程</h2>
 
 <h3 id="partner-1-1-两条路径">1.1 两条路径</h3>
 
@@ -224,9 +227,9 @@
       <tr><td>流程路径</td><td>节点与连线构成的可执行图</td><td>画流程的人</td><td>步骤固定、结果要能判定</td></tr>
   </tbody>
 </table>
-<p>两条路径在平台上不是二选一，而是<strong>组合</strong>：一条流程可以在某个节点上挂一个伙伴，让伙伴在那个节点里做判断；伙伴也可以把一件确定的事交给流程去跑。协作页的会话流与流程的运行记录是同一个东西的两面。</p>
+<p>两条路径在平台上不是二选一，而是组合：一条流程可以在某个节点上挂一个伙伴，让伙伴在那个节点里做判断；伙伴也可以把一件确定的事交给流程去跑。协作页的会话流与流程的运行记录是同一个东西的两面。</p>
 
-<h3 id="partner-1-2-什么时候必须用流程">1.2 什么时候必须用流程</h3>
+<h3 id="partner-1-2-四个判据">1.2 四个判据</h3>
 
 <table>
   <thead>
@@ -241,7 +244,7 @@
 </table>
 <p>四条里命中任意一条，就该画成流程。反过来，如果一件事每次的步骤都不一样、判定标准也没法写下来，那它就不该被硬塞进流程——它属于对话路径。</p>
 
-<h3 id="partner-1-3-三条路径">1.3 三条路径</h3>
+<h3 id="partner-1-3-三条路径接力">1.3 三条路径接力</h3>
 
 <p>同一件事可能需要三种路径接力：</p>
 <table>
@@ -254,12 +257,11 @@
       <tr><td>人工路径</td><td>人</td><td>一次线下决策</td><td>「材料不齐时补齐后再发起」</td></tr>
   </tbody>
 </table>
-<p>三条路径串起来的样子是：伙伴在对话里判断出「这要走正式流程」，于是发起流程；流程跑到某个节点发现材料不齐，挂起等人补齐；人补齐后流程继续；跑完之后流程发布成技能，同类场景下次可以直接被引用。</p>
-<p>设计上最容易犯的错是<strong>把人工路径塞进流程路径</strong>——用流程节点去表达「等某个人有空处理」。人工等待是异步的、不确定的，把它写成同步节点会让流程的超时与重试语义变得没法定义。</p>
+<p>串起来的样子是：伙伴在对话里判断出「这要走正式流程」，于是发起流程；流程跑到某个节点发现材料不齐，挂起等人补齐；人补齐后流程继续；跑完之后流程发布成技能，同类场景下次可以直接被引用。</p>
+<p>设计上最容易犯的错是把人工路径塞进流程路径——用流程节点去表达「等某个人有空处理」。人工等待是异步的、不确定的，把它写成同步节点会让流程的超时与重试语义变得没法定义。</p>
 
 <h3 id="partner-1-4-与任务中心的分工">1.4 与任务中心的分工</h3>
 
-<p>流程与任务看着像，都是「有交付物的事」，但分工不同：</p>
 <table>
   <thead>
     <tr><th scope="col"></th><th scope="col">流程</th><th scope="col">任务</th></tr>
@@ -272,18 +274,15 @@
       <tr><td>时限</td><td>节点各自的预算</td><td>任务的 SLA</td></tr>
   </tbody>
 </table>
-<p><strong>流程是「怎么走」被固定下来，任务是「这一次要什么」。</strong> 同一件事可以同时有流程和任务：流程负责走法，任务负责时限与交付验收。</p>
-
-<h3 id="partner-1-5-分工的判据">1.5 分工的判据</h3>
-
+<p>流程是「怎么走」被固定下来，任务是「这一次要什么」。同一件事可以同时有流程和任务：流程负责走法，任务负责时限与交付验收。</p>
 <div class="mermaid">
 flowchart TB
     S["一件事"] --> Q{"步骤能写死吗"}
-    Q -->|"能"| F["画成流程<br/>确定性路径"]
-    Q -->|"不能"| C["留在对话路径<br/>由伙伴判断"]
+    Q -->|能| F["画成流程\n确定性路径"]
+    Q -->|不能| C["留在对话路径\n由伙伴判断"]
     F --> Q2{"结果能逐条判定吗"}
-    Q2 -->|"能"| F2["判定写进规则<br/>失败即中止"]
-    Q2 -->|"不能"| H["流程只做编排<br/>判定交给人"]
+    Q2 -->|能| F2["判定写进规则\n失败即中止"]
+    Q2 -->|不能| H["流程只做编排\n判定交给人"]
 
     style S fill:#fbf6f1
     style Q fill:#fbf6f1
@@ -299,7 +298,7 @@ flowchart TB
 <h3 id="partner-2-1-图与版本">2.1 图与版本</h3>
 
 <p>一条流程是三样东西：一张图（节点与连线）、一个版本号、一组元数据。草稿创建时带 <code>0.1.0</code> 这样的初始版本号，画布每次保存都写新草稿。</p>
-<p>版本不是附属品而是<strong>发布的前提</strong>：发布动作会生成一份版本快照，快照才是伙伴能引用的东西。没有快照的流程无法被引用——因为「引用一条流程」必须指明引用的是哪一版。</p>
+<p>版本不是附属品，是发布的前提：发布动作会生成一份版本快照，快照才是伙伴能引用的东西。没有快照的流程无法被引用，因为「引用一条流程」必须指明引用的是哪一版。</p>
 
 <h3 id="partner-2-2-生命周期">2.2 生命周期</h3>
 
@@ -317,15 +316,15 @@ flowchart TB
 
 <h3 id="partner-2-3-试运行与发布为技能">2.3 试运行与发布为技能</h3>
 
-<p>流程有两种用法：直接跑，或者<strong>发布成技能</strong>被伙伴引用。</p>
+<p>流程有两种用法：直接跑，或者发布成技能被伙伴引用。</p>
 <div class="mermaid">
 flowchart LR
     A["画布草稿"] --> B["校验"]
-    B -->|"通过"| C["试运行"]
-    C -->|"成功"| D["发布为流程技能"]
-    D -->|"进入技能中心"| E["伙伴装配引用"]
-    C -->|"失败"| F["留在草稿<br/>改图再试"]
-    D -->|"走审批"| G["待审批 / 待会签"]
+    B -->|通过| C["试运行"]
+    C -->|成功| D["发布为流程技能"]
+    D -->|进入技能中心| E["伙伴装配引用"]
+    C -->|失败| F["留在草稿\n改图再试"]
+    D -->|走审批| G["待审批 / 待会签"]
     G --> D
 
     style A fill:#fbf6f1
@@ -336,7 +335,7 @@ flowchart LR
     style F fill:#fbf6f1
     style G fill:#fbf6f1
 </div>
-<p>试运行成功之后可以<strong>自动发布为技能</strong>——不需要再点一次。走这条捷径有个前提：试运行用的必须是真实运行路径，不能是演示数据；否则「跑通了」只是证明了图能走通，没证明它对。</p>
+<p>试运行成功之后可以自动发布为技能，不需要再点一次。走这条捷径有个前提：试运行用的必须是真实运行路径，不能是演示数据；否则「跑通了」只是证明了图能走通，没证明它对。</p>
 
 <h2 id="partner-3-执行引擎">3. 执行引擎</h2>
 
@@ -351,34 +350,34 @@ flowchart LR
       <tr><td>Temporal 引擎</td><td>配了工作流主机地址</td><td>分布式持久化执行，可跨重启恢复</td></tr>
   </tbody>
 </table>
-<p>本地引擎不是「简化版 Temporal」，它是<strong>另一种语义</strong>：它不提供分布式持久化执行，因此流程跑到一半进程重启，那次运行的状态就没有了。用本地引擎跑长流程时，要接受这个前提。</p>
+<p>本地引擎不是「简化版 Temporal」，它是另一种语义：它不提供分布式持久化执行，因此流程跑到一半进程重启，那次运行的状态就没有了。用本地引擎跑长流程时，要接受这个前提。</p>
 
 <h3 id="partner-3-2-不可达时的两种失败语义">3.2 不可达时的两种失败语义</h3>
 
-<p>Temporal 主机不可达时，行为由一个开关决定：<strong>失败即中止</strong>，或者<strong>回退到本地引擎</strong>。</p>
+<p>Temporal 主机不可达时，行为由一个开关决定：失败即中止，或者回退到本地引擎。</p>
 <table>
   <thead>
     <tr><th scope="col">选择</th><th scope="col">后果</th><th scope="col">适用</th></tr>
   </thead>
   <tbody>
-      <tr><td>失败即中止</td><td>运行记录停在原地，状态明确</td><td>生产环境——宁可停，不要在语义不明的情况下继续</td></tr>
+      <tr><td>失败即中止</td><td>运行记录停在原地，状态明确</td><td>生产环境，宁可停，不要在语义不明的情况下继续</td></tr>
       <tr><td>回退本地</td><td>运行继续，但失去分布式持久化的保证</td><td>本地联调、演示环境</td></tr>
   </tbody>
 </table>
-<p>这个选择必须显式配置，不能靠默认。默认回退本地听起来「更可用」，但它把两种执行语义混在同一次运行里：一旦发生回退，这次运行的持久化保证就和配置声明的不一致，事后查起来会很困惑。</p>
+<p>这个选择必须显式配置，不能靠默认。默认回退本地听起来更可用，但它把两种执行语义混在同一次运行里：一旦发生回退，这次运行的持久化保证就和配置声明的不一致，事后查起来会很困惑。</p>
 
 <h3 id="partner-3-3-sidecar-探测与跳过步骤">3.3 sidecar 探测与跳过步骤</h3>
 
 <p>试运行时，引擎会探测推理运行时与检索服务的健康端点，产出一个标记为「运行时已调用」的步骤，取值有三种：成功、降级、跳过。</p>
-<p><strong>两个 sidecar 没起时流程仍可跑，但相关步骤被标记为跳过。</strong> 这个设计的取舍很明确：流程的骨架不因为某个依赖不在而瘫掉，但被跳过的步骤在运行记录里留痕，不会假装做过。</p>
+<p>两个 sidecar 没起时流程仍可跑，但相关步骤被标记为跳过。这个设计的取舍很明确：流程的骨架不因为某个依赖不在而瘫掉，但被跳过的步骤在运行记录里留痕，不会假装做过。</p>
 <div class="mermaid">
 flowchart LR
-    A["流程启动"] --> B["探测推理运行时<br/>/healthz"]
-    B --> C["探测检索服务<br/>/healthz"]
-    B -->|"通"| D["调用成功"]
-    B -->|"不通"| E["标记跳过<br/>流程继续"]
-    C -->|"通"| F["调用成功"]
-    C -->|"不通"| G["标记跳过<br/>流程继续"]
+    A["流程启动"] --> B["探测推理运行时\n/healthz"]
+    B --> C["探测检索服务\n/healthz"]
+    B -->|通| D["调用成功"]
+    B -->|不通| E["标记跳过\n流程继续"]
+    C -->|通| F["调用成功"]
+    C -->|不通| G["标记跳过\n流程继续"]
     D --> H["运行记录写明每步状态"]
     E --> H
     F --> H
@@ -393,7 +392,7 @@ flowchart LR
     style G fill:#fbf6f1
     style H fill:#fbf6f1
 </div>
-<p>「跳过」与「降级」要分清：<strong>跳过是这个步骤没做，降级是做了但用了替代方案</strong>。两者的业务含义完全不同——跳过意味着这一步的产出不存在，下游节点拿不到它。</p>
+<p>「跳过」与「降级」要分清：跳过是这个步骤没做，降级是做了但用了替代方案。两者的业务含义完全不同：跳过意味着这一步的产出不存在，下游节点拿不到它。</p>
 
 <h3 id="partner-3-4-运行记录">3.4 运行记录</h3>
 
@@ -409,12 +408,12 @@ flowchart LR
       <tr><td>能重跑吗</td><td>运行标识与幂等键</td></tr>
   </tbody>
 </table>
-<p>运行记录是流程的<strong>审计对象</strong>。没有它，一次流程执行失败之后只能靠日志猜；有了它，就能精确地知道「它走到第三步时判定材料不齐，于是挂起等人」。</p>
-<p>这也是为什么运行记录要按流程实例而不是按流程保存——同一张图跑一万次，要有一万条记录，因为每次的路径、输入与结果都不同。</p>
+<p>运行记录是流程的审计对象。没有它，一次流程执行失败之后只能靠日志猜；有了它，就能精确地知道「它走到第三步时判定材料不齐，于是挂起等人」。</p>
+<p>这也是为什么运行记录要按流程实例而不是按流程保存：同一张图跑一万次，要有一万条记录，因为每次的路径、输入与结果都不同。</p>
 
 <h2 id="partner-4-幂等-重试与人工节点">4. 幂等、重试与人工节点</h2>
 
-<h3 id="partner-4-1-幂等">4.1 幂等</h3>
+<h3 id="partner-4-1-幂等键">4.1 幂等键</h3>
 
 <p>写操作在流程里可能被执行多次：重试、人工重跑、从某个节点续跑。幂等键的作用是让「执行两次」和「执行一次」在业务上等价。</p>
 <table>
@@ -456,13 +455,13 @@ flowchart LR
       <tr><td>超时策略明确</td><td>长时间无人处理时是取消还是继续挂着</td></tr>
   </tbody>
 </table>
-<p>人工节点是「受控协同」在流程路径上的形态。业务篇讲的是对话路径上的待审事件，两者是同一套机制的两副面孔：都要有人在动作发生前介入、介入的结果要回到同一条链路上。</p>
+<p>人工节点是受控协同在流程路径上的形态。业务篇讲的是对话路径上的待审事件，两者是同一套机制的两副面孔：都要有人在动作发生前介入，介入的结果要回到同一条链路上。</p>
 
-<h2 id="partner-5-确定性路径的边界">5. 确定性路径的边界</h2>
+<h2 id="partner-5-边界与失效">5. 边界与失效</h2>
 
 <h3 id="partner-5-1-本地引擎不是分布式持久化执行">5.1 本地引擎不是分布式持久化执行</h3>
 
-<p>这是最需要说清楚的一条边界：进程内本地引擎<strong>不提供</strong>分布式持久化执行。长流程、重流程、跨重启的流程，在本地引擎上跑不具备恢复能力。</p>
+<p>这是最需要说清楚的一条边界：进程内本地引擎不提供分布式持久化执行。长流程、重流程、跨重启的流程，在本地引擎上跑不具备恢复能力。</p>
 <table>
   <thead>
     <tr><th scope="col">需求</th><th scope="col">本地引擎</th><th scope="col">Temporal</th></tr>
@@ -476,26 +475,26 @@ flowchart LR
 </table>
 <p>平台的默认形态是本地引擎，因此「要不要 Temporal」是一个按需引入的部署决策，不是默认就有的能力。</p>
 
-<h3 id="partner-5-2-流程的失效模式">5.2 流程的失效模式</h3>
+<h3 id="partner-5-2-五种失效模式">5.2 五种失效模式</h3>
 
 <table>
   <thead>
     <tr><th scope="col">失效模式</th><th scope="col">表现</th><th scope="col">防线</th></tr>
   </thead>
   <tbody>
-      <tr><td>画得像对的，跑不通</td><td>图里漏了必填参数或依赖</td><td>画布校验 + 试运行</td></tr>
+      <tr><td>画得像对的，跑不通</td><td>图里漏了必填参数或依赖</td><td>画布校验与试运行</td></tr>
       <tr><td>跑通了但结果错</td><td>判定逻辑写在了节点外</td><td>判定写进规则并逐条留痕</td></tr>
-      <tr><td>依赖掉了流程还在跑</td><td>sidecar 未起</td><td>探测 + 跳过标记，不假装成功</td></tr>
+      <tr><td>依赖掉了流程还在跑</td><td>sidecar 未起</td><td>探测与跳过标记，不假装成功</td></tr>
       <tr><td>重复执行造成重复写入</td><td>重试与重放混用</td><td>业务语义幂等键</td></tr>
       <tr><td>人工节点永远卡住</td><td>无人处理</td><td>明确的超时策略与待办可见</td></tr>
   </tbody>
 </table>
 <p>最后一条最容易被忽略：人工节点如果没有超时与待办，它会变成一个静默的失败点——流程显示「运行中」，实际上没有人在等任何东西。</p>
 
-<h3 id="partner-5-3-与岗位的关系">5.3 与岗位的关系</h3>
+<h3 id="partner-5-3-流程是岗位的骨架">5.3 流程是岗位的骨架</h3>
 
-<p>流程不是岗位的替代品，而是岗位的<strong>骨架</strong>。一个客服岗位可以有一条「退款代办」流程，也有对话路径上的答疑；两者共存，各管各的。</p>
-<p>把该走流程的走流程、该留判断的留判断，是这套设计想要达到的状态：<strong>确定性的部分不消耗模型的自由度，不确定的部分不假装确定</strong>。这两句话分别对应本系列的两条主线——流程是确定性的载体，岗位与签字闸是责任的载体。</p>
+<p>流程不是岗位的替代品，而是岗位的骨架。一个客服岗位可以有一条「退款代办」流程，也有对话路径上的答疑；两者共存，各管各的。</p>
+<p>把该走流程的走流程、该留判断的留判断，是这套设计想要达到的状态：确定性的部分不消耗模型的自由度，不确定的部分不假装确定。这两句话分别对应这套产品的两条主线——流程是确定性的载体，岗位与签字闸是责任的载体。</p>
 
 <h3 id="partner-5-4-版本与回滚">5.4 版本与回滚</h3>
 
@@ -508,13 +507,15 @@ flowchart LR
       <tr><td>改草稿</td><td>不影响已发布的版本，已在跑的流程继续按旧快照走</td></tr>
       <tr><td>发布新版本</td><td>生成新的快照，引用方可选择何时切换</td></tr>
       <tr><td>回滚</td><td>把当前生效版本换回旧快照</td></tr>
-      <tr><td>弃用 / 归档</td><td>停止被新引用，已在跑的流程跑完</td></tr>
+      <tr><td>弃用与归档</td><td>停止被新引用，已在跑的流程跑完</td></tr>
   </tbody>
 </table>
 <p>「改草稿不影响已发布版本」这条容易被忽略。流程正在跑的时候，画布上有人改了图，如果改动直接生效，这次运行的执行路径就会在运行中途变形——同一个流程实例前后半段走的是两套逻辑，事后完全没法解释。所以运行绑定的是版本快照，不是「当前图」。</p>
 <p>弃用与归档也分两档：弃用是「不再推荐新引用，但已引用的还能跑」，归档是「彻底收起来」。两档之间的差别对应两种现实：一种是这条流程暂时不做了但还有在跑的实例；另一种是它彻底退役，相关记录留着但不再具备可执行性。</p>
 
-<h3 id="partner-5-5-流程引擎的选型判断">5.5 流程引擎的选型判断</h3>
+<h2 id="partner-6-选型与企业的现实约束">6. 选型与企业的现实约束</h2>
+
+<h3 id="partner-6-1-引擎选型三问">6.1 引擎选型三问</h3>
 
 <p>平台提供两种执行形态：本地引擎与 Temporal 引擎。企业要不要上 Temporal，取决于三个问题，而不是取决于「哪个更先进」。</p>
 <table>
@@ -527,11 +528,11 @@ flowchart LR
       <tr><td>流程失败后要精确重放到某一步吗</td><td>是</td><td>需要完整的执行历史与补偿语义</td></tr>
   </tbody>
 </table>
-<p>三个都是「是」才值得上分布式引擎。<strong>同时给三个「否」却先上分布式，是最常见的过度设计</strong>——它带来部署复杂度、运维成本与排障难度，而换来的能力用不上。</p>
-<p>中间那条最容易被低估。「等待一天人工审批」的流程，在本地引擎里是占着进程等着的；节点多、并发高的时候，这会直接变成资源问题。这类流程在企业里很常见——审批、对账、跨部门确认，人工节点一等就是一整天。</p>
-<p>第三条则是分布式引擎真正的价值所在：<strong>重放不是从头再跑一遍，是从某个检查点继续。</strong> 对接了不可逆写操作的流程，这一点决定它敢不敢开自动重试。</p>
+<p>三个都是「是」才值得上分布式引擎。同时给三个「否」却先上分布式，是最常见的过度设计：它带来部署复杂度、运维成本与排障难度，而换来的能力用不上。</p>
+<p>中间那条最容易被低估。「等待一天人工审批」的流程，在本地引擎里是占着进程等着的；节点多、并发高的时候，这会直接变成资源问题。这类流程在企业里很常见：审批、对账、跨部门确认，人工节点一等就是一整天。</p>
+<p>第三条是分布式引擎真正的价值所在：重放不是从头再跑一遍，是从某个检查点继续。对接了不可逆写操作的流程，这一点决定它敢不敢开自动重试。</p>
 
-<h3 id="partner-5-6-幂等在企业系统上的现实">5.6 幂等在企业系统上的现实</h3>
+<h3 id="partner-6-2-幂等在企业系统上的现实">6.2 幂等在企业系统上的现实</h3>
 
 <p>幂等键的设计在实验室里很容易，在企业系统上要面对现实的约束：</p>
 <table>
@@ -545,10 +546,32 @@ flowchart LR
       <tr><td>对方系统是只读的</td><td>幂等只保护读，不存在写重复</td></tr>
   </tbody>
 </table>
-<p>第二行是最麻烦的一种：不能确认上一次是否成功，而重试又不能不做，只能靠把幂等键透传给对方的去重机制。<strong>如果对方不支持幂等键，平台侧的幂等就只能保证「不重复发起请求」，不能保证「不重复产生副作用」。</strong> 这两者的差别在写操作上就是「报错了」和「数据错了」。</p>
-<p>第三行是很多团队会漏的：伙伴重试一次调用，对方系统内部重试两次，业务侧看到三条记录。幂等键要一路透传，包括对方系统内部的重试——这通常需要对方配合，不接就做不到。</p>
-<p>企业评估某个系统能不能被伙伴调用时，<strong>幂等与查询能力要和接口本身一起问</strong>。只提供写接口、不提供查询、不支持幂等键的系统，不适合挂自动重试。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-1-流程与-agent-的分工">1. 流程与 Agent 的分工</a><a class="reading-toc-link level-3" href="#partner-1-1-两条路径">1.1 两条路径</a><a class="reading-toc-link level-3" href="#partner-1-2-什么时候必须用流程">1.2 什么时候必须用流程</a><a class="reading-toc-link level-3" href="#partner-1-3-三条路径">1.3 三条路径</a><a class="reading-toc-link level-3" href="#partner-1-4-与任务中心的分工">1.4 与任务中心的分工</a><a class="reading-toc-link level-3" href="#partner-1-5-分工的判据">1.5 分工的判据</a><a class="reading-toc-link level-2" href="#partner-2-流程模型">2. 流程模型</a><a class="reading-toc-link level-3" href="#partner-2-1-图与版本">2.1 图与版本</a><a class="reading-toc-link level-3" href="#partner-2-2-生命周期">2.2 生命周期</a><a class="reading-toc-link level-3" href="#partner-2-3-试运行与发布为技能">2.3 试运行与发布为技能</a><a class="reading-toc-link level-2" href="#partner-3-执行引擎">3. 执行引擎</a><a class="reading-toc-link level-3" href="#partner-3-1-两种引擎">3.1 两种引擎</a><a class="reading-toc-link level-3" href="#partner-3-2-不可达时的两种失败语义">3.2 不可达时的两种失败语义</a><a class="reading-toc-link level-3" href="#partner-3-3-sidecar-探测与跳过步骤">3.3 sidecar 探测与跳过步骤</a><a class="reading-toc-link level-3" href="#partner-3-4-运行记录">3.4 运行记录</a><a class="reading-toc-link level-2" href="#partner-4-幂等-重试与人工节点">4. 幂等、重试与人工节点</a><a class="reading-toc-link level-3" href="#partner-4-1-幂等">4.1 幂等</a><a class="reading-toc-link level-3" href="#partner-4-2-重试与重放">4.2 重试与重放</a><a class="reading-toc-link level-3" href="#partner-4-3-人工节点">4.3 人工节点</a><a class="reading-toc-link level-2" href="#partner-5-确定性路径的边界">5. 确定性路径的边界</a><a class="reading-toc-link level-3" href="#partner-5-1-本地引擎不是分布式持久化执行">5.1 本地引擎不是分布式持久化执行</a><a class="reading-toc-link level-3" href="#partner-5-2-流程的失效模式">5.2 流程的失效模式</a><a class="reading-toc-link level-3" href="#partner-5-3-与岗位的关系">5.3 与岗位的关系</a><a class="reading-toc-link level-3" href="#partner-5-4-版本与回滚">5.4 版本与回滚</a><a class="reading-toc-link level-3" href="#partner-5-5-流程引擎的选型判断">5.5 流程引擎的选型判断</a><a class="reading-toc-link level-3" href="#partner-5-6-幂等在企业系统上的现实">5.6 幂等在企业系统上的现实</a></nav></details></aside>
+<p>第二行是最麻烦的一种：不能确认上一次是否成功，而重试又不能不做，只能靠把幂等键透传给对方的去重机制。如果对方不支持幂等键，平台侧的幂等就只能保证「不重复发起请求」，不能保证「不重复产生副作用」。这两者的差别在写操作上就是「报错了」和「数据错了」。</p>
+<p>第三行是很多团队会漏的：伙伴重试一次调用，对方系统内部重试两次，业务侧看到三条记录。幂等键要一路透传，包括对方系统内部的重试，这通常需要对方配合，不接就做不到。</p>
+<p>企业评估某个系统能不能被伙伴调用时，幂等与查询能力要和接口本身一起问。只提供写接口、不提供查询、不支持幂等键的系统，不适合挂自动重试。</p>
+
+<h2 id="partner-7-落地反思">7. 落地反思</h2>
+
+<h3 id="partner-7-1-流程成立的前提">7.1 流程成立的前提</h3>
+
+<p>确定性路径成立，需要三个前提：步骤与判定标准能被写下来；外部系统的副作用能被幂等约束；人工节点有明确的接管人与超时策略。</p>
+<p>第一个缺失，流程画出来也跑不准；第二个缺失，重试就会制造重复写入；第三个缺失，流程会停在「运行中」而没有人真正在处理。</p>
+
+<h3 id="partner-7-2-不适用的场景">7.2 不适用的场景</h3>
+
+<p>三类事不该画成流程：步骤还在变化、每次都要临场判断的探索；产出只有主观好坏、无法逐条判定的创作；一次性、不会重复发生的事务。</p>
+<p>这些事画成流程，得到的是一条又长又脆的图。改一次要重画、重试运行，收益抵不过维护成本。</p>
+
+<h3 id="partner-7-3-把不确定性留在流程外">7.3 把不确定性留在流程外</h3>
+
+<p>流程能固定的是步骤与顺序，固定不了判断。把判断塞进条件节点，条件会越写越多，最后变成一张谁也不敢改的判断表；正确的做法是把判断留在流程外的对话路径，流程只接收「已经判定好的结论」。</p>
+<p>这也是流程与 Agent 分工的核心：Agent 判断，流程执行。流程的确定性来自「不经过模型」，不是来自「让模型更听话」。</p>
+
+<h3 id="partner-7-4-回到那次重复付款">7.4 回到那次重复付款</h3>
+
+<p>那次事故的修法不在图里，在幂等键。把键从请求标识换成业务单号，重试前先按单号查询对方系统是否已处理，第二次请求就会被对方去重。</p>
+<p>流程本身不需要改，节点、顺序、审批都是对的。<strong>确定性路径的可靠性，一半在设计图，一半在对外部副作用的约束；只画对图，不约束幂等，跑得再一致也会重复。</strong></p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-1-什么时候必须用流程">1. 什么时候必须用流程</a><a class="reading-toc-link level-3" href="#partner-1-1-两条路径">1.1 两条路径</a><a class="reading-toc-link level-3" href="#partner-1-2-四个判据">1.2 四个判据</a><a class="reading-toc-link level-3" href="#partner-1-3-三条路径接力">1.3 三条路径接力</a><a class="reading-toc-link level-3" href="#partner-1-4-与任务中心的分工">1.4 与任务中心的分工</a><a class="reading-toc-link level-2" href="#partner-2-流程模型">2. 流程模型</a><a class="reading-toc-link level-3" href="#partner-2-1-图与版本">2.1 图与版本</a><a class="reading-toc-link level-3" href="#partner-2-2-生命周期">2.2 生命周期</a><a class="reading-toc-link level-3" href="#partner-2-3-试运行与发布为技能">2.3 试运行与发布为技能</a><a class="reading-toc-link level-2" href="#partner-3-执行引擎">3. 执行引擎</a><a class="reading-toc-link level-3" href="#partner-3-1-两种引擎">3.1 两种引擎</a><a class="reading-toc-link level-3" href="#partner-3-2-不可达时的两种失败语义">3.2 不可达时的两种失败语义</a><a class="reading-toc-link level-3" href="#partner-3-3-sidecar-探测与跳过步骤">3.3 sidecar 探测与跳过步骤</a><a class="reading-toc-link level-3" href="#partner-3-4-运行记录">3.4 运行记录</a><a class="reading-toc-link level-2" href="#partner-4-幂等-重试与人工节点">4. 幂等、重试与人工节点</a><a class="reading-toc-link level-3" href="#partner-4-1-幂等键">4.1 幂等键</a><a class="reading-toc-link level-3" href="#partner-4-2-重试与重放">4.2 重试与重放</a><a class="reading-toc-link level-3" href="#partner-4-3-人工节点">4.3 人工节点</a><a class="reading-toc-link level-2" href="#partner-5-边界与失效">5. 边界与失效</a><a class="reading-toc-link level-3" href="#partner-5-1-本地引擎不是分布式持久化执行">5.1 本地引擎不是分布式持久化执行</a><a class="reading-toc-link level-3" href="#partner-5-2-五种失效模式">5.2 五种失效模式</a><a class="reading-toc-link level-3" href="#partner-5-3-流程是岗位的骨架">5.3 流程是岗位的骨架</a><a class="reading-toc-link level-3" href="#partner-5-4-版本与回滚">5.4 版本与回滚</a><a class="reading-toc-link level-2" href="#partner-6-选型与企业的现实约束">6. 选型与企业的现实约束</a><a class="reading-toc-link level-3" href="#partner-6-1-引擎选型三问">6.1 引擎选型三问</a><a class="reading-toc-link level-3" href="#partner-6-2-幂等在企业系统上的现实">6.2 幂等在企业系统上的现实</a><a class="reading-toc-link level-2" href="#partner-7-落地反思">7. 落地反思</a><a class="reading-toc-link level-3" href="#partner-7-1-流程成立的前提">7.1 流程成立的前提</a><a class="reading-toc-link level-3" href="#partner-7-2-不适用的场景">7.2 不适用的场景</a><a class="reading-toc-link level-3" href="#partner-7-3-把不确定性留在流程外">7.3 把不确定性留在流程外</a><a class="reading-toc-link level-3" href="#partner-7-4-回到那次重复付款">7.4 回到那次重复付款</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/09/partner-33-memory-and-knowledge/"><small>← 上一篇</small><span>记忆与知识分层</span></a></div><div><a href="/2026/12/09/partner-35-evaluation-and-governance/"><small>下一篇 →</small><span>评测与上岗治理</span></a></div><a class="article-series-return" href="/categories/digital-partner/">返回企智搭 · 数字伙伴产品设计手记 ↗</a></nav>
   </article>

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 29 · 审计中心 | 企智搭 · 数字伙伴产品设计手记</title>
-  <meta name="description" content="本章拆解审计中心：平台的每一次判定与写入怎样被写成证据，审计员如何在不参与决策的前提下把三路事件拼成一条可追溯的链。">
+  <meta name="description" content="审计中心把判定、写入与失败写成证据，并让审计员在不参与决策的前提下复原一条完整的链。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 29 · 审计中心">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/08/partner-29-audit-center/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="本章拆解审计中心：平台的每一次判定与写入怎样被写成证据，审计员如何在不参与决策的前提下把三路事件拼成一条可追溯的链。">
+  <meta property="og:description" content="审计中心把判定、写入与失败写成证据，并让审计员在不参与决策的前提下复原一条完整的链。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-08T10:00:00.000Z">
@@ -207,119 +207,52 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>本章拆解审计中心：平台的每一次判定与写入怎样被写成证据，审计员如何在不参与决策的前提下把三路事件拼成一条可追溯的链。</p>
+  <p>审计中心把判定、写入与失败写成证据，并让审计员在不参与决策的前提下复原一条完整的链。</p>
 </blockquote>
 <hr>
+<p>一次误删事故的复盘会上，运维能拿出很多日志：某时某分有人调了删除接口，某时某分策略闸放行，某时某分数据落库。但没人能把它们拼成一句话：是谁在什么时候、基于什么、批准了这次删除。日志按时间排开，事件之间没有关联，复盘只能靠当事人回忆。</p>
+<p>日志不等于证据。证据要能回答「谁、基于什么、谁批的、做了什么」四个问题，并且四者能在同一条链上对上。审计中心做的事就是把这些事件收成可复原的链：一个统一的写入入口、一份权威的持久化表、一个只读的查询面，以及一条把导出行为本身也记下来的规则。</p>
 
-<h2 id="partner-0-目录">0. 目录</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>模块定位与边界</td><td>审计是只读面；谁能读，谁不能</td><td>2 节</td></tr>
-      <tr><td>2</td><td>核心概念与数据模型</td><td>一条审计记录的字段、四条留存路径</td><td>3 节</td></tr>
-      <tr><td>3</td><td>关键调用链</td><td>审计写回、事件查询、证据包导出</td><td>3 节</td></tr>
-      <tr><td>4</td><td>界面与操作路径</td><td>审计页与只读角色</td><td>2 节</td></tr>
-      <tr><td>5</td><td>接口与落库</td><td>接口清单与落库总表</td><td>2 节</td></tr>
-      <tr><td>6</td><td>关键机制详解</td><td>三路合并去重、旁路审计、导出登记</td><td>3 节</td></tr>
-      <tr><td>7</td><td>护栏与异常处理</td><td>只读不等于不可签、错误码与边界</td><td>2 节</td></tr>
-      <tr><td>8</td><td>量化指标</td><td>留存口径与事件窗口</td><td>2 节</td></tr>
-      <tr><td>9</td><td>与其它模块的关系</td><td>谁在写审计，审计如何被消费</td><td>2 节</td></tr>
-      <tr><td>10</td><td>不做的事与已知限制</td><td>越界清单、已知限制与阅读导航</td><td>3 节</td></tr>
-  </tbody>
-</table>
-
-<h3 id="partner-0-1-章节导航">0.1 章节导航</h3>
-
-<div class="mermaid">
-flowchart LR
-    A["1 定位与边界"] --> B["2 概念与数据模型"]
-    B --> C["3 关键调用链"]
-    C --> D["4 界面与操作路径"]
-    D --> E["5 接口与落库"]
-    E --> F["6 关键机制详解"]
-    F --> G["7 护栏与异常处理"]
-    G --> H["8 量化指标"]
-    H --> I["9 与其它模块的关系"]
-    I --> J["10 不做的事与已知限制"]
-
-    style A fill:#f7efe6
-    style F fill:#f7efe6
-    style J fill:#f7efe6
-</div>
-
-<h3 id="partner-0-2-文档结构图">0.2 文档结构图</h3>
-
-<div class="mermaid">
-flowchart TB
-    subgraph WRITE["写审计的一方"]
-        W1["全平台 AppendAudit"]
-        W2["记忆旁路 MemoryAudits"]
-        W3["渠道旁路 ChannelAudit"]
-        W4["零信任事件 ZTEvents"]
-    end
-    subgraph API["handlers_a.go audit 路由族"]
-        A1["auditCenter 查询"]
-        A2["auditExport 导出登记"]
-    end
-    subgraph SRC["三路数据源"]
-        S1["OpenSearch 可选"]
-        S2["PG audit.events"]
-        S3["内存 Store.Audits"]
-    end
-    subgraph OUT["落地"]
-        O1["audit.events 表"]
-        O2["脱敏证据包登记"]
-    end
-
-    WRITE --> A1
-    SRC --> A1
-    A1 --> A2
-    A2 --> O2
-    W1 --> O1
-</div>
-
-<h3 id="partner-0-3-阅读路径建议">0.3 阅读路径建议</h3>
-
-<p>想弄清「一次操作到底有没有留痕」，读第 3.1 节与第 6.2 节；关心审计员能看什么、不能做什么，读第 1.2 节与第 7.1 节；要做一次证据导出，读第 3.3 节与第 6.3 节。</p>
-
-<h2 id="partner-1-模块定位与边界">1. 模块定位与边界</h2>
+<h2 id="partner-1-问题-日志为什么不等于证据">1. 问题：日志为什么不等于证据</h2>
 
 <h3 id="partner-1-1-审计是平台的只读面">1.1 审计是平台的只读面</h3>
 
-<p>审计中心是治理三件套的最后一环，它提供两件事：<strong>授权范围内的只读追溯</strong>，与<strong>脱敏证据包导出</strong>。</p>
-<p>它与执行面之间有一条硬边界：</p>
+<p>审计中心是治理三件套的最后一环，提供两件事：授权范围内的只读追溯，与脱敏证据包导出。</p>
+<p>它与执行面之间有一条硬边界。</p>
 <table>
   <thead>
     <tr><th scope="col"></th><th scope="col">执行面</th><th scope="col">审计面</th></tr>
   </thead>
   <tbody>
-      <tr><td>权限</td><td><code>access.write</code> / <code>release.approve</code> / 各模块写权限</td><td><code>audit.read</code> / <code>audit.export</code></td></tr>
+      <tr><td>权限</td><td><code>access.write</code>、<code>release.approve</code>、各模块写权限</td><td><code>audit.read</code>、<code>audit.export</code></td></tr>
       <tr><td>行为</td><td>改变状态</td><td>只读</td></tr>
-      <tr><td>角色</td><td>admin / user</td><td>auditor（也可 admin）</td></tr>
+      <tr><td>角色</td><td>admin、user</td><td>auditor（也可 admin）</td></tr>
       <tr><td>数据源</td><td>业务集合</td><td>审计集合与事件流</td></tr>
   </tbody>
 </table>
-<p>审计员能看到全部发生了什么，但<strong>不能对发生过的任何事做出改变</strong>。这条分离让「事后追责」这件事在技术上成立——审计员不可能是那个改过数据的人。</p>
+<p>审计员能看到全部发生了什么，不能对发生过的任何事做出改变。这条分离让事后追责在技术上成立：审计员不可能是那个改过数据的人。</p>
 
 <h3 id="partner-1-2-谁能读-谁不能">1.2 谁能读，谁不能</h3>
 
-<p>审计中心只有两个接口，权限也只剩两种：</p>
+<p>审计中心只有两个接口，权限也只剩两种。</p>
 <table>
   <thead>
     <tr><th scope="col">角色</th><th scope="col"><code>audit.read</code></th><th scope="col"><code>audit.export</code></th><th scope="col">能做的事</th></tr>
   </thead>
   <tbody>
-      <tr><td>admin</td><td>✓</td><td>✓</td><td>查询全部事件、登记导出</td></tr>
-      <tr><td>auditor</td><td>✓</td><td>✓</td><td>同上，且走独立路由</td></tr>
-      <tr><td>user</td><td>—</td><td>—</td><td>看不到审计面</td></tr>
+      <tr><td>admin</td><td>有</td><td>有</td><td>查询全部事件、登记导出</td></tr>
+      <tr><td>auditor</td><td>有</td><td>有</td><td>同上，且走独立路由</td></tr>
+      <tr><td>user</td><td>无</td><td>无</td><td>看不到审计面</td></tr>
   </tbody>
 </table>
-<p>user 在权限矩阵里没有任何 <code>audit.*</code> 权限。这不是疏漏：审计面回答的是「谁在什么时候做了什么」，把普通使用者放进来，等于让被审计者查看审计。<strong>入口按角色分开设计，而不是按页面合并。</strong></p>
+<p>user 在权限矩阵里没有任何 <code>audit.*</code> 权限。这不是疏漏：审计面回答的是谁在什么时候做了什么，把普通使用者放进来，等于让被审计者查看审计。入口按角色分开设计，不按页面合并。</p>
 
-<h2 id="partner-2-核心概念与数据模型">2. 核心概念与数据模型</h2>
+<h3 id="partner-1-3-缺了哪一环-证据就散了">1.3 缺了哪一环，证据就散了</h3>
+
+<p>四种缺失会让审计退化成日志。事件没有统一入口，各模块各写各的格式；事件没有关联标识，同一次请求产生的几条记录对不上；判定结果没写进来，只能看到「做了什么」，看不到「为什么被允许」；导出不可用，合规问询时拿不出完整的一份。</p>
+<p>审计中心的设计基本就是围着这四件事展开的。</p>
+
+<h2 id="partner-2-数据模型">2. 数据模型</h2>
 
 <h3 id="partner-2-1-一条审计记录的字段">2.1 一条审计记录的字段</h3>
 
@@ -335,16 +268,15 @@ flowchart TB
       <tr><td><code>actor</code></td><td>行动者</td></tr>
       <tr><td><code>action</code></td><td>做了什么（<code>policy:</code> 前缀表示策略判定）</td></tr>
       <tr><td><code>target</code></td><td>对什么对象</td></tr>
-      <tr><td><code>result</code></td><td>结果（allow / deny / failed 等）</td></tr>
+      <tr><td><code>result</code></td><td>结果（allow、deny、failed 等）</td></tr>
       <tr><td><code>reason</code></td><td>为什么</td></tr>
       <tr><td><code>correlationId</code></td><td>关联标识，把同一次请求的多个事件串起来</td></tr>
   </tbody>
 </table>
-<p><code>correlationId</code> 是这套设计里最实用的一列。<strong>一次用户动作往往产生多条事件</strong>（策略判定一次、写审计一次、零信任判定一次），有了关联标识才能把它们还原成「这是一件事」而不是「这是几十件事」。</p>
+<p><code>correlationId</code> 是这套设计里最实用的一列。一次用户动作往往产生多条事件：策略判定一次、写审计一次、零信任判定一次，有了关联标识才能把它们还原成「这是一件事」，而不是「这是几十件事」。</p>
 
 <h3 id="partner-2-2-四条留存路径">2.2 四条留存路径</h3>
 
-<p>平台的审计数据分布在四个地方，来源和性质都不同：</p>
 <table>
   <thead>
     <tr><th scope="col">路径</th><th scope="col">存什么</th><th scope="col">落地</th><th scope="col">性质</th></tr>
@@ -353,13 +285,13 @@ flowchart TB
       <tr><td><code>audit.events</code></td><td>全平台审计事件</td><td>PG 专用表</td><td>持久化、权威</td></tr>
       <tr><td><code>memory_audits</code></td><td>记忆治理流水</td><td><code>platform.kv_documents</code></td><td>旁路、持久化</td></tr>
       <tr><td><code>channel_audit</code></td><td>渠道投递流水</td><td><code>platform.kv_documents</code></td><td>旁路、整表替换</td></tr>
-      <tr><td><code>ZTEvents</code></td><td>零信任判定事件</td><td>内存态</td><td>旁路、<strong>重启不保留</strong></td></tr>
+      <tr><td><code>ZTEvents</code></td><td>零信任判定事件</td><td>内存态</td><td>旁路、重启不保留</td></tr>
   </tbody>
 </table>
 
 <h3 id="partner-2-3-audit-events-的表结构">2.3 `audit.events` 的表结构</h3>
 
-<p>这是全平台审计的权威落地表，由迁移 <code>0001_init.sql:52</code> 建立：</p>
+<p>这是全平台审计的权威落地表，由迁移 <code>0001_init.sql:52</code> 建立。</p>
 <table>
   <thead>
     <tr><th scope="col">列</th><th scope="col">说明</th></tr>
@@ -376,21 +308,20 @@ flowchart TB
       <tr><td><code>created_at</code></td><td>创建时间</td></tr>
   </tbody>
 </table>
-<p>它与 KV 通用表不同：<strong>不是 <code>(collection, workspace_id, id)</code> 的 JSONB 行</strong>，而是有明确列的专用表，因此可以直接按 <code>workspace_id</code> 与 <code>created_at</code> 建索引查询。</p>
+<p>它与 KV 通用表不同：不是 <code>(collection, workspace_id, id)</code> 的 JSONB 行，而是有明确列的专用表，因此可以直接按 <code>workspace_id</code> 与 <code>created_at</code> 建索引查询。</p>
 
-<h2 id="partner-3-关键调用链">3. 关键调用链</h2>
+<h2 id="partner-3-调用链">3. 调用链</h2>
 
-<h3 id="partner-3-1-审计写回-全平台共用的一个钩子">3.1 审计写回：全平台共用的一个钩子</h3>
+<h3 id="partner-3-1-审计写回只有一个入口">3.1 审计写回只有一个入口</h3>
 
-<p>审计写入只有一个入口：</p>
 <pre><code class="language-text">业务代码 Store.AppendAudit(workspaceID, actor, action, target, result, reason)
   ├─ 内存：生成事件 → 前插 Store.Audits（store.go:318）
   └─ 触发 auditHook（server.go:1570 appendAuditSink）
        └─ infra.AuditSink.Append（internal/infra/auditpg.go:19）→ audit.events</code></pre>
-<p><strong>前插</strong>而不是追加，意味着 <code>Store.Audits</code> 的头部永远是最新事件。审计中心查询内存源时不需要排序。</p>
-<p>写审计的调用点遍布平台：策略判定（<code>policy:</code> 前缀）、租户配置变更、备份申请与审批、知识包发布、技能创建与上架、记忆写入、渠道部署与投递……<strong>平台没有「某个模块可以不留痕」的选项</strong>——因为入口是全局的 <code>Store</code> 方法，模块只要调它就留痕，不调就没有。真正的风险是某个模块忘了调。</p>
+<p>前插而不是追加，意味着 <code>Store.Audits</code> 的头部永远是最新事件。审计中心查询内存源时不需要排序。</p>
+<p>写审计的调用点遍布平台：策略判定（<code>policy:</code> 前缀）、租户配置变更、备份申请与审批、知识包发布、技能创建与上架、记忆写入、渠道部署与投递。平台没有「某个模块可以不留痕」的选项，入口是全局的 <code>Store</code> 方法：模块调它就留痕，不调就没有。真正的风险是某个模块忘了调。</p>
 
-<h3 id="partner-3-2-事件查询-三路合并">3.2 事件查询：三路合并</h3>
+<h3 id="partner-3-2-事件查询三路合并">3.2 事件查询三路合并</h3>
 
 <pre><code class="language-text">GET /api/audit-center → auditCenter（handlers_a.go:770）
   → auth.Has(id, "audit.read")，否则 AuditReadForbidden
@@ -402,7 +333,7 @@ flowchart TB
   → 再把 Store.ZTEvents 映射成行：
       decision = deny → result = failed
       action = "零信任：&lt;decision&gt;"</code></pre>
-<p>三路的角色各不相同：OpenSearch 是<strong>检索加速</strong>，PG 是<strong>权威留存</strong>，内存是<strong>最新态</strong>。取数后按 <code>id</code> 去重，是因为同一事件可能同时出现在 PG 与内存里。</p>
+<p>三路的角色各不相同：OpenSearch 是检索加速，PG 是权威留存，内存是最新态。取数后按 <code>id</code> 去重，是因为同一事件可能同时出现在 PG 与内存里。</p>
 
 <h3 id="partner-3-3-证据包导出">3.3 证据包导出</h3>
 
@@ -411,16 +342,16 @@ flowchart TB
   → 统计当前 workspace 的 Store.Audits 条数
   → AppendAudit("登记导出脱敏审计证据")   导出行为本身记审计
   → 返回 { filename, recordCount, masked: true, registered: true, downloadAvailable: false }</code></pre>
-<p>返回值里有三个布尔量，每一个都是承诺：<code>masked</code> 表示证据包内容是脱敏的，<code>registered</code> 表示这次导出已被登记，<code>downloadAvailable: false</code> 表示<strong>当前不产出文件</strong>。</p>
+<p>返回值里有三个布尔量，每一个都是承诺：<code>masked</code> 表示证据包内容是脱敏的，<code>registered</code> 表示这次导出已被登记，<code>downloadAvailable: false</code> 表示当前不产出文件。</p>
 
 <h2 id="partner-4-界面与操作路径">4. 界面与操作路径</h2>
 
 <h3 id="partner-4-1-审计页">4.1 审计页</h3>
 
-<p>界面是 <code>frontend/web/src/pages/AuditCenter.tsx</code>，路由 <code>/audit-center</code>。<code>App.tsx</code> 对 admin 重定向到 <code>/settings?tab=auditCenter</code>，<strong>auditor 直达</strong>。</p>
-<p>事件列表以 <strong>15 秒轮询</strong>（<code>refetchInterval: 15_000</code>）刷新，导出是页面上的一个动作按钮。</p>
+<p>界面是 <code>frontend/web/src/pages/AuditCenter.tsx</code>，路由 <code>/audit-center</code>。<code>App.tsx</code> 对 admin 重定向到 <code>/settings?tab=auditCenter</code>，auditor 直达。</p>
+<p>事件列表以 15 秒轮询（<code>refetchInterval: 15_000</code>）刷新，导出是页面上的一个动作按钮。</p>
 
-<h3 id="partner-4-2-角色入口的分配">4.2 角色入口的分配</h3>
+<h3 id="partner-4-2-同一个页面-两种入口">4.2 同一个页面，两种入口</h3>
 
 <table>
   <thead>
@@ -431,7 +362,7 @@ flowchart TB
       <tr><td>admin</td><td>重定向到 <code>/settings?tab=auditCenter</code> 与 <code>/settings?tab=zeroTrust</code></td></tr>
   </tbody>
 </table>
-<p><strong>同一个页面，两种入口。</strong> auditor 走独立路由不进设置，是因为设置写面只有 admin 能进，把审计员放进去会造成「看得见但改不了」的困惑；把它们分开，让角色边界在导航上就是可见的。</p>
+<p>auditor 走独立路由不进设置，是因为设置写面只有 admin 能进，把审计员放进去会造成「看得见但改不了」的困惑；把它们分开，角色边界在导航上就是可见的。</p>
 
 <h2 id="partner-5-接口与落库">5. 接口与落库</h2>
 
@@ -446,7 +377,7 @@ flowchart TB
       <tr><td><code>POST /api/audit-center/export</code></td><td><code>audit.export</code></td><td>登记脱敏证据包导出</td></tr>
   </tbody>
 </table>
-<p>只有两个接口。审计中心是一个<strong>纯读 + 一个登记</strong>的模块，功能面窄得刻意。</p>
+<p>只有两个接口。审计中心是一个纯读加一个登记的模块，功能面窄得刻意。</p>
 
 <h3 id="partner-5-2-落库总表">5.2 落库总表</h3>
 
@@ -455,7 +386,7 @@ flowchart TB
     <tr><th scope="col">目标</th><th scope="col">表</th><th scope="col">说明</th></tr>
   </thead>
   <tbody>
-      <tr><td>审计事件</td><td><strong><code>audit.events</code></strong></td><td>列：<code>id</code>, <code>workspace_id</code>, <code>actor_id</code>, <code>action</code>, <code>resource_type</code>, <code>resource_id</code>, <code>correlation_id</code>, <code>payload</code>, <code>created_at</code></td></tr>
+      <tr><td>审计事件</td><td><code>audit.events</code></td><td>列：<code>id</code>、<code>workspace_id</code>、<code>actor_id</code>、<code>action</code>、<code>resource_type</code>、<code>resource_id</code>、<code>correlation_id</code>、<code>payload</code>、<code>created_at</code></td></tr>
       <tr><td>记忆审计</td><td><code>platform.kv_documents</code></td><td>collection <code>memory_audits</code></td></tr>
       <tr><td>渠道审计</td><td><code>platform.kv_documents</code></td><td>collection <code>channel_audit</code>（整表替换）</td></tr>
       <tr><td>零信任事件</td><td>内存态</td><td><code>Store.ZTEvents</code>，非 DurableCollections</td></tr>
@@ -463,38 +394,33 @@ flowchart TB
   </tbody>
 </table>
 
-<h2 id="partner-6-关键机制详解">6. 关键机制详解</h2>
+<h2 id="partner-6-关键机制">6. 关键机制</h2>
 
 <h3 id="partner-6-1-三路合并为什么这样分">6.1 三路合并为什么这样分</h3>
 
 <div class="mermaid">
 flowchart TB
-    Q["GET /api/audit-center"] --> S1["OpenSearch\n检索加速，可缺席"]
+    Q[GET /api/audit-center] --> S1["OpenSearch\n检索加速，可缺席"]
     Q --> S2["PG audit.events\n权威留存"]
     Q --> S3["内存 Store.Audits\n最新态"]
-    S1 --> M["按 id 去重"]
+    S1 --> M[按 id 去重]
     S2 --> M
     S3 --> M
     M --> Z["ZTEvents 映射成行\ndeny 转 failed"]
-    Z --> OUT["审计列表"]
+    Z --> OUT[审计列表]
 
     style S2 fill:#f7efe6
     style Z fill:#f7efe6
 </div>
-<p>三路的设计是为了同时满足<strong>快、全、新</strong>：</p>
-<ul>
-<li>只查 PG 就能拿到完整历史，但要多一次数据库往返。</li>
-<li>只查内存最快，但重启就空、且没有历史。</li>
-<li>OpenSearch 提供跨工作区的全文检索，是可选增强。</li>
-</ul>
-<p><strong>三路任缺其一，页面都仍然可用</strong>——OpenSearch 未配置时少一路来源，接口照常返回。降级是静默的，因此排查「为什么少了一些事件」时，要先确认 OpenSearch 是否配置。</p>
+<p>三路的设计是为了同时满足快、全、新。只查 PG 能拿到完整历史，但多一次数据库往返；只查内存最快，但重启就空、且没有历史；OpenSearch 提供跨工作区的全文检索，是可选增强。</p>
+<p>三路任缺其一，页面都仍然可用。OpenSearch 未配置时少一路来源，接口照常返回。降级是静默的，因此排查「为什么少了一些事件」时，要先确认 OpenSearch 是否配置。</p>
 
-<h3 id="partner-6-2-旁路审计-为什么有些事件不在-audit-events">6.2 旁路审计：为什么有些事件不在 `audit.events`</h3>
+<h3 id="partner-6-2-旁路审计">6.2 旁路审计</h3>
 
-<p>有三条审计不走 <code>audit.events</code>，而是各写各的集合：</p>
+<p>有三条审计不走 <code>audit.events</code>，而是各写各的集合。</p>
 <table>
   <thead>
-    <tr><th scope="col">旁路</th><th scope="col">写入点</th><th scope="col">原因（工程上的）</th></tr>
+    <tr><th scope="col">旁路</th><th scope="col">写入点</th><th scope="col">工程上的原因</th></tr>
   </thead>
   <tbody>
       <tr><td>记忆审计</td><td><code>internal/memory/helpers.go:133</code></td><td>记忆域高频写入，独立集合避免与全局事件混写</td></tr>
@@ -502,23 +428,56 @@ flowchart TB
       <tr><td>策略判定</td><td><code>internal/server/policy_write.go:42</code></td><td>每次判定都写，量最大，且需要独立的 <code>policy:</code> 前缀便于检索</td></tr>
   </tbody>
 </table>
-<p>策略判定的写入点值得注意：<code>evaluateWriteLocked</code> 里<strong>无论 allow 还是 deny 都写审计</strong>。一次被拒绝的请求与一次成功的请求，在审计里是同等分量的事件——<strong>「谁被拒绝了什么」恰恰是审计最想回答的问题之一</strong>。</p>
+<p>策略判定的写入点值得注意：<code>evaluateWriteLocked</code> 里无论 allow 还是 deny 都写审计。一次被拒绝的请求与一次成功的请求，在审计里是同等分量的事件，「谁被拒绝了什么」恰恰是审计最想回答的问题之一。</p>
 <p>审计中心在聚合时会把这些旁路读进来，包括把 <code>ZTEvents</code> 映射成行。</p>
 
-<h3 id="partner-6-3-导出登记-一条自我指涉的审计">6.3 导出登记：一条自我指涉的审计</h3>
+<h3 id="partner-6-3-导出登记是一条自我指涉的审计">6.3 导出登记是一条自我指涉的审计</h3>
 
-<p>证据包导出这一步有两处设计值得单独讲。</p>
-<p><strong>第一，导出行为本身记审计。</strong> <code>auditExport</code> 在返回前调 <code>AppendAudit("登记导出脱敏审计证据")</code>：<strong>导出证据这个动作本身也留下了证据</strong>，谁在什么时候导出了什么，是可查的。</p>
-<p><strong>第二，返回值把「没做成」说清楚。</strong> <code>registered: true</code> 与 <code>downloadAvailable: false</code> 并存，含义是「这次导出已被登记并计入统计，但文件尚未产出」。它没有返回一个 404 或者一个空字段，而是给出了一个明确的「已登记但不可下载」状态。</p>
-<p>这个做法把「未完成的能力」处理成了<strong>明确的状态而不是沉默的失败</strong>。代价是使用者需要理解 <code>registered</code> 与 <code>downloadAvailable</code> 的区别；收益是不会有人以为导出成功了、然后在别处找不到文件。</p>
+<p>证据包导出有两处设计值得单独讲。</p>
+<p>导出行为本身记审计。<code>auditExport</code> 在返回前调 <code>AppendAudit("登记导出脱敏审计证据")</code>：导出证据这个动作本身也留下了证据，谁在什么时候导出了什么，是可查的。</p>
+<p>返回值把「没做成」说清楚。<code>registered: true</code> 与 <code>downloadAvailable: false</code> 并存，含义是这次导出已被登记并计入统计，但文件尚未产出。它没有返回 404 或一个空字段，而是给出了一个明确的「已登记但不可下载」状态。</p>
+<p>这个做法把未完成的能力处理成明确状态，而不是沉默的失败。代价是使用者需要理解 <code>registered</code> 与 <code>downloadAvailable</code> 的区别；收益是不会有人以为导出成功了，然后在别处找不到文件。</p>
 
-<h2 id="partner-7-护栏与异常处理">7. 护栏与异常处理</h2>
+<h3 id="partner-6-4-留存期由谁定">6.4 留存期由谁定</h3>
 
-<h3 id="partner-7-1-只读-不可签">7.1 只读 ≠ 不可签</h3>
+<p>平台的审计事件窗口是 200 条，这是界面视图的窗口，不是留存策略。企业面对的合规问询通常是「去年三月那次操作给我看看」，这靠界面查不到，要靠留存与导出。</p>
+<table>
+  <thead>
+    <tr><th scope="col">要定的</th><th scope="col">归谁</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>留存期</td><td>企业</td><td>平台不自动删除，但也不替企业设默认期限</td></tr>
+      <tr><td>存储位置</td><td>企业</td><td>PG 表或 OpenSearch 索引，取决于部署形态</td></tr>
+      <tr><td>导出责任</td><td>企业</td><td>导出动作留审计，但留存副本是企业的义务</td></tr>
+      <tr><td>脱敏规则</td><td>双方</td><td>平台提供脱敏导出，口径由企业定</td></tr>
+  </tbody>
+</table>
+<p>平台不提供自动清理是有意的：清理策略属于数据治理范畴，平台的角色是保证该留的能留得住、该导的能导得出来。企业按自己的合规要求定留存期，再通过运维手段定期处理。</p>
+<p>存储位置有一个实施上的坑：审计事件分散在 PG 与 OpenSearch 两处时，留存策略要覆盖两处。只处理 PG 而忘了索引里的副本，等于做了一半的清理，合规问询时两份数据对不上。</p>
+<p>脱敏这一行也值得说清。平台在导出时按 <code>dataMaskingEnabled</code> 等机制处理敏感字段，但哪些字段算敏感由企业的数据分级决定。企业不定分级，平台只能按通用规则脱敏，既可能漏掉企业特有的敏感字段，也可能把不敏感字段一起遮掉，导致导出的证据不可用。</p>
 
-<p>审计员在权限矩阵里只有 <code>audit.read</code> 与 <code>audit.export</code>，<strong>不参与决策与执行</strong>。</p>
-<p>但有一条例外必须知道：<strong>审计员签署位仍可按策略参与高风险会签</strong>（见访问控制模块的 <code>maybeHoldForCountersign</code>）。只读角色在需要第二签名时是有效的制衡位。</p>
-<p>这不矛盾：审计员不决定「这件事要不要做」，但在「这件事风险很高、必须有第二个人确认」的场景里，他是一个<strong>不参与利益、且以追溯为职责的人</strong>。</p>
+<h3 id="partner-6-5-审计在企业里的三个用法">6.5 审计在企业里的三个用法</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">用法</th><th scope="col">谁在用</th><th scope="col">准备什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事故追溯</td><td>运营与安全</td><td><code>correlationId</code> 能串起一次请求的多条事件</td></tr>
+      <tr><td>合规问询</td><td>法务与合规</td><td>留存期足够、导出可用、脱敏规则确定</td></tr>
+      <tr><td>内部稽核</td><td>审计员</td><td>事件可读、导出登记可查</td></tr>
+  </tbody>
+</table>
+<p>第三种最容易被忽略。审计员在需要第二签名时是一个有效的制衡位，这让审计员不只是事后看，还能参与事前把关。企业不把这条用起来，就浪费了平台提供的制衡结构。</p>
+<p>三种用法的前提都是同一件事：事件与动作之间能对得上。会话、任务、流程、决策四类证据通过关联标识串起来，靠的是每条记录都带 <code>correlationId</code>。缺了这一环，审计就退化成一堆按时间排开的流水。</p>
+
+<h2 id="partner-7-护栏与异常">7. 护栏与异常</h2>
+
+<h3 id="partner-7-1-只读不等于不可签">7.1 只读不等于不可签</h3>
+
+<p>审计员在权限矩阵里只有 <code>audit.read</code> 与 <code>audit.export</code>，不参与决策与执行。</p>
+<p>但有一条例外必须知道：审计员签署位仍可按策略参与高风险会签（见访问控制模块的 <code>maybeHoldForCountersign</code>）。只读角色在需要第二签名时是有效的制衡位。</p>
+<p>这不矛盾：审计员不决定这件事要不要做，但在「风险很高、必须有第二个人确认」的场景里，他是一个不参与利益、且以追溯为职责的人。</p>
 
 <h3 id="partner-7-2-错误码">7.2 错误码</h3>
 
@@ -541,13 +500,13 @@ flowchart TB
     <tr><th scope="col">指标</th><th scope="col">口径</th><th scope="col">用途</th></tr>
   </thead>
   <tbody>
-      <tr><td>事件窗口</td><td>三路各取最近 <strong>200</strong> 条</td><td>界面上的近期事件视图</td></tr>
+      <tr><td>事件窗口</td><td>三路各取最近 200 条</td><td>界面上的近期事件视图</td></tr>
       <tr><td>导出计数</td><td><code>recordCount</code>，当前 workspace 的 <code>Store.Audits</code> 条数</td><td>证据包规模</td></tr>
       <tr><td>策略判定事件</td><td><code>action</code> 以 <code>policy:</code> 开头</td><td>判定总量与倾向</td></tr>
       <tr><td>关联标识</td><td><code>correlationId</code></td><td>把一次请求的多个事件串起来</td></tr>
   </tbody>
 </table>
-<p><strong>每路 200 条这个窗口是刻意的小</strong>：审计中心首页是「近期态势」，不是「全量检索」。需要跨时间、跨工作区地查，走 OpenSearch 或直接查 <code>audit.events</code>。</p>
+<p>每路 200 条这个窗口是刻意的小：审计中心首页是近期态势，不是全量检索。需要跨时间、跨工作区地查，走 OpenSearch 或直接查 <code>audit.events</code>。</p>
 
 <h3 id="partner-8-2-三路覆盖对照">8.2 三路覆盖对照</h3>
 
@@ -556,57 +515,23 @@ flowchart TB
     <tr><th scope="col">事件类型</th><th scope="col">OpenSearch</th><th scope="col">PG</th><th scope="col">内存</th></tr>
   </thead>
   <tbody>
-      <tr><td>通用审计事件</td><td>✓</td><td>✓</td><td>✓</td></tr>
-      <tr><td>策略判定</td><td>✓</td><td>✓</td><td>✓</td></tr>
-      <tr><td>记忆审计</td><td>视配置</td><td>✓</td><td>✓</td></tr>
-      <tr><td>渠道审计</td><td>视配置</td><td>✓</td><td>✓</td></tr>
-      <tr><td>零信任事件</td><td>—</td><td>视是否写审计</td><td>✓</td></tr>
+      <tr><td>通用审计事件</td><td>有</td><td>有</td><td>有</td></tr>
+      <tr><td>策略判定</td><td>有</td><td>有</td><td>有</td></tr>
+      <tr><td>记忆审计</td><td>视配置</td><td>有</td><td>有</td></tr>
+      <tr><td>渠道审计</td><td>视配置</td><td>有</td><td>有</td></tr>
+      <tr><td>零信任事件</td><td>无</td><td>视是否写审计</td><td>有</td></tr>
   </tbody>
 </table>
-<p>这张表说明了为什么四路数据源里<strong>PG 是唯一不可缺的</strong>：其余三路都可以缺席，PG 缺席则整个审计功能失效。</p>
+<p>这张表说明了为什么四路数据源里 PG 是唯一不可缺的：其余三路都可以缺席，PG 缺席则整个审计功能失效。</p>
 
-<h3 id="partner-8-3-留存期由谁定">8.3 留存期由谁定</h3>
-
-<p>平台的审计事件窗口是 200 条，这是<strong>界面视图</strong>的窗口，不是留存策略。企业面对的合规问询通常是「去年三月那次操作给我看看」，这靠界面查不到，要靠留存与导出。</p>
-<table>
-  <thead>
-    <tr><th scope="col">要定的</th><th scope="col">归谁</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>留存期</td><td>企业</td><td>平台不自动删除，但也不替企业设默认期限</td></tr>
-      <tr><td>存储位置</td><td>企业</td><td>PG 表或 OpenSearch 索引，取决于部署形态</td></tr>
-      <tr><td>导出责任</td><td>企业</td><td>导出动作留审计，但留存副本是企业的义务</td></tr>
-      <tr><td>脱敏规则</td><td>双方</td><td>平台提供脱敏导出，口径由企业定</td></tr>
-  </tbody>
-</table>
-<p>第一行值得说清。平台<strong>不提供自动清理</strong>是有意的：清理策略属于数据治理范畴，而平台的角色是保证「该留的能留得住、该导的能导得出来」。企业按自己的合规要求定留存期，然后通过运维手段定期处理。</p>
-<p>第二行有一个实施上的坑：审计事件分散在 PG 与 OpenSearch 两处时，<strong>留存策略要覆盖两处</strong>。只处理 PG 而忘了索引里的副本，等于做了一半的清理，而合规问询时两份数据对不上。</p>
-<p>第四行是脱敏。平台在导出时按 <code>dataMaskingEnabled</code> 等机制处理敏感字段，但<strong>哪些字段算敏感由企业的数据分级决定</strong>。企业不定分级，平台只能按通用规则脱敏，既可能漏掉企业特有的敏感字段，也可能把不敏感字段一起遮掉，导致导出的证据不可用。</p>
-
-<h3 id="partner-8-4-审计在企业里的三个用法">8.4 审计在企业里的三个用法</h3>
-
-<p>审计中心在企业里不只用来回答「上次那件事怎么发生的」。常见的三种用法各自需要不同的准备：</p>
-<table>
-  <thead>
-    <tr><th scope="col">用法</th><th scope="col">谁在用</th><th scope="col">准备什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>事故追溯</td><td>运营与安全</td><td><code>correlationId</code> 能串起一次请求的多条事件</td></tr>
-      <tr><td>合规问询</td><td>法务与合规</td><td>留存期足够、导出可用、脱敏规则确定</td></tr>
-      <tr><td>内部稽核</td><td>审计员</td><td>事件可读、导出登记可查</td></tr>
-  </tbody>
-</table>
-<p>第三种最容易被忽略。「只读不等于不可签」这一节里说过，审计员在需要第二签名时是一个有效的制衡位——<strong>这让审计员不只是事后看，还能参与事前把关</strong>。企业如果不把这条用起来，就浪费了平台提供的制衡结构。</p>
-<p>三种用法的前提都是同一件事：<strong>事件与动作之间能对得上。</strong> 会话、任务、流程、决策四类证据通过关联标识串起来，靠的是每条记录都带 <code>correlationId</code>。缺了这一环，审计就退化成一堆按时间排开的流水。</p>
-
-<h2 id="partner-9-与其它模块的关系">9. 与其它模块的关系</h2>
+<h2 id="partner-9-与其他模块的关系">9. 与其他模块的关系</h2>
 
 <h3 id="partner-9-1-谁在写审计">9.1 谁在写审计</h3>
 
-<p>审计的写入方几乎覆盖了所有有状态变化的模块：</p>
+<p>审计的写入方几乎覆盖了所有有状态变化的模块。</p>
 <div class="mermaid">
 flowchart LR
-    AC["访问控制 M13\n授权与审批"] --> AU["审计中心 M15"]
+    AC["访问控制 M13\n授权与审批"] --> AU[审计中心 M15]
     ZT["持续验证 M14\n零信任判定"] --> AU
     KM["知识中心 M08\n包与文档"] --> AU
     SK["技能中心 M09\n技能与执行"] --> AU
@@ -617,7 +542,7 @@ flowchart LR
 
     style AU fill:#f7efe6
 </div>
-<p><strong>策略判定本身也是审计的写入方</strong>。策略引擎在判定时调 <code>AppendAudit("policy:"+action, resource, result, reason)</code>，这让「谁被拒绝了什么」有了第一手记录。</p>
+<p>策略判定本身也是审计的写入方。策略引擎在判定时调 <code>AppendAudit("policy:"+action, resource, result, reason)</code>，这让「谁被拒绝了什么」有了第一手记录。</p>
 
 <h3 id="partner-9-2-审计如何被消费">9.2 审计如何被消费</h3>
 
@@ -631,11 +556,16 @@ flowchart LR
       <tr><td>策略判定</td><td><code>policy:</code> 前缀事件作为判定历史</td></tr>
   </tbody>
 </table>
-<p>审计中心本身<strong>不向其他模块提供实时告警</strong>。它的定位是「需要时能查」，而不是「出事了立刻喊」。</p>
+<p>审计中心本身不向其他模块提供实时告警。它的定位是「需要时能查」，不是「出事了立刻喊」。</p>
 
-<h2 id="partner-10-不做的事与已知限制">10. 不做的事与已知限制</h2>
+<h2 id="partner-10-落地反思">10. 落地反思</h2>
 
-<h3 id="partner-10-1-有意不做的事">10.1 有意不做的事</h3>
+<h3 id="partner-10-1-这套设计成立的前提">10.1 这套设计成立的前提</h3>
+
+<p>审计中心的能力边界由写入方决定：写入方留了什么，它就能查到什么。前提是所有有状态变化的模块都真的调了 <code>AppendAudit</code>，并且带上了 <code>correlationId</code>。漏调一个模块，那一类动作在审计里就是空白，而且不会报错。</p>
+<p>第二个前提是企业自己定留存期与脱敏口径。平台不自动删除、也不替企业判断哪些字段敏感，这两件事不做，审计在合规问询时仍然拿不出可用的一份。</p>
+
+<h3 id="partner-10-2-有意不做的事">10.2 有意不做的事</h3>
 
 <table>
   <thead>
@@ -643,13 +573,13 @@ flowchart LR
   </thead>
   <tbody>
       <tr><td>不采集审计</td><td>各模块调 <code>AppendAudit</code></td><td>模块漏调就没有记录，补齐只能改调用方</td></tr>
-      <tr><td>不做策略判定</td><td>判定方</td><td>审计里的 allow / deny 是转述，判定口径变了，历史记录不变</td></tr>
+      <tr><td>不做策略判定</td><td>判定方</td><td>审计里的 allow 与 deny 是转述，判定口径变了，历史记录不变</td></tr>
       <tr><td>不做实时告警</td><td>无</td><td>要靠人回来看，而不是系统找人</td></tr>
       <tr><td>不产出文件</td><td>无</td><td>导出只登记意图，要带走证据得在平台外另存</td></tr>
   </tbody>
 </table>
 
-<h3 id="partner-10-2-已知限制">10.2 已知限制</h3>
+<h3 id="partner-10-3-已知限制">10.3 已知限制</h3>
 
 <table>
   <thead>
@@ -662,12 +592,12 @@ flowchart LR
       <tr><td>旁路集合各自成型</td><td>记忆、渠道、零信任三套字段</td><td>聚合映射写在审计中心内部，新增旁路要改聚合代码</td></tr>
   </tbody>
 </table>
-<p>审计中心的能力边界由它的写入方决定：写入方留了什么，它就能查到什么。<strong>它不是一个会主动发现问题的系统，而是一个被问到时答得清楚的系统。</strong></p>
 
-<h3 id="partner-10-3-阅读导航">10.3 阅读导航</h3>
+<h3 id="partner-10-4-一次真实回看">10.4 一次真实回看</h3>
 
-<p>下一章进入 <strong>模块 17 · 深度智能体编排</strong>，讲这些规则落在一个会自己把活干完的伙伴身上时，执行链变成了什么样。审计留下了每一次判断，下一章留下的是伙伴每一步怎么走。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#partner-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-3" href="#partner-0-2-文档结构图">0.2 文档结构图</a><a class="reading-toc-link level-3" href="#partner-0-3-阅读路径建议">0.3 阅读路径建议</a><a class="reading-toc-link level-2" href="#partner-1-模块定位与边界">1. 模块定位与边界</a><a class="reading-toc-link level-3" href="#partner-1-1-审计是平台的只读面">1.1 审计是平台的只读面</a><a class="reading-toc-link level-3" href="#partner-1-2-谁能读-谁不能">1.2 谁能读，谁不能</a><a class="reading-toc-link level-2" href="#partner-2-核心概念与数据模型">2. 核心概念与数据模型</a><a class="reading-toc-link level-3" href="#partner-2-1-一条审计记录的字段">2.1 一条审计记录的字段</a><a class="reading-toc-link level-3" href="#partner-2-2-四条留存路径">2.2 四条留存路径</a><a class="reading-toc-link level-3" href="#partner-2-3-audit-events-的表结构">2.3 `audit.events` 的表结构</a><a class="reading-toc-link level-2" href="#partner-3-关键调用链">3. 关键调用链</a><a class="reading-toc-link level-3" href="#partner-3-1-审计写回-全平台共用的一个钩子">3.1 审计写回：全平台共用的一个钩子</a><a class="reading-toc-link level-3" href="#partner-3-2-事件查询-三路合并">3.2 事件查询：三路合并</a><a class="reading-toc-link level-3" href="#partner-3-3-证据包导出">3.3 证据包导出</a><a class="reading-toc-link level-2" href="#partner-4-界面与操作路径">4. 界面与操作路径</a><a class="reading-toc-link level-3" href="#partner-4-1-审计页">4.1 审计页</a><a class="reading-toc-link level-3" href="#partner-4-2-角色入口的分配">4.2 角色入口的分配</a><a class="reading-toc-link level-2" href="#partner-5-接口与落库">5. 接口与落库</a><a class="reading-toc-link level-3" href="#partner-5-1-接口清单">5.1 接口清单</a><a class="reading-toc-link level-3" href="#partner-5-2-落库总表">5.2 落库总表</a><a class="reading-toc-link level-2" href="#partner-6-关键机制详解">6. 关键机制详解</a><a class="reading-toc-link level-3" href="#partner-6-1-三路合并为什么这样分">6.1 三路合并为什么这样分</a><a class="reading-toc-link level-3" href="#partner-6-2-旁路审计-为什么有些事件不在-audit-events">6.2 旁路审计：为什么有些事件不在 `audit.events`</a><a class="reading-toc-link level-3" href="#partner-6-3-导出登记-一条自我指涉的审计">6.3 导出登记：一条自我指涉的审计</a><a class="reading-toc-link level-2" href="#partner-7-护栏与异常处理">7. 护栏与异常处理</a><a class="reading-toc-link level-3" href="#partner-7-1-只读-不可签">7.1 只读 ≠ 不可签</a><a class="reading-toc-link level-3" href="#partner-7-2-错误码">7.2 错误码</a><a class="reading-toc-link level-2" href="#partner-8-量化指标">8. 量化指标</a><a class="reading-toc-link level-3" href="#partner-8-1-留存口径">8.1 留存口径</a><a class="reading-toc-link level-3" href="#partner-8-2-三路覆盖对照">8.2 三路覆盖对照</a><a class="reading-toc-link level-3" href="#partner-8-3-留存期由谁定">8.3 留存期由谁定</a><a class="reading-toc-link level-3" href="#partner-8-4-审计在企业里的三个用法">8.4 审计在企业里的三个用法</a><a class="reading-toc-link level-2" href="#partner-9-与其它模块的关系">9. 与其它模块的关系</a><a class="reading-toc-link level-3" href="#partner-9-1-谁在写审计">9.1 谁在写审计</a><a class="reading-toc-link level-3" href="#partner-9-2-审计如何被消费">9.2 审计如何被消费</a><a class="reading-toc-link level-2" href="#partner-10-不做的事与已知限制">10. 不做的事与已知限制</a><a class="reading-toc-link level-3" href="#partner-10-1-有意不做的事">10.1 有意不做的事</a><a class="reading-toc-link level-3" href="#partner-10-2-已知限制">10.2 已知限制</a><a class="reading-toc-link level-3" href="#partner-10-3-阅读导航">10.3 阅读导航</a></nav></details></aside>
+<p>回到那次误删。复盘最后能说清的只有「什么时间有人调了接口」，说不清「谁批的」，原因是删除动作的审批记录与会话记录没有落在同一个关联标识下。补上这一环不需要新功能，需要的是让发起、审批、执行三处都带上同一个 <code>correlationId</code>。</p>
+<p>审计中心不是一个会主动发现问题的系统，是一个被问到时答得清楚的系统。这句话有两层含义：它不会替你发现异常，但只要你把证据留对了，它能把一次事故拆成一条完整的链。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#partner-1-问题-日志为什么不等于证据">1. 问题：日志为什么不等于证据</a><a class="reading-toc-link level-3" href="#partner-1-1-审计是平台的只读面">1.1 审计是平台的只读面</a><a class="reading-toc-link level-3" href="#partner-1-2-谁能读-谁不能">1.2 谁能读，谁不能</a><a class="reading-toc-link level-3" href="#partner-1-3-缺了哪一环-证据就散了">1.3 缺了哪一环，证据就散了</a><a class="reading-toc-link level-2" href="#partner-2-数据模型">2. 数据模型</a><a class="reading-toc-link level-3" href="#partner-2-1-一条审计记录的字段">2.1 一条审计记录的字段</a><a class="reading-toc-link level-3" href="#partner-2-2-四条留存路径">2.2 四条留存路径</a><a class="reading-toc-link level-3" href="#partner-2-3-audit-events-的表结构">2.3 `audit.events` 的表结构</a><a class="reading-toc-link level-2" href="#partner-3-调用链">3. 调用链</a><a class="reading-toc-link level-3" href="#partner-3-1-审计写回只有一个入口">3.1 审计写回只有一个入口</a><a class="reading-toc-link level-3" href="#partner-3-2-事件查询三路合并">3.2 事件查询三路合并</a><a class="reading-toc-link level-3" href="#partner-3-3-证据包导出">3.3 证据包导出</a><a class="reading-toc-link level-2" href="#partner-4-界面与操作路径">4. 界面与操作路径</a><a class="reading-toc-link level-3" href="#partner-4-1-审计页">4.1 审计页</a><a class="reading-toc-link level-3" href="#partner-4-2-同一个页面-两种入口">4.2 同一个页面，两种入口</a><a class="reading-toc-link level-2" href="#partner-5-接口与落库">5. 接口与落库</a><a class="reading-toc-link level-3" href="#partner-5-1-接口清单">5.1 接口清单</a><a class="reading-toc-link level-3" href="#partner-5-2-落库总表">5.2 落库总表</a><a class="reading-toc-link level-2" href="#partner-6-关键机制">6. 关键机制</a><a class="reading-toc-link level-3" href="#partner-6-1-三路合并为什么这样分">6.1 三路合并为什么这样分</a><a class="reading-toc-link level-3" href="#partner-6-2-旁路审计">6.2 旁路审计</a><a class="reading-toc-link level-3" href="#partner-6-3-导出登记是一条自我指涉的审计">6.3 导出登记是一条自我指涉的审计</a><a class="reading-toc-link level-3" href="#partner-6-4-留存期由谁定">6.4 留存期由谁定</a><a class="reading-toc-link level-3" href="#partner-6-5-审计在企业里的三个用法">6.5 审计在企业里的三个用法</a><a class="reading-toc-link level-2" href="#partner-7-护栏与异常">7. 护栏与异常</a><a class="reading-toc-link level-3" href="#partner-7-1-只读不等于不可签">7.1 只读不等于不可签</a><a class="reading-toc-link level-3" href="#partner-7-2-错误码">7.2 错误码</a><a class="reading-toc-link level-2" href="#partner-8-量化指标">8. 量化指标</a><a class="reading-toc-link level-3" href="#partner-8-1-留存口径">8.1 留存口径</a><a class="reading-toc-link level-3" href="#partner-8-2-三路覆盖对照">8.2 三路覆盖对照</a><a class="reading-toc-link level-2" href="#partner-9-与其他模块的关系">9. 与其他模块的关系</a><a class="reading-toc-link level-3" href="#partner-9-1-谁在写审计">9.1 谁在写审计</a><a class="reading-toc-link level-3" href="#partner-9-2-审计如何被消费">9.2 审计如何被消费</a><a class="reading-toc-link level-2" href="#partner-10-落地反思">10. 落地反思</a><a class="reading-toc-link level-3" href="#partner-10-1-这套设计成立的前提">10.1 这套设计成立的前提</a><a class="reading-toc-link level-3" href="#partner-10-2-有意不做的事">10.2 有意不做的事</a><a class="reading-toc-link level-3" href="#partner-10-3-已知限制">10.3 已知限制</a><a class="reading-toc-link level-3" href="#partner-10-4-一次真实回看">10.4 一次真实回看</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/08/partner-28-continuous-verification/"><small>← 上一篇</small><span>持续验证</span></a></div><div><a href="/2026/12/08/partner-30-deep-agent-orchestration/"><small>下一篇 →</small><span>深度智能体编排</span></a></div><a class="article-series-return" href="/categories/digital-partner/">返回企智搭 · 数字伙伴产品设计手记 ↗</a></nav>
   </article>

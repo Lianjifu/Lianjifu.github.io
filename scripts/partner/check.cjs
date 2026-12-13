@@ -67,7 +67,7 @@ list.forEach((no) => {
 
   /* 章节编号连续 */
   const h2nos = heads.filter((m) => m[1] === '2').map((m) => Number(m[3].match(/^(\d+)\./)?.[1]));
-  /* 编号连续：首章可以是 0（模块篇的「0 目录」）或 1，之后逐个加一 */
+  /* 编号连续：首章可以是 0 或 1，之后逐个加一 */
   h2nos.forEach((v, i) => {
     const want = (i === 0 ? h2nos[0] : h2nos[i - 1] + 1);
     if (v !== want) problems.push('章节编号不连续：第 ' + (i + 1) + ' 章写成了 ' + v + '（应为 ' + want + '）');
