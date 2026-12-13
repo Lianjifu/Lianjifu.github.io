@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 8 篇：性能与延迟——基线与耗时分布 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 08 · 性能与延迟——基线与耗时分布。1，200 msg/s 与 0.8s TTFT——OpenClaw 的性能基线和瓶颈定位。把每条消息的耗时拆到毫秒级，识别&quot;必须优化&quot;vs&quot;可以接受&quot;。">
+  <meta name="description" content="给端到端链路装上刻度：TTFT、总耗时、工具耗时与排队时间怎样测，九段基线长什么样，优化应该按什么顺序推进。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 8 篇：性能与延迟——基线与耗时分布">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-08-performance/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 08 · 性能与延迟——基线与耗时分布。1，200 msg/s 与 0.8s TTFT——OpenClaw 的性能基线和瓶颈定位。把每条消息的耗时拆到毫秒级，识别&quot;必须优化&quot;vs&quot;可以接受&quot;。">
+  <meta property="og:description" content="给端到端链路装上刻度：TTFT、总耗时、工具耗时与排队时间怎样测，九段基线长什么样，优化应该按什么顺序推进。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,750 +204,256 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>1，200 msg/s 与 0.8s TTFT</strong>——OpenClaw 的性能基线和瓶颈定位。把每条消息的耗时拆到毫秒级，识别"必须优化"vs"可以接受"。
+  性能文章最容易写坏。要么堆一堆「优化 50%」的数字，不说怎么测；要么把网关本地处理当成瓶颈，花几天优化几十毫秒的路由。OpenClaw 这条链路的耗时结构其实很简单：绝大部分时间在等模型，其次在等工具，网关自己只占很小一段。真正难的是把这个结构量准，并且在换模型、换工具、换部署之后重新量。
+</p>
+<p>
+  这一篇先讲测量口径，再给一组本系列的基线，然后解释耗时为什么这样分布，最后按收益排序给出优化顺序。所有数字都来自一个具体场景，不是官方 benchmark；换机器、换模型、换回复长度，占比都会变。读的时候重点看方法，不要把数字当成承诺。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>知道快慢，才知道该优化什么——否则很容易把时间花在只占 2% 的本地路由上</li>
-          <li>OpenClaw 的性能基线此前没有公开的、可复核的测量</li>
-          <li>延迟的数字必须对应真实用户能感知的那一段</li>
-        </ul>
-      </td>
+      <td>不测量就只能凭感觉优化。感觉往往指向「代码看起来复杂的地方」，而真实瓶颈通常在网络和外部服务上。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>把每条消息的耗时拆到毫秒级，区分「必须优化」与「可以接受」</li>
-          <li>说明模型推理占掉约四分之三耗时，优化重点应该落在这一段</li>
-          <li>给出长尾延迟的量级，提醒配置超时要看 P99 而不是 P50</li>
-        </ul>
-      </td>
+      <td>把一条消息的耗时拆到阶段，区分网关开销、模型延迟、工具延迟和排队等待，并给出按收益排序的优化路径。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>给模块 07 的九个阶段加上耗时维度</li>
-          <li>覆盖从通道接入到通道回复的完整链路</li>
-          <li>性能问题往往横跨多个模块，这一篇提供横向视角</li>
-        </ul>
-      </td>
+      <td>它给第 7 篇的链路加时间维度。第 9 篇加失败维度；两篇合起来，才是完整的运行视角。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>典型场景基准：WhatsApp 私聊加一次工具调用，模型推理约两秒是主瓶颈</li>
-          <li>三种场景对比与波动性分析：P50、P95、P99 的差距可达五到十倍</li>
-          <li>五大类十多项优化方法：提示词缓存、流式响应、模型选择、并行与超时</li>
-        </ul>
-      </td>
+      <td>在关键阶段打时间戳，记录 TTFT、总耗时、工具耗时和排队时间；按 P50/P95/P99 看分布，再决定先改哪一段。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-<!-- ============ 8.1 · 一句话定位 ============ -->
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>上一篇的链路要装上刻度。这一篇给的是<strong>可复现的耗时基线</strong>：9 个阶段各花多少、占比多少、尾部波动有多大。</p>
-  <p>结论很直接：<strong>LLM 推理占总耗时约四分之三</strong>，通道与路由是毫秒级。所以 80/20 成立——用 prompt caching、流式响应和合适的模型，就能把响应时间减半。</p>
-  <p>用的时候记住两点：基线来自一个具体场景，换场景要重算占比；验收看 P95 而不是平均值，因为尾部正是用户会投诉的部分。</p>
+  <p>延迟要分四个指标看：首 token 时间（TTFT）、完整响应时间、工具调用时间、排队等待时间。TTFT 决定用户「有没有感觉到响应」，完整响应决定「什么时候答完」，工具时间决定「中间卡了多久」，排队时间决定「高峰期为什么慢」。</p>
+  <p>本系列的基线场景是：单机网关、云端模型、一次工具调用、两百 token 左右的回复。在这个场景里，模型推理占大头，工具调用其次，网关本地处理只占很小一部分。P95 和 P99 会比 P50 高很多，配超时和容量时要看尾部，不要只看平均值。</p>
+  <p>优化顺序应该是：先测量，再开流式，再设超时，然后做模型分层和 Prompt 缓存，最后才考虑工具并行、本地模型和架构调整。前两步通常就能改善体感，后面的步骤收益更依赖具体场景。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>一条消息的时间花在哪，以及先改哪里收益最大</td></tr>
-    <tr><td>核心机制</td><td>9 阶段耗时基线 + P50/P95/P99 波动 + 5 类优化与 P0/P1/P2 分档</td></tr>
-    <tr><td>关键数字</td><td>LLM 推理约占总耗时 75% · 3 种典型场景 · 5 大类优化</td></tr>
-    <tr><td>读完能做什么</td><td>判断自己的场景属于哪种、算出瓶颈占比，并排出一张按优先级排序的优化清单</td></tr>
+    <tr><td>本篇回答</td><td>一条消息的时间花在哪、波动有多大、先优化哪一段</td></tr>
+    <tr><td>核心机制</td><td>四类延迟指标 + 九段基线 + 排队/模型/工具/上下文四个瓶颈 + 分档优化</td></tr>
+    <tr><td>关键位置</td><td>网关注入日志、Provider 调用、工具执行、压缩、回复派发</td></tr>
+    <tr><td>读完能做什么</td><td>给自己部署量一组基线，判断瓶颈在模型、工具还是排队，并按顺序优化</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与原则</div>
-    <div>性能优化的 80/20，以及这一篇的基线来自哪个场景。</div>
+    <div>第一段 · 测量口径</div>
+    <div>测什么、在哪里测、为什么看 P95 而不是平均值。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 耗时基线</div>
-    <div>9 阶段耗时、占比分析、时间线与波动性。</div>
+    <div>第二段 · 基线</div>
+    <div>九段耗时、占比和尾部波动，以及这组数字的适用边界。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 场景与瓶颈</div>
-    <div>三种典型场景、TTFT 优化与一个真实案例。</div>
+    <div>第三段 · 瓶颈模型</div>
+    <div>排队、模型、工具、上下文与压缩，各自怎样影响延迟。</div>
   </div>
   <div class="oc-card">
-    <div>第四段 · 优化路径</div>
-    <div>五类优化按收益排序，加上一张实操检查清单。</div>
-  </div>
-  <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 优化顺序</div>
+    <div>P0/P1/P2 三档，每档给出验证方法而不是空泛承诺。</div>
   </div>
 </div>
 
-<h2 id="seg-1">8.1 定位与原则</h2><div class="oc-part-lead"><strong>第一段 · 定位与原则</strong>性能优化的 80/20：先量占比，再改大头——这一篇给的是刻度，不是玄学。</div><h3 id="sec-1.1">8.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">性能优化的 80/20：大多数优化在 LLM 推理层——用 prompt caching、流式响应、合适的模型，把响应时间减半。</p>本模块用数据告诉你 9 阶段耗时分布、3 种典型场景对比、5 大类 10+ 个具体优化方法。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>性能优化的 80/20：大多数收益在 LLM 推理层——用 prompt caching、流式响应、合适的模型，把响应时间减半。<strong>先看占比，再决定动哪里。</strong></p>
+<h2 id="seg-1">8.1 测量口径</h2><div class="oc-part-lead"><strong>第一段 · 测量口径</strong>先把「快慢」定义清楚。没有口径的数字，换个人测就会得到另一个结果。</div>
+
+<h3 id="sec-1.1">8.1.1 四个指标</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>TTFT 和总耗时不是一回事。用户先看到第一个字，就会认为系统在响应；总耗时再长，体感也比「一直空白」好。流式输出优化的是 TTFT，不是总耗时。</p>
 </div>
+<p>TTFT 是从用户发送消息到第一个可见 token 到达的时间。它包含接入、路由、排队、上下文组装和模型首包延迟。完整响应时间是从发送到最后一个 token 或最终消息到达的时间，包含所有工具循环和压缩。工具调用时间是每次工具执行从开始到返回的耗时。排队等待时间是任务在 session lane 和 global lane 里等待的时间，不包含执行。</p>
+<p>四个指标要分开记录，否则会互相掩盖。比如总耗时变长，可能是模型变慢，也可能是工具变慢，还可能是排队变长；只看一个总数，无法判断该改哪里。日志里至少要有运行 ID、会话键、阶段名、开始时间、结束时间和结果状态。</p>
 
+<h3 id="sec-1.2">8.1.2 在哪里打点</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>打点位置比打点数量重要。在 `runEmbeddedPiAgent()` 入口、模型请求前后、每次工具调用前后、回复发送前后各打一个点，就能覆盖主链路。点太多会拖慢系统，也会让日志难以分析。</p>
+</div>
+<p>网关注入时记录入站时间；路由完成后记录会话键和 Agent；进入 lane 时记录排队开始，出 lane 时记录排队结束；上下文组装完成后记录 prompt 大小；模型请求前后记录 TTFT 和总耗时；每次工具调用记录工具名、参数摘要、耗时和结果状态；压缩前后记录触发原因和耗时；回复发送前后记录块数和平台耗时。</p>
+<p>这些点可以通过现有日志、钩子或诊断事件实现。`before_agent_start`、`model_call_started`、`model_call_ended`、`before_tool_call`、`after_tool_call`、`agent_end` 都是合适的挂载点。不要在每个函数里随手打日志，要有统一的字段和采样策略，否则日志量会失控。</p>
 
+<h3 id="sec-1.3">8.1.3 分布比平均值重要</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>平均值会被长尾拉高，也会掩盖长尾。用户投诉的往往是 P95 或 P99 那部分请求，而不是中位数。配超时、设并发、做容量规划，都要看尾部。</p>
+</div>
+<p>每次测量至少记录 P50、P95、P99。P50 代表典型体验，P95 代表大多数人的 worst case，P99 代表极端情况。模型限流、工具超时、网络抖动通常先体现在尾部，而不是中位数。如果 P50 很好但 P99 很差，说明系统在压力下不稳定，不能只看平均值宣布「性能不错」。</p>
+<p>测量还要区分冷启动和热运行。第一次加载模型目录、建立连接、读取配置会额外耗时；后续运行会快很多。把冷启动和热运行混在一起统计，会得到一个没有意义的平均值。至少分开记录首次请求和稳定状态。</p>
 
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>LLM 推理占比</td><td><strong>75%</strong></td><td>主要瓶颈</td></tr>
-<tr><td>种典型场景</td><td><strong>3</strong></td><td>纯文本·单工具·多循环</td></tr>
-<tr><td>大类优化</td><td><strong>5</strong></td><td>模型·Prompt·流式·并发·架构</td></tr>
-<tr><td>个具体方法</td><td><strong>10+</strong></td><td>每个带配置示例</td></tr>
-<tr><td>P0 优化可省</td><td><strong>50%</strong></td><td>成本与延迟</td></tr>
-<tr><td>TTFT 范围</td><td><strong>1-3s</strong></td><td>云端 LLM</td></tr>
-</tbody>
+<h2 id="seg-2">8.2 基线</h2><div class="oc-part-lead"><strong>第二段 · 基线</strong>给出一组可对照的九段耗时。数字来自本系列的单机场景，不是官方 benchmark；重点是结构和量级，不是小数点。</div>
+
+<h3 id="sec-2.1">8.2.1 九段耗时</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>九段里前四段是网关本地处理，加起来通常不到两百毫秒；后四段是外部等待，可能从几百毫秒到几十秒。优化本地代码的收益，远小于换一个更快的模型或减少一次工具调用。</p>
+</div>
+<table>
+  <thead><tr><th>阶段</th><th>典型耗时</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td>1 通道接入</td><td>约 30–100 ms</td><td>平台投递、解析、归一化</td></tr>
+    <tr><td>2 路由与策略</td><td>约 10–30 ms</td><td>绑定匹配、会话键、发送策略</td></tr>
+    <tr><td>3 排队</td><td>0 到数秒</td><td>取决于并发和 lane 占用</td></tr>
+    <tr><td>4 上下文组装</td><td>约 30–100 ms</td><td>系统提示、历史、工具 schema</td></tr>
+    <tr><td>5 模型推理</td><td>约 0.8–3 s</td><td>云端模型，短回复</td></tr>
+    <tr><td>6 工具调用</td><td>约 0.2–1.5 s</td><td>每次外部调用</td></tr>
+    <tr><td>7 压缩</td><td>0 到数秒</td><td>上下文接近上限时触发</td></tr>
+    <tr><td>8 回复发送</td><td>约 50–300 ms</td><td>平台 API 与格式处理</td></tr>
+    <tr><td>9 持久化与善后</td><td>后台</td><td>不阻塞用户看到回复</td></tr>
+  </tbody>
 </table>
+<p>这组数字的适用条件是：单机、云端模型、一次工具调用、两百 token 左右的回复、网络状况正常。换成更长的回复、更多的工具调用、更慢的外部 API，模型和工具段的占比会变化，但「本地处理很小、外部等待很大」这个结构通常不会变。</p>
 
-
-<!-- ============ 8.2 · 回答/不回答 ============ -->
-
-
-<!-- ============ 8.3 · 关键事实 ============ -->
-
-
-<!-- ============ 8.2 · 三原则 ============ -->
-
-  <h3 id="sec-1.2">8.1.2 性能优化的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>性能优化最容易走偏的地方是「到处都优化一点」。三条原则把注意力收回来：<strong>先量占比、再改大头、最后用 P95 而不是平均值验收</strong>。</p>
+<h3 id="sec-2.2">8.2.2 占比与时间线</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>占比图的价值在于分配注意力。模型占七成以上时，优化路由的几十毫秒没有意义；工具占一半时，先看工具超时和缓存，而不是换模型。</p>
 </div>
+<figure><div class="mermaid">pie title 单次响应耗时占比（典型场景）
+  "模型推理" : 72
+  "工具调用" : 18
+  "通道与回复" : 5
+  "上下文组装" : 3
+  "路由与排队" : 2</div><figcaption>图 8.1 · 典型场景的耗时占比。模型推理是主瓶颈，工具调用是第二瓶颈，网关本地处理占很小一部分。</figcaption></figure>
+<p>换成时间线看，用户感知是这样的：发送后几十毫秒，消息进入网关；一百毫秒左右，路由和上下文完成；一到三秒，看到第一个 token；如果触发工具，再等几百毫秒到几秒；三到八秒，回复结束。工具调用越多，总耗时越长，但 TTFT 可能不受影响，因为流式输出可以先给一部分文字。</p>
+<figure><div class="mermaid">flowchart LR
+  T0["T=0&lt;br/&gt;发送"] --&gt; T1["T≈0.1s&lt;br/&gt;网关就绪"]
+  T1 --&gt; T2["T≈1–3s&lt;br/&gt;首 token"]
+  T2 --&gt; T3["T≈2–5s&lt;br/&gt;工具调用"]
+  T3 --&gt; T4["T≈3–8s&lt;br/&gt;完整回复"]
+  T4 --&gt; T5["T=8s+&lt;br/&gt;后台持久化"]
 
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>80/20 法则</strong></td><td>LLM 推理占 75% 耗时——把优化资源投在 P0（模型选择 + Prompt Caching + 流式），其他阶段边际效益递减。</td></tr>
-<tr><td><strong>流式优先</strong></td><td>TTFT（首 token 时间）比总延迟更重要——用户看到第一个字符就认为"在响应"。流式 + 提前"思考中"消息可降低感知延迟 1s+。</td></tr>
-<tr><td><strong>配置 > 代码</strong></td><td>所有优化都通过 <code>openclaw.json5</code> 配置——不改核心代码就能提效 50%。改配置 vs 改代码：总是先试配置。</td></tr>
-</tbody>
-</table>
-
-
-<!-- ============ 8.3 · 模块位置 ============ -->
-
-  <h3 id="sec-1.3">8.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>这一篇的基线来自<strong>典型场景</strong>（WhatsApp DM + 云端 Sonnet 4 + 1 次工具调用 + 200 token 回复）。换场景先重算占比，别直接套结论。</p>
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;07 端到端&lt;/b&gt;&lt;br/&gt;完整链路"] --&gt; B["&lt;b&gt;08 性能&lt;/b&gt;&lt;br/&gt;耗时分布 + 优化"]
-  B --&gt; C["&lt;b&gt;04 模型&lt;/b&gt;&lt;br/&gt;模型选型权衡"]
-  B --&gt; D["&lt;b&gt;05 会话&lt;/b&gt;&lt;br/&gt;压缩减少上下文"]
-  B --&gt; E["&lt;b&gt;09 错误处理&lt;/b&gt;&lt;br/&gt;降级策略"]
-
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#f59e0b,stroke:#d97706,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 8.1 · 模块 08 是"性能视角"——把模块 07 的 9 阶段加上耗时维度，并提出优化策略。</figcaption></figure>
-
-
-<!-- ============ 8.4 · 9 阶段耗时分布 ============ -->
-
-  <h2 id="seg-2">8.2 耗时基线</h2><div class="oc-part-lead"><strong>第二段 · 耗时基线</strong>9 阶段各花多少、占比多少、以及为什么这些数字是 P50 而不是 P99。</div><h3 id="sec-2.1">8.2.1 9 阶段耗时分布</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>9 阶段的耗时分布是这一篇的底图：LLM 推理占七成以上，通道与路由是毫秒级。<strong>所有优化优先级都是从这张图推出来的</strong>。</p>
-</div>
-
-  <p>基于典型场景：WhatsApp DM + Sonnet 4 云端 + 1 工具调用 + 短回复（200 tokens）。</p>
-
-  <table>
-    <thead><tr><th>阶段</th><th>名称</th><th>典型耗时</th><th>备注</th></tr></thead>
-    <tbody>
-      <tr><td>1</td><td>通道接入</td><td><code>~50ms</code></td><td>WhatsApp 投递 + 规范化</td></tr>
-      <tr><td>2</td><td>网关路由</td><td><code>~20ms</code></td><td>Schema 校验 + Session 解析</td></tr>
-      <tr><td>3</td><td>Agent 启动</td><td><code>~30ms</code></td><td>加载历史 + 解析 model</td></tr>
-      <tr><td>4</td><td>Prompt 组装</td><td><code>~80ms</code></td><td>8 层提示词注入</td></tr>
-      <tr><td>5</td><td><strong>模型推理</strong></td><td><code>800-3000ms</code></td><td><strong>云端 LLM（主要瓶颈）</strong></td></tr>
-      <tr><td>6</td><td>工具执行</td><td><code>+200-1500ms</code></td><td>每次工具调用（可循环）</td></tr>
-      <tr><td>7</td><td>流式输出</td><td><code>持续</code></td><td>用户已开始看到文字</td></tr>
-      <tr><td>8</td><td>通道回复</td><td><code>~100ms</code></td><td>出站 + 送达回执</td></tr>
-      <tr><td>9</td><td>善后</td><td><code>异步</code></td><td>压缩 + 状态更新</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-2.1.1" data-toc-skip>视觉对比</h4>
-  <p>同样的数据，可视化后更直观：</p>
-
-  <p class="oc-metric"><strong>1 通道接入</strong><span>50ms</span></p>
-
-  <p class="oc-metric"><strong>2 网关路由</strong><span>20ms</span></p>
-
-  <p class="oc-metric"><strong>3 Agent 启动</strong><span>30ms</span></p>
-
-  <p class="oc-metric"><strong>4 Prompt 组装</strong><span>80ms</span></p>
-
-  <p class="oc-metric"><strong>5 模型推理（主瓶颈）</strong><span>~2000ms</span></p>
-
-  <p class="oc-metric"><strong>6 工具执行</strong><span>~500ms</span></p>
-
-  <p class="oc-metric"><strong>8 通道回复</strong><span>100ms</span></p>
-
-
-<!-- ============ 8.5 · 占比分析 ============ -->
-
-  <h3 id="sec-2.2">8.2.2 占比分析 + 用户感知</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">80/20 法则</p>：模型推理占 75% 耗时——你应该用 prompt caching、更小模型、流式优化去压缩这一段，而不是花时间优化 50ms 的本地路由。
-
-</div>
-
-  <h4 id="sec-2.2.1" data-toc-skip>占比分析</h4>
-
-  <figure><div class="mermaid">
-pie title 单次响应耗时占比(典型场景)
-  "模型推理(LLM)" : 75
-  "工具执行" : 18
-  "通道传输" : 4
-  "Prompt 组装" : 2
-  "Gateway 本地处理" : 1
-</div><figcaption>图 8.2 · 典型场景耗时占比——LLM 推理占 75%，优化重点应该在这里。</figcaption></figure>
-
-
-
-  <h4 id="sec-2.2.2" data-toc-skip>用户感知延迟</h4>
-  <p>从用户视角看，延迟分两类：</p>
-
-  <table>
-    <thead><tr><th>指标</th><th>典型值</th><th>用户感受</th></tr></thead>
-    <tbody>
-      <tr><td><strong>首 token 延迟 （TTFT）</strong></td><td><code>1-3s</code></td><td>"Bot 是不是收到了？"</td></tr>
-      <tr><td><strong>完整响应时间</strong></td><td><code>2-8s</code></td><td>"Bot 答完没？"</td></tr>
-      <tr><td><strong>流式增量</strong></td><td><code>20-100ms/token</code></td><td>"在打字的感觉"</td></tr>
-    </tbody>
-  </table>
-
-  <figure><div class="mermaid">
-flowchart LR
-  T0["T=0s&lt;br/&gt;发送消息"]
-  T1["T=0.1s&lt;br/&gt;Gateway 收到"]
-  T2["T=1-3s&lt;br/&gt;看到首个 token"]
-  T3["T=2-6s&lt;br/&gt;看到工具调用"]
-  T4["T=3-8s&lt;br/&gt;完整回复"]
-  T5["T=8s+&lt;br/&gt;后台善后"]
-  BG[" 后台&lt;br/&gt;压缩·状态更新"]
-  T0 --&gt; T1 --&gt; T2 --&gt; T3 --&gt; T4 --&gt; T5
-  T4 -.异步.-&gt; BG
-
-  style T0 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style T1 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style T0 fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style T1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
   style T2 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style T3 fill:#cffafe,stroke:#0891b2,color:#1a1f2b
+  style T3 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
   style T4 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style T5 fill:#f3f4f6,stroke:#6b7280,color:#1a1f2b
-  style BG fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-</div><figcaption>图 8.3 · 用户感知时间线——用户看到完整回复后，系统仍在后台处理。</figcaption></figure>
+  style T5 fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b</div><figcaption>图 8.2 · 用户感知时间线。首 token 之后，用户已经认为系统在响应；后台持久化不影响体感。</figcaption></figure>
 
-
-<!-- ============ 8.6 · 时间线视图 + 波动性 ============ -->
-
-  <h3 id="sec-2.3">8.2.3 时间线视图 + 波动性</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">长尾延迟</p>：P99 可能是 P50 的 5-10 倍——配置超时时要考虑 P99，而不是 P50。
-
+<h3 id="sec-2.3">8.2.3 尾部波动</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>P99 可能是 P50 的五到十倍。模型限流、工具超时、网络抖动都会把尾部拉长。如果只看 P50，会误以为系统很稳；到了高峰期，用户感受到的却是另一套数字。</p>
 </div>
+<table>
+  <thead><tr><th>环节</th><th>P50</th><th>P95</th><th>P99</th></tr></thead>
+  <tbody>
+    <tr><td>云端模型推理</td><td>约 1.5 s</td><td>约 3.5 s</td><td>约 8 s</td></tr>
+    <tr><td>本地模型推理</td><td>约 0.3 s</td><td>约 0.8 s</td><td>约 2 s</td></tr>
+    <tr><td>网络工具调用</td><td>约 0.5 s</td><td>约 2 s</td><td>约 10 s</td></tr>
+    <tr><td>本地工具调用</td><td>约 50 ms</td><td>约 200 ms</td><td>约 500 ms</td></tr>
+    <tr><td>回复发送</td><td>约 100 ms</td><td>约 500 ms</td><td>约 3 s</td></tr>
+  </tbody>
+</table>
+<p>这些尾部数字比中位数更能指导配置。模型超时要覆盖 P99，否则少量请求会被误杀；工具超时要按工具类型设置，不能一律三十秒；回复重试要区分平台限流和网络错误，否则会在平台已经限流时继续加压。</p>
 
-  <h4 id="sec-2.3.1" data-toc-skip>时间线视图</h4>
-<pre>[50ms][20ms][30ms][80ms] ← OpenClaw 本地处理 (~180ms)
-                          ┌─────────────────┐
-                          │ 800-3000ms      │ ← 模型推理(主瓶颈)
-                          │ + 200-1500ms    │ ← 工具调用(可循环)
-                          │ 100ms           │ ← 通道回复
-                          └─────────────────┘
-                                                 ↓
-                                          [用户看到回复]
-                                          [后台善后启动]</pre>
+<h2 id="seg-3">8.3 瓶颈模型</h2><div class="oc-part-lead"><strong>第三段 · 瓶颈模型</strong>把耗时拆成四类瓶颈：排队、模型、工具、上下文。每一类的优化手段不同，先判断属于哪一类。</div>
 
-  <h4 id="sec-2.3.2" data-toc-skip>波动性（P50/P95/P99）</h4>
-  <p>实际耗时会有显著波动——这些数字是 P50，不是 P99：</p>
-
-  <table>
-    <thead><tr><th>阶段</th><th>P50</th><th>P95</th><th>P99</th></tr></thead>
-    <tbody>
-      <tr><td>5 模型推理（云端）</td><td>1500ms</td><td>3500ms</td><td>8000ms</td></tr>
-      <tr><td>5 模型推理（本地）</td><td>300ms</td><td>800ms</td><td>2000ms</td></tr>
-      <tr><td>6 工具（网络）</td><td>500ms</td><td>2000ms</td><td>10000ms</td></tr>
-      <tr><td>6 工具（本地）</td><td>50ms</td><td>200ms</td><td>500ms</td></tr>
-      <tr><td>8 通道（海外 API）</td><td>100ms</td><td>500ms</td><td>3000ms</td></tr>
-      <tr><td>8 通道（国内 API）</td><td>200ms</td><td>1000ms</td><td>5000ms</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-<!-- ============ 8.7 · 首 token 优化 ============ -->
-
-  <h2 id="seg-3">8.3 场景与瓶颈</h2><div class="oc-part-lead"><strong>第三段 · 场景与瓶颈</strong>三种典型场景的差异、TTFT 为什么最影响体感，以及一次真实的优化案例。</div><h3 id="sec-3.1">8.3.1 首 token 优化 （TTFT）</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">心理学技巧</p>：用户对延迟的容忍度，与"是否有反馈"成正比——在 TTFT 前先发个"正在思考..."或"查日历中..."，用户感知延迟可降低 1s。
-
+<h3 id="sec-3.1">8.3.1 排队</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>排队时间不体现在模型日志里，却会体现在用户等待里。同一会话串行、全局并发上限、长任务占用 lane，都会让后来的消息等更久。排查「高峰期变慢」时，先看排队。</p>
 </div>
+<p>Session lane 保证同一会话串行，所以一个慢工具会阻塞同一会话的后续消息。Global lane 限制全局并发，所以大量并发会话会互相排队。Cron 和子会话还有自己的 lane，配置不当会抢占普通消息的槽位。</p>
+<p>优化排队不是简单地提高并发上限。并发太高会让模型 API 限流、工具后端过载，反而拉长尾部。更有效的做法是缩短单次运行时间、把长任务移到后台、按优先级分配 lane、限制单个会话的排队长度。</p>
 
-  <p>"首 token 到达时间"（TTFT） 是最影响用户感知的指标——优化优先级最高：</p>
-
-  <table>
-    <thead><tr><th>方法</th><th>节省</th><th>代价</th></tr></thead>
-    <tbody>
-      <tr><td>更小模型（Haiku vs Sonnet）</td><td>40-60%</td><td>质量下降</td></tr>
-      <tr><td>Prompt caching</td><td>30-50%</td><td>首次写入开销</td></tr>
-      <tr><td>预热连接（keep-alive）</td><td>100-300ms</td><td>空闲连接</td></tr>
-      <tr><td>本地模型（Ollama）</td><td>70-90%</td><td>硬件成本</td></tr>
-      <tr><td>提前出"正在思考"</td><td>感知延迟 -1000ms</td><td>无</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-<!-- ============ 8.8 · 3 种场景概览 ============ -->
-
-  <h3 id="sec-3.2">8.3.2 3 种典型场景</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>同样的 OpenClaw，三种场景耗时差异巨大。先判断自己的场景属于哪种，优化方向就清楚了一半。</p>
+<h3 id="sec-3.2">8.3.2 模型</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型延迟由三部分组成：网络往返、首 token 生成、后续 token 生成。TTFT 主要受前两部分影响，总耗时还受输出长度影响。减少输出长度和开启缓存，往往比换更快的模型更有效。</p>
 </div>
+<p>首 token 延迟取决于 Provider 的排队、网络和模型预热。Prompt 缓存可以显著降低首 token 延迟，因为模型不需要重新处理不变的系统提示和工具 schema。输出长度决定后续 token 的生成时间；让模型少说废话、限制最大输出、用结构化输出，都能缩短总耗时。</p>
+<p>模型分层是另一个常用手段：简单任务用更小、更快的模型，复杂任务才用大模型。分层的难点是判断任务复杂度，配错了会在简单任务上浪费大模型，或者在复杂任务上得到糟糕结果。可以先按通道、Agent 或命令类型分层，再逐步细化。</p>
 
-  <p>同样的 OpenClaw，3 种典型场景的耗时差异巨大——看你的场景属于哪种，优化方向就清楚了。</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;场景 A&lt;/b&gt;&lt;br/&gt;纯文本对话&lt;br/&gt;2-5s"]
-  B["&lt;b&gt;场景 B&lt;/b&gt;&lt;br/&gt;单工具调用&lt;br/&gt;5-15s"]
-  C["&lt;b&gt;场景 C&lt;/b&gt;&lt;br/&gt;多工具循环&lt;br/&gt;15-60s"]
-
-  A --&gt; B --&gt; C
-
-  style A fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style B fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style C fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-</div><figcaption>图 8.4 · 3 种场景耗时递进——工具调用越多，延迟越长，优化策略也越不同。</figcaption></figure>
-
-  <h4 id="sec-3.2.1" data-toc-skip>场景 A · 纯文本对话</h4>
-  <div class="oc-card">
-<span class="oc-chip">场景 A · 最常见</span>
-    <h4 id="sec-3.2.2" data-toc-skip>纯文本对话</h4>
-    <p><strong>示例</strong>："你好"、"今天天气怎么样？"、"推荐一家餐厅"</p>
-    <p><strong>特点</strong>：不调任何工具，LLM 直接回答。</p>
-
-    <table>
-      <thead><tr><th>阶段</th><th>耗时</th><th>占比</th></tr></thead>
-      <tbody>
-        <tr><td>1-4 Gateway + 组装</td><td>180ms</td><td>9%</td></tr>
-        <tr><td>5 模型推理</td><td>1500ms</td><td>76%</td></tr>
-        <tr><td>7 流式推送</td><td>持续</td><td>—</td></tr>
-        <tr><td>8 通道回复</td><td>100ms</td><td>5%</td></tr>
-        <tr><td><strong>总耗时</strong></td><td><strong>~2s</strong></td><td><strong>100%</strong></td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>瓶颈</strong>：LLM 推理（76%）</p>
-    <p><strong>优化建议</strong>:</p>
-    <ul>
-      <li><strong>用更小模型</strong>：Haiku 处理简单查询，Sonnet 留复杂任务</li>
-      <li><strong>Prompt caching</strong>：System + memory 经常不变，缓存可省 30-50%</li>
-      <li><strong>流式响应</strong>：用户 TTFT 后立即看到文字</li>
-    </ul>
+<h3 id="sec-3.3">8.3.3 工具与上下文</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>工具耗时有两个来源：外部服务本身慢，以及工具结果太大导致上下文膨胀。前者要靠超时、重试和缓存，后者要靠截断和摘要。两者经常同时出现。</p>
 </div>
+<p>外部工具的超时应该按工具类型设置。查询类工具可以短一些，生成类工具可以长一些；网络请求要区分连接超时和读取超时。工具结果要在回填前截断，避免一次大响应把上下文撑爆；需要完整结果时，写到文件，只把路径和摘要回填给模型。</p>
+<p>上下文大小直接影响模型延迟和压缩概率。历史越长、工具 schema 越多、技能列表越大，prompt 越大，首 token 越慢。压缩可以缓解，但压缩本身也要花时间。更好的做法是从源头控制：按需加载技能、过滤工具、限制历史条数、把大结果落盘。</p>
 
-  <h4 id="sec-3.2.3" data-toc-skip>场景 B · 单工具调用</h4>
-  <div class="oc-card">
-<span class="oc-chip">场景 B · 工具增强</span>
-    <h4 id="sec-3.2.4" data-toc-skip>单工具调用</h4>
-    <p><strong>示例</strong>："今天日程？"（调 calendar.list_events）、"GitHub Issue #123 详情"（调 github.get_issue）</p>
-    <p><strong>特点</strong>：1 次 LLM 推理 + 1 次工具调用 + 1 次 LLM 总结。</p>
+<h2 id="seg-4">8.4 优化顺序</h2><div class="oc-part-lead"><strong>收束 · 优化顺序</strong>按收益和成本排序。先做能立刻验证的，再做需要改配置的，最后才做需要改架构的。</div>
 
-    <table>
-      <thead><tr><th>阶段</th><th>耗时</th><th>占比</th></tr></thead>
-      <tbody>
-        <tr><td>1-4 Gateway + 组装</td><td>180ms</td><td>3%</td></tr>
-        <tr><td>5 模型推理（第一次）</td><td>1500ms</td><td>25%</td></tr>
-        <tr><td>6 工具执行</td><td>3000ms</td><td>50%</td></tr>
-        <tr><td>5 模型推理（第二次）</td><td>1000ms</td><td>17%</td></tr>
-        <tr><td>8 通道回复</td><td>100ms</td><td>2%</td></tr>
-        <tr><td><strong>总耗时</strong></td><td><strong>~6s</strong></td><td><strong>100%</strong></td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>瓶颈</strong>：工具执行（50%） + 两次 LLM 调用</p>
-    <p><strong>优化建议</strong>:</p>
-    <ul>
-      <li><strong>并行工具</strong>：多个独立查询时用 <code>parallel: true</code></li>
-      <li><strong>缓存工具结果</strong>：相同查询缓存 60s，避免重复调用</li>
-      <li><strong>工具超时</strong>：把外部 API 超时设短，失败快速 fallback</li>
-      <li><strong>截断工具结果</strong>：大响应截断，避免上下文爆炸</li>
-    </ul>
+<h3 id="sec-4.1">8.4.1 P0：先测量，再开流式，再设超时</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>没有测量就优化，等于闭着眼睛改代码。P0 的第一步不是改配置，而是把 TTFT、总耗时、工具耗时和排队时间记录下来。有了基线，后面的每一步才能验证。</p>
 </div>
+<ol class="oc-points">
+  <li><strong>建立基线。</strong>在关键阶段打时间戳，记录 P50/P95/P99；区分冷启动和热运行。</li>
+  <li><strong>开启流式。</strong>确认回复派发器按块发送，用户能在模型生成过程中看到文字；验证 TTFT 是否下降。</li>
+  <li><strong>设置超时。</strong>模型、工具、回复分别设置合理超时；超时后返回可理解的错误，而不是无限等待。</li>
+  <li><strong>限制输出。</strong>给模型设置最大输出长度，要求简洁回复；验证总耗时是否下降。</li>
+</ol>
 
-  <h4 id="sec-3.2.5" data-toc-skip>场景 C · 多工具循环</h4>
-  <div class="oc-card">
-<span class="oc-chip">场景 C · 最复杂</span>
-    <h4 id="sec-3.2.6" data-toc-skip>多工具循环</h4>
-    <p><strong>示例</strong>："对比 GitHub Issue #123 和 #456 的代码修改"（多次 GitHub API）、"调研 X 公司"（web_search + web_fetch + 总结）</p>
-    <p><strong>特点</strong>：3-10 次 LLM 推理 + 3-10 次工具调用。</p>
-
-    <table>
-      <thead><tr><th>阶段</th><th>耗时</th><th>占比</th></tr></thead>
-      <tbody>
-        <tr><td>1-4 Gateway + 组装</td><td>180ms</td><td>0.6%</td></tr>
-        <tr><td>5 × 5 LLM 推理</td><td>7500ms</td><td>25%</td></tr>
-        <tr><td>6 × 5 工具执行</td><td>20000ms</td><td>67%</td></tr>
-        <tr><td>8 通道回复</td><td>100ms</td><td>0.3%</td></tr>
-        <tr><td><strong>总耗时</strong></td><td><strong>~30s</strong></td><td><strong>100%</strong></td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>瓶颈</strong>：工具执行累计（67%）</p>
-    <p><strong>优化建议</strong>:</p>
-    <ul>
-      <li><strong>并行工具</strong>:<code>parallel: true</code> + <code>maxConcurrency: 5</code></li>
-      <li><strong>结果摘要</strong>：工具结果在送回 LLM 前先摘要</li>
-      <li><strong>提前结束</strong>：中间结果足够时提前结束循环</li>
-      <li><strong>Plan-Execute</strong>：用 Parallel Runtime（详见 <a href="/2026/11/07/openclaw-04-models-runtimes/">模块 04 模型</a>)</li>
-    </ul>
+<h3 id="sec-4.2">8.4.2 P1：模型分层、缓存与工具治理</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>P1 的每一步都要能被测量验证。比如开启 Prompt 缓存后，首 token 延迟应该下降；模型分层后，简单任务的成本和延迟应该下降，复杂任务的质量不能明显变差。</p>
 </div>
+<p>模型分层按任务类型配置：简单问答用小模型，复杂推理用大模型；按通道或 Agent 覆盖，避免全局一刀切。Prompt 缓存把不变的系统提示、工具 schema 和记忆标记为可缓存，减少重复处理。工具治理包括超时、重试、结果截断、结果缓存和并行调用；只对无依赖的工具并行，避免竞态。</p>
+<p>这一档的收益依赖场景。对话型应用从流式和模型分层里收益最大；工具密集型应用从超时、截断和并行里收益最大；知识型应用从 Prompt 缓存和上下文控制里收益最大。不要照搬别人的百分比，要在自己的场景里量。</p>
 
-
-<!-- ============ 8.9 · 场景对比 + 案例研究 ============ -->
-
-  <h3 id="sec-3.3">8.3.3 场景对比 + 案例研究</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">优化优先级</p>：A 场景优化模型选择（省钱）；B 场景优化工具超时（稳）；C 场景优化并行（快）。
-
+<h3 id="sec-4.3">8.4.3 P2：本地模型与架构调整</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>本地模型不是万能药。它能把延迟降到几百毫秒，也能把质量降到不可用；它省掉 API 费用，却增加硬件和运维成本。只有当隐私、离线或成本是硬约束时，才值得投入。</p>
 </div>
+<p>本地模型适合简单分类、摘要、隐私敏感场景和离线兜底。部署要考虑显存、并发、模型加载时间和量化精度。架构调整包括把长任务移到后台、把工具调用拆成异步、把重任务放到独立进程、按地理位置部署网关。这些改动收益大，但成本和风险也大，应该放在最后。</p>
+<p>无论做哪一档，都要保留回滚路径。性能优化经常引入新的失败模式：缓存导致答案陈旧、并行导致竞态、超时导致误杀、本地模型导致质量下降。每改一步，都要有指标和回滚方案。</p>
 
-  <h4 id="sec-3.3.1" data-toc-skip>场景对比</h4>
-  <table>
-    <thead><tr><th>维度</th><th>A 纯文本</th><th>B 单工具</th><th>C 多工具循环</th></tr></thead>
-    <tbody>
-      <tr><td>典型耗时</td><td>2-5s</td><td>5-15s</td><td>15-60s</td></tr>
-      <tr><td>LLM 调用</td><td>1 次</td><td>2 次</td><td>3-10 次</td></tr>
-      <tr><td>工具调用</td><td>0 次</td><td>1 次</td><td>3-10 次</td></tr>
-      <tr><td>主瓶颈</td><td>LLM 推理</td><td>工具执行</td><td>工具执行累计</td></tr>
-      <tr><td>优化重点</td><td>模型选择</td><td>工具超时 + 缓存</td><td>并行 + 摘要</td></tr>
-      <tr><td>用户等待感受</td><td>几乎无感</td><td>中等</td><td>明显</td></tr>
-      <tr><td>TTFT 延迟</td><td>1-3s</td><td>1-3s</td><td>1-3s</td></tr>
-    </tbody>
-  </table>
+<h2 id="seg-5">8.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把性能判断收成几条可以带走的结论，并交代下一篇的接口。</div>
 
-
-
-  <h4 id="sec-3.3.2" data-toc-skip>案例研究</h4>
-
-  <h5 id="sec-11-3-1" data-toc-skip>案例 A：Slack 客服机器人</h5>
-  <p><strong>场景</strong>：用户问产品问题，Bot 直接回答——0 工具调用。</p>
-<pre><span># 优化前:全用 Sonnet,2.5s 响应,$0.005/query</span>
-<span># 优化后:简单问题用 Haiku,复杂问题用 Sonnet</span>
-<span># 结果:1.2s 响应,$0.001/query(-80% 成本)</span></pre>
-
-  <h5 id="sec-11-4-1" data-toc-skip>案例 B：个人日历助手</h5>
-  <p><strong>场景</strong>："今天日程" → 调 calendar.list_events → 总结回复。</p>
-<pre><span># 优化前:每次都查 API,6s 响应</span>
-<span># 优化后:60s 内相同查询缓存</span>
-<span># 结果:缓存命中 200ms,首次仍 6s</span></pre>
-
-  <h5 id="sec-11-5-1" data-toc-skip>案例 C：竞品调研 agent</h5>
-  <p><strong>场景</strong>："调研 X 公司" → 多轮 web_search + 总结。</p>
-<pre><span># 优化前:串行 5 次 web_search,30s 响应</span>
-<span># 优化后:并行 web_fetch + 中间摘要</span>
-<span># 结果:8s 响应(-73%)</span></pre>
-
-
-<!-- ============ 8.10 · 优化全景 ============ -->
-
-  <h2 id="seg-4">8.4 优化路径</h2><div class="oc-part-lead"><strong>第四段 · 优化路径</strong>五类优化按收益排序，加上一张能直接照着做的检查清单。</div><h3 id="sec-4.1">8.4.1 优化全景 + 5 大类</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>五类优化按收益排序：<strong>模型层与 Prompt 层最优先</strong>，流式层、并发层、架构层依次靠后。先做完前两类，通常已经能拿到大部分收益。</p>
+<h3 id="sec-5.1">8.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>OpenClaw 的延迟主要花在等模型和等工具上，网关本地处理很小。优化的第一步是测量，不是改代码。</p>
 </div>
+<p>把这一篇记成一句话：先量 TTFT、总耗时、工具耗时和排队时间，再按「流式、超时、模型分层、缓存、工具治理、本地模型」的顺序优化，每一步都用数据验证。</p>
 
-  <h4 id="sec-4.1.1" data-toc-skip>优化全景</h4>
-  <figure><div class="mermaid">
-flowchart LR
-  L1["&lt;b&gt;影响 &lt;/b&gt;&lt;br/&gt;模型层"] --&gt; L2["&lt;b&gt;影响 &lt;/b&gt;&lt;br/&gt;Prompt 层"]
-  L2 --&gt; L3["&lt;b&gt;影响 &lt;/b&gt;&lt;br/&gt;流式层"]
-  L3 --&gt; L4["&lt;b&gt;影响 &lt;/b&gt;&lt;br/&gt;并发层"]
-  L4 --&gt; L5["&lt;b&gt;影响 &lt;/b&gt;&lt;br/&gt;架构层"]
+<h3 id="sec-5.2">8.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>四个指标分开看。</strong>TTFT、总耗时、工具耗时、排队时间，分别对应不同的体感和优化手段。</li>
+  <li><strong>本地处理不是瓶颈。</strong>接入、路由、上下文组装通常几十到几百毫秒；模型和工具才是大头。</li>
+  <li><strong>尾部比平均值重要。</strong>P95/P99 决定超时、重试和容量；只看 P50 会误判系统稳定性。</li>
+  <li><strong>排队是隐形延迟。</strong>lane 串行、全局并发、长任务占用都会拉长等待；优化排队不能只靠提高上限。</li>
+  <li><strong>优化要按档推进。</strong>P0 测量、流式、超时；P1 模型分层、缓存、工具治理；P2 本地模型和架构调整。</li>
+</ol>
 
-  style L1 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style L2 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style L3 fill:#fef3c7,stroke:#f59e0b,color:#1a1f2b
-  style L4 fill:#fef3c7,stroke:#f59e0b,color:#1a1f2b
-  style L5 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 8.5 · 优化优先级——模型层和 Prompt 层影响最大，从这里开始。</figcaption></figure>
+<h3 id="sec-5.3">8.5.3 下一篇</h3>
+<p>下一篇是第 9 篇《错误与降级——失败分类与恢复策略》。性能讲的是「顺利时有多快」，下一篇讲「失败时怎样不崩」：通道、模型、工具、配置各自的失败模式，以及重试、回退、熔断和降级的边界。</p>
 
-  <h4 id="sec-4.1.2" data-toc-skip>类别 1 · 模型层（最优先）</h4>
-  <div class="oc-sub"><span class="oc-chip">类别 1 · 模型层</span>
-    <h4 id="sec-4.1.3" data-toc-skip>模型层优化</h4>
-    <p>LLM 推理占总耗时 75%——模型层优化收益最大。</p>
-    <ul>
-      <li>
-        <span class="oc-impact">~50%</span>
-        <div>
-          <div>1.1 · 模型分层（Sonnet vs Haiku）</div>
-          <div>简单任务用 Haiku（40-60% 便宜、5 倍快），复杂任务才用 Sonnet。<code>agents.defaults.model: claude-haiku-4-5</code>。详见 <a href="/2026/11/07/openclaw-04-models-runtimes/">模块 04 模型</a>。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~70%</span>
-        <div>
-          <div>1.2 · 本地模型（Ollama）</div>
-          <div>硬件允许时（> 16GB VRAM），Ollama 跑开源模型（llama-3.3-70b、qwen-2.5-72b），延迟 100-300ms，零成本，隐私安全。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~25%</span>
-        <div>
-          <div>1.3 · Batch 处理</div>
-          <div>非交互式任务（总结、分类），用 Batch API（<code>anthropic.messages.batches.create</code>），5 分钟内返回，价格 -50%。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~10%</span>
-        <div>
-          <div>1.4 · Fallback 链</div>
-          <div>首选 Sonnet，失败自动降级 Haiku。<code>providers: [{ name: sonnet, primary: true }, { name: haiku, fallback: true }]</code>。</div>
-        </div>
-      </li>
-    </ul></div>
-
-  <h4 id="sec-4.1.4" data-toc-skip>类别 2 · Prompt 层（最优先）</h4>
-  <div class="oc-sub"><span class="oc-chip">类别 2 · Prompt 层</span>
-    <h4 id="sec-4.1.5" data-toc-skip>Prompt 层优化</h4>
-    <p>把不变的部分缓存，减少每次传输的 token 数。</p>
-    <ul>
-      <li>
-        <span class="oc-impact">~50%</span>
-        <div>
-          <div>2.1 · Prompt Caching（最关键）</div>
-          <div>Anthropic 原生支持。<code>cache_control: { type: ephemeral }</code> 标记静态部分（System + Tools + Memory）。缓存命中时成本 -90%，延迟 -70%。</div>
-<pre><span>// config/agents.yaml</span>
-<span>agents</span>:
-  <span>defaults</span>:
-    <span>promptCaching</span>:
-      <span>enabled</span>: <span>true</span>
-      <span>breakpoints</span>:
-        - <span>tools</span>      <span># 工具列表缓存</span>
-        - <span>system</span>     <span># system prompt 缓存</span>
-        - <span>memory</span>     <span># memory 文件缓存</span></pre>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~30%</span>
-        <div>
-          <div>2.2 · Memory 摘要</div>
-          <div>超 50 轮历史压缩为 <code>memory.md</code> 摘要（决策 5）。每次推理只传摘要，token 数从 50k 降到 2k。详见 <a href="/2026/11/07/openclaw-05-sessions/">模块 05 会话</a>。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~15%</span>
-        <div>
-          <div>2.3 · 动态 Prompt 截断</div>
-          <div><code>prompt.truncate.attachment: 5KB</code>——大附件只传前 5KB，降低 input token。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~10%</span>
-        <div>
-          <div>2.4 · 共享 System Prompt</div>
-          <div>多 Agent 共享同一个 base system prompt，避免每个 Agent 重复注入。<code>agents.shared.basePrompt: prompts/base.md</code>。</div>
-        </div>
-      </li>
-    </ul></div>
-
-  <h4 id="sec-4.1.6" data-toc-skip>类别 3 · 流式层</h4>
-  <div class="oc-sub"><span class="oc-chip">类别 3 · 流式层</span>
-    <h4 id="sec-4.1.7" data-toc-skip>流式层优化</h4>
-    <p>用户感知延迟靠流式——TTFT 越短越好。</p>
-    <ul>
-      <li>
-        <span class="oc-impact">~30%</span>
-        <div>
-          <div>3.1 · Streaming 必开</div>
-          <div><code>streaming.enabled: true</code>（默认）。用户看到首个 token 后即认为 Bot 在响应——1-3s TTFT 即可。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~20%</span>
-        <div>
-          <div>3.2 · 提前"思考中"消息</div>
-          <div>通过钩子在 LLM 推理前推送 <code>正在思考...</code> 状态消息，用户感知延迟可降低 1s。详见 <a href="/2026/11/07/openclaw-06-tools-hooks/">模块 06 工具钩子</a>。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~5%</span>
-        <div>
-          <div>3.3 · 连接预热</div>
-          <div><code>providers[].keepAlive: true</code>——保持 HTTP/2 长连接，省 TCP/TLS 握手 100-300ms。</div>
-        </div>
-      </li>
-    </ul></div>
-
-  <h4 id="sec-4.1.8" data-toc-skip>类别 4 · 并发层</h4>
-  <div class="oc-sub"><span class="oc-chip">类别 4 · 并发层</span>
-    <h4 id="sec-4.1.9" data-toc-skip>并发层优化</h4>
-    <p>工具调用累计耗时 = 67%——并行是关键。</p>
-    <ul>
-      <li>
-        <span class="oc-impact">~70%</span>
-        <div>
-          <div>4.1 · 工具并行调用</div>
-          <div>模型一次返回多个 tool_use 时，Gateway 默认并行执行。<code>agents.defaults.parallelToolCalls: true</code>,<code>maxConcurrency: 5</code>。5 个独立 API 调用从 15s 降到 3s。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~50%</span>
-        <div>
-          <div>4.2 · 工具结果缓存</div>
-          <div>不变的工具结果（读日历、查天气）缓存 60s。<code>tools.cache.ttl: 60</code>。重复查询从 3s 降到 200ms。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~30%</span>
-        <div>
-          <div>4.3 · 工具超时设置</div>
-          <div><code>tools.timeout: 30000</code>（默认 5 分钟太长）。外部 API 30s 未响应立即失败，LLM 换工具。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~15%</span>
-        <div>
-          <div>4.4 · 结果截断</div>
-          <div><code>tools.truncate.response: 20KB</code>——工具响应过大时截断，避免上下文爆炸。详见 <a href="/2026/11/07/openclaw-06-tools-hooks/">模块 06 工具钩子</a>。</div>
-        </div>
-      </li>
-    </ul></div>
-
-  <h4 id="sec-4.1.10" data-toc-skip>类别 5 · 架构层</h4>
-  <div class="oc-sub"><span class="oc-chip">类别 5 · 架构层</span>
-    <h4 id="sec-4.1.11" data-toc-skip>架构层优化</h4>
-    <p>需要更多投入——但适合特定场景。</p>
-    <ul>
-      <li>
-        <span class="oc-impact">~80%</span>
-        <div>
-          <div>5.1 · 边缘部署</div>
-          <div>Gateway 部署到用户就近节点（Cloudflare、Vercel Edge），海外用户通道延迟从 500ms 降到 50ms。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~60%</span>
-        <div>
-          <div>5.2 · Plan-Execute 模式</div>
-          <div>用 Parallel Runtime（详见 <a href="/2026/11/07/openclaw-04-models-runtimes/">模块 04 模型</a>），先做计划、再并行执行——复杂调研类任务从 30s 降到 8s。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~40%</span>
-        <div>
-          <div>5.3 · Speculative Decoding</div>
-          <div>本地小模型先草拟 token，云端大模型批量确认——2-3 倍速度提升，适合代码补全等场景。</div>
-        </div>
-      </li>
-      <li>
-        <span class="oc-impact">~10%</span>
-        <div>
-          <div>5.4 · WebSocket 复用</div>
-          <div>不要每次新建 HTTP 连接——长连接 + keep-alive，降网络延迟 50-100ms。</div>
-        </div>
-      </li>
-    </ul></div>
-
-
-<!-- ============ 8.11 · 实操检查清单 ============ -->
-
-  <h3 id="sec-4.2">8.4.2 实操检查清单</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>清单的价值在于顺序：<strong>P0 立刻做</strong>（prompt caching + streaming + 超时），<strong>P1 本周做</strong>（模型分层 + 缓存 + 钩子），<strong>P2 需要时再做</strong>（本地模型 + Plan-Execute）。</p>
-</div>
-
-  <p>按优先级应用这些优化：</p>
-
-  <table>
-    <thead><tr><th>优先级</th><th>操作</th><th>预期效果</th><th>实施成本</th></tr></thead>
-    <tbody>
-      <tr><td>P0</td><td>开启 prompt caching</td><td>成本 -50%，延迟 -30%</td><td>1 小时（改 config）</td></tr>
-      <tr><td>P0</td><td>Streaming 必开</td><td>TTFT -50%</td><td>10 分钟（确认 enabled）</td></tr>
-      <tr><td>P0</td><td>工具超时设短</td><td>长尾 -50%</td><td>10 分钟</td></tr>
-      <tr><td>P1</td><td>模型分层（Sonnet → Haiku）</td><td>成本 -50%，延迟 -40%</td><td>2 小时（测试质量）</td></tr>
-      <tr><td>P1</td><td>工具结果缓存</td><td>重复查询 -90%</td><td>1 小时</td></tr>
-      <tr><td>P1</td><td>提前"思考中"消息</td><td>感知延迟 -1s</td><td>30 分钟（钩子）</td></tr>
-      <tr><td>P2</td><td>本地模型（隐私场景）</td><td>成本 -100%，延迟 -70%</td><td>1-2 天（硬件）</td></tr>
-      <tr><td>P2</td><td>Plan-Execute Runtime</td><td>多工具循环 -50%</td><td>1 天（代码）</td></tr>
-    </tbody>
-  </table>
-
-
-<!-- ============ 8.12 · 总结 + 相关阅读 ============ -->
-
-  <h2 id="seg-5">8.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把性能判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-5.1">8.5.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">优化优先级：P0 = prompt caching + streaming + 超时（立即做）。P1 = 模型分层 + 缓存 + 钩子（本周做）。P2 = 本地模型 + Plan-Execute（需要时做）。</p>
-    <br><br>
-    80% 的性能问题，通过 P0 + P1 就能解决。LLM 推理占 75% 耗时——优化资源应该全部投在这里。
-</div>
-
-  <h3 id="sec-5.2">8.5.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>80/20 成立：</strong>LLM 推理占总耗时约四分之三，优化别从通道或路由下手。</li>
-  <li><strong>先量占比再动手。</strong>换场景、换模型、换回复长度，占比都会变——上一篇的结论不能直接照搬。</li>
-  <li><strong>百分比之外还要看 P95/P99。</strong>平均值好看不代表尾部体验好，而尾部正是用户会投诉的部分。</li>
-  <li><strong>TTFT 是最影响体感的指标。</strong>流式输出把「一段空白等待」变成「边出字边等」，体感提升远大于同等时长的后台优化。</li>
-  <li><strong>优化按 P0/P1/P2 分档。</strong>先做完 P0 再谈后面的——多数团队缺的只是把前两档做完。</li>
-</ol><h3 id="sec-5.3">8.5.3 下一篇</h3><p>下一篇 <strong>第 9 篇 · 错误与降级——失败分类与恢复策略</strong>：给这条链路加上失败视角——5 类错误、4 类恢复策略，以及在用户投诉之前就能发现问题的可观测性四件套。</p><h3 id="sec-5.4">8.5.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端 端到端流程</strong></a> — 9 阶段时序图——看到每个阶段的耗时和异步关系。</li>
-<li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型 模型与运行时</strong></a> — 4 级模型选择 + Fallback + 5 种 Runtime——优化策略的模型层基础。</li>
-<li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话 会话与状态</strong></a> — Memory 摘要 + 历史压缩——Prompt 优化的基础机制。</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — 工具超时、结果截断、并行配置——并发层优化的钩子实现。</li>
-<li><a href="/2026/11/07/openclaw-09-error-handling/"><strong>09 · 错误 异常与降级</strong></a> — Fallback 链 + 降级策略——性能优化的"安全网"。</li>
+<h3 id="sec-5.4">8.5.4 相关阅读</h3>
+<ul>
+  <li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型与运行时</strong></a>：模型选择、认证冷却与故障转移。</li>
+  <li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话与状态</strong></a>：上下文大小、压缩与历史管理。</li>
+  <li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具与钩子</strong></a>：工具超时、截断与审批。</li>
+  <li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端流程</strong></a>：耗时在完整链路上的位置。</li>
+  <li><a href="/2026/11/07/openclaw-09-error-handling/"><strong>09 · 错误与降级</strong></a>：失败时的恢复与降级。</li>
 </ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">8.1 定位与原则</a><a class="reading-toc-link level-3" href="#sec-1.1">8.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">8.1.2 性能优化的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">8.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">8.2 耗时基线</a><a class="reading-toc-link level-3" href="#sec-2.1">8.2.1 9 阶段耗时分布</a><a class="reading-toc-link level-3" href="#sec-2.2">8.2.2 占比分析 + 用户感知</a><a class="reading-toc-link level-3" href="#sec-2.3">8.2.3 时间线视图 + 波动性</a><a class="reading-toc-link level-2" href="#seg-3">8.3 场景与瓶颈</a><a class="reading-toc-link level-3" href="#sec-3.1">8.3.1 首 token 优化 （TTFT）</a><a class="reading-toc-link level-3" href="#sec-3.2">8.3.2 3 种典型场景</a><a class="reading-toc-link level-3" href="#sec-3.3">8.3.3 场景对比 + 案例研究</a><a class="reading-toc-link level-2" href="#seg-4">8.4 优化路径</a><a class="reading-toc-link level-3" href="#sec-4.1">8.4.1 优化全景 + 5 大类</a><a class="reading-toc-link level-3" href="#sec-4.2">8.4.2 实操检查清单</a><a class="reading-toc-link level-2" href="#seg-5">8.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">8.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">8.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">8.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">8.5.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>如果只能给这条链路加一个性能指标，你会选 TTFT、总耗时，还是工具成功率？为什么它最能代表你用户的真实体验？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">8.1 测量口径</a><a class="reading-toc-link level-3" href="#sec-1.1">8.1.1 四个指标</a><a class="reading-toc-link level-3" href="#sec-1.2">8.1.2 在哪里打点</a><a class="reading-toc-link level-3" href="#sec-1.3">8.1.3 分布比平均值重要</a><a class="reading-toc-link level-2" href="#seg-2">8.2 基线</a><a class="reading-toc-link level-3" href="#sec-2.1">8.2.1 九段耗时</a><a class="reading-toc-link level-3" href="#sec-2.2">8.2.2 占比与时间线</a><a class="reading-toc-link level-3" href="#sec-2.3">8.2.3 尾部波动</a><a class="reading-toc-link level-2" href="#seg-3">8.3 瓶颈模型</a><a class="reading-toc-link level-3" href="#sec-3.1">8.3.1 排队</a><a class="reading-toc-link level-3" href="#sec-3.2">8.3.2 模型</a><a class="reading-toc-link level-3" href="#sec-3.3">8.3.3 工具与上下文</a><a class="reading-toc-link level-2" href="#seg-4">8.4 优化顺序</a><a class="reading-toc-link level-3" href="#sec-4.1">8.4.1 P0：先测量，再开流式，再设超时</a><a class="reading-toc-link level-3" href="#sec-4.2">8.4.2 P1：模型分层、缓存与工具治理</a><a class="reading-toc-link level-3" href="#sec-4.3">8.4.3 P2：本地模型与架构调整</a><a class="reading-toc-link level-2" href="#seg-5">8.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">8.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">8.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">8.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">8.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-07-end-to-end/"><small>← 上一篇</small><span>端到端流程——一条消息的完整旅程</span></a></div><div><a href="/2026/11/07/openclaw-09-error-handling/"><small>下一篇 →</small><span>错误与降级——失败分类与恢复策略</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

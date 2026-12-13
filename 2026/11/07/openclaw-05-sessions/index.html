@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 5 篇：会话与状态——生命周期与状态管理 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 05 · 会话与状态——生命周期与状态管理。会话 = AI 助手的&quot;短期记忆&quot;——从用户发消息到 AI 回复，Session Manager 串联所有环节。DM 隔离、上下文工程、压缩策略都在这里。本模块展开 Session 的完整生命周期和存储模型。">
+  <meta name="description" content="会话键决定归属，sessions.json 与转录决定记忆：会话怎样存储、上下文怎样组装、超限时怎样压缩、重置与隔离怎样生效。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 5 篇：会话与状态——生命周期与状态管理">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-05-sessions/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 05 · 会话与状态——生命周期与状态管理。会话 = AI 助手的&quot;短期记忆&quot;——从用户发消息到 AI 回复，Session Manager 串联所有环节。DM 隔离、上下文工程、压缩策略都在这里。本模块展开 Session 的完整生命周期和存储模型。">
+  <meta property="og:description" content="会话键决定归属，sessions.json 与转录决定记忆：会话怎样存储、上下文怎样组装、超限时怎样压缩、重置与隔离怎样生效。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,2514 +204,259 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>会话 = AI 助手的"短期记忆"</strong>——从用户发消息到 AI 回复，Session Manager 串联所有环节。DM 隔离、上下文工程、压缩策略都在这里。本模块展开 Session 的完整生命周期和存储模型。
+  「会话」这个词在 OpenClaw 里同时指三样东西：一条用来定位会话的键，一份记录元数据的 `sessions.json` 条目，一个存放完整转录的 `.jsonl` 文件。三者的生命周期不同，写入方式也不同。只盯着其中一个，就会得出错误的结论，比如以为删掉 `sessions.json` 就丢了历史，或者以为会话键相同就一定是同一段对话。
+</p>
+<p>
+  这一篇按「身份、存储、上下文、生命周期」四段走。先看会话键怎样从通道、账号和发送者组合出来，再看转录和元数据分别落在哪里，然后看一次调用给模型看了什么，最后看重置、发送策略和隔离怎样把会话边界收紧。读完这一篇，你应该能判断一条消息该落在哪个会话、历史存在哪一层、上下文预算从哪里开始不够用。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>会话是 AI 助手的短期记忆——没有会话边界，模型就只是一次性应答机</li>
-          <li>用户发消息到收到回复，中间要串联路由、组装、推理、持久化、压缩多个环节</li>
-          <li>DM 隔离、上下文工程、压缩策略都落在这条链上</li>
-        </ul>
-      </td>
+      <td>没有会话边界，模型就只是一次性应答机。要让它记得上一轮说过什么，就必须把消息组织成有身份、有历史、有权限的单元，并且能跨重启恢复。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>把零散消息组织成有结构、有记忆、有边界、有权限的 LLM 调用单元</li>
-          <li>说清会话怎么活、状态怎么存、Prompt 怎么装、DM 怎么管</li>
-          <li>多用户场景下保证 A 的私人信息不会落到 B 的会话里</li>
-        </ul>
-      </td>
+      <td>把零散消息组织成会话，把会话状态落到磁盘，把历史、记忆、技能和工具说明组装成一次调用的上下文，并在超限时压缩。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>消息路由与状态管理的核心——把消息组织成有结构的会话单元</li>
-          <li>介于接入层与推理层之间：上游接路由结果，下游接 Prompt 构建</li>
-          <li>存储分三层落在本地：SQLite 管状态、Markdown 管记忆、Git 管审计</li>
-        </ul>
-      </td>
+      <td>它夹在路由与执行之间：上游接收路由产出的会话键，下游为 Agent Runner 提供历史和上下文。它不决定用哪个模型，也不执行工具。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>四种会话类型：Main 主会话、Branch 分支、Sandbox 沙盒、Isolated 孤立</li>
-          <li>六个生命周期状态与三层存储：SQLite 查询、Markdown 人类可读、Git 可选审计</li>
-          <li>八层 Prompt 栈从 System 到 User 组装，四级 DM 策略决定哪些消息共享会话</li>
-        </ul>
-      </td>
+      <td>`buildAgentSessionKey()` 生成键，`sessions.json` 存元数据，`.jsonl` 存转录，`buildAgentSystemPrompt()` 组装上下文，`compactEmbeddedPiSessionDirect()` 在超限时压缩。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>「长期运行」要落地，得回答三个问题：<strong>状态存在哪</strong>、<strong>这次调用给模型看了什么</strong>、<strong>谁有权用这份状态</strong>。这一篇分别对应三层存储、8 层 Prompt 栈和一组身份与隔离策略。</p>
-  <p>一条主线贯穿全篇：<strong>会话 ID 三元组</strong>（channel + account + peer）决定状态落在哪儿，<strong>三层存储</strong>决定哪种数据写进哪一层，<strong>8 层 Prompt 栈</strong>决定每次调用给模型看什么。</p>
-  <p>身份、信任与隔离是三件不同的事：DM 策略决定谁能聊，信任级别决定能驱动什么，Workspace 决定读写范围——混在一起是最常见的配置错误。</p>
+  <p>会话的身份由路由决定。默认的私聊作用域是 `main`，所有私聊共享主会话；改成 `per-peer`、`per-channel-peer` 或 `per-account-channel-peer` 后，会话键会逐级加入发送者、通道和账号。群聊和线程另有键格式。身份合并通过 `identityLinks` 完成，代价是路由缓存要禁用。</p>
+  <p>存储分两层：`sessions.json` 存会话元数据和映射，`.jsonl` 存完整转录。元数据可以安全删除，系统会按需重建；转录删了就真丢历史。写入由会话级写锁保护，避免同一会话的并发写互相覆盖。</p>
+  <p>上下文不是「把历史全塞进去」。系统提示由基础提示、工具摘要、技能列表、工作区文件、运行信息、记忆段和沙箱信息拼成；历史经过条数限制、工具结果截断和压缩。上下文窗口有硬下限和告警线，压缩按预算、溢出或手动触发，压缩结果写回转录。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>一次对话的上下文存在哪、怎么组装、谁能用、怎么隔离</td></tr>
-    <tr><td>核心机制</td><td>会话 ID 三元组 + 三层存储（SQLite / Markdown / Git）+ 8 层 Prompt 栈 + 4 级 DM 策略</td></tr>
-    <tr><td>关键数字</td><td>4 种会话类型 · 6 个生命周期状态 · 3 层存储 · 8 层 Prompt 栈 · 4 级 DM 策略</td></tr>
-    <tr><td>读完能做什么</td><td>判断一条消息该落在哪个会话、记忆该写进哪一层、上下文预算怎么分配</td></tr>
+    <tr><td>本篇回答</td><td>一条消息落到哪个会话、历史存在哪、一次调用看到什么、超限时怎么压缩</td></tr>
+    <tr><td>核心机制</td><td>会话键 + 双层存储 + 写锁 + 系统提示组装 + 上下文守卫 + 压缩</td></tr>
+    <tr><td>关键文件</td><td><code>src/routing/session-key.ts</code>、<code>src/config/sessions/</code>、<code>src/agents/system-prompt.ts</code>、<code>src/agents/context-window-guard.ts</code>、<code>src/agents/pi-embedded-runner/compact.ts</code></td></tr>
+    <tr><td>读完能做什么</td><td>判断会话归属、选择隔离级别、定位历史丢失或上下文溢出的原因</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与原则</div>
-    <div>会话是什么、边界怎么划、这一篇该怎么读。</div>
+    <div>第一段 · 会话身份</div>
+    <div>键格式、私聊作用域、身份合并与路由。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 会话模型</div>
-    <div>四种会话类型、六个状态，以及会话 ID 三元组。</div>
+    <div>第二段 · 存储</div>
+    <div>sessions.json、转录文件、写锁、归档与路径。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 存储三层</div>
-    <div>SQLite、Markdown、Git 各存什么，以及归档与备份恢复。</div>
+    <div>第三段 · 上下文</div>
+    <div>系统提示、历史、技能、工具 schema 与上下文守卫。</div>
   </div>
   <div class="oc-card">
-    <div>第四段 · 上下文与隔离</div>
-    <div>8 层 Prompt 栈、DM 策略、Workspace 与信任级别。</div>
-  </div>
-  <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 生命周期</div>
+    <div>每日/空闲重置、发送策略、工作区隔离与子会话。</div>
   </div>
 </div>
 
-<h2 id="seg-1">5.1 定位与原则</h2><div class="oc-part-lead"><strong>第一段 · 定位与原则</strong>会话 = 一次完整的对话上下文。它决定 Agent 记得什么、忘了什么、重启后还能不能接上。</div><h3 id="sec-1.1">5.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">会话 = 一次完整的对话上下文</p>——它把零散消息组织成有结构、有记忆、有边界、有权限的 LLM 调用单元。本模块拆解：会话怎么活、状态怎么存、Prompt 怎么装、DM 怎么管。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>会话 = 一次完整的对话上下文。它决定 Agent <strong>记得什么、忘了什么</strong>，以及重启之后还能不能接上——「长期运行」这个词真正落地的地方就在这里。</p>
+<h2 id="seg-1">5.1 会话身份</h2><div class="oc-part-lead"><strong>第一段 · 会话身份</strong>会话键是整篇的锚点。先看清它怎么生成，后面存储和上下文才有落点。</div>
+
+<h3 id="sec-1.1">5.1.1 键的四种形状</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>会话键不是 UUID，而是由路由维度拼出来的结构化字符串。好处是能直接从键看出归属，坏处是改维度就会改键，历史看起来像「丢了」。理解这一点，排查会话错乱会快很多。</p>
 </div>
-
-
-
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>种会话类型</td><td><strong>4</strong></td><td>主·分支·沙盒·孤立</td></tr>
-<tr><td>个生命周期状态</td><td><strong>6</strong></td><td>Created→Archived</td></tr>
-<tr><td>层存储</td><td><strong>3</strong></td><td>SQLite·Markdown·Git</td></tr>
-<tr><td>层 Prompt</td><td><strong>8</strong></td><td>System→Meta</td></tr>
-<tr><td>级 DM 策略</td><td><strong>4</strong></td><td>Open→Closed</td></tr>
-<tr><td>级 Trust Levels</td><td><strong>3</strong></td><td>Trusted→Untrusted</td></tr>
-</tbody>
+<p>主会话的键最简单：`agent:<agentId>:<mainKey>`，默认 `mainKey` 是 `main`。私聊按 `dmScope` 分四种形状：`main` 直接落主会话；`per-peer` 是 `agent:<id>:direct:<peerId>`；`per-channel-peer` 是 `agent:<id>:<channel>:direct:<peerId>`；`per-account-channel-peer` 再插入账号：`agent:<id>:<channel>:<accountId>:direct:<peerId>`。群聊和频道用 `agent:<id>:<channel>:<peerKind>:<peerId>`，其中 `peerKind` 可能是 `group`、`channel` 或平台自己的类型。</p>
+<table>
+  <thead><tr><th>作用域</th><th>键格式</th><th>隔离粒度</th></tr></thead>
+  <tbody>
+    <tr><td><code>main</code></td><td><code>agent:main:main</code></td><td>所有私聊共享一个会话</td></tr>
+    <tr><td><code>per-peer</code></td><td><code>agent:main:direct:&lt;peer&gt;</code></td><td>按发送者隔离，跨通道共享</td></tr>
+    <tr><td><code>per-channel-peer</code></td><td><code>agent:main:telegram:direct:&lt;peer&gt;</code></td><td>通道 + 发送者隔离</td></tr>
+    <tr><td><code>per-account-channel-peer</code></td><td><code>agent:main:telegram:work:direct:&lt;peer&gt;</code></td><td>账号 + 通道 + 发送者隔离</td></tr>
+    <tr><td>群聊 / 频道</td><td><code>agent:main:discord:group:&lt;id&gt;</code></td><td>群组或频道独立会话</td></tr>
+  </tbody>
 </table>
 
-
-
-
-
-
-
-  <h3 id="sec-1.2">5.1.2 会话层的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>会话层最容易出的问题是状态没有边界。三条原则把边界划出来：<strong>状态按会话隔离、存储分三层、上下文按预算组装</strong>。</p>
+<h3 id="sec-1.2">5.1.2 身份合并的代价</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>`identityLinks` 让同一个人在不同通道上共享会话，但也让路由不再能只看局部输入。代码里一旦检测到 `identityLinks`，就会禁用路由缓存，避免身份映射变化后拿到旧路由。</p>
 </div>
+<p>如果同一个人同时用 Telegram 和 Discord 找你，默认会得到两个会话。`identityLinks` 可以把多个平台身份归到一个规范名上，让它们共享同一个会话。配置形式是「规范名 → 身份列表」，身份可以写成 `telegram:123` 或只写 `123`，解析时会同时尝试带通道前缀和不带前缀的形式。</p>
+<p>合并的代价是路由不再是纯函数。没有身份映射时，同样的通道、账号、peer 必然得到同样的路由，可以安全缓存；有了映射，身份列表一变，旧缓存就失效。代码选择直接禁用缓存，换取正确性。这也是为什么开启 `identityLinks` 后，路由解析会比平时慢一点。</p>
 
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>会话 = 上下文的边界</strong></td><td>会话是"消息→LLM 调用"的最小单元。4 种类型让你为每种场景选合适的隔离粒度——个人用 main，实验用 sandbox。</td></tr>
-<tr><td><strong>本地优先 · 三层存储</strong></td><td>SQLite 管机器查询，Markdown 管人类记忆，Git 做可选审计——你的状态在你的磁盘上，<code>cp -r ~/.openclaw/</code> 就能迁移。</td></tr>
-<tr><td><strong>纵深防御 · DM + Workspace + Trust</strong></td><td>4 级 DM 策略挡掉陌生人，workspace 隔离不同身份，3 级 trust 决定能力边界——任何一层失守都还有兜底。</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-1.3">5.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>读法三条：想知道「<strong>记忆存在哪</strong>」看存储三层；想知道「<strong>Agent 这次看到了什么</strong>」看 8 层 Prompt 栈；想知道「<strong>谁能跟它说话</strong>」看 DM 策略与信任级别。</p>
+<h3 id="sec-1.3">5.1.3 路由与会话的交界</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>路由负责「落到哪个 Agent 和哪个会话」，会话负责「这个会话怎么存」。两者的交界是 `sessionKey`。路由错了，会话看起来像丢了；会话存储错了，路由看起来像没生效。排查时要先确认键，再看存储。</p>
 </div>
+<p>`resolveAgentRoute()` 先按九级绑定匹配选出 Agent，再调用 `buildAgentSessionKey()` 生成会话键。绑定可以覆盖 `dmScope`，所以同一个 Agent 下不同绑定可能得到不同的隔离粒度。生成键之后，路由还会算出 `mainSessionKey` 和 `lastRoutePolicy`，后者决定「最后一次路由」记在主会话还是当前会话。</p>
+<p>会话存储拿到键之后，按 Agent 分目录：`~/.openclaw/agents/<agentId>/sessions/`。`sessions.json` 是映射表，转录文件是 `<sessionId>.jsonl`。键和文件不是一一对应：一个键可能对应多次重置后的多个 `sessionId`，元数据里记录当前指向哪一个。理解这层间接关系，才不会把「键」和「文件」混为一谈。</p>
+<figure><div class="mermaid">flowchart LR
+  IN["入站消息"] --&gt; RT["resolveAgentRoute()"]
+  RT --&gt; BIND["九级绑定匹配"]
+  BIND --&gt; AG["agentId"]
+  AG --&gt; KEY["buildAgentSessionKey()"]
+  KEY --&gt; SK["sessionKey"]
+  SK --&gt; ST["sessions.json"]
+  ST --&gt; TR["&lt;sessionId&gt;.jsonl"]
 
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;03 通道&lt;/b&gt;&lt;br/&gt;15+ 消息平台"] --&gt; B["&lt;b&gt;05 会话与状态&lt;/b&gt;&lt;br/&gt;消息如何路由/存储"]
-  B --&gt; C["&lt;b&gt;04 模型&lt;/b&gt;&lt;br/&gt;最终送到哪个 LLM"]
-  B --&gt; D["&lt;b&gt;06 工具&lt;/b&gt;&lt;br/&gt;消息如何触发工具"]
-  B --&gt; E["&lt;b&gt;09 错误处理&lt;/b&gt;&lt;br/&gt;会话失败如何恢复"]
+  style IN fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style RT fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
+  style BIND fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style AG fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style KEY fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style SK fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style ST fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style TR fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 5.1 · 从消息到文件。路由产出会话键，会话键在 sessions.json 里指向当前转录文件。</figcaption></figure>
 
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#c026d3,stroke:#7c3aed,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 5.1 · 模块 05 是消息路由与状态管理的核心——它把消息组织成有结构的会话单元。</figcaption></figure>
+<h2 id="seg-2">5.2 存储</h2><div class="oc-part-lead"><strong>第二段 · 存储</strong>会话状态落在两个地方：一份元数据映射，一组转录文件。两者职责不同，删除的后果也不同。</div>
 
-
-
-  <h2 id="seg-2">5.2 会话模型</h2><div class="oc-part-lead"><strong>第二段 · 会话模型</strong>四种会话类型、六个生命周期状态，以及会话 ID 为什么是三元组。</div><h3 id="sec-2.1">5.2.1 4 种会话类型</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>四种会话对应四种隔离强度：Main 跨渠道共享，Branch 从某点分叉，Sandbox 与 Isolated 互不可见。<strong>选错类型，隔离就失效了</strong>。</p>
+<h3 id="sec-2.1">5.2.1 sessions.json 与转录</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>`sessions.json` 是索引，不是历史。它记录「这个键当前指向哪个 sessionId、最后活跃时间、来源信息」。转录才是历史。删索引可以重建，删转录就真丢了。</p>
 </div>
+<p>`sessions.json` 按 Agent 存放，键是会话键，值是元数据：当前 `sessionId`、更新时间、来源标签、通道、账号、peer、最后路由等。重置会话时，元数据会指向新的 `sessionId`，旧转录保留在磁盘上，但不再被当前会话引用。归档或清理任务会按时间删除旧转录。</p>
+<p>转录文件是 JSONL，每行一条消息或事件。用户消息、助手回复、工具调用、工具结果、压缩摘要都记在里面。压缩不是删除，而是把旧消息替换成摘要条目，保留压缩点之后的消息。这样后续请求可以只带摘要和最近消息，既省 token，又保留语义。</p>
+<p>这两个文件的生命周期不同。`sessions.json` 可以删，系统会按需重建；转录不能随便删，尤其是开启了记忆索引或审计的场景。备份时两个都要带上，但恢复时可以只恢复转录，让索引重建。</p>
 
-  <figure><div class="mermaid">
-flowchart LR
-  M["&lt;b&gt;Main(主会话)&lt;/b&gt;&lt;br/&gt;持续 · 共享记忆 · 默认"]
-  B["&lt;b&gt; Branch(分支)&lt;/b&gt;&lt;br/&gt;从主分支 fork · 完成后合并"]
-  S["&lt;b&gt;Sandbox(沙盒)&lt;/b&gt;&lt;br/&gt;一次性 · 不持久化 · 实验"]
-  I["&lt;b&gt;Isolated(孤立)&lt;/b&gt;&lt;br/&gt;无上下文 · 每次独立"]
-
-  style M fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style B fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style S fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style I fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 5.2 · 4 种会话类型——颜色对应下文 detail cards。</figcaption></figure>
-
-  <div class="oc-card">
-<span class="oc-chip">TYPE 1 · 默认</span>
-    <h4 id="sec-2.1.1" data-toc-skip>Main（主会话）</h4>
-    <p><strong>是什么</strong>：与某个 peer（用户/群组）的持续对话——共享记忆、长期上下文、跨多次重启。</p>
-    <p><strong>特征</strong>:</p>
-    <ul>
-      <li><strong>持久化</strong>——重启 Gateway 不丢失</li>
-      <li><strong>共享记忆</strong>——跨多个主会话可访问（<code>memory/[peerId].md</code>)</li>
-      <li><strong>统计</strong>——token 累计、消息计数、配额追踪</li>
-      <li><strong>可恢复</strong> — <code>openclaw resume [id]</code></li>
-    </ul>
-    <p><strong>典型场景</strong>：个人助手、家庭群组 bot、工作账号 DM。</p>
+<h3 id="sec-2.2">5.2.2 写锁与并发</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>同一会话的写入必须串行，否则两个运行会互相覆盖转录。OpenClaw 用会话级写锁保证这一点；锁的粒度是会话，不是整个存储，所以不同会话仍然可以并行。</p>
 </div>
+<p>会话存储的写入通过 `updateSessionStore()` 和 `saveSessionStore()` 完成，内部用文件锁和原子替换避免半写。转录追加由会话写锁保护：一次运行开始前获取锁，结束后释放；同一会话的第二个运行会排队，而不是并发写。这个设计对应第 2 篇说的 session lane：lane 保证运行串行，写锁保证落盘串行。</p>
+<p>锁也有超时和清理。进程崩溃后，遗留的锁文件会在超时后被回收；如果回收逻辑出错，表现是会话「卡住」，新消息一直排队。排查这类问题时，看锁文件和运行日志，比反复重启有效。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">TYPE 2 · 派生</span>
-    <h4 id="sec-2.1.2" data-toc-skip>Branch（分支）</h4>
-    <p><strong>是什么</strong>：从主会话 fork 的独立子任务——用主会话的上下文，但有自己的运行栈。</p>
-    <p><strong>特征</strong>:</p>
-    <ul>
-      <li><strong>起点共享</strong>——fork 时复制主会话上下文</li>
-      <li><strong>独立运行</strong>——不影响主会话状态</li>
-      <li><strong>完成后合并</strong>——任务结束后，把结果写回主会话（<code>merge-back</code>)</li>
-      <li><strong>安全</strong>——分支里出错不会破坏主会话</li>
-    </ul>
-    <p><strong>典型场景</strong>：并行尝试多个方案、隔离高风险操作、并发处理任务。</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>coder</span>: {
-      <span>session</span>: {
-        <span>type</span>: <span>"branch"</span>,
-        <span>parent</span>: <span>"main"</span>,
-        <span>mergeBack</span>: <span>true</span>,
-        <span>isolation</span>: <span>"full"</span>          <span>// 完全隔离</span>
-      }
-    }
-  }
-}</pre>
+<h3 id="sec-2.3">5.2.3 归档与备份</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>归档不是删除。它把旧会话标成不可见或压缩成摘要，保留可追溯性。真正删除是另一个动作，通常由保留策略或手动清理触发。</p>
 </div>
+<p>归档按 Agent 和会话进行，旧转录可以移到归档目录，也可以保留原位但标记为不活跃。具体策略取决于配置和版本。备份则简单得多：整个 `~/.openclaw/` 目录打包即可，配置、凭据、会话、记忆都在里面。恢复时解开到新机器，改一下路径和凭据引用，就能继续用。</p>
+<p>备份要注意两点。第一，凭据文件可能包含敏感信息，打包后要按密钥管理，不要随手放到公共位置。第二，转录可能很大，增量备份比全量备份更实际；至少要把 `sessions.json` 和最近的转录带上。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">TYPE 3 · 一次性</span>
-    <h4 id="sec-2.1.3" data-toc-skip>Sandbox（沙盒）</h4>
-    <p><strong>是什么</strong>：一次性实验会话——执行完不保留，适合测试和临时任务。</p>
-    <p><strong>特征</strong>:</p>
-    <ul>
-      <li><strong>不持久化</strong>——关闭后清空</li>
-      <li><strong>无副作用</strong>——工具调用受沙盒限制</li>
-      <li><strong>短寿命</strong>——默认 30 分钟超时</li>
-      <li><strong>独立计费</strong>——不计入主会话配额</li>
-    </ul>
-    <p><strong>典型场景</strong>：新模型测试、prompt A/B、用户验证、隔离可疑操作。</p>
+<h2 id="seg-3">5.3 上下文</h2><div class="oc-part-lead"><strong>第三段 · 上下文</strong>会话决定了「记得什么」，上下文决定「这次给模型看什么」。两者不是一回事。</div>
 
-<pre>{
-  <span>agents</span>: {
-    <span>experiment</span>: {
-      <span>session</span>: {
-        <span>type</span>: <span>"sandbox"</span>,
-        <span>ttl</span>: <span>"30m"</span>,
-        <span>toolsAllowlist</span>: [<span>"shell.readonly"</span>]    <span>// 只读工具</span>
-      }
-    }
-  }
-}</pre>
+<h3 id="sec-3.1">5.3.1 系统提示的组成</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>系统提示每次运行重新拼出来，并非一段静态文本。工具摘要、技能列表、工作区文件、运行信息、沙箱状态都会影响它。改一个工作区文件，下一次运行的提示就变了。</p>
 </div>
+<p>`buildAgentSystemPrompt()` 接收一组参数：工作区路径、工具名和摘要、模型别名、时区、上下文文件、技能提示、心跳提示、文档路径、运行信息、沙箱信息、记忆段开关等。它把这些片段拼成最终的系统提示。工具摘要来自工具注册表，技能列表来自技能扫描，工作区文件来自 bootstrap 加载，运行信息来自当前环境。</p>
+<p>这个设计的意图是「让模型知道自己在哪」。它知道自己有哪些工具、当前模型是什么、工作区在哪、是否在沙箱里、有哪些技能可用。缺少这些信息，模型会在错误的假设下行动，比如以为自己能访问网络，或者以为某个文件存在。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">TYPE 4 · 零状态</span>
-    <h4 id="sec-2.1.4" data-toc-skip>Isolated（孤立）</h4>
-    <p><strong>是什么</strong>：完全无状态的调用——每次调用都从零开始，无历史、无记忆、无共享。</p>
-    <p><strong>特征</strong>:</p>
-    <ul>
-      <li><strong>无历史</strong>——不保留任何上下文</li>
-      <li><strong>无记忆</strong>——不读写记忆文件</li>
-      <li><strong>无共享</strong>——即使同一用户也独立</li>
-      <li><strong>最低开销</strong>——适合批量处理</li>
-    </ul>
-    <p><strong>典型场景</strong>：批量分类、批量翻译（每条独立）、一次性查询。</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>classifier</span>: {
-      <span>session</span>: {
-        <span>type</span>: <span>"isolated"</span>,
-        <span>noMemory</span>: <span>true</span>,
-        <span>noSharedContext</span>: <span>true</span>
-      }
-    }
-  }
-}</pre>
+<h3 id="sec-3.2">5.3.2 历史、技能与工具 schema</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>上下文里最贵的是工具 schema 和历史，不是系统提示。工具越多，schema 越大；对话越长，历史越大。压缩和截断主要是在这两块上做文章。</p>
 </div>
+<p>历史从转录里读取，按条数限制和 token 预算裁剪。工具结果通常最先被截断，因为它们的体积大、信息密度低。图片和音频结果会单独处理，避免 base64 把上下文撑爆。技能列表只放名称和描述，完整说明在模型需要时通过 `read` 工具读取，这样不会让系统提示随着技能数量线性膨胀。</p>
+<p>工具 schema 是另一块大头。每个工具的完整 JSON Schema 都要发给模型，工具越多，开销越大。OpenClaw 会按工具策略过滤，只把当前发送者能用的工具放进 schema；沙箱模式下还会进一步限制。这个过滤既省 token，也是安全边界的一部分。</p>
 
-
-
-  <h3 id="sec-2.2">5.2.2 6 个生命周期状态</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>六个状态串起来就是一次会话的一生：创建、活跃、空闲、归档、恢复、销毁。注意<strong>归档不是删除</strong>——它是把完整日志压成摘要后放起来。</p>
+<h3 id="sec-3.3">5.3.3 上下文守卫与压缩</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>上下文守卫提前判断，不等溢出才报错。硬下限是 16000 token，低于 32000 会告警。真正接近上限时，压缩按预算、溢出或手动三种触发方式启动。</p>
 </div>
+<p>`resolveContextWindowInfo()` 解析模型的上下文窗口，来源可能是模型定义、模型配置、Agent 配置或默认值。`evaluateContextWindowGuard()` 根据窗口大小和当前用量判断是否告警或阻断。硬下限 16000 token 意味着窗口太小的模型不适合跑复杂 Agent；告警线 32000 token 提醒你还有多少余量。</p>
+<p>压缩由 `compactEmbeddedPiSessionDirect()` 执行。触发方式有三种：`budget`（预算接近上限）、`overflow`（请求溢出）、`manual`（用户手动 `/compact`）。压缩会生成摘要，写回转录，并保留最近消息。压缩期间可能有重试，尤其是在摘要本身也超限时；代码里有压缩安全超时和重试等待，避免压缩把整个运行卡死。</p>
+<figure><div class="mermaid">flowchart TD
+  REQ["一次模型请求"] --&gt; GUARD{"上下文守卫"}
+  GUARD --&gt;|"低于硬下限"| BLOCK["阻断并告警"]
+  GUARD --&gt;|"接近上限"| COMP["compactEmbeddedPiSessionDirect()"]
+  GUARD --&gt;|"充足"| CALL["调用模型"]
+  COMP --&gt; SUM["生成摘要"]
+  SUM --&gt; REWRITE["写回转录"]
+  REWRITE --&gt; RETRY["重试原请求"]
+  RETRY --&gt; CALL
+  CALL --&gt; OUT["回复与工具循环"]
 
-  <figure><div class="mermaid">
-stateDiagram-v2
-  direction LR
-  [*] --&gt; Created: 收到首条消息
-  Created --&gt; Active: 激活(进入 LLM 循环)
-  Active --&gt; Idle: 无活动超过 idleTimeout
-  Idle --&gt; Active: 新消息
-  Idle --&gt; Archived: 闲置超过 archiveAfter
-  Active --&gt; Closed: 用户主动 /close
-  Closed --&gt; Archived: 归档(默认 7 天后)
-  Archived --&gt; [*]: 删除
-  Closed --&gt; Active: 重新激活
-</div><figcaption>图 5.3 · 6 个状态——Created / Active / Idle / Closed / Archived / （deleted）。</figcaption></figure>
+  style REQ fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style GUARD fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style BLOCK fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
+  style COMP fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style SUM fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style REWRITE fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style RETRY fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style CALL fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style OUT fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 5.2 · 上下文守卫与压缩。压缩是正常路径的一部分，不是失败处理；摘要写回转录后，原请求重试。</figcaption></figure>
 
-  <table>
-<thead><tr><th>状态</th><th>触发</th><th>持续时间</th><th>下一步</th></tr></thead>
-<tbody>
-<tr><td><strong>Created</strong></td><td>首条消息到达</td><td>~0ms</td><td>立即 → Active</td></tr>
-<tr><td><strong>Active</strong></td><td>进入 LLM 循环</td><td>处理期间</td><td>→ Idle / Closed</td></tr>
-<tr><td><strong>Idle</strong></td><td>无活动 <code>idleTimeout</code>（默认 5m）</td><td>~5 分钟</td><td>→ Active（新消息）/ Archived</td></tr>
-<tr><td><strong>Closed</strong></td><td>用户 <code>/close</code></td><td>任意</td><td>→ Archived（7 天后）</td></tr>
-<tr><td><strong>Archived</strong></td><td>闲置超 <code>archiveAfter</code>（默认 30 天）</td><td>永久</td><td>→ 手动删除 / 清理任务</td></tr>
-</tbody>
-</table>
+<h2 id="seg-4">5.4 生命周期与隔离</h2><div class="oc-part-lead"><strong>第四段 · 生命周期</strong>会话什么时候开始、什么时候重置、谁能看到、能做什么，由一组策略决定。这一段把它们串起来。</div>
 
-
-
-  <h3 id="sec-2.3">5.2.3 会话 ID 三元组 + 归档</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">摘要压缩</p>：归档时把 100 条消息压成 200 字摘要 + 关键决策列表。LLM 后续基于摘要继续对话，而不是被 100 条消息淹没。
-
+<h3 id="sec-4.1">5.4.1 重置策略</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>重置换一个 sessionId，不删除历史。旧历史还在，只是当前会话不再引用它。这个区别决定了「重置后还能不能找回上一段对话」。</p>
 </div>
+<p>重置策略有两种模式：`daily` 和 `idle`。`daily` 在每天指定小时（默认凌晨四点）后创建新会话；`idle` 在超过指定空闲分钟数后创建新会话。可以按会话类型覆盖，比如私聊用空闲重置、群聊用每日重置；也可以按通道覆盖。手动 `/new` 和 `/reset` 始终可用。</p>
+<p>判断会话是否过期时，代码比较两个时间：会话开始时间和最后一次交互时间。每日重置看开始时间是否早于今天的重置点；空闲重置看最后交互时间是否超过阈值。两者同时配置时，先到期的那个生效。重置后，元数据指向新的 `sessionId`，旧转录保留归档。</p>
 
-  <p>每个会话有唯一 ID：<code>[channel]:[account]:[peer]</code></p>
+<h3 id="sec-4.2">5.4.2 发送策略与可见性</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>发送策略控制的是「能不能把消息发到这个会话」，不是「能不能处理」。一条消息可以被处理、被记录，但因为策略被拒绝投递。这个区别对排查「处理了但没回复」很关键。</p>
+</div>
+<p>`session.sendPolicy` 是一组规则，按通道、聊天类型、会话键前缀匹配，动作是 `allow` 或 `deny`，未命中时用默认动作。典型用法是禁止 Discord 群组消息、禁止 cron 通知、只允许私聊。会话内还可以用 `/send on`、`/send off`、`/send inherit` 临时覆盖。</p>
+<p>发送策略和 DM 策略不是一回事。DM 策略决定「谁能跟 Bot 建立会话」，发送策略决定「这个会话的消息能不能发出去」。前者在通道层，后者在会话层。两者都配错时，表现可能是「陌生人能聊但收不到回复」，排查要分别看。</p>
 
-  <ul>
-    <li><strong>channel</strong>——通道 ID（<code>telegram</code>、<code>slack</code>、<code>whatsapp</code>)</li>
-    <li><strong>account</strong>——账号 ID（<code>work</code>、<code>personal</code>)</li>
-    <li><strong>peer</strong>——对话方 ID（<code>user:123456</code>、<code>group:-100123</code>)</li>
-  </ul>
+<h3 id="sec-4.3">5.4.3 工作区、沙箱与子会话</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>会话隔离不只靠键。工作区决定文件和记忆的可见范围，沙箱决定进程能碰到什么，子会话决定上下文是否继承。三层都对齐，隔离才是真的。</p>
+</div>
+<p>每个 Agent 可以有自己的工作区，工作区里有 `AGENTS.md`、`SOUL.md`、`USER.md`、`MEMORY.md`、`memory/`、`skills/` 等文件。不同工作区之间默认互不可见。沙箱再把工作区的访问权限收窄到 `none`、`ro` 或 `rw`，并决定是否挂载宿主机路径。</p>
+<p>子会话通过 `sessions_spawn` 派生，拥有独立的会话键和上下文，默认不能继续派生子会话。子会话完成后会把结果通知父会话，并按配置归档。并行专家通道就是在这个机制上再加一层汇总：主 Agent 派生多个子会话，各自分析一个角度，最后合并结果。代价是 token 成倍增加，所以只适合需要多视角的复杂任务。</p>
 
-  <p>例如 <code>telegram:work:user:123456</code> = Telegram 工作账号与用户 123456 的会话。</p>
+<h2 id="seg-5">5.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把会话与状态的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
 
-  <h4 id="sec-2.3.1" data-toc-skip>归档与恢复</h4>
-<pre>{
-  <span>sessions</span>: {
-    <span>archiveAfter</span>: <span>"30d"</span>,        <span>// 30 天后归档</span>
-    <span>idleTimeout</span>: <span>"5m"</span>,         <span>// 5 分钟无活动进入 Idle</span>
-    <span>compressionStrategy</span>: <span>"summary"</span>, <span>// 归档前摘要压缩</span>
-    <span>retentionPolicy</span>: <span>"keep-summary"</span>  <span>// 只保留摘要</span>
-  }
-}</pre>
+<h3 id="sec-5.1">5.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>会话是状态的边界。键决定归属，转录决定记忆，上下文决定这次看到什么，重置决定什么时候换一段记忆。</p>
+</div>
+<p>把这一篇记成一句话：路由生成会话键，键指向元数据和转录；上下文按预算组装，超限时压缩；重置换 sessionId，不删历史。</p>
 
-  <p>归档不是删除——它把完整消息日志压缩成摘要，节省空间但保留上下文。恢复时通过 <code>openclaw resume [sessionId]</code>。</p>
+<h3 id="sec-5.2">5.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>会话键是结构化字符串。</strong>改 `dmScope` 或加账号会改键，历史看起来像丢了，实际是换了引用。</li>
+  <li><strong>元数据和转录分层。</strong>`sessions.json` 可重建，`.jsonl` 是真历史；备份和清理要区别对待。</li>
+  <li><strong>写锁保证同一会话串行。</strong>lane 管运行，写锁管落盘；两者缺一，转录都可能被覆盖。</li>
+  <li><strong>上下文是拼出来的。</strong>系统提示、工具 schema、技能列表、历史、记忆各占一块，压缩主要针对历史和工具结果。</li>
+  <li><strong>重置是换引用，不是删除。</strong>旧转录保留，当前会话指向新的 sessionId；归档和清理是另外的动作。</li>
+</ol>
 
+<h3 id="sec-5.3">5.5.3 下一篇</h3>
+<p>下一篇是第 6 篇《工具与钩子——执行与拦截机制》。会话解决了「记得什么」，工具解决「能做什么」。那一篇会拆开工具来源、工具策略、沙箱后端和钩子链，并给出一次工具调用的完整拦截路径。</p>
 
-
-
-
-  <h2 id="seg-3">5.3 存储三层</h2><div class="oc-part-lead"><strong>第三段 · 存储三层</strong>SQLite 给机器读、Markdown 给人读、Git 给历史留版本——再叠上归档与备份恢复。</div><h3 id="sec-3.1">5.3.1 目录结构</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
+<h3 id="sec-5.4">5.5.4 相关阅读</h3>
 <ul>
-  <li>OpenClaw 的三层记忆体系分别是什么？存储层在其中的基础定位是什么？</li>
-  <li>MEMORY.md 和 memory/YYYY-MM-DD.md 的用途、加载时机、作用域有何区别？</li>
-  <li>索引系统索引哪些文件？索引触发的四种时机分别是什么？</li>
-  <li>什么内容适合写入记忆？什么绝对不写？</li>
-  <li>嵌入缓存和 SQLite 向量加速如何提升检索性能？</li>
+  <li><a href="/2026/11/07/openclaw-02-architecture/"><strong>02 · 核心架构</strong></a>：路由、dispatch 与执行器的位置。</li>
+  <li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 消息通道</strong></a>：账号、身份与 DM 策略。</li>
+  <li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型与运行时</strong></a>：模型选择与故障转移。</li>
+  <li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具与钩子</strong></a>：工具策略、沙箱与拦截。</li>
+  <li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能与延迟</strong></a>：上下文大小与压缩对延迟的影响。</li>
 </ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">设计哲学</p>:<strong>你的状态在你的磁盘上</strong>——没有云依赖，没有 vendor lock-in。<code>cp -r ~/.openclaw/</code> 就能完整备份。
-
-</div>
-
-<pre><span>~/.openclaw/</span>
-├── openclaw.json5                   <span># 主配置</span>
-├── state/
-│   ├── openclaw.sqlite              <span># SQLite 数据库</span>
-│   └── openclaw.sqlite-wal          <span># WAL 日志</span>
-├── memory/
-│   ├── user-[peerId].md             <span># 长期记忆(每用户)</span>
-│   ├── agent-[agentName].md         <span># Agent 偏好</span>
-│   └── shared/                      <span># 跨用户记忆</span>
-├── workspace/
-│   └── [account]/                   <span># 工作目录(每账号)</span>
-├── channels/
-│   └── [name]/[account]/
-│       └── creds.json               <span># 通道凭据(可选加密)</span>
-├── archive/                         <span># 归档会话</span>
-└── .git/                            <span># 可选 Git 版本层</span>
-</pre>
-
-
-
-<h4 id="sec-3.1.1" data-toc-skip>记忆存储层</h4>
-
-<hr>
-<h5 id="deep-01-memory-storage-layer-1" data-toc-skip>三层记忆体系</h5>
-<p>OpenClaw 将记忆抽象为<strong>三层架构</strong>，存储层是最底层的基础设施：</p>
-<figure><div class="mermaid">
-flowchart TB
-    subgraph Layer1["① 记忆存储层 — 文件系统与索引"]
-        direction LR
-        L1_MD["MEMORY.md&lt;br/&gt;长期记忆"]:::file
-        L1_DAY["memory/YYYY-MM-DD.md&lt;br/&gt;每日日志"]:::file
-        L1_IDX["SQLite 索引&lt;br/&gt;FTS5 + 向量 + 缓存"]:::file
-        L1_TOOL["记忆工具接口&lt;br/&gt;memory_search / memory_get"]:::file
-    end
-
-    subgraph Layer2["② 主动检索层 — 查询注入"]
-        direction LR
-        L2_AM["Active Memory&lt;br/&gt;回复前自动检索"]:::active
-        L2_HY["混合搜索&lt;br/&gt;BM25 + 向量融合"]:::active
-    end
-
-    subgraph Layer3["③ 后台整理层 — 整理提升"]
-        direction LR
-        L3_FLUSH["Auto Memory Flush&lt;br/&gt;压缩前存储提醒"]:::consolidate
-        L3_DREAM["Dreaming&lt;br/&gt;三阶段后台整理"]:::consolidate
-        L3_BACK["后端引擎分流&lt;br/&gt;SQLite / QMD / Honcho"]:::consolidate
-    end
-
-    Layer1 --&gt;|"提供索引数据"| Layer2
-    Layer2 --&gt;|"反馈查询模式"| Layer3
-    Layer3 --&gt;|"写入提升记忆"| Layer1
-
-    classDef file fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef active fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef consolidate fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 9.2 · 目录结构</figcaption></figure>
-<h5 id="sec-23-3-1" data-toc-skip>各层职责</h5>
-<table>
-  <thead>
-    <tr><th>层级</th><th>名称</th><th>核心载体</th><th>职责</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>①</strong></td><td><strong>记忆存储层</strong></td><td>MEMORY.md / 每日日志 / SQLite 索引</td><td>持久化记忆数据，提供搜索索引，暴露工具接口</td></tr>
-    <tr><td><strong>②</strong></td><td><strong>主动检索层</strong></td><td>Active Memory / 混合搜索</td><td>在回复前自动检索相关记忆注入上下文</td></tr>
-    <tr><td><strong>③</strong></td><td><strong>后台整理层</strong></td><td>Auto Flush / Dreaming / 后端引擎</td><td>在系统空闲时整理、提升记忆质量</td></tr>
-  </tbody>
-</table>
-<blockquote><p><strong>存储层是三层中最基础的一层。</strong> 没有存储层，主动检索无数据可查，后台整理无文件可写。</p></blockquote>
-<hr>
-<h5 id="deep-01-memory-storage-layer-2" data-toc-skip>两个记忆文件</h5>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 工作区["~/.openclaw/workspace/"]
-        direction TB
-        F1["MEMORY.md&lt;br/&gt;精选的长期记忆&lt;br/&gt;决策 · 偏好 · 事实"]:::long
-        F2["memory/&lt;br/&gt;   ├── 2026-06-01.md&lt;br/&gt;   ├── 2026-06-02.md&lt;br/&gt;   ├── ...&lt;br/&gt;   └── 2026-06-15.md"]:::daily
-        F3[".dreams/&lt;br/&gt;Dreaming 状态&lt;br/&gt;(仅开启时存在)"]:::dream
-    end
-
-    classDef long fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef daily fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef dream fill:#fce7f3,stroke:#ec4899,color:#9d174d
-</div><figcaption>图 9.3 · 目录结构</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>文件</th><th>用途</th><th>加载时机</th><th>作用域</th><th>写入方式</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong><code>MEMORY.md</code></strong></td><td>精选的长期记忆：决策、偏好、持久性事实</td><td>仅主要私人会话</td><td>不在群组中使用</td><td>主动写入 + Deep 阶段写入</td></tr>
-    <tr><td><strong><code>memory/YYYY-MM-DD.md</code></strong></td><td>每日日志（仅追加）：日常笔记、运行上下文</td><td>会话开始时读取今天 + 昨天</td><td>所有会话</td><td>仅追加，自动按日期分隔</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-5-1" data-toc-skip>写入策略</h5>
-<table>
-  <thead>
-    <tr><th>写入时机</th><th>写入位置</th><th>内容类型</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>Agent 主动决策</td><td><code>MEMORY.md</code></td><td>"这个偏好应该记住"</td></tr>
-    <tr><td>Agent 主动决策</td><td><code>memory/YYYY-MM-DD.md</code></td><td>"今天做的这个决策记一下"</td></tr>
-    <tr><td>Auto Memory Flush</td><td><code>memory/YYYY-MM-DD.md</code></td><td>压缩前持久化提醒</td></tr>
-    <tr><td>Dreaming Deep 阶段</td><td><code>MEMORY.md</code></td><td>从短期提升到长期</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-memory-storage-layer-3" data-toc-skip>记忆工具接口</h5>
-<p>存储层暴露两个工具供上层使用：</p>
-<table>
-  <thead>
-    <tr><th>工具</th><th>功能</th><th>返回内容</th><th>启用条件</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong><code>memory_search</code></strong></td><td>语义搜索，按意思找笔记</td><td>片段文本 + 文件路径 + 行范围 + 相似度分数</td><td><code>memorySearch.enabled = true</code></td></tr>
-    <tr><td><strong><code>memory_get</code></strong></td><td>读取特定文件的完整内容</td><td>文件全文（可按行数限制）</td><td>同上</td></tr>
-  </tbody>
-</table>
-<blockquote><p>两个工具仅在 `memorySearch.enabled = true` 时启用。默认启用。</p></blockquote>
-<hr>
-<h5 id="deep-01-memory-storage-layer-4" data-toc-skip>索引管理</h5>
-<h5 id="sec-23-8-1" data-toc-skip>索引内容</h5>
-<table>
-  <thead>
-    <tr><th>文件类型</th><th>是否索引</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>MEMORY.md</code></td><td>是</td><td>长期记忆文件</td></tr>
-    <tr><td><code>memory/**/*.md</code></td><td>是</td><td>所有记忆目录下的 Markdown</td></tr>
-    <tr><td>工作区其他 <code>.md</code></td><td>否</td><td>仅 <code>extraPaths</code> 中显式指定的</td></tr>
-    <tr><td>符号链接目标</td><td>否</td><td>被忽略</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-9-1" data-toc-skip>四种索引触发时机</h5>
-<table>
-  <thead>
-    <tr><th>触发时机</th><th>执行方式</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>会话开始</strong></td><td>同步</td><td>Agent 启动时立即执行索引</td></tr>
-    <tr><td><strong>搜索时</strong></td><td>异步</td><td>如有必要，搜索时异步触发</td></tr>
-    <tr><td><strong>间隔计划</strong></td><td>定时</td><td>按配置的 interval 定时执行</td></tr>
-    <tr><td><strong>文件变化</strong></td><td>防抖 1.5s</td><td>文件变更后等待 1.5s 再索引，避免频繁触发</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-10-1" data-toc-skip>索引存储</h5>
-<pre>~/.openclaw/memory/&lt;agentId&gt;/.sqlite</pre>
-<p>可通过配置自定义：</p>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        store: { path: &quot;~/.openclaw/memory/{agentId}/.sqlite&quot; },
-      },
-    },
-  },
-}</pre>
-<h5 id="sec-23-11-1" data-toc-skip>重新索引触发</h5>
-<p>当以下任一配置变化时，自动重置并重新索引：</p>
-<ul><li>嵌入 provider 变更</li></ul>
-<ul><li>嵌入模型变更</li></ul>
-<ul><li>端点指纹变更</li></ul>
-<ul><li>分块参数变更</li></ul>
-<hr>
-<h5 id="deep-01-memory-storage-layer-5" data-toc-skip>嵌入缓存</h5>
-<p>重复嵌入相同的文本会浪费 API 调用和 Token。嵌入缓存确保<strong>未更改的文本不会重新嵌入</strong>：</p>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        cache: {
-          enabled: true,       // 启用缓存
-          maxEntries: 50000,   // 最大缓存条目
-        },
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>效果</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>减少 API 调用</strong></td><td>未更改文本直接使用缓存向量</td></tr>
-    <tr><td><strong>加速重新索引</strong></td><td>重新索引时跳过已缓存的文本</td></tr>
-    <tr><td><strong>降低 Token 消耗</strong></td><td>避免重复发送相同文本给 embedding provider</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-memory-storage-layer-6" data-toc-skip>SQLite 向量加速</h5>
-<p>当 sqlite-vec 扩展可用时，嵌入存储在本机 SQLite 虚拟表中，向量距离查询在数据库内执行：</p>
-<table>
-  <thead>
-    <tr><th>状态</th><th>查询方式</th><th>性能</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>sqlite-vec 可用</td><td>数据库内虚拟表查询</td><td>最快</td></tr>
-    <tr><td>sqlite-vec 不可用</td><td>进程内余弦相似度计算</td><td>较慢</td></tr>
-  </tbody>
-</table>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        store: {
-          vector: {
-            enabled: true,
-            extensionPath: &quot;/path/to/sqlite-vec&quot;,
-          },
-        },
-      },
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-01-memory-storage-layer-7" data-toc-skip>额外记忆路径</h5>
-<p>可以将工作区外的目录也纳入记忆索引：</p>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        extraPaths: [&quot;../team-docs&quot;, &quot;/srv/shared-notes/overview.md&quot;],
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>规则</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>路径类型</strong></td><td>绝对路径或相对于工作区</td></tr>
-    <tr><td><strong>目录扫描</strong></td><td>递归扫描 <code>.md</code> 文件</td></tr>
-    <tr><td><strong>符号链接</strong></td><td>被忽略</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-memory-storage-layer-8" data-toc-skip>适合 vs 不适合</h5>
-<figure><div class="mermaid">
-flowchart TB
-    subgraph 适合["适合写入"]
-        L1["长期偏好&lt;br/&gt;回答先给结论再展开"]
-        L2["项目规则&lt;br/&gt;main 分支不能直接推送"]
-        L3["重要事实&lt;br/&gt;团队使用 Asia/Shanghai 时区"]
-        L4["决策记录&lt;br/&gt;选择 TypeScript 而非 Python"]
-    end
-
-    subgraph 边界["谨慎写入"]
-        G1["半结构化链接&lt;br/&gt;接口文档地址"]
-        G2["临时计划&lt;br/&gt;本周开发目标是..."]
-        G3["个人备注&lt;br/&gt;Alice 喜欢简洁回复"]
-    end
-
-    subgraph 禁止["绝对不写"]
-        B1["密码 / API Key / Token"]
-        B2["一次性验证码"]
-        B3["临时的过期链接"]
-        B4["个人隐私&lt;br/&gt;身份证 / 地址"]
-    end
-
-    style 适合 fill:#d1fae5,stroke:#10b981,color:#065f46
-    style 边界 fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    style 禁止 fill:#fee2e2,stroke:#ef4444,color:#991b1b
-</div><figcaption>图 9.4 · 目录结构</figcaption></figure>
-<hr>
-<h5 id="deep-01-memory-storage-layer-9" data-toc-skip>快速检查命令</h5>
-<table>
-  <thead>
-    <tr><th>命令</th><th>用途</th><th>属于哪层</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong><code>/status</code></strong></td><td>查看窗口使用率和会话设置</td><td>全局</td></tr>
-    <tr><td><strong><code>/context list</code></strong></td><td>注入的文件 + 大致大小</td><td>存储层</td></tr>
-    <tr><td><strong><code>/memory status</code></strong></td><td>查看记忆系统状态（后端类型、索引数）</td><td>存储层</td></tr>
-    <tr><td><strong><code>/memory search <query></code></strong></td><td>手动搜索记忆</td><td>检索层</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-02-active-retrieval-1">02 - 主动检索层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-consolidation-backends-1">03 - 后台整理层</a> · <a href="/2026/11/07/openclaw-10-source-walkthrough/#deep-05-workspace-config-1">09 - 工作区配置</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-compaction-pruning-1">05 - 压缩与修剪</a></p></blockquote>
-
-
-
-
-
-
-
-  <h3 id="sec-3.2">5.3.2 SQLite · 任务控制</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>SQLite 存的是机器要读的状态：任务、队列、索引。选它是因为它<strong>事务安全、能并发写、随时可查</strong>——排查问题时这三点比「能存多少」更重要。</p>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 1 · 机器查询</span>
-    <h4 id="sec-3.2.1" data-toc-skip>SQLite · 机器可读</h4>
-    <p><strong>位置</strong>:<code>state/openclaw.sqlite</code></p>
-    <p><strong>模式</strong>：WAL（Write-Ahead Logging）— 读不阻塞写，适合长会话持续写入。</p>
-    <p><strong>规模</strong>：10-100 MB（取决于活跃会话数）</p>
-
-    <p><strong>主要表</strong>:</p>
-    <table>
-      <thead><tr><th>表</th><th>字段（部分）</th><th>用途</th></tr></thead>
-      <tbody>
-        <tr><td>sessions</td><td>id · channel · account · peer · state · created_at</td><td>会话元数据</td></tr>
-        <tr><td>messages</td><td>id · session_id · role · content · tool_calls · timestamp</td><td>完整消息日志</td></tr>
-        <tr><td>tool_calls</td><td>id · message_id · name · args · result · duration</td><td>工具调用记录</td></tr>
-        <tr><td>turns</td><td>id · session_id · prompt_tokens · completion_tokens · cost</td><td>token / 成本统计</td></tr>
-        <tr><td>events</td><td>id · session_id · type · payload · ts</td><td>事件流（审计）</td></tr>
-        <tr><td>metrics</td><td>key · value · ts</td><td>运行指标</td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>为什么用 SQLite</strong>:</p>
-    <ul>
-      <li><strong>零配置</strong>——无需启动服务</li>
-      <li><strong>单文件备份</strong> — <code>cp</code> 就行</li>
-      <li><strong>事务支持</strong>——ACID 保证</li>
-      <li><strong>性能足够</strong>——单进程读写无压力</li>
-      <li><strong>WAL 并发</strong>——读不阻塞写</li>
-    </ul>
-</div>
-
-
-
-  <h3 id="sec-3.3">5.3.3 Markdown · 长期记忆</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>检索层的两种触发机制——被动工具调用和主动预检索——各自的调用时序和适用场景？</li>
-  <li>Active Memory 为什么默认谨慎开启？延迟、费用和安全的权衡是什么？</li>
-  <li>混合搜索（BM25 + 向量）的合并算法如何计算结果权重？</li>
-  <li>Embedding Provider 的自动选择顺序是怎样的？如何配置本地或远程 Provider？</li>
-</ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">自动更新</p>：OpenClaw 在每轮对话结束后，自动把重要信息（偏好、决策、事实）写入 Markdown——用户也可手动编辑。
-
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 2 · 人类编辑</span>
-    <h4 id="sec-3.3.1" data-toc-skip>Markdown · 人类可读</h4>
-    <p><strong>位置</strong>:<code>memory/</code> 目录</p>
-    <p><strong>格式</strong>：标准 Markdown + YAML frontmatter</p>
-
-<pre>---
-peer: "user:123456"
-created: "2026-08-15T10:30:00Z"
-updated: "2026-08-31T14:22:00Z"
-trust: "verified"
-tags: ["preferences", "work"]
----
-
-<span># 用户记忆</span>
-
-## 偏好
-- 工作 bot 用 Sonnet
-- 个人 bot 用本地 qwen2.5
-- 不要 Markdown 加粗,简洁风格
-
-## 重要决策
-- 2026-08-15:决定用 Slack 而非 Teams(更好的 API)
-- 2026-08-20:开启 prompt caching,月省 $40
-
-## 待办
-- [ ] 配置企业微信(周末)
-- [ ] 调研 vLLM 性能(下月)
-</pre>
-
-    <p><strong>三类记忆文件</strong>:</p>
-    <ul>
-      <li><code>user-[peerId].md</code>——单个用户的偏好/历史</li>
-      <li><code>agent-[name].md</code>——Agent 行为偏好</li>
-      <li><code>shared/*.md</code>——跨用户共享知识</li>
-    </ul>
-
-    <p><strong>为什么用 Markdown</strong>:</p>
-    <ul>
-      <li><strong>人类可读</strong>——用户能直接编辑</li>
-      <li><strong>git diff 友好</strong>——变更可审计</li>
-      <li><strong>编辑器友好</strong>——VS Code / Obsidian 直接打开</li>
-      <li><strong>可被 LLM 读</strong>——直接作为 Prompt 上下文</li>
-    </ul>
-</div>
-
-
-
-<h4 id="sec-3.3.2" data-toc-skip>主动检索层</h4>
-
-<hr>
-<h5 id="deep-02-active-retrieval-1" data-toc-skip>检索层在记忆体系中的位置</h5>
-<p>检索层是三层记忆体系中的<strong>中间层</strong>，承上启下：</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 存储层["① 存储层 （下方）"]
-S["MEMORY.md + 每日日志&lt;br/&gt;SQLite 索引（FTS5 + 向量）"]:::store
-    end
-
-    subgraph 检索层["② 检索层 （当前）— 查询与注入"]
-direction TB
-        R1["被动调用&lt;br/&gt;memory_search / memory_get&lt;br/&gt;Agent 或用户显式请求"]:::passive
-        R2["主动预检索&lt;br/&gt;Active Memory&lt;br/&gt;回复前自动派发子任务"]:::active
-        R3["搜索算法&lt;br/&gt;向量余弦相似度 + BM25 FTS5&lt;br/&gt;→ 混合加权"]:::algo
-    end
-
-    subgraph 整理层["③ 整理层 （上方）"]
-C["Auto Flush / Dreaming&lt;br/&gt;三阶段提升 + 后端引擎"]:::consolidate
-    end
-
-    S --&gt;|"读取索引"| R1
-    S --&gt;|"读取索引"| R2
-    R1 --&gt;|"结果"| R3
-    R2 --&gt;|"结果"| R3
-    R3 --&gt;|"相关记忆"| C
-
-    classDef store fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef passive fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef active fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef algo fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef consolidate fill:#f1f5f9,stroke:#64748b,color:#1e293b
-</div><figcaption>图 11.2 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-19-1" data-toc-skip>被动 vs 主动对比</h5>
-<table>
-  <thead>
-    <tr><th>维度</th><th>被动调用（memory_search）</th><th>主动预检索（Active Memory）</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>触发方式</strong></td><td>Agent 或用户显式调用</td><td>每次主回复生成前自动触发</td></tr>
-    <tr><td><strong>时机</strong></td><td>Agent 决定需要记忆时</td><td>每次消息处理，回复之前</td></tr>
-    <tr><td><strong>可见性</strong></td><td>Agent 可控制调用与否</td><td>对 Agent 透明，无法干预</td></tr>
-    <tr><td><strong>延迟影响</strong></td><td>无额外延迟（按需调用）</td><td>每次回复增加约 15s 延迟（可配置）</td></tr>
-    <tr><td><strong>费用影响</strong></td><td>仅 Tool 调用费用</td><td>额外的模型子任务调用</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-02-active-retrieval-2" data-toc-skip>被动检索：记忆工具</h5>
-<table>
-  <thead>
-    <tr><th>工具</th><th>功能</th><th>返回内容</th><th>启用条件</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong><code>memory_search</code></strong></td><td>语义搜索，按意思找笔记</td><td>片段文本 + 文件路径 + 行范围 + 相似度分数</td><td><code>memorySearch.enabled = true</code></td></tr>
-    <tr><td><strong><code>memory_get</code></strong></td><td>读取特定文件的完整内容</td><td>文件全文（可按行数限制）</td><td>同上</td></tr>
-  </tbody>
-</table>
-<blockquote><p>两个工具仅在 `memorySearch.enabled = true` 时可用。默认启用。</p></blockquote>
-<hr>
-<h5 id="deep-02-active-retrieval-3" data-toc-skip>主动预检索：Active Memory</h5>
-<p>普通记忆像一本笔记本，模型要想起来通常得自己决定去翻。Active Memory 更主动：<strong>在主回复生成前，先派一个小的记忆子任务，看看有没有相关记忆值得带进来。</strong></p>
-<h5 id="sec-23-22-1" data-toc-skip>调用时序</h5>
-<figure><div class="mermaid">
-sequenceDiagram
-    participant U as 用户消息
-    participant AM as Active Memory
-    participant MEM as 记忆系统
-    participant AG as Agent
-
-    Note over U,AG: 回复前阶段
-    U-&gt;&gt;AM: 消息到达
-    AM-&gt;&gt;AM: ① 构建记忆查询 queryMode + promptStyle
-    AM-&gt;&gt;MEM: ② memory_search（timeoutMs=15s）
-    MEM--&gt;&gt;AM: ③ 返回相关记忆片段
-
-    Note over U,AG: 回复阶段
-    AM-&gt;&gt;AG: ④ 记忆注入上下文
-    AG-&gt;&gt;AG: ⑤ 开始回复（已携带记忆线索）
-</div><figcaption>图 11.3 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-23-1" data-toc-skip>适合场景</h5>
-<table>
-  <thead>
-    <tr><th>场景</th><th>说明</th><th>效果</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>长期偏好</strong></td><td>Agent 记得你的风格偏好</td><td>回复更贴合个人习惯</td></tr>
-    <tr><td><strong>长期聊天</strong></td><td>经常和同一个 Agent 聊天</td><td>对话连续性更好</td></tr>
-    <tr><td><strong>主动关联</strong></td><td>不想每次都手动说"去查记忆"</td><td>自动关联相关信息</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-24-1" data-toc-skip>为什么默认谨慎</h5>
-<table>
-  <thead>
-    <tr><th>影响</th><th>说明</th><th>缓解措施</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>增加延迟</strong></td><td>回复前多跑一步记忆子任务</td><td>设置 <code>timeoutMs</code>（默认 15s），超时跳过</td></tr>
-    <tr><td><strong>增加费用</strong></td><td>额外的模型调用</td><td>限定 <code>allowedChatTypes</code> 和 <code>agents</code> 白名单</td></tr>
-    <tr><td><strong>权限控制</strong></td><td>需要控制哪些 Agent 可启用</td><td><code>agents: ["main"]</code> 白名单</td></tr>
-    <tr><td><strong>群聊风险</strong></td><td>避免把 A 的记忆用到 B 的回复</td><td><code>allowedChatTypes: ["direct"]</code> 禁止群聊</td></tr>
-  </tbody>
-</table>
-<blockquote><p><strong>新手建议</strong>：先只在私聊、主 Agent 上启用。确认影响不大后可逐步扩大范围。</p></blockquote>
-<h5 id="sec-23-25-1" data-toc-skip>配置</h5>
-<pre>{
-  plugins: {
-    entries: {
-      &quot;active-memory&quot;: {
-        enabled: true,
-        config: {
-          enabled: true,              // 总开关
-          agents: [&quot;main&quot;],           // 生效的 Agent 白名单
-          allowedChatTypes: [&quot;direct&quot;], // direct | group | thread
-          queryMode: &quot;recent&quot;,        // recent | semantic
-          promptStyle: &quot;balanced&quot;,    // concise | balanced | detailed
-          timeoutMs: 15000,           // 超时后跳过记忆继续回复
-        },
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>参数</th><th>可选值</th><th>默认值</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>queryMode</code></td><td><code>recent</code> / <code>semantic</code></td><td><code>recent</code></td><td><code>recent</code>： 最近记忆优先； <code>semantic</code>： 语义相关性优先</td></tr>
-    <tr><td><code>promptStyle</code></td><td><code>concise</code> / <code>balanced</code> / <code>detailed</code></td><td><code>balanced</code></td><td>记忆注入提示词的详细程度</td></tr>
-    <tr><td><code>timeoutMs</code></td><td>毫秒</td><td>15000</td><td>记忆查询超时，超时后跳过记忆直接回复</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-26-1" data-toc-skip>会话内开关</h5>
-<pre># 查看状态
-/active-memory status
-
-# 当前会话开关
-/active-memory on           # 启用
-/active-memory off          # 关闭
-
-# 全局开关
-/active-memory on --global   # 全局启用
-/active-memory off --global  # 全局关闭</pre>
-<hr>
-<h5 id="deep-02-active-retrieval-4" data-toc-skip>混合搜索（BM25 + 向量）</h5>
-<h5 id="sec-23-28-1" data-toc-skip>为什么需要混合搜索</h5>
-<table>
-  <thead>
-    <tr><th>搜索类型</th><th>优势</th><th>劣势</th><th>Token 要求</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>向量搜索</strong> </td><td>语义匹配（"Mac Studio" → "gateway host"）</td><td>精确 Token 匹配弱</td><td>需要嵌入模型</td></tr>
-    <tr><td><strong>BM25 搜索</strong> </td><td>精确 Token（ID、环境变量、代码符号）</td><td>改述能力弱</td><td>无需嵌入模型</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-29-1" data-toc-skip>合并算法</h5>
-<figure><div class="mermaid">
-flowchart LR
-    S1["① 向量搜索&lt;br/&gt;取 top-N × candidateMultiplier&lt;br/&gt;按余弦相似度降序"]:::vec
-    S2["② BM25 搜索&lt;br/&gt;取 top-N × candidateMultiplier&lt;br/&gt;按 FTS5 排名"]:::bm
-    S3["③ BM25 rank → score&lt;br/&gt;textScore = 1 / (1 + max(0, rank))"]:::calc
-    S4["④ 加权合并&lt;br/&gt;finalScore = vectorWeight × vectorScore&lt;br/&gt;+ textWeight × textScore"]:::calc
-    S5["⑤ 按 finalScore 降序&lt;br/&gt;取 top-N 返回"]:::result
-
-    S1 --&gt; S3 --&gt; S4
-    S2 --&gt; S3
-    S4 --&gt; S5
-
-    classDef vec fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef bm fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef calc fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef result fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 11.4 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-30-1" data-toc-skip>配置</h5>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        query: {
-          hybrid: {
-            enabled: true,            // 启用混合搜索
-            vectorWeight: 0.7,        // 向量权重（0~1）
-            textWeight: 0.3,          // BM25 权重（0~1）
-            candidateMultiplier: 4,   // 候选集倍数
-          },
-        },
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>参数</th><th>说明</th><th>默认值</th><th>效果</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>vectorWeight</code></td><td>向量分数权重</td><td>0.7</td><td>越高 → 语义匹配越重要</td></tr>
-    <tr><td><code>textWeight</code></td><td>BM25 分数权重</td><td>0.3</td><td>越高 → 关键词匹配越重要</td></tr>
-    <tr><td><code>candidateMultiplier</code></td><td>候选集倍数</td><td>4</td><td>越高 → 召回越全，但计算越多</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-02-active-retrieval-5" data-toc-skip>Embedding Provider</h5>
-<figure><div class="mermaid">
-flowchart TB
-    START["memorySearch 启用"]:::start
-    --&gt; C1{"local.modelPath 存在?"}:::check
-    C1 --&gt;|是| LOCAL["local&lt;br/&gt;GGUF 本地模型&lt;br/&gt;隐私优先"]:::ok
-    C1 --&gt;|否| C2{"OpenAI Key&lt;br/&gt;可解析?"}:::check
-    C2 --&gt;|是| OAI["openai&lt;br/&gt;text-embedding-3-small&lt;br/&gt;默认远程"]:::ok
-    C2 --&gt;|否| C3{"Gemini Key&lt;br/&gt;可解析?"}:::check
-    C3 --&gt;|是| GEM["gemini&lt;br/&gt;gemini-embedding-001&lt;br/&gt;原生支持"]:::ok
-    C3 --&gt;|否| C4{"Voyage Key&lt;br/&gt;可解析?"}:::check
-    C4 --&gt;|是| VOY["voyage&lt;br/&gt;voyage-2"]:::ok
-    C4 --&gt;|否| DISABLE["禁用 memory search&lt;br/&gt;无可用 Provider"]:::no
-
-    classDef start fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef check fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef ok fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef no fill:#fee2e2,stroke:#ef4444,color:#991b1b
-</div><figcaption>图 11.5 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-32-1" data-toc-skip>Provider 一览</h5>
-<table>
-  <thead>
-    <tr><th>Provider</th><th>模型</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>OpenAI</strong></td><td><code>text-embedding-3-small</code>, <code>text-embedding-3-large</code></td><td>默认远程</td></tr>
-    <tr><td><strong>Gemini</strong></td><td><code>gemini-embedding-001</code></td><td>原生支持</td></tr>
-    <tr><td><strong>Voyage</strong></td><td>voyage 系列</td><td>可用</td></tr>
-    <tr><td><strong>Mistral</strong></td><td>Mistral 嵌入</td><td>可用</td></tr>
-    <tr><td><strong>Ollama</strong></td><td>本地 Ollama</td><td>本地部署</td></tr>
-    <tr><td><strong>Local</strong></td><td>GGUF 模型（hf： URI）</td><td>完全离线</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-33-1" data-toc-skip>配置示例</h5>
-<p><strong>OpenAI（默认）</strong>：</p>
-<pre>{
-  agents: { defaults: { memorySearch: { provider: &quot;openai&quot;, model: &quot;text-embedding-3-small&quot; } } },
-}</pre>
-<p><strong>Gemini（原生）</strong>：</p>
-<pre>{
-  agents: { defaults: { memorySearch: { provider: &quot;gemini&quot;, model: &quot;gemini-embedding-001&quot;, remote: { apiKey: &quot;YOUR_KEY&quot; } } } },
-}</pre>
-<p><strong>本地模式（隐私优先）</strong>：</p>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        provider: &quot;local&quot;,
-        local: {
-          modelPath: &quot;hf:ggml-org/.../embeddinggemma-300m-qat-Q8_0.gguf&quot;,
-          modelCacheDir: &quot;~/.openclaw/model-cache&quot;,
-        },
-      },
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-02-active-retrieval-6" data-toc-skip>Auto Memory Flush——检索层与整理层的衔接</h5>
-<p>当上下文窗口接近上限、即将触发压缩时，检索层会执行一次<strong>静默记忆刷新</strong>，这是检索层与整理层的衔接点：</p>
-<figure><div class="mermaid">
-sequenceDiagram
-    participant CE as 上下文引擎
-    participant AG as Agent
-    participant MEM as 记忆文件
-
-    Note over CE,MEM: 上下文窗口接近上限
-    CE-&gt;&gt;AG: 触发静默刷新
-    AG-&gt;&gt;MEM: 写入 memory/YYYY-MM-DD.md
-    MEM--&gt;&gt;AG: 写入完成
-    AG--&gt;&gt;CE: NO_REPLY（对用户透明）
-    Note over CE,MEM: 继续压缩 → 进入整理层
-</div><figcaption>图 11.6 · Markdown · 长期记忆</figcaption></figure>
-<pre>{
-  agents: {
-    defaults: {
-      compaction: {
-        reserveTokensFloor: 20000,
-        memoryFlush: {
-          enabled: true,
-          softThresholdTokens: 4000,
-          prompt: &quot;Write any lasting notes to memory/YYYY-MM-DD.md; reply with NO_REPLY if nothing to store.&quot;,
-        },
-      },
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-02-active-retrieval-7" data-toc-skip>会话记忆搜索（实验性）</h5>
-<p>还可以索引历史会话记录并通过 `memory_search` 搜索：</p>
-<pre>{
-  agents: {
-    defaults: {
-      memorySearch: {
-        experimental: { sessionMemory: true },
-        sources: [&quot;memory&quot;, &quot;sessions&quot;],
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>参数</th><th>默认值</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>deltaBytes</code></td><td>100000</td><td>~100 KB 触发索引</td></tr>
-    <tr><td><code>deltaMessages</code></td><td>50</td><td>JSONL 行数阈值</td></tr>
-  </tbody>
-</table>
-<blockquote><p>会话索引是选择加入的，按智能体隔离。需要先显式启用。</p></blockquote>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-01-memory-storage-layer-1">01 - 记忆存储层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-consolidation-backends-1">03 - 后台整理层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-compaction-pruning-1">05 - 压缩与修剪</a> · <a href="/2026/11/07/openclaw-10-source-walkthrough/#deep-05-workspace-config-1">09 - 工作区配置</a></p></blockquote>
-
-
-
-
-<h4 id="sec-3.3.3" data-toc-skip>后台整理层</h4>
-<div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>整理层的两种整理机制——Auto Memory Flush 和 Dreaming——在触发时机和写入目标上有什么区别？</li>
-  <li>Dreaming 的三阶段（Light/REM/Deep）各自做什么？长期记忆最终由哪个阶段写入？</li>
-  <li>三种记忆后端（内置 SQLite / QMD / Honcho）的定位、安装要求和适用场景？</li>
-  <li>"为什么搜不到记忆"的 6 种常见原因和排查步骤？</li>
-</ul>
-</div>
-<hr>
-<h5 id="deep-03-consolidation-backends-1" data-toc-skip>整理层在记忆体系中的位置</h5>
-<p>整理层是三层记忆体系的<strong>最上层</strong>，负责在后台整理、提升记忆质量：</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 检索层["② 检索层 （下方）"]
-R["memory_search / Active Memory&lt;br/&gt;混合搜索 → 返回结果"]:::retrieval
-    end
-
-    subgraph 整理层["③ 整理层 （当前）— 整理与提升"]
-direction TB
-        E1["Auto Memory Flush&lt;br/&gt;压缩前触发&lt;br/&gt;写入 memory/YYYY-MM-DD.md"]:::flush
-        E2["Dreaming&lt;br/&gt;空闲时运行&lt;br/&gt;Light → REM → Deep"]:::dream
-    end
-
-    subgraph 后端["后端引擎 — 存储底座"]
-direction TB
-        B1["内置 SQLite&lt;br/&gt;默认零配置"]:::sqlite
-        B2["QMD &lt;br/&gt;本地搜索增强"]:::qmd
-        B3["Honcho &lt;br/&gt;外部服务管理"]:::honcho
-    end
-
-    R --&gt;|"写入提示"| E1
-    R --&gt;|"查询模式反馈"| E2
-    E1 --&gt;|"持久化"| B1 &amp; B2 &amp; B3
-    E2 --&gt;|"提升到长期"| B1 &amp; B2 &amp; B3
-
-    classDef retrieval fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef flush fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef dream fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef sqlite fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef qmd fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef honcho fill:#f1f5f9,stroke:#64748b,color:#1e293b
-</div><figcaption>图 11.7 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-38-1" data-toc-skip>两种整理机制对比</h5>
-<table>
-  <thead>
-    <tr><th>维度</th><th>Auto Memory Flush </th><th>Dreaming </th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>触发时机</strong></td><td>上下文窗口接近上限时</td><td>系统空闲时后台运行</td></tr>
-    <tr><td><strong>频率</strong></td><td>每次压缩周期前</td><td>持续运行，分阶段递进</td></tr>
-    <tr><td><strong>写入目标</strong></td><td><code>memory/YYYY-MM-DD.md</code></td><td><code>MEMORY.md</code>（仅 Deep 阶段）</td></tr>
-    <tr><td><strong>对用户可见</strong></td><td>完全透明</td><td>静默运行</td></tr>
-    <tr><td><strong>复杂度</strong></td><td>默认启用</td><td>默认关闭，进阶功能</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-consolidation-backends-2" data-toc-skip>Auto Memory Flush（压缩前刷新）</h5>
-<p>当上下文窗口接近上限时，OpenClaw 在执行压缩<strong>之前</strong>触发一次静默智能体轮次，提醒模型将重要信息写入持久记忆：</p>
-<figure><div class="mermaid">
-sequenceDiagram
-    participant CE as 上下文引擎
-    participant AG as Agent
-    participant MEM as memory/YYYY-MM-DD.md
-
-    Note over CE,MEM: 距离上限不足 reserveTokensFloor + softThresholdTokens
-    CE-&gt;&gt;AG: 触发静默记忆刷新
-    AG-&gt;&gt;MEM: 写入持久笔记
-    MEM--&gt;&gt;AG: 写入完成
-    AG--&gt;&gt;CE: NO_REPLY（对用户透明）
-    Note over CE,MEM: 继续执行压缩
-</div><figcaption>图 11.8 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-40-1" data-toc-skip>触发条件</h5>
-<pre>触发阈值 = contextWindow - reserveTokensFloor - softThresholdTokens
-当已用 Token 超过此阈值 → 执行刷新</pre>
-<table>
-  <thead>
-    <tr><th>参数</th><th>默认值</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>reserveTokensFloor</code></td><td>20000</td><td>压缩后保留 Token 下限</td></tr>
-    <tr><td><code>softThresholdTokens</code></td><td>4000</td><td>距离上限还有多少 Token 时触发刷新</td></tr>
-    <tr><td><code>enabled</code></td><td>true</td><td>是否启用自动刷新</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-41-1" data-toc-skip>配置</h5>
-<pre>{
-  agents: {
-    defaults: {
-      compaction: {
-        reserveTokensFloor: 20000,
-        memoryFlush: {
-          enabled: true,
-          softThresholdTokens: 4000,
-          prompt: &quot;Write any lasting notes to memory/YYYY-MM-DD.md; reply with NO_REPLY if nothing to store.&quot;,
-        },
-      },
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-03-consolidation-backends-3" data-toc-skip>Dreaming（后台记忆整理）</h5>
-<p>Dreaming 是 OpenClaw 的<strong>后台记忆整理系统</strong>，会在系统空闲时运行，把短期信号慢慢整理，将真正重要的内容提升到长期记忆。</p>
-<blockquote><p>默认关闭，属于进阶功能。先理解记忆搜索和主动记忆后，再考虑开启。</p></blockquote>
-<h5 id="sec-23-43-1" data-toc-skip>三阶段逐步递进</h5>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph Light["Light 阶段"]
-direction LR
-        L1["扫描近期文件变化"]:::light
-        L2["归纳总结当前状态"]:::light
-        L3["写入 .dreams/ 工作区"]:::light
-        L4["不写 MEMORY.md"]:::light
-    end
-
-    subgraph REM["REM 阶段"]
-direction LR
-        R1["跨文件关联分析"]:::rem
-        R2["识别反复出现的主题"]:::rem
-        R3["抽取核心模式"]:::rem
-        R4["不写 MEMORY.md"]:::rem
-    end
-
-    subgraph Deep["Deep 阶段"]
-direction LR
-        D1["按 4 项因素评分"]:::deep
-        D2["排序 + 权重计算"]:::deep
-        D3["提升到长期记忆"]:::deep
-        D4["写入 MEMORY.md"]:::deep
-    end
-
-    Light --&gt;|"基础整理完成"| REM --&gt;|"主题抽取完成"| Deep
-    Deep --&gt;|"空闲后&lt;br/&gt;再次循环"| Light
-
-    classDef light fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef rem fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef deep fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 11.9 · Markdown · 长期记忆</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>阶段</th><th>类比</th><th>做什么</th><th>频率</th><th>输出</th><th>写 MEMORY.md？</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>Light</strong> </td><td>先收拾桌面</td><td>扫描变更、归纳当前状态</td><td>高</td><td><code>.dreams/</code> 工作区</td><td>否</td></tr>
-    <tr><td><strong>REM</strong> </td><td>再看出规律</td><td>关联分析、识别反复出现的想法</td><td>中</td><td><code>.dreams/</code> 主题</td><td>否</td></tr>
-    <tr><td><strong>Deep</strong> </td><td>纸条入文件夹</td><td>评分排序、提升到长期</td><td>低</td><td><strong><code>MEMORY.md</code></strong></td><td>是</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-44-1" data-toc-skip>提升决策因素</h5>
-<table>
-  <thead>
-    <tr><th>因素</th><th>权重影响</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>分数</strong></td><td>高</td><td>记忆自身的质量评分（相关性、完整性）</td></tr>
-    <tr><td><strong>出现次数</strong></td><td>高</td><td>同一主题反复出现 → 越重要</td></tr>
-    <tr><td><strong>查询多样性</strong></td><td>中</td><td>被多种不同方式查询到 → 越相关</td></tr>
-    <tr><td><strong>时间因素</strong></td><td>低</td><td>新近出现的记忆短期权重更高</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-45-1" data-toc-skip>输出文件</h5>
-<table>
-  <thead>
-    <tr><th>输出</th><th>用途</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>memory/.dreams/</code></td><td>机器状态、阶段信号、锁、检查点</td></tr>
-    <tr><td><code>DREAMS.md</code></td><td>给人看的梦境日记</td></tr>
-    <tr><td><code>MEMORY.md</code></td><td>真正长期记忆，仅由 Deep 阶段写入</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-consolidation-backends-4" data-toc-skip>三种后端引擎</h5>
-<h5 id="sec-23-47-1" data-toc-skip>全面对比</h5>
-<table>
-  <thead>
-    <tr><th>维度</th><th>内置 SQLite </th><th>QMD </th><th>Honcho </th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>定位</strong></td><td>零配置默认引擎</td><td>本地搜索增强</td><td>外部服务管理</td></tr>
-    <tr><td><strong>安装</strong></td><td>无需额外步骤</td><td>Bun + QMD CLI</td><td>独立服务部署</td></tr>
-    <tr><td><strong>搜索方式</strong></td><td>BM25 + 向量（sqlite-vec）</td><td>BM25 + 向量 + rerank</td><td>依赖服务实现</td></tr>
-    <tr><td><strong>独有能力</strong></td><td>—</td><td>query expansion， extra paths， 会话索引</td><td>多环境共享、复杂权限</td></tr>
-    <tr><td><strong>模型要求</strong></td><td>可选本地或远程 embedding</td><td>本地 GGUF 模型</td><td>依赖服务配置</td></tr>
-    <tr><td><strong>维护成本</strong></td><td>零维护</td><td>需关注版本更新</td><td>需运维服务</td></tr>
-    <tr><td><strong>适用场景</strong></td><td>单机 / 小团队</td><td>本地资料增强</td><td>企业级多环境</td></tr>
-    <tr><td><strong>推荐时机</strong></td><td><strong>新手首选</strong></td><td>需要搜索增强时升级</td><td>已有基础设施时</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-48-1" data-toc-skip>内置 SQLite——默认推荐</h5>
-<p><strong>不需要额外部署数据库</strong>：</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 技术栈["SQLite 记忆引擎"]
-direction LR
-        T1["SQLite&lt;br/&gt;本地数据库"]:::tech
-        T2["FTS5&lt;br/&gt;全文搜索"]:::tech
-        T3["sqlite-vec&lt;br/&gt;向量搜索（可选）"]:::tech
-        T4["嵌入缓存&lt;br/&gt;避免重复 API"]:::tech
-    end
-
-    classDef tech fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 11.10 · Markdown · 长期记忆</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>组件</th><th>说明</th><th>是否需要安装</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>SQLite</strong></td><td>本地数据库文件</td><td>内置支持</td></tr>
-    <tr><td><strong>FTS5</strong></td><td>全文搜索，关键词匹配</td><td>SQLite 自带</td></tr>
-    <tr><td><strong>sqlite-vec</strong></td><td>向量搜索扩展</td><td>可选，有则加速</td></tr>
-    <tr><td><strong>嵌入缓存</strong></td><td>避免重复嵌入相同文本</td><td>默认启用</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-49-1" data-toc-skip>QMD 后端——本地搜索增强</h5>
-<p>QMD = 结合了 BM25 + 向量 + 重排序的本地优先搜索辅助程序。</p>
-<blockquote><p>类比：内置 SQLite 是随身小本子，QMD 是带目录的资料柜。</p></blockquote>
-<pre>{
-  memory: {
-    backend: &quot;qmd&quot;,             // 切换到 QMD
-    citations: &quot;auto&quot;,
-    qmd: {
-      includeDefaultMemory: true,
-      update: {
-        interval: &quot;5m&quot;,          // 索引更新间隔
-        debounceMs: 15000,
-        onBoot: true,
-        embedInterval: &quot;5m&quot;,
-      },
-      limits: {
-        maxResults: 6,           // 最大返回数
-        maxSnippetChars: 700,
-        maxInjectedChars: 4000,
-        timeoutMs: 4000,         // 搜索超时
-      },
-      paths: [
-        { name: &quot;docs&quot;, path: &quot;~/notes&quot;, pattern: &quot;**/*.md&quot; },
-      ],
-    },
-  },
-}</pre>
-<p><strong>前提条件</strong>：</p>
-<ul><li>`memory.backend = "qmd"` 选择启用</li></ul>
-<ul><li>安装 QMD CLI：`bun install -g https：//github.com/tobi/qmd`</li></ul>
-<ul><li>需要 Bun + SQLite（macOS： `brew install sqlite`）</li></ul>
-<ul><li>首次使用时从 HuggingFace 自动下载 GGUF 模型</li></ul>
-<h5 id="sec-23-50-1" data-toc-skip>Honcho 后端——外部服务</h5>
-<p>外部记忆服务路线，适合已有 Honcho 基础设施的场景。</p>
-<table>
-  <thead>
-    <tr><th>适合</th><th>不适合</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>已有 Honcho 基础设施</td><td>新手第一次安装</td></tr>
-    <tr><td>多个环境共享记忆后端</td><td>单机家庭网关</td></tr>
-    <tr><td>记忆作为独立服务管理</td><td>只是想记住几条偏好</td></tr>
-    <tr><td>复杂查询和权限需求</td><td>简单使用场景</td></tr>
-  </tbody>
-</table>
-<blockquote><p><strong>迁移提醒</strong>：从 Hermes 或其他系统迁移时，外部记忆配置应先归档、再手动审查，不要盲目自动启用。</p></blockquote>
-<hr>
-<h5 id="deep-03-consolidation-backends-5" data-toc-skip>后端选择路径</h5>
-<figure><div class="mermaid">
-flowchart LR
-    Q["你的场景是？"]:::start
-
-    Q --&gt; S1["个人 / 单机 / 小团队"]:::opt
-    Q --&gt; S2["本地资料多&lt;br/&gt;需要搜索增强"]:::opt
-    Q --&gt; S3["多环境共享&lt;br/&gt;已有外部服务"]:::opt
-
-    S1 --&gt; R1["内置 SQLite&lt;br/&gt;• 零配置开箱即用&lt;br/&gt;• BM25 + 向量&lt;br/&gt;• 新手推荐"]:::result
-    S2 --&gt; R2["QMD&lt;br/&gt;• BM25 + 向量 + rerank&lt;br/&gt;• 多路径索引&lt;br/&gt;• 查询自动扩展"]:::result
-    S3 --&gt; R3["Honcho&lt;br/&gt;• 独立部署服务&lt;br/&gt;• 多环境共享&lt;br/&gt;• 复杂权限支持"]:::result
-
-    classDef start fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef opt fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef result fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 11.11 · Markdown · 长期记忆</figcaption></figure>
-<h5 id="sec-23-52-1" data-toc-skip>推荐升级路径</h5>
-<pre>新手 → 内置 SQLite（零配置入手）
-        ↓
-需要更好搜索 → 启用混合搜索（BM25 + 向量）
-        ↓
-本地资料增多 → 升级到 QMD（rerank + 多路径）
-        ↓
-企业级需求 → Honcho（多环境共享 + 复杂权限）</pre>
-<hr>
-<h5 id="deep-03-consolidation-backends-6" data-toc-skip>为什么有时搜不到？</h5>
-<table>
-  <thead>
-    <tr><th>原因</th><th>排查步骤</th><th>所属层</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>信息根本没保存</strong></td><td>检查 <code>MEMORY.md</code> 或 <code>memory/</code> 目录是否存在该内容</td><td>存储层</td></tr>
-    <tr><td><strong>关键词太模糊</strong></td><td>尝试更具体的词，BM25 对精确匹配更敏感</td><td>检索层</td></tr>
-    <tr><td><strong>provider 没配置</strong></td><td>检查 embedding provider 是否能被自动解析</td><td>检索层</td></tr>
-    <tr><td><strong>索引未完成</strong></td><td>首次使用需要建索引，尤其是首次启用 memory search</td><td>存储层</td></tr>
-    <tr><td><strong>阈值太高</strong></td><td>降低相似度阈值或增大 <code>candidateMultiplier</code></td><td>检索层</td></tr>
-    <tr><td><strong>需要重新索引</strong></td><td>更换 provider 后自动触发，确认索引已完成</td><td>存储层</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-01-memory-storage-layer-1">01 - 记忆存储层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-02-active-retrieval-1">02 - 主动检索层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-compaction-pruning-1">05 - 压缩与修剪</a> · <a href="/2026/11/07/openclaw-10-source-walkthrough/#deep-01-plugin-system-1">09 - 插件系统</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-02-config-system-1">02 - 配置系统与热重载</a></p></blockquote>
-
-
-
-
-  <h3 id="sec-3.4">5.3.4 Git（可选）· 版本层</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">为什么可选</p>：不是所有用户都需要 Git 复杂度。本地文件 + SQLite 已经提供基础持久化；Git 是"高级审计/回滚"用。
-
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 3 · 可选版本</span>
-    <h4 id="sec-3.4.1" data-toc-skip>Git · 版本化（可选）</h4>
-    <p><strong>启用</strong>:<code>cd ~/.openclaw && git init && git add . && git commit -m "init"</code></p>
-    <p><strong>版本化对象</strong>:</p>
-    <ul>
-      <li><code>memory/</code>——长期记忆的每次修改</li>
-      <li><code>openclaw.json5</code>——配置变更</li>
-      <li><code>state/openclaw.sqlite</code>——数据库快照（可选）</li>
-      <li><code>channels/*/creds.json</code>——凭据（单独加密）</li>
-      <li><code>archive/</code>——归档（太大）</li>
-    </ul>
-
-<pre>{
-  <span>storage</span>: {
-    <span>git</span>: {
-      <span>enabled</span>: <span>true</span>,
-      <span>autoCommitOn</span>: [<span>"memory.update"</span>, <span>"config.change"</span>],
-      <span>exclude</span>: [<span>"**/creds.json"</span>, <span>"archive/**"</span>]
-    }
-  }
-}</pre>
-</div>
-
-
-
-
-
-  <h3 id="sec-3.5">5.3.5 归档机制 + 备份恢复</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">增量备份</p>：用 <code>openclaw backup --incremental</code> 只备份最近变更——适合 cron 定时任务。
-
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["活跃会话&lt;br/&gt;完整消息"] --&gt;|idleTimeout| B["Idle"]
-  B --&gt;|archiveAfter| C["归档&lt;br/&gt;摘要压缩"]
-  C --&gt;|retentionPeriod| D["清理&lt;br/&gt;(可选)"]
-  D --&gt;|永久删除| E["[*]"]
-
-  style A fill:#c026d3,stroke:#7c3aed,color:#fff
-  style B fill:#d97706,stroke:#92400e,color:#fff
-  style C fill:#2563eb,stroke:#1e3a8a,color:#fff
-  style D fill:#dc2626,stroke:#991b1b,color:#fff
-  style E fill:#6b7280,stroke:#374151,color:#fff
-</div><figcaption>图 5.4 · 归档流程——闲置超期 → 摘要压缩 → 可选清理。</figcaption></figure>
-
-  <p>归档前，OpenClaw 用 LLM 把完整消息日志压缩成摘要：</p>
-
-<pre><span># 会话归档:telegram:work:user:123456 (2026-08-25)</span>
-
-## 摘要
-用户在 8 月 25 日讨论了 OpenClaw 部署:
-- 选择本地 Ollama + 云 Sonnet 双模型策略
-- 决定开启 prompt caching(月省 $40)
-- 配置 Slack 作为主工作通道
-
-## 关键决策
-- 放弃 WeChat(封号风险)
-- 用 Telegram(国内快)
-- 周末配企业微信
-
-## 未完成
-- [ ] 测试 vLLM 在 4090 上的性能
-- [ ] 配置 backup script
-</pre>
-
-  <h4 id="sec-3.5.1" data-toc-skip>备份与恢复</h4>
-
-<pre><span># 备份</span>
-tar czf openclaw-backup-$(date +%Y%m%d).tar.gz ~/.openclaw/
-
-<span># 恢复到新机器</span>
-scp openclaw-backup-*.tar.gz user@new-host:~/
-ssh user@new-host 'tar xzf openclaw-backup-*.tar.gz -C /'
-
-<span># 启动 Gateway(自动加载所有状态)</span>
-openclaw start</pre>
-
-
-
-
-
-  <h2 id="seg-4">5.4 上下文与隔离</h2><div class="oc-part-lead"><strong>第四段 · 上下文与隔离</strong>8 层 Prompt 栈怎么组装、身份怎么管、信任怎么定、数据怎么隔开。</div><h3 id="sec-4.1">5.4.1 多账号隔离</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>多账号不只是「多一个身份」：每个账号有自己的存储根目录和凭据。<strong>跨账号共享数据必须显式声明</strong>，否则默认互不可见。</p>
-</div>
-
-  <p>不同账号的存储完全隔离：</p>
-
-<pre><span>~/.openclaw/</span>
-├── workspace/
-│   ├── work/                  <span># 工作账号</span>
-│   │   ├── projects/          <span># 工作文件</span>
-│   │   └── context.md         <span># 工作记忆</span>
-│   └── personal/              <span># 个人账号</span>
-│       ├── blog/              <span># 个人项目</span>
-│       └── context.md         <span># 个人记忆</span>
-├── memory/
-│   ├── user-telegram-work-123456.md    <span># 工作用户</span>
-│   └── user-telegram-personal-789.md   <span># 个人用户</span>
-</pre>
-
-  <p>每个账号有独立的 workspace 目录、独立的记忆——互不污染。</p>
-
-
-
-  <h3 id="sec-4.2">5.4.2 8 层 Prompt 栈</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>上下文窗口是什么？哪些内容会占用上下文 Token？</li>
-  <li>上下文和记忆的核心区别是什么？</li>
-  <li>系统提示词由哪些部分组成？工作区文件如何注入？</li>
-  <li>如何通过诊断命令检查上下文使用情况？</li>
-</ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">History 占比最大</p>：对话越长，历史越多——OpenClaw 自动摘要压缩，保持 Layer 4 在合理大小。
-
-</div>
-
-  <p>每次 LLM 调用不是"用户消息 → LLM"这么简单。OpenClaw 会在前面叠加 7 层上下文——系统、工具、记忆、历史、Skill、用户、附件。</p>
-
-  <figure><div class="mermaid">flowchart TD
-  L1["&lt;b&gt;Layer 1&lt;/b&gt;&lt;br/&gt;System Prompt&lt;br/&gt;角色 · 行为准则"]
-  L2["&lt;b&gt;Layer 2&lt;/b&gt;&lt;br/&gt;Tools Schema&lt;br/&gt;可用工具描述"]
-  L3["&lt;b&gt;Layer 3&lt;/b&gt;&lt;br/&gt;Memory&lt;br/&gt;长期记忆(摘要)"]
-  L4["&lt;b&gt;Layer 4&lt;/b&gt;&lt;br/&gt;History&lt;br/&gt;会话历史"]
-  L5["&lt;b&gt;Layer 5&lt;/b&gt;&lt;br/&gt;Skill Context&lt;br/&gt;已激活 Skill 的额外指令"]
-  L6["&lt;b&gt;Layer 6&lt;/b&gt;&lt;br/&gt;User Input&lt;br/&gt;用户当前消息"]
-  L7["&lt;b&gt;Layer 7&lt;/b&gt;&lt;br/&gt;Attachments&lt;br/&gt;附件描述"]
-  L8["&lt;b&gt;Layer 8&lt;/b&gt;&lt;br/&gt;Meta&lt;br/&gt;运行时元数据(token 计数等)"]
-
-  L1 --&gt; L2 --&gt; L3 --&gt; L4 --&gt; L5 --&gt; L6 --&gt; L7 --&gt; L8
-
-  style L1 fill:#7c3aed,stroke:#5b21b6,color:#fff
-  style L2 fill:#2563eb,stroke:#1e3a8a,color:#fff
-  style L3 fill:#c026d3,stroke:#7c3aed,color:#fff
-  style L4 fill:#d97706,stroke:#92400e,color:#fff
-  style L5 fill:#059669,stroke:#065f46,color:#fff
-  style L6 fill:#dc2626,stroke:#991b1b,color:#fff
-  style L7 fill:#f59e0b,stroke:#92400e,color:#fff
-  style L8 fill:#6b7280,stroke:#374151,color:#fff</div><figcaption>图 5.5 · 8 层 Prompt 自下而上组装——越靠下越固定，越靠上越动态。</figcaption></figure>
-
-  <h4 id="sec-4.2.1" data-toc-skip>Token 分配（200k 上下文）</h4>
-  <table>
-<thead>
-<tr>
-<th>组成</th>
-<th>占比</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>System</td><td>5%</td></tr>
-<tr><td>Tools</td><td>12%</td></tr>
-<tr><td>Memory</td><td>10%</td></tr>
-<tr><td>History</td><td>35%</td></tr>
-<tr><td>Skill</td><td>8%</td></tr>
-<tr><td>User</td><td>20%</td></tr>
-<tr><td>Attach</td><td>5%</td></tr>
-<tr><td>Meta</td><td>5%</td></tr>
-</tbody>
-</table>
-
-
-
-<h4 id="sec-4.2.2" data-toc-skip>上下文窗口管理</h4>
-
-<hr>
-<h5 id="deep-01-context-window-1" data-toc-skip>什么是上下文</h5>
-<p>"上下文"（Context）是 OpenClaw 在一次运行中发送给模型的所有内容。它受模型的上下文窗口（Token 限制）约束。</p>
-<pre>上下文窗口
-┌─────────────────────────────────────────────────────┐
-│                 上下文（Context）                      │
-│  ┌──────────────┐  ┌──────────────┐                │
-│  │  系统提示词   │  │   对话历史   │                │
-│  │  规则/工具   │  │  你+助手消息  │                │
-│  └──────────────┘  └──────────────┘                │
-│  ┌──────────────┐  ┌──────────────┐                │
-│  │ 工具调用/结果  │  │ 附件/转录    │                │
-│  │ 命令输出/图像  │  │ 图像/音频/文件 │                │
-│  └──────────────┘  └──────────────┘                │
-│  ┌──────────────────────────────────┐              │
-│  │      压缩摘要 + 修剪产物          │              │
-│  └──────────────────────────────────┘              │
-├─────────────────────────────────────────────────────┤
-│  ~~~~ 上下文窗口上限 (如 32K / 100K / 200K) ~~~~    │
-└─────────────────────────────────────────────────────┘</pre>
-<h5 id="sec-22-3-1" data-toc-skip>上下文 ≠ 记忆</h5>
-<table>
-  <thead>
-    <tr><th>维度</th><th>上下文（Context）</th><th>记忆（Memory）</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>位置</strong></td><td>当前模型窗口内</td><td>磁盘上的 Markdown 文件</td></tr>
-    <tr><td><strong>持久性</strong></td><td>临时，每次运行重新构建</td><td>持久，跨会话保留</td></tr>
-    <tr><td><strong>速度</strong></td><td>即时读写</td><td>需要 I/O 操作</td></tr>
-    <tr><td><strong>成本</strong></td><td>占用 Token</td><td>不消耗 Token（检索时除外）</td></tr>
-    <tr><td><strong>类比</strong></td><td>桌面上摊开的材料</td><td>文件柜里的资料</td></tr>
-  </tbody>
-</table>
-<blockquote><p><strong>核心原则</strong>：只在聊天里说过、但没有写进文件的内容，将来可能会忘。记忆需要主动写入磁盘。</p></blockquote>
-<hr>
-<h5 id="deep-01-context-window-2" data-toc-skip>上下文组成</h5>
-<h5 id="sec-22-5-1" data-toc-skip>什么计入上下文窗口</h5>
-<table>
-  <thead>
-    <tr><th>组成部分</th><th>说明</th><th>影响</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>系统提示词</strong></td><td>规则、工具列表、技能列表、时间/运行时、工作区文件</td><td>每次运行固定开销</td></tr>
-    <tr><td><strong>对话历史</strong></td><td>用户消息 + 助手回复</td><td>随时间线性增长</td></tr>
-    <tr><td><strong>工具调用/结果</strong></td><td>命令输出、文件读取、图像/音频 base64</td><td>大型工具结果可能很大</td></tr>
-    <tr><td><strong>附件/转录</strong></td><td>图像、音频、文件的内容</td><td>图像 token 消耗高</td></tr>
-    <tr><td><strong>压缩摘要</strong></td><td>旧对话被摘要化后的内容</td><td>替代原始对话，节省空间</td></tr>
-    <tr><td><strong>Provider 包装器</strong></td><td>隐藏的系统头、格式包装</td><td>不可见，但计入 token</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-22-6-1" data-toc-skip>会话、压缩和修剪的持久化关系</h5>
-<table>
-  <thead>
-    <tr><th>机制</th><th>持久化位置</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>普通历史</strong></td><td><code>.jsonl</code> 会话记录</td><td>直到被压缩/修剪处理</td></tr>
-    <tr><td><strong>压缩</strong></td><td><code>.jsonl</code> 记录中</td><td>摘要化旧对话，保留最近消息完整</td></tr>
-    <tr><td><strong>修剪</strong></td><td>内存中</td><td>移除旧工具结果，不重写 <code>.jsonl</code></td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-context-window-3" data-toc-skip>系统提示词组成</h5>
-<p>OpenClaw 每次运行时重新构建系统提示词，包括：</p>
-<figure><div class="mermaid">
-flowchart LR
-    P1["OpenClaw&lt;br/&gt;基础提示词&lt;br/&gt;规则 + 工具列表"]:::part
-    P2["技能提示词&lt;br/&gt;技能名称 + 描述&lt;br/&gt;(指令按需加载)"]:::part
-    P3["引导上下文&lt;br/&gt;工作区文件注入&lt;br/&gt;AGENTS.md / SOUL.md"]:::part
-    P4["运行覆盖项&lt;br/&gt;模型/时间/运行时&lt;br/&gt;元数据"]:::part
-
-    P1 &amp; P2 &amp; P3 &amp; P4 --&gt; FINAL["最终系统提示词"]:::final
-
-    classDef part fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef final fill:#fef3c7,stroke:#f59e0b,color:#92400e
-</div><figcaption>图 15.3 · 8 层 Prompt 栈</figcaption></figure>
-<h5 id="sec-22-8-1" data-toc-skip>注入的工作区文件</h5>
-<p>默认注入以下文件（如存在）：</p>
-<table>
-  <thead>
-    <tr><th>文件</th><th>说明</th><th>加载策略</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>AGENTS.md</strong></td><td>智能体操作指令、记忆使用规则</td><td>全量注入</td></tr>
-    <tr><td><strong>SOUL.md</strong></td><td>人设/语调/边界</td><td>全量注入</td></tr>
-    <tr><td><strong>TOOLS.md</strong></td><td>工具使用备注</td><td>全量注入</td></tr>
-    <tr><td><strong>IDENTITY.md</strong></td><td>名称/风格/表情符号</td><td>全量注入</td></tr>
-    <tr><td><strong>USER.md</strong></td><td>用户信息</td><td>全量注入</td></tr>
-    <tr><td><strong>HEARTBEAT.md</strong></td><td>心跳清单</td><td>全量注入</td></tr>
-    <tr><td><strong>BOOTSTRAP.md</strong></td><td>首次运行仪式</td><td>仅首次运行</td></tr>
-  </tbody>
-</table>
-<blockquote><p>大型文件使用 `bootstrapMaxChars`（默认 20000 字符）截断，总引导注入使用 `bootstrapTotalMaxChars`（默认 24000 字符）上限控制。</p></blockquote>
-<h5 id="sec-22-9-1" data-toc-skip>技能：注入的 vs 按需加载</h5>
-<ul><li>系统提示词包含紧凑的<strong>技能列表</strong>（名称 + 描述 + 位置）</li></ul>
-<ul><li>技能指令默认<strong>不包含</strong>在系统提示词中</li></ul>
-<ul><li>模型仅在需要时通过 `read` 工具读取技能的 `SKILL.md`</li></ul>
-<h5 id="sec-22-10-1" data-toc-skip>工具的两种成本</h5>
-<table>
-  <thead>
-    <tr><th>成本类型</th><th>说明</th><th>Token 占比</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>工具列表文本</strong></td><td>系统提示词中对工具的简短描述</td><td>小</td></tr>
-    <tr><td><strong>工具 schema（JSON）</strong></td><td>发送给模型用于调用的完整函数定义</td><td>大（可能数千 Token）</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-context-window-4" data-toc-skip>/context list 示例输出</h5>
-<p>通过 `/context list` 可以查看当前上下文的详细构成：</p>
-<pre>Context breakdown
-Workspace: &lt;workspaceDir&gt;
-Bootstrap max/file: 20,000 chars
-Sandbox: mode=non-main sandboxed=false
-System prompt (run): 38,412 chars (~9,603 tok)
-
-Injected workspace files:
-- AGENTS.md:     OK       | raw 1,742 chars  | injected 1,742 chars
-- SOUL.md:       OK       | raw 912 chars    | injected 912 chars
-- TOOLS.md:      TRUNCATED | raw 54,210 chars | injected 20,962 chars
-- IDENTITY.md:   OK       | raw 211 chars    | injected 211 chars
-- USER.md:       OK       | raw 388 chars    | injected 388 chars
-- HEARTBEAT.md:  MISSING  | raw 0            | injected 0
-
-Skills list: 2,184 chars (~546 tok) (12 skills)
-Tool list: 1,032 chars (~258 tok)
-Tool schemas: 31,988 chars (~7,997 tok)
-
-Session tokens (cached): 14,250 total / ctx=32,000</pre>
-<hr>
-<h5 id="deep-01-context-window-5" data-toc-skip>快速检查命令</h5>
-<table>
-  <thead>
-    <tr><th>命令</th><th>说明</th><th>用途</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong><code>/status</code></strong></td><td>查看窗口使用率和会话设置</td><td>快速概览</td></tr>
-    <tr><td><strong><code>/context list</code></strong></td><td>注入的文件 + 大致大小</td><td>查看哪些文件占用了上下文</td></tr>
-    <tr><td><strong><code>/context detail</code></strong></td><td>详细分解：按文件/工具/schema/技能</td><td>精确分析 Token 分布</td></tr>
-    <tr><td><strong><code>/usage tokens</code></strong></td><td>每次回复的用量信息</td><td>监控每次调用的成本</td></tr>
-    <tr><td><strong><code>/compact [说明]</code></strong></td><td>压缩旧历史记录释放空间</td><td>主动管理上下文</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-02-context-engine-1">02 - 上下文引擎</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-compaction-pruning-1">03 - 压缩与修剪</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-01-memory-storage-layer-1">06 - 记忆存储层</a> · <a href="/2026/11/07/openclaw-10-source-walkthrough/#deep-05-workspace-config-1">09 - 工作区配置</a></p></blockquote>
-
-
-
-
-<h4 id="sec-4.2.3" data-toc-skip>上下文引擎</h4>
-<div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>上下文引擎的四个阶段分别做什么？在 Agent 执行周期的哪个时机调用？</li>
-  <li>默认引擎（legacy）和插件引擎有什么区别？</li>
-  <li>什么时候需要关注或定制上下文引擎？</li>
-</ul>
-</div>
-<hr>
-<h5 id="deep-02-context-engine-1" data-toc-skip>核心问题</h5>
-<blockquote><p><strong>模型这次回复前，应该看到哪些内容？</strong></p></blockquote>
-<p>上下文引擎负责从各个来源收集、整理、组合出模型在这次运行中需要的所有材料——聊天历史、系统提示词、记忆、工具说明、压缩摘要等。</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 输入源["材料来源"]
-        direction LR
-        H["聊天历史&lt;br/&gt;.jsonl"]:::src
-        S["系统提示词&lt;br/&gt;运行时构建"]:::src
-        M["记忆&lt;br/&gt;MEMORY.md"]:::src
-        T["工具说明&lt;br/&gt;schema"]:::src
-        C["压缩摘要&lt;br/&gt;旧对话"]:::src
-    end
-
-    subgraph 引擎["上下文引擎"]
-        EN["context-engine&lt;br/&gt;(legacy / 插件)"]:::engine
-    end
-
-    subgraph 输出["最终上下文"]
-        CTX["模型输入包&lt;br/&gt;组装完毕的上下文"]:::output
-    end
-
-    H &amp; S &amp; M &amp; T &amp; C --&gt; EN --&gt; CTX
-
-    classDef src fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef engine fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef output fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 15.4 · 8 层 Prompt 栈</figcaption></figure>
-<h5 id="sec-22-15-1" data-toc-skip>可以把它想成...</h5>
-<blockquote><p>开会前的秘书：把历史记录、重点摘要、相关材料都整理成一份会议包。</p></blockquote>
-<hr>
-<h5 id="deep-02-context-engine-2" data-toc-skip>四个阶段</h5>
-<p>上下文引擎在 Agent 执行的时序中以四个阶段介入：</p>
-<figure><div class="mermaid">
-sequenceDiagram
-    participant MSG as 消息到达
-    participant CE as Context Engine
-    participant M as Model
-    participant ST as 存储
-
-    Note over MSG,ST: 阶段 ①：Ingest
-    MSG-&gt;&gt;CE: 新消息
-    CE-&gt;&gt;ST: 记录到 .jsonl
-
-    Note over MSG,ST: 阶段 ②：Assemble
-    M-&gt;&gt;CE: 模型请求上下文
-    CE-&gt;&gt;CE: 收集历史 + 系统提示 + 记忆 + 工具
-    CE--&gt;&gt;M: 组装好的上下文包
-
-    Note over MSG,ST: 阶段 ③：Compact（按需）
-    M-&gt;&gt;CE: 上下文窗口接近上限
-    CE-&gt;&gt;CE: 压缩旧对话为摘要
-    CE--&gt;&gt;M: 带摘要的新上下文
-
-    Note over MSG,ST: 阶段 ④：After Turn
-    M-&gt;&gt;CE: 回复完成
-    CE-&gt;&gt;ST: 保存状态 / 更新索引
-</div><figcaption>图 15.5 · 8 层 Prompt 栈</figcaption></figure>
-<h5 id="sec-22-17-1" data-toc-skip>各阶段详解</h5>
-<table>
-  <thead>
-    <tr><th>阶段</th><th>时机</th><th>人话解释</th><th>核心操作</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>① Ingest</strong></td><td>新消息到达时</td><td>先记录下来</td><td>写入 <code>.jsonl</code>、更新 Token 计数</td></tr>
-    <tr><td><strong>② Assemble</strong></td><td>模型运行前</td><td>把该看的内容整理好</td><td>收集历史、注入系统提示、加载记忆、组装工具 schema</td></tr>
-    <tr><td><strong>③ Compact</strong></td><td>上下文窗口接近上限时</td><td>把旧内容压缩成摘要</td><td>摘要化旧对话 → <code>waitForCompactionRetry</code></td></tr>
-    <tr><td><strong>④ After Turn</strong></td><td>回复完成后</td><td>保存状态或更新索引</td><td>持久化对话记录、更新记忆索引</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-02-context-engine-3" data-toc-skip>默认引擎（legacy）</h5>
-<p>OpenClaw 默认使用内置的 `legacy` 引擎，已经能处理大多数场景：</p>
-<table>
-  <thead>
-    <tr><th>能力</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>保存新消息</strong></td><td>自动将新消息写入 <code>.jsonl</code> 记录</td></tr>
-    <tr><td><strong>组装模型输入</strong></td><td>收集系统提示 + 对话历史 + 工具定义</td></tr>
-    <tr><td><strong>自动压缩</strong></td><td>上下文窗口接近上限时自动触发</td></tr>
-    <tr><td><strong>保留最近消息</strong></td><td>压缩时保留最近 N 条消息完整</td></tr>
-    <tr><td><strong>手动压缩</strong></td><td>支持 <code>/compact</code> 手动触发</td></tr>
-    <tr><td><strong>静默记忆刷新</strong></td><td>压缩前可触发记忆写入提醒</td></tr>
-  </tbody>
-</table>
-<blockquote><p><strong>新手通常不需要改它。</strong> 已经有能力处理绝大多数场景。</p></blockquote>
-<h5 id="sec-22-19-1" data-toc-skip>默认引擎的工作效果</h5>
-<pre>/status 输出示例：
-Session tokens (cached): 14,250 total / ctx=32,000
-Compactions: 3
-
-→ 默认引擎自动管理上下文，无需手动干预</pre>
-<hr>
-<h5 id="deep-02-context-engine-4" data-toc-skip>插件引擎</h5>
-<p>当默认引擎不满足需求时，可以安装自定义上下文引擎插件：</p>
-<pre>openclaw plugins install &lt;context-engine-plugin&gt;</pre>
-<h5 id="sec-22-21-1" data-toc-skip>配置</h5>
-<pre>{
-  plugins: {
-    slots: {
-      contextEngine: &quot;my-engine&quot;,   // 使用自定义引擎替换 legacy
-    },
-  },
-}</pre>
-<h5 id="sec-22-22-1" data-toc-skip>重启生效</h5>
-<pre>openclaw gateway restart</pre>
-<hr>
-<h5 id="deep-02-context-engine-5" data-toc-skip>什么时候该关注它</h5>
-<table>
-  <thead>
-    <tr><th>场景</th><th>说明</th><th>推荐动作</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>模型经常忘事</strong></td><td>对话长了之后表现下降</td><td>调优压缩策略或考虑插件引擎</td></tr>
-    <tr><td><strong>调试记忆和压缩</strong></td><td>需要理解上下文管理细节</td><td>使用 <code>/context list</code> 和 <code>/context detail</code></td></tr>
-    <tr><td><strong>子智能体上下文继承</strong></td><td>希望子智能体继承父会话上下文</td><td>研究上下文引擎的 scope 机制</td></tr>
-    <tr><td><strong>开发上下文插件</strong></td><td>想要完全自定义上下文策略</td><td>使用插件引擎接口</td></tr>
-    <tr><td><strong>长文档场景</strong></td><td>需要长期稳定的资料引用</td><td>调大 <code>bootstrapMaxChars</code> 或定制引擎</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-01-context-window-1">01 - 上下文窗口管理</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-03-compaction-pruning-1">03 - 压缩与修剪</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-01-memory-storage-layer-1">06 - 记忆存储层</a> · <a href="/2026/11/07/openclaw-10-source-walkthrough/#deep-01-plugin-system-1">09 - 插件系统</a></p></blockquote>
-
-
-
-
-<h4 id="sec-4.2.4" data-toc-skip>压缩与修剪</h4>
-<div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>压缩（Compaction）和修剪（Pruning）在操作、持久化、时机上有什么区别？</li>
-  <li>自动压缩如何触发？手动压缩如何使用？</li>
-  <li>软修剪和硬清除分别如何处理工具结果？</li>
-  <li>如何配置压缩和修剪参数以适应不同场景？</li>
-</ul>
-</div>
-<hr>
-<h5 id="deep-03-compaction-pruning-1" data-toc-skip>压缩 vs 修剪——总览</h5>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 问题["上下文窗口接近上限"]
-        direction TB
-        ISSUE["Token 占用过高"]:::issue
-    end
-
-    subgraph 解决方案["两种机制"]
-        direction TB
-        COMP["压缩 Compaction&lt;br/&gt;摘要化旧对话"]:::comp
-        PRUN["修剪 Pruning&lt;br/&gt;删除旧工具结果"]:::prun
-    end
-
-    subgraph 效果
-        direction TB
-        E1["保留语义信息&lt;br/&gt;持久化到 JSONL"]:::effect
-        E2["减少 Token 占用&lt;br/&gt;仅内存中生效"]:::effect
-    end
-
-    ISSUE --&gt; COMP
-    ISSUE --&gt; PRUN
-    COMP --&gt; E1
-    PRUN --&gt; E2
-
-    classDef issue fill:#fee2e2,stroke:#ef4444,color:#991b1b
-    classDef comp fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef prun fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef effect fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 15.6 · 8 层 Prompt 栈</figcaption></figure>
-<h5 id="sec-22-26-1" data-toc-skip>核心区别</h5>
-<table>
-  <thead>
-    <tr><th>特性</th><th>压缩（Compaction）</th><th>修剪（Pruning）</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>操作</strong></td><td>摘要化旧对话内容</td><td>仅删除旧的工具结果</td></tr>
-    <tr><td><strong>持久化</strong></td><td>持久化到 JSONL</td><td>仅在内存中</td></tr>
-    <tr><td><strong>时机</strong></td><td>按需触发（自动或手动）</td><td>每次 LLM 调用前</td></tr>
-    <tr><td><strong>范围</strong></td><td>整个对话历史</td><td>仅工具结果</td></tr>
-    <tr><td><strong>效果</strong></td><td>保留语义，节省长期空间</td><td>减少每次调用的 Token</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-compaction-pruning-2" data-toc-skip>压缩（Compaction）</h5>
-<h5 id="sec-22-28-1" data-toc-skip>工作原理</h5>
-<pre>较旧对话 → 摘要化为紧凑条目
-最近消息 → 保持完整
-存储位置 → 会话历史的 JSONL 文件
-后续请求使用 → 压缩摘要 + 压缩点之后的最近消息</pre>
-<h5 id="sec-22-29-1" data-toc-skip>自动压缩流程</h5>
-<figure><div class="mermaid">
-sequenceDiagram
-    participant M as Model
-    participant CE as Context Engine
-    participant MEM as 记忆系统
-    participant J as JSONL
-
-    Note over M,J: 上下文窗口接近上限
-    M-&gt;&gt;CE: Token 接近上限信号
-    CE-&gt;&gt;MEM: ① 静默记忆刷新（可选）
-    MEM--&gt;&gt;CE: 记忆写入完成
-    CE-&gt;&gt;CE: ② 摘要化旧对话
-    CE-&gt;&gt;J: ③ 持久化到 JSONL
-    CE-&gt;&gt;CE: ④ 重试原始请求（如需要）
-</div><figcaption>图 15.7 · 8 层 Prompt 栈</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>阶段</th><th>说明</th><th>触发方式</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>静默记忆刷新</strong></td><td>压缩前提醒模型将持久信息写入磁盘</td><td><code>memoryFlush.enabled = true</code></td></tr>
-    <tr><td><strong>摘要化</strong></td><td>将旧对话压缩为紧凑摘要</td><td>自动</td></tr>
-    <tr><td><strong>持久化</strong></td><td>摘要和保留的最近消息写入 JSONL</td><td>自动</td></tr>
-    <tr><td><strong>重试</strong></td><td>压缩后自动重试原始请求</td><td>自动</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-22-30-1" data-toc-skip>手动压缩</h5>
-<pre>/compact Focus on decisions and open questions</pre>
-<p>手动压缩可以指定压缩焦点，让 Agent 在摘要时关注特定内容（如决策、待定问题）。</p>
-<hr>
-<h5 id="deep-03-compaction-pruning-3" data-toc-skip>压缩配置</h5>
-<pre>{
-  agents: {
-    defaults: {
-      compaction: {
-        reserveTokensFloor: 20000,     // 保留 Token 下限
-        memoryFlush: {
-          enabled: true,                // 压缩前触发记忆刷新
-          softThresholdTokens: 4000,    // 触发的 Token 余量
-          systemPrompt: &quot;Session nearing compaction. Store durable memories now.&quot;,
-          prompt: &quot;Write any lasting notes to memory/YYYY-MM-DD.md; reply with NO_REPLY if nothing to store.&quot;,
-        },
-      },
-    },
-  },
-}</pre>
-<table>
-  <thead>
-    <tr><th>参数</th><th>默认值</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>reserveTokensFloor</code></td><td>20000</td><td>压缩后保留的 Token 数下限</td></tr>
-    <tr><td><code>memoryFlush.enabled</code></td><td>true</td><td>压缩前是否触发静默记忆刷新</td></tr>
-    <tr><td><code>memoryFlush.softThresholdTokens</code></td><td>4000</td><td>距离上限还有多少 Token 时触发刷新</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-compaction-pruning-4" data-toc-skip>修剪（Session Pruning）</h5>
-<p>修剪在每次 LLM 调用前从<strong>内存上下文</strong>中删除旧的工具结果，但<strong>不会重写磁盘上的 JSONL 历史</strong>。</p>
-<h5 id="sec-22-33-1" data-toc-skip>什么是可修剪的</h5>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 消息类型
-        direction LR
-        T["toolResult 消息"]:::tool
-        U["用户消息"]:::keep
-        A["助手消息"]:::keep
-        I["含图像的结果"]:::keep
-    end
-
-    T --&gt;|"可修剪"| PRUNE["修剪逻辑"]:::prune
-    U --&gt;|"永不"| KEEP["保持"]:::keep
-    A --&gt;|"永不"| KEEP
-    I --&gt;|"永不"| KEEP
-
-    classDef tool fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef keep fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef prune fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 15.8 · 8 层 Prompt 栈</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>内容</th><th>是否可修剪</th><th>理由</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>toolResult 消息</strong></td><td>是</td><td>大型命令输出可以精简</td></tr>
-    <tr><td><strong>用户消息</strong></td><td>否</td><td>用户输入必须保留</td></tr>
-    <tr><td><strong>助手消息</strong></td><td>否</td><td>助手的回复必须保留</td></tr>
-    <tr><td><strong>含图像块的结果</strong></td><td>否</td><td>图像上下文不应截断</td></tr>
-    <tr><td><strong>最后 keepLastAssistants 个助手消息</strong></td><td>否</td><td>保护最近的交互</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-22-34-1" data-toc-skip>软修剪 vs 硬清除</h5>
-<table>
-  <thead>
-    <tr><th>类型</th><th>行为</th><th>效果</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>软修剪</strong> </td><td>保留头尾，插入 <code>...</code>，附加原始大小注释</td><td>保留部分上下文线索</td></tr>
-    <tr><td><strong>硬清除</strong></td><td>用 placeholder 替换整个工具结果</td><td>最大程度释放 Token</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-22-35-1" data-toc-skip>修剪配置</h5>
-<pre>{
-  agents: {
-    defaults: {
-      contextPruning: {
-        mode: &quot;cache-ttl&quot;,            // 修剪模式
-        ttl: &quot;5m&quot;,                    // 缓存 TTL
-        keepLastAssistants: 3,        // 保留倒数 N 个助手消息
-        softTrimRatio: 0.3,           // 软修剪触发比例
-        hardClearRatio: 0.5,          // 硬清除触发比例
-        minPrunableToolChars: 50000,  // 最小可修剪字符数
-        softTrim: {
-          maxChars: 4000,
-          headChars: 1500,
-          tailChars: 1500,
-        },
-        hardClear: {
-          enabled: true,
-          placeholder: &quot;[Old tool result content cleared]&quot;,
-        },
-        tools: {
-          allow: [&quot;exec&quot;, &quot;read&quot;],
-          deny: [&quot;*image*&quot;],
-        },
-      },
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-03-compaction-pruning-5" data-toc-skip>决策指南</h5>
-<table>
-  <thead>
-    <tr><th>场景</th><th>推荐操作</th><th>理由</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>上下文臃肿，模型忘事</strong></td><td><code>/compact</code></td><td>压缩摘要化旧内容，保留语义</td></tr>
-    <tr><td><strong>大型工具输出过多</strong></td><td>修剪（自动触发）</td><td>自动清理旧的工具结果</td></tr>
-    <tr><td><strong>需要全新开始</strong></td><td><code>/new</code> 或 <code>/reset</code></td><td>创建全新的会话 ID</td></tr>
-    <tr><td><strong>只想释放一点空间</strong></td><td><code>/compact</code> + 修剪</td><td>两者结合效果最佳</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-05-sessions/#deep-01-context-window-1">01 - 上下文窗口管理</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-02-context-engine-1">02 - 上下文引擎</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-01-memory-storage-layer-1">06 - 记忆存储层</a> · <a href="/2026/11/07/openclaw-05-sessions/#deep-02-active-retrieval-1">06 - 主动检索层</a></p></blockquote>
-
-
-
-
-
-
-
-
-
-  <h3 id="sec-4.3">5.4.3 8 层详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">untrusted_data_in_context</p>：当附件或工具结果包含外部数据时，Layer 8 标记这个事实——提醒 LLM "上下文有不可信数据，要警惕提示注入"。
-
-</div>
-
-  <div class="oc-card">
-<span>LAYER 1 · ~1-2k tokens</span>
-    <h4 id="sec-4.3.1" data-toc-skip>System Prompt · 角色与行为</h4>
-    <p><strong>职责</strong>：定义 Agent 的角色、行为准则、输出风格、安全边界。</p>
-    <p><strong>来源</strong>:</p>
-    <ul>
-      <li><code>agents.[name].systemPrompt</code>（用户配置）</li>
-      <li>OpenClaw 内置安全声明（"不绕过原则 1/2/3"）</li>
-    </ul>
-<pre><span># Example System Prompt</span>
-
-你是 OpenClaw 助手,工作在工作账号(work_bot)。
-行为准则:
-- 优先使用 OpenClaw 工具,不要绕过 Gateway
-- 不要泄露 API Key、Token 等敏感信息
-- 输出简洁,不使用 Markdown 加粗
-- 当不确定时,询问而非假设
-
-可用工具: read_file, write_file, shell, web_search
-
-当前时间: 2026-09-05 14:30
-工作目录: /home/me/projects</pre>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 2 · ~3-5k tokens</span>
-    <h4 id="sec-4.3.2" data-toc-skip>Tools Schema · 可用工具</h4>
-    <p><strong>职责</strong>：告诉 LLM 当前可用工具及其参数 schema。</p>
-    <p><strong>特点</strong>:</p>
-    <ul>
-      <li>JSON Schema 格式</li>
-      <li>根据 <code>tools.bash.allow</code> 等配置动态过滤</li>
-      <li>工具描述里包含<strong>风险提示</strong>（"删除文件不可恢复"）</li>
-    </ul>
-<pre><span>// Example tool definition</span>
-{
-  "name": "bash",
-  "description": "执行 shell 命令。高风险工具,执行前用户已审批。",
-  "parameters": {
-    "type": "object",
-    "properties": {
-      "command": { "type": "string", "description": "要执行的命令" },
-      "timeout": { "type": "number", "description": "超时(秒),默认 30" }
-    },
-    "required": ["command"]
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 3 · ~1-3k tokens</span>
-    <h4 id="sec-4.3.3" data-toc-skip>Memory · 长期记忆</h4>
-    <p><strong>职责</strong>：把 Markdown 记忆文件压缩进 Prompt——用户偏好、关键决策、上下文。</p>
-    <p><strong>来源</strong>:</p>
-    <ul>
-      <li><code>memory/user-[peerId].md</code></li>
-      <li><code>memory/agent-[name].md</code></li>
-      <li><code>memory/shared/*.md</code></li>
-    </ul>
-    <p><strong>压缩策略</strong>:</p>
-    <ul>
-      <li>记忆太长时，只取<strong>最近 + 最高优先级</strong>条目</li>
-      <li>可标注 token 限制：<code>memory.tokenLimit = 2000</code></li>
-    </ul>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 4 · ~10-30k tokens（动态）</span>
-    <h4 id="sec-4.3.4" data-toc-skip>History · 对话历史</h4>
-    <p><strong>职责</strong>：用户与 Agent 之前的所有轮次。</p>
-    <p><strong>管理策略</strong>:</p>
-    <ul>
-      <li><strong>滚动窗口</strong>——只保留最近 N 轮</li>
-      <li><strong>摘要压缩</strong>——超出时把早期消息压成摘要</li>
-      <li><strong>工具结果截断</strong>——长输出截前 N 行</li>
-    </ul>
-<pre>{
-  <span>history</span>: {
-    <span>maxTurns</span>: <span>50</span>,                  <span>// 最多保留 50 轮</span>
-    <span>compressionThreshold</span>: <span>30</span>,     <span>// 超过 30 轮触发摘要</span>
-    <span>summaryMaxTokens</span>: <span>500</span>,
-    <span>truncateToolResults</span>: <span>2000</span>     <span>// 工具输出超过 2000 字符截断</span>
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 5 · ~1-2k tokens</span>
-    <h4 id="sec-4.3.5" data-toc-skip>Skill Context · 技能上下文</h4>
-    <p><strong>职责</strong>：当前激活的 Skill 注入的额外指令（如 code-review skill 注入评审标准）。</p>
-    <p><strong>来源</strong>:<code>extensions/skills/*/instructions.md</code></p>
-    <p><strong>示例</strong>:<code>code-review</code> Skill 激活后注入：</p>
-<pre><span># Code Review Mode</span>
-
-评审代码时遵循:
-1. 检查类型安全
-2. 检查错误处理
-3. 检查资源泄露
-4. 输出使用 numbered list 给出问题严重度</pre>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 6 · 动态</span>
-    <h4 id="sec-4.3.6" data-toc-skip>User Input · 当前用户消息</h4>
-    <p><strong>职责</strong>：当前用户发送的文本 + 角色信息。</p>
-    <p><strong>格式</strong>:</p>
-<pre><span>// Human message</span>
-{
-  "role": "user",
-  "content": "帮我 review 一下 main.ts",
-  "metadata": {
-    "channel": "telegram",
-    "account": "work",
-    "peer": "user:123456",
-    "timestamp": 1756712400000
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 7 · 动态</span>
-    <h4 id="sec-4.3.7" data-toc-skip>Attachments · 附件</h4>
-    <p><strong>职责</strong>：用户附带的多媒体（图片、文件、音频）。</p>
-    <p><strong>处理</strong>:</p>
-    <ul>
-      <li><strong>图片</strong>——Anthropic / OpenAI 支持直接传入</li>
-      <li><strong>文件</strong>——提取文本/结构化描述</li>
-      <li><strong>音频</strong>——调 Whisper 转文字</li>
-      <li><strong>视频</strong>——Gemini 直接处理</li>
-    </ul>
-</div>
-
-  <div class="oc-card">
-<span>LAYER 8 · &lt;100 tokens</span>
-    <h4 id="sec-4.3.8" data-toc-skip>Meta · 运行时元数据</h4>
-    <p><strong>职责</strong>：给 LLM 提供运行时上下文——当前 token 使用、模型信息、安全提示。</p>
-<pre><span>[META]</span>
-model: claude-sonnet-4
-context_used: 34521 / 200000 tokens (17%)
-current_time: 2026-09-05 14:30:00 UTC+8
-workspace: /home/me/projects
-trust_level: verified
-untrusted_data_in_context: yes  <span># 提醒 LLM</span></pre>
-</div>
-
-
-
-
-
-  <h3 id="sec-4.4">5.4.4 Prompt 组装顺序</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>8 层不是简单叠加：越靠下的越固定、越靠上的越动态。组装顺序一旦被改，模型看到的优先级就变了——<strong>所以这层顺序是契约，不是实现细节</strong>。</p>
-</div>
-
-  <figure><div class="mermaid">
-sequenceDiagram
-  participant R as Runtime
-  participant M as Memory Store
-  participant H as History Store
-  participant T as Tool Registry
-  participant LLM
-
-  R-&gt;&gt;M: 读取 user-[peer].md
-  R-&gt;&gt;H: 读取最近 N 轮
-  R-&gt;&gt;T: 获取工具列表
-  R-&gt;&gt;R: 组装 8 层
-  R-&gt;&gt;LLM: 完整 Prompt(messages)
-  LLM--&gt;&gt;R: 响应(content + tool_calls)
-  R-&gt;&gt;H: 写入新消息
-</div><figcaption>图 5.6 · Prompt 组装流程——并行读取，顺序组装。</figcaption></figure>
-
-
-
-  <h3 id="sec-4.5">5.4.5 4 级 DM 策略</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">生产环境慎用</p>：Open 策略下，任何人都能触发工具——一旦配错工具白名单，可能执行高危操作。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">推荐生产配置</p>：Pairing 是大多数个人 Bot 的最佳平衡——公开可见，但只有经过批准的用户能真正使用。
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt; Open&lt;/b&gt;&lt;br/&gt;任何人都能聊&lt;br/&gt;(高风险)"]
-  B["&lt;b&gt;Pairing&lt;/b&gt;&lt;br/&gt;配对码机制(推荐)"]
-  C["&lt;b&gt;Allowlist&lt;/b&gt;&lt;br/&gt;白名单用户"]
-  D["&lt;b&gt;Closed&lt;/b&gt;&lt;br/&gt;仅自己(关闭 DM)"]
-
-  A --&gt;|默认拒绝| B
-  B --&gt;|更严| C
-  C --&gt;|最严| D
-
-  style A fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style B fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style C fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style D fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-</div><figcaption>图 5.7 · 4 级 DM 策略——Open → Pairing → Allowlist → Closed，严格度递增。</figcaption></figure>
-
-  <div>
-    <span class="oc-chip">POLICY 1 · 高风险</span>
-    <h4 id="sec-4.5.1" data-toc-skip>Open · 任何人都能聊</h4>
-    <p><strong>适用</strong>：公开 demo bot、社区客服 bot、低敏感查询。</p>
-    <p><strong>风险</strong>:</p>
-    <ul>
-      <li>任何人都能触发工具调用（消耗 API 配额）</li>
-      <li>提示注入攻击面</li>
-      <li>容易被人恶意消耗你的 LLM 配额</li>
-    </ul>
-
-<pre>{
-  <span>channels</span>: {
-    <span>telegram</span>: {
-      <span>accounts</span>: {
-        <span>demo</span>: {
-          <span>dmPolicy</span>: <span>"open"</span>          <span>// 公开(仅 demo 用)</span>
-        }
-      }
-    }
-  }
-}</pre>
-  </div>
-
-
-
-  <div>
-    <span class="oc-chip">POLICY 2 · 推荐</span>
-    <h4 id="sec-4.5.2" data-toc-skip>Pairing · 配对码机制</h4>
-    <p><strong>机制</strong>：首次接触时返回配对码，管理员在 Web UI 批准后才真正解锁。</p>
-
-    <figure><div class="mermaid">
-sequenceDiagram
-  participant U as 用户
-  participant C as 通道
-  participant G as Gateway
-  participant A as 管理员
-
-  U-&gt;&gt;C: 发送消息
-  C-&gt;&gt;G: Envelope
-  G-&gt;&gt;G: 检测未配对
-  G-&gt;&gt;C: 返回 6 位配对码
-  C-&gt;&gt;U: 显示 "配对码: ABC123"
-  U-&gt;&gt;A: 私信管理员
-  A-&gt;&gt;G: 批准 ABC123
-  G-&gt;&gt;G: 标记 user.id = verified
-  G-&gt;&gt;C: 解锁
-  C-&gt;&gt;U: "欢迎! "
-  Note over U,G: 后续消息正常处理
-</div><figcaption>图 5.8 · 配对流程——用户首次接触 → 配对码 → 管理员人工批准。</figcaption></figure>
-
-<pre>{
-  <span>channels</span>: {
-    <span>whatsapp</span>: {
-      <span>accounts</span>: {
-        <span>personal</span>: {
-          <span>dmPolicy</span>: <span>"pairing"</span>,
-          <span>pairing</span>: {
-            <span>codeLength</span>: <span>6</span>,
-            <span>codeExpiry</span>: <span>"10m"</span>,
-            <span>requireAdminApproval</span>: <span>true</span>
-          }
-        }
-      }
-    }
-  }
-}</pre>
-  </div>
-
-
-
-  <div>
-    <span class="oc-chip">POLICY 3 · 最严</span>
-    <h4 id="sec-4.5.3" data-toc-skip>Allowlist · 白名单</h4>
-    <p><strong>机制</strong>：只有预定义用户列表能跟 Bot 说话——其他人直接被拒。</p>
-
-<pre>{
-  <span>channels</span>: {
-    <span>slack</span>: {
-      <span>accounts</span>: {
-        <span>work</span>: {
-          <span>dmPolicy</span>: <span>"allowlist"</span>,
-          <span>dmAllowlist</span>: [
-            <span>"U07ABCDEF"</span>,                <span>// Slack User ID</span>
-            <span>"U07GHIJKL"</span>
-          ]
-        }
-      }
-    }
-  }
-}</pre>
-
-    <p><strong>适用</strong>：企业环境、家庭少量成员、严格工作团队。</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">POLICY 4 · 不接受 DM</span>
-    <h4 id="sec-4.5.4" data-toc-skip>Closed · 仅自己</h4>
-    <p><strong>机制</strong>：完全关闭 DM 功能，Bot 只在群组/频道里回应。</p>
-
-<pre>{
-  <span>channels</span>: {
-    <span>telegram</span>: {
-      <span>accounts</span>: {
-        <span>team</span>: {
-          <span>dmPolicy</span>: <span>"closed"</span>,       <span>// 不接受 DM</span>
-          <span>groupPolicy</span>: <span>"open"</span>          <span>// 但群组开放</span>
-        }
-      }
-    }
-  }
-}</pre>
-  </div>
-
-
-
-  <h3 id="sec-4.6">5.4.6 Workspace 隔离</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>Workspace 是文件、记忆、配置的<strong>最小隔离单位</strong>。换 Workspace 等于换一套完全不同的运行环境，Agent 的「记忆」也跟着换。</p>
-</div>
-
-  <p>不同账号/场景使用不同 workspace——文件、记忆、配置完全隔离：</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  G[Gateway]
-
-  G --&gt; W1["workspace/work/&lt;br/&gt;配置: Sonnet&lt;br/&gt;路径: /home/me/work"]
-  G --&gt; W2["workspace/personal/&lt;br/&gt;配置: 本地 qwen&lt;br/&gt;路径: /home/me/personal"]
-  G --&gt; W3["workspace/family/&lt;br/&gt;配置: Haiku(便宜)&lt;br/&gt;路径: /home/me/family"]
-
-  style G fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style W1 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style W2 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style W3 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-</div><figcaption>图 5.9 · Workspace 隔离——一个 Gateway 服务多个身份。</figcaption></figure>
-
-  <table>
-<thead><tr><th>维度</th><th>隔离？</th><th>说明</th></tr></thead>
-<tbody>
-<tr><td>文件</td><td>完全隔离</td><td>不同 workspace 路径，互不干扰</td></tr>
-<tr><td>记忆（Markdown）</td><td>完全隔离</td><td>每个账号独立的 memory 文件</td></tr>
-<tr><td>SQLite 表</td><td>完全隔离</td><td>通过 session ID 区分</td></tr>
-<tr><td>配置</td><td>共享</td><td>同一 openclaw.json5</td></tr>
-<tr><td>凭据</td><td>隔离</td><td>每账号独立 creds.json</td></tr>
-<tr><td>进程</td><td>共享</td><td>同一 Gateway 进程</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-4.7">5.4.7 Group 策略 + 跨账号上下文</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">推荐配置</p>：群组默认 <code>"mention-only"</code>——避免 Bot 在群里 spam（被人讨厌）。需要响应时才 @它。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">慎用跨账号共享</p>：工作 bot 不应该看到个人 bot 的私密对话——显式列出允许访问的账号，而不是默认开放。
-</div>
-
-  <h4 id="sec-4.7.1" data-toc-skip>Group 策略</h4>
-  <p>群组消息有额外策略：</p>
-
-<pre>{
-  <span>groupPolicy</span>: <span>"mention-only"</span>,       <span>// 只响应 @提及</span>
-  <span>groupPolicy</span>: <span>"open"</span>,                <span>// 响应所有消息(谨慎)</span>
-  <span>groupPolicy</span>: <span>"allowlist"</span>,           <span>// 仅响应白名单用户</span>
-  <span>groupPolicy</span>: <span>"closed"</span>               <span>// 群组里不响应</span>
-}</pre>
-
-
-
-  <h4 id="sec-4.7.2" data-toc-skip>跨账号上下文</h4>
-  <p><strong>默认行为</strong>：同一用户在不同账号的上下文完全隔离——工作 bot 看不到个人 bot 的对话。</p>
-  <p><strong>例外</strong>：通过 <code>memory/shared/*.md</code> 可以显式共享特定记忆。</p>
-
-<pre>{
-  <span>memory</span>: {
-    <span>shared</span>: {
-      <span>enabled</span>: <span>true</span>,
-      <span>path</span>: <span>"~/.openclaw/memory/shared/"</span>,
-      <span>accessibleBy</span>: [<span>"work"</span>, <span>"personal"</span>]    <span>// 这两个账号可读</span>
-    }
-  }
-}</pre>
-
-
-
-
-
-  <h3 id="sec-4.8">5.4.8 Trust Levels</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>信任级别决定「这条消息的作者能不能驱动工具」。信任判断发生在<strong>会话建立时</strong>而不是每条消息——这既是性能选择，也是安全选择。</p>
-</div>
-
-  <p>OpenClaw 把所有用户分成 3 级信任度：</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  T1["&lt;b&gt;TRUSTED&lt;/b&gt;&lt;br/&gt;管理员 · 已配对&lt;br/&gt;完全信任 · 无限制"]
-  T2["&lt;b&gt;SEMI-TRUSTED&lt;/b&gt;&lt;br/&gt;已配对非管理员&lt;br/&gt;可调工具 · 受策略约束"]
-  T3["&lt;b&gt; UNTRUSTED&lt;/b&gt;&lt;br/&gt;未配对 · 陌生人&lt;br/&gt;仅查询 · 不调工具"]
-
-  T1 --&gt;|降级| T2
-  T2 --&gt;|降级| T3
-
-  style T1 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style T2 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style T3 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-</div><figcaption>图 5.10 · 3 级信任度——高信任给高权限，低信任给最低权限。</figcaption></figure>
-
-  <table>
-<thead><tr><th>级别</th><th>谁能到达</th><th>能力</th><th>工具</th></tr></thead>
-<tbody>
-<tr><td>TRUSTED</td><td>管理员</td><td>完全</td><td>所有</td></tr>
-<tr><td>SEMI-TRUSTED</td><td>已配对用户</td><td>受限</td><td>非高危</td></tr>
-<tr><td>UNTRUSTED</td><td>陌生人</td><td>只读</td><td>仅查询</td></tr>
-</tbody>
-</table>
-
-
-
-  <h2 id="seg-5">5.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把会话层的判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-5.1">5.5.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">4 种会话类型 × 3 层存储 × 8 层 Prompt × 4 级 DM 策略 × 3 级 Trust——5 维组合让你在 任何场景下都能精准控制"谁能跟你说话、能看到什么、能做什么"。</p>
-    <br><br>
-    你的状态在你的磁盘上——这是 OpenClaw 最重要的承诺之一。
-</div>
-
-  <h3 id="sec-5.2">5.5.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>会话是状态边界。</strong>ID 由 channel + account + peer 三元组决定，隔离强度由此而来——换字段就是换会话。</li>
-  <li><strong>三层存储各司其职。</strong>SQLite 给机器读，Markdown 给人读，Git 给历史留版本；想清楚写哪一层，才不会既不可查又不可回溯。</li>
-  <li><strong>归档是压缩不是删除。</strong>完整日志压成摘要后放起来，恢复时读摘要，而不是重放全部消息。</li>
-  <li><strong>8 层 Prompt 栈的顺序是契约。</strong>越靠下越固定、越靠上越动态；顺序变了，模型的优先级判断就变了。</li>
-  <li><strong>身份、信任与隔离是三件事。</strong>DM 策略决定谁能聊，信任级别决定能驱动什么，Workspace 决定读写范围，混用是最常见的配置错误。</li>
-</ol><h3 id="sec-5.3">5.5.3 下一篇</h3><p>下一篇 <strong>第 6 篇 · 工具与钩子——执行与拦截机制</strong>：Agent 真正动手做事的地方——工具从哪来、沙箱怎么隔离、钩子怎样在执行前后拦截。</p><h3 id="sec-5.4">5.5.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 通道 消息通道</strong></a> — 消息如何从外部平台进入 Gateway——模块 05 接收 Envelope 后开始处理。</li>
-<li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型 模型与运行时</strong></a> — 4 级模型选择如何与会话路由结合——配对用户可用 Sonnet，陌生人只能本地 qwen。</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — Layer 2 的 Tools Schema 怎么生成的？Hook 如何拦截消息入站和工具调用。</li>
-<li><a href="/2026/11/07/openclaw-02-architecture/#sec-4.1"><strong>02 · 核心架构 信任边界</strong></a> — 3 级信任度模型来自哪？Level 1/2/3 信任边界 + Trust Levels = 纵深防御。</li>
-</ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">5.1 定位与原则</a><a class="reading-toc-link level-3" href="#sec-1.1">5.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">5.1.2 会话层的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">5.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">5.2 会话模型</a><a class="reading-toc-link level-3" href="#sec-2.1">5.2.1 4 种会话类型</a><a class="reading-toc-link level-3" href="#sec-2.2">5.2.2 6 个生命周期状态</a><a class="reading-toc-link level-3" href="#sec-2.3">5.2.3 会话 ID 三元组 + 归档</a><a class="reading-toc-link level-2" href="#seg-3">5.3 存储三层</a><a class="reading-toc-link level-3" href="#sec-3.1">5.3.1 目录结构</a><a class="reading-toc-link level-3" href="#sec-3.2">5.3.2 SQLite · 任务控制</a><a class="reading-toc-link level-3" href="#sec-3.3">5.3.3 Markdown · 长期记忆</a><a class="reading-toc-link level-3" href="#sec-3.4">5.3.4 Git（可选）· 版本层</a><a class="reading-toc-link level-3" href="#sec-3.5">5.3.5 归档机制 + 备份恢复</a><a class="reading-toc-link level-2" href="#seg-4">5.4 上下文与隔离</a><a class="reading-toc-link level-3" href="#sec-4.1">5.4.1 多账号隔离</a><a class="reading-toc-link level-3" href="#sec-4.2">5.4.2 8 层 Prompt 栈</a><a class="reading-toc-link level-3" href="#sec-4.3">5.4.3 8 层详解</a><a class="reading-toc-link level-3" href="#sec-4.4">5.4.4 Prompt 组装顺序</a><a class="reading-toc-link level-3" href="#sec-4.5">5.4.5 4 级 DM 策略</a><a class="reading-toc-link level-3" href="#sec-4.6">5.4.6 Workspace 隔离</a><a class="reading-toc-link level-3" href="#sec-4.7">5.4.7 Group 策略 + 跨账号上下文</a><a class="reading-toc-link level-3" href="#sec-4.8">5.4.8 Trust Levels</a><a class="reading-toc-link level-2" href="#seg-5">5.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">5.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">5.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">5.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">5.5.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>你的系统里，会话历史是「一份可以重建的索引」，还是「唯一一份真实记录」？如果明天误删了索引，历史还能找回来吗？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">5.1 会话身份</a><a class="reading-toc-link level-3" href="#sec-1.1">5.1.1 键的四种形状</a><a class="reading-toc-link level-3" href="#sec-1.2">5.1.2 身份合并的代价</a><a class="reading-toc-link level-3" href="#sec-1.3">5.1.3 路由与会话的交界</a><a class="reading-toc-link level-2" href="#seg-2">5.2 存储</a><a class="reading-toc-link level-3" href="#sec-2.1">5.2.1 sessions.json 与转录</a><a class="reading-toc-link level-3" href="#sec-2.2">5.2.2 写锁与并发</a><a class="reading-toc-link level-3" href="#sec-2.3">5.2.3 归档与备份</a><a class="reading-toc-link level-2" href="#seg-3">5.3 上下文</a><a class="reading-toc-link level-3" href="#sec-3.1">5.3.1 系统提示的组成</a><a class="reading-toc-link level-3" href="#sec-3.2">5.3.2 历史、技能与工具 schema</a><a class="reading-toc-link level-3" href="#sec-3.3">5.3.3 上下文守卫与压缩</a><a class="reading-toc-link level-2" href="#seg-4">5.4 生命周期与隔离</a><a class="reading-toc-link level-3" href="#sec-4.1">5.4.1 重置策略</a><a class="reading-toc-link level-3" href="#sec-4.2">5.4.2 发送策略与可见性</a><a class="reading-toc-link level-3" href="#sec-4.3">5.4.3 工作区、沙箱与子会话</a><a class="reading-toc-link level-2" href="#seg-5">5.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">5.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">5.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">5.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">5.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-04-models-runtimes/"><small>← 上一篇</small><span>模型与运行时——Provider 与 Runtime 适配</span></a></div><div><a href="/2026/11/07/openclaw-06-tools-hooks/"><small>下一篇 →</small><span>工具与钩子——执行与拦截机制</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

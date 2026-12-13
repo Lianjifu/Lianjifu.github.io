@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 4 篇：模型与运行时——Provider 与 Runtime 适配 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 04 · 模型与运行时——Provider 与 Runtime 适配。30+ LLM + 5 种 Runtime = 单一 LLM 抽象层——OpenClaw 把&quot;模型训练&quot;留给 OpenAI/Anthropic，自己做&quot;协调层&quot;。Provider 是 LLM 适配，Runtime 是 Agent 调度。本模块拆解两层的抽象、选型、故障转移。">
+  <meta name="description" content="Provider 与 Model 是身份，Harness 是执行方式：一次委托怎样选 pi、插件 harness 或 ACP，又怎样在限流、欠费与认证过期时降级。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 4 篇：模型与运行时——Provider 与 Runtime 适配">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-04-models-runtimes/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 04 · 模型与运行时——Provider 与 Runtime 适配。30+ LLM + 5 种 Runtime = 单一 LLM 抽象层——OpenClaw 把&quot;模型训练&quot;留给 OpenAI/Anthropic，自己做&quot;协调层&quot;。Provider 是 LLM 适配，Runtime 是 Agent 调度。本模块拆解两层的抽象、选型、故障转移。">
+  <meta property="og:description" content="Provider 与 Model 是身份，Harness 是执行方式：一次委托怎样选 pi、插件 harness 或 ACP，又怎样在限流、欠费与认证过期时降级。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,1716 +204,291 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>30+ LLM + 5 种 Runtime = 单一 LLM 抽象层</strong>——OpenClaw 把"模型训练"留给 OpenAI/Anthropic，自己做"协调层"。Provider 是 LLM 适配，Runtime 是 Agent 调度。本模块拆解两层的抽象、选型、故障转移。
+  多数关于「模型接入」的文章，会把问题写成「支持多少家 Provider」。但读完 OpenClaw 的执行器会发现，真正决定一次委托怎么跑的，不是模型名字，而是三个独立的选择：用哪个执行器跑循环，用哪个模型做推理，用哪份凭据去鉴权。这三件事在代码里分开解析、分开回退，混在一起讲，就会把故障转移和模型选型搅成一团。
+</p>
+<p>
+  这一篇按一次运行的真实顺序走：先看执行器怎么选，再看模型怎么解析，然后看认证 Profile 怎么排队，最后看模型失败时候选链怎么接手。走完这条链，你会明白为什么「换模型」和「换运行时」是两种完全不同的操作，也会明白为什么最稳的兜底往往不是更强的模型，而是一份还能用的凭据。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>30+ 提供商、5 种 Runtime、几十个模型 ID，每家的协议和故障行为都不一样</li>
-          <li>把「模型训练」留给 OpenAI 与 Anthropic，OpenClaw 只做协调层</li>
-          <li>不把两件事拆开，配置就会变成一堆互相牵连的开关</li>
-        </ul>
-      </td>
+      <td>模型 API 会限流、会过载、会欠费，凭据会过期，执行方式也不止一种。如果把这些都写死在 Agent 循环里，任何一处变化都要改核心代码。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>Provider 与 Model 是身份，Runtime 与 Harness 是执行方式——两者独立配置、自由组合</li>
-          <li>同一个模型可以换不同 Runtime，同一个 Runtime 也可以换不同模型</li>
-          <li>所有组合都能在 openclaw.json5 里声明，不必改代码</li>
-        </ul>
-      </td>
+      <td>把「谁执行循环」「用哪个模型」「用哪份凭据」拆成三个可配置、可替换、可回退的选择，并在失败时按固定顺序降级。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>L3 推理层的具体实现——定义模型如何被调用</li>
-          <li>上游接适配器与路由层，下游接执行层与工具沙箱</li>
-          <li>与模块 03 一起构成消息进入模型之前的最后一段</li>
-        </ul>
-      </td>
+      <td>它在会话之后、工具之前，是执行段的第一层决策。会话决定「记得什么」，模型与运行时决定「谁来想、谁来跑」。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>四层抽象栈：Provider → Model → Runtime → Harness，每层都是独立可配置项</li>
-          <li>Provider 负责协议与鉴权，Model 负责上下文与能力，Runtime 负责调度，Harness 负责装配</li>
-          <li>故障转移在 Provider 层实现：配额、限流、区域不可用各有回退路径</li>
-        </ul>
-      </td>
+      <td>`selectAgentHarness()` 选执行器，`resolveModelAsync()` 解析模型，`resolveAuthProfileOrder()` 排凭据，`runWithModelFallback()` 管候选链，`runEmbeddedAttempt()` 执行单次尝试。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>一次委托交出去之后，Gateway 要回答三个问题：<strong>用哪个模型</strong>（Provider / Model）、<strong>怎么跑</strong>（Runtime）、<strong>跑在什么隔离环境里</strong>（Harness）。这一篇把三件事拆成四层正交的抽象。</p>
-  <p>关键认知是：<strong>Provider/Model 是身份，Runtime/Harness 是执行方式</strong>。两者互不干扰，所以「30+ Provider × 5 Runtime × 5 Harness」的全组合都成立——这是不被任何单一厂商绑死的技术前提。</p>
-  <p>落到日常使用：选 Runtime 看决策树，选模型走 4 级查找，模型挂了有 Fallback 链兜底，接新 Provider 几乎只要改一个 baseUrl。</p>
+  <p>OpenClaw 把模型调用拆成四个层次：Provider 是供应方，Model 是具体模型，Harness 是执行循环的后端，Auth Profile 是鉴权身份。四者独立配置，组合使用。换 Provider 不影响 Harness，换 Harness 也不影响用哪个模型。</p>
+  <p>真实的执行路径有三条：内嵌的 `pi` 执行器、插件注册的外部 harness（例如 `codex`）、以及通过 ACP 接入的外部 Agent。默认走 `pi`；配置里指定了插件 harness 且该插件已注册，就走插件；指定了但没注册，按 `fallback` 策略决定是报错还是退回 `pi`。</p>
+  <p>失败处理分两层。外层是模型候选链，按 `agents.defaults.model.fallbacks` 逐个尝试；内层是同一 Provider 内的认证 Profile 轮换，按显式顺序、已配置 Profile、已存储 Profile 依次尝试。凭据被限流或欠费时，会进入冷却或禁用通道，退避时间按失败类型计算。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>一次委托交给谁、用什么方式执行、跑在什么隔离环境里</td></tr>
-    <tr><td>核心机制</td><td>Provider/Model（身份）+ Runtime（执行方式）+ Harness（隔离）+ 4 级选择 + Fallback 链</td></tr>
-    <tr><td>关键数字</td><td>30+ Provider · 5 种 Runtime · 5 种 Harness · 4 级模型选择</td></tr>
-    <tr><td>读完能做什么</td><td>为一个任务选好 Runtime、查清当前生效的模型、把新 Provider 接进来</td></tr>
+    <tr><td>本篇回答</td><td>一次委托由谁执行、用哪个模型、用哪份凭据，失败时按什么顺序降级</td></tr>
+    <tr><td>核心机制</td><td>harness 选择 + 模型解析 + 认证 Profile 排序 + 模型候选链 + 冷却与账单退避</td></tr>
+    <tr><td>关键文件</td><td><code>src/agents/harness/selection.ts</code>、<code>src/agents/model-fallback.ts</code>、<code>src/agents/auth-profiles/</code>、<code>src/agents/pi-embedded-runner/run.ts</code></td></tr>
+    <tr><td>读完能做什么</td><td>解释「为什么用了这个模型 / 为什么换了执行器 / 为什么一直报认证失败」，并正确配置主备与冷却</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与原则</div>
-    <div>身份与执行方式的区分，以及本篇的读法。</div>
+    <div>第一段 · 四层身份</div>
+    <div>Provider、Model、Harness、Auth Profile 各回答什么问题。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 四层抽象</div>
-    <div>四层怎么正交组合，一份完整配置怎么读。</div>
+    <div>第二段 · 选择链</div>
+    <div>从钩子到 harness，再到模型解析和凭据排序。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · Runtime 与选型</div>
-    <div>五种 Runtime 的差别，以及模型按哪四级查找。</div>
+    <div>第三段 · 故障转移</div>
+    <div>候选链、Profile 轮换、冷却、账单退避与探测节流。</div>
   </div>
   <div class="oc-card">
-    <div>第四段 · Provider 生态</div>
-    <div>Fallback、优先级、调试与 30+ Provider 的接法。</div>
-  </div>
-  <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 接新 Provider</div>
+    <div>OpenAI 兼容接入、模型目录、凭据与选型判断。</div>
   </div>
 </div>
 
-<h2 id="seg-1">4.1 定位与原则</h2><div class="oc-part-lead"><strong>第一段 · 定位与原则</strong>先把「身份」和「执行方式」拆开：Provider/Model 是身份，Runtime/Harness 是执行方式。</div><h3 id="sec-1.1">4.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">Provider/Model 是身份，Runtime/Harness 是执行方式。</p>OpenClaw 让你把这两件事<strong>独立配置、组合使用</strong>——同一模型可换不同 Runtime，同一 Runtime 可换不同模型，所有组合都能在 <code>openclaw.json5</code> 里声明。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>Provider/Model 是<strong>身份</strong>，Runtime/Harness 是<strong>执行方式</strong>。这个区分是整篇的钥匙：换模型是换身份，换 Runtime 是换执行方式，两者互不干扰。</p>
+<h2 id="seg-1">4.1 四层身份</h2><div class="oc-part-lead"><strong>第一段 · 四层身份</strong>先把四个容易混淆的概念拆开：谁说提供 API、谁是被调用的模型、谁在跑循环、谁在证明身份。</div>
+
+<h3 id="sec-1.1">4.1.1 Provider 与 Model</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>Provider 和 Model 回答两个问题：「谁提供」和「提供哪一个」。同一个 Provider 下有多个模型，同一个模型也可能通过多个 Provider 提供（官方、云厂商、聚合服务）。配置里的 `provider/model` 是两者的组合键。</p>
 </div>
+<p>Provider 回答的是协议和鉴权问题：API 地址是什么，用 API Key 还是 OAuth，请求头怎么带，限流怎么算，错误码怎么映射。Model 回答的是能力和成本问题：上下文窗口多大，支不支持工具调用，支不支持视觉，价格多少。两者在配置里通常写成 `anthropic/claude-sonnet-4-5`、`openai/gpt-5.2`、`ollama/qwen2.5-72b` 这样的组合。</p>
+<p>这个拆分带来一个实际好处：换模型不必换鉴权方式，换 Provider 也不必改模型名。比如从 Anthropic 官方切到 Bedrock 上的 Claude，Provider 变了，模型名也要跟着变成 Bedrock 的格式，但 Agent 层的代码不用动。模型解析函数会把配置里的引用规范化，再交给 Provider 适配器。</p>
 
-
-
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>层抽象</td><td><strong>4</strong></td><td>Provider·Model·Runtime·Harness</td></tr>
-<tr><td>种 Runtime</td><td><strong>5</strong></td><td>Single-shot·Loop·Streaming·Parallel·Hybrid</td></tr>
-<tr><td>级模型选择</td><td><strong>4</strong></td><td>Agent→Channel→Workspace→Defaults</td></tr>
-<tr><td>内置 Provider</td><td><strong>30+</strong></td><td>云·本地·企业·聚合</td></tr>
-<tr><td>模型 ID</td><td><strong>200+</strong></td><td>Claude·GPT·Gemini·Qwen…</td></tr>
-<tr><td>种 Harness</td><td><strong>5</strong></td><td>openclaw·codex·copilot·claude-cli·acp</td></tr>
-</tbody>
-</table>
-
-
-
-
-
-
-
-  <h3 id="sec-1.2">4.1.2 推理层的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>推理层最容易滑向「把所有事情都塞给模型」。三条原则划清了界限：<strong>模型只负责判断，执行交给 Runtime，约束交给 Policy</strong>。</p>
+<h3 id="sec-1.2">4.1.2 Harness 是执行后端</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>「运行时」这个词很容易被误解成「调用模式」。在 OpenClaw 里，它更接近「谁来跑 Agent 循环」：是网关进程内的 `pi`，还是外部 CLI，还是另一个进程里的 Agent。调用模式是循环内部的参数，不是运行时本身。</p>
 </div>
-
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>正交解耦——四层独立配置</strong></td><td>Provider / Model / Runtime / Harness 每一层都是独立配置项，任意组合都允许——不被任何单一厂商绑定。</td></tr>
-<tr><td><strong>5 种 Runtime——调用模式独立于模型</strong></td><td>同一模型可换不同 Runtime 调——Single-shot / Loop / Streaming / Parallel / Hybrid 适用不同场景。</td></tr>
-<tr><td><strong>4 级选择 + Fallback——声明式优先</strong></td><td>Agent → Channel → Workspace → Defaults 4 级查找，失败自动 fallback 到下一个候选，无需代码硬编码。</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-1.3">4.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>读法三条：<strong>要接一个新 Provider</strong>看自定义一节；<strong>要决定用哪种 Runtime</strong>看决策树；<strong>要查线上实际生效的是哪个模型</strong>看调试一节。</p>
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;02 架构&lt;/b&gt;&lt;br&gt;三层四层原则"] --&gt; B["&lt;b&gt;04 模型与运行时&lt;/b&gt;&lt;br&gt;L3 推理层细节"]
-  B --&gt; C["&lt;b&gt;05 会话&lt;/b&gt;&lt;br&gt;如何被路由"]
-  B --&gt; D["&lt;b&gt;06 工具&lt;/b&gt;&lt;br&gt;工具如何注入 Runtime"]
-  B --&gt; E["&lt;b&gt;08 性能&lt;/b&gt;&lt;br&gt;Runtime 性能对比"]
-
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#c026d3,stroke:#7c3aed,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 4.8 · 模块 04 是 L3 推理层的具体实现——它定义了"模型如何被调用"。</figcaption></figure>
-
-  <h2 id="seg-2">4.2 四层抽象</h2><div class="oc-part-lead"><strong>第二段 · 四层抽象</strong>Provider、Model、Runtime、Harness 四层如何正交组合，以及一份完整配置怎么读。</div><h3 id="sec-2.1">4.2.1 四层抽象栈</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>四层是层层收窄的：Provider 是「谁能提供」，Model 是「提供哪一个」，Runtime 是「怎么跑」，Harness 是「用什么跑」。上层的选择会限定下层的可选范围。</p>
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  H["&lt;b&gt; Harness&lt;/b&gt;&lt;br/&gt;执行 Runtime 的后端进程&lt;br/&gt;openclaw · codex · copilot · claude-cli · acp"]
-
-  R["&lt;b&gt;Runtime&lt;/b&gt;&lt;br/&gt;如何调度 LLM 调用循环&lt;br/&gt;Single-shot · Loop · Streaming · Parallel · Hybrid"]
-
-  M["&lt;b&gt; Model&lt;/b&gt;&lt;br/&gt;具体模型 ID&lt;br/&gt;claude-sonnet-4 · gpt-4o · qwen2.5-72b"]
-
-  P["&lt;b&gt; Provider&lt;/b&gt;&lt;br/&gt;提供 API 的厂商&lt;br/&gt;Anthropic · OpenAI · Ollama · Bedrock · DeepSeek"]
-
-  P --&gt; M
-  M --&gt; R
-  R --&gt; H
-
-  style P fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style M fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style R fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style H fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 4.1 · 四层抽象——每层都是独立的可配置项，可以在 JSON5 里独立选择。</figcaption></figure>
-
-
-
-  <h3 id="sec-2.2">4.2.2 四层详解</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>Provider 适配层在架构中的定位是什么？Agent 调用和底层 Provider 如何解耦？</li>
-  <li>OpenClaw 支持哪些 Provider？各自的认证方式和特点是什么？</li>
-  <li>模型选择流程考虑哪些因素？primary + fallbacks 的配置模式如何工作？</li>
-  <li>Provider 适配层的三层架构（调用层 → 适配层 → 实现层）如何协同？</li>
-</ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">类比</p>：Provider 像"快递公司"——UPS / FedEx / DHL。他们是送货的，但送什么包裹是另一回事。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">同 Provider 多 Model</p>：Anthropic Provider 提供 <code>claude-opus-4</code> / <code>claude-sonnet-4</code> / <code>claude-haiku-4</code>。OpenClaw 把它们都列在 Anthropic Provider 下，但每个都有独立的 context window、价格、benchmark 分数。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">Runtime 与 Model 正交</p>：同一个模型（比如 <code>claude-sonnet-4</code>）可以用 Single-shot 调一次，也可用 Loop 跑 Agent。Runtime 是<strong>调用模式</strong>，不是模型特性。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">为什么需要 Harness 层</p>：有些场景你只想要一个简单的 LLM 调用器（比如 <code>codex</code>），不需要 OpenClaw 的全部治理能力。Harness 层让你按场景切换"执行后端"。
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 1 · 提供者</span>
-    <h4 id="sec-2.2.1" data-toc-skip>Provider（提供者）</h4>
-    <p><strong>是什么</strong>：提供 LLM API 的厂商——Anthropic、OpenAI、Ollama、DeepSeek 等。</p>
-    <p><strong>关心什么</strong>：API 协议、鉴权方式、配额限制、价格、地区限制。</p>
-    <p><strong>不关心什么</strong>：具体哪个模型（那是 Model 层）。</p>
-    <p><strong>代码位置</strong>:<code>src/providers/[name]/</code>（每个 Provider 一个目录，如 <code>anthropic/</code>、<code>openai/</code>、<code>ollama/</code>)</p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 2 · 模型</span>
-    <h4 id="sec-2.2.2" data-toc-skip>Model（模型）</h4>
-    <p><strong>是什么</strong>：具体的模型 ID——<code>claude-sonnet-4</code>、<code>gpt-4o</code>、<code>qwen2.5-72b</code>。</p>
-    <p><strong>关心什么</strong>：上下文窗口、最大输出、价格、能力评测、是否支持工具调用。</p>
-    <p><strong>不关心什么</strong>：由谁提供（那是 Provider）。</p>
-    <p><strong>代码位置</strong>:<code>src/providers/[name]/models.ts</code>（每个 Provider 目录下的模型清单）</p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 3 · 运行时</span>
-    <h4 id="sec-2.2.3" data-toc-skip>Runtime（运行时）</h4>
-    <p><strong>是什么</strong>：调用 LLM 的执行模式——一次就够还是多轮循环？流式还是批量？</p>
-    <p><strong>5 种 Runtime</strong>:</p>
-    <ul>
-      <li><strong>Single-shot</strong>——一次 LLM 调用就返回结果（翻译、摘要）</li>
-      <li><strong>Loop</strong>——多轮 ReAct 循环（Agent 默认）</li>
-      <li><strong>Streaming</strong>——边生成边返回（长文本）</li>
-      <li><strong>Parallel</strong>——多任务并发（批量）</li>
-      <li><strong>Hybrid</strong>——并行 + 流式组合（复杂任务，v2026.9.2 新增）</li>
-    </ul>
-    <p><strong>代码位置</strong>:<code>src/runtimes/[type].ts</code></p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LAYER 4 · 执行后端</span>
-    <h4 id="sec-2.2.4" data-toc-skip>Harness（执行后端）</h4>
-    <p><strong>是什么</strong>：真正执行 Runtime 循环的进程——OpenClaw 自带一个，但也支持第三方 Harness。</p>
-    <p><strong>5 种 Harness</strong>(v2026.9.2):</p>
-    <ul>
-      <li><strong>openclaw</strong>——自带，实现完整 Hooks / Policy / 工具白名单</li>
-      <li><strong>codex</strong>——OpenAI 的官方 CLI（轻量，无完整 OpenClaw 治理）</li>
-      <li><strong>copilot</strong>——GitHub Copilot CLI（IDE 集成友好）</li>
-      <li><strong>claude-cli</strong>——Anthropic 官方 CLI（类似 codex）</li>
-      <li><strong>acp</strong>——Agent Communication Protocol（标准化协议，可桥接其他系统）</li>
-    </ul>
-    <p><strong>代码位置</strong>:<code>src/harness/[name].ts</code></p>
-</div>
-
-
-
-<h4 id="sec-2.2.5" data-toc-skip>Provider 适配层</h4>
-
-<hr>
-<h5 id="deep-01-provider-adapters-1" data-toc-skip>Provider 层概述</h5>
-<p>AI Provider 层是 Gateway 的<strong>模型中枢</strong>，负责对接各种 LLM 提供商，提供统一的模型调用接口。</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 执行层["Agent 执行层"]
-        AR["Agent Runner&lt;br/&gt;runEmbeddedPiAgent"]:::agent
-    end
-
-    subgraph 适配层["Provider 适配层&lt;br/&gt;— 统一接口"]
-        AD["Provider Adapter&lt;br/&gt;模型路由 + 认证管理&lt;br/&gt;+ 统一响应格式"]:::adapter
-    end
-
-    subgraph 提供商["具体 Provider 实现"]
-        AN["Anthropic&lt;br/&gt;Claude 系列"]:::prov
-        OA["OpenAI&lt;br/&gt;GPT 系列"]:::prov
-        OL["Ollama&lt;br/&gt;本地模型"]:::prov
-        GG["Google&lt;br/&gt;Gemini"]:::prov
-        AW["AWS&lt;br/&gt;Bedrock"]:::prov
-        QW["Qwen&lt;br/&gt;通义千问"]:::prov
-    end
-
-    AR --&gt; AD
-    AD --&gt; AN &amp; OA &amp; OL &amp; GG &amp; AW &amp; QW
-
-    classDef agent fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef adapter fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef prov fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-</div><figcaption>图 6.2 · 四层详解</figcaption></figure>
-<hr>
-<h5 id="deep-01-provider-adapters-2" data-toc-skip>支持 Provider 一览</h5>
+<p>`selectAgentHarness()` 读取 `agents.defaults.agentRuntime` 或 Agent 级配置，决定这次运行由哪个 harness 执行。默认值是 `pi`，对应内嵌的 `runEmbeddedAttempt()`：循环在网关进程里，工具、压缩、事件流都由 OpenClaw 自己处理。插件可以注册自己的 harness，例如 `codex`；配置里指定 `agentRuntime.id: "codex"`，且插件已加载，就会走外部 CLI。ACP 则是另一条路：外部 Agent 通过协议接入，网关只负责投递和收回结果。</p>
+<p>harness 的选择还影响鉴权。内嵌 `pi` 使用 OpenClaw 的认证存储；外部 harness 可能自己管理登录态，网关只负责把允许的凭据转发过去。代码里用 `pluginHarnessOwnsTransport` 区分这两种情况：如果 harness 自己拥有传输层，网关就不再注入自己的认证存储。这个细节决定了排查认证问题时要看哪一侧的日志。</p>
 <table>
-  <thead>
-    <tr><th>Provider</th><th>认证方式</th><th>模型示例</th><th>特点</th></tr>
-  </thead>
+  <thead><tr><th>路径</th><th>循环在哪</th><th>适合什么</th><th>主要限制</th></tr></thead>
   <tbody>
-    <tr><td><strong>Anthropic</strong> </td><td>API Key</td><td>Claude Sonnet 4.5 / Opus 4.6</td><td>原生最优支持，工具调用、思维链</td></tr>
-    <tr><td><strong>OpenAI</strong></td><td>API Key</td><td>GPT-5.2 / GPT-4o / o3</td><td>广泛兼容，生态最丰富</td></tr>
-    <tr><td><strong>Ollama</strong></td><td>本地 HTTP</td><td>Llama 3 / Qwen / Mistral</td><td>完全私有，无 API 费用</td></tr>
-    <tr><td><strong>Google Gemini</strong></td><td>API Key</td><td>Gemini 2.0 Flash / Pro</td><td>多模态原生支持</td></tr>
-    <tr><td><strong>AWS Bedrock</strong></td><td>IAM</td><td>Claude 3 / Llama 3</td><td>企业级云服务</td></tr>
-    <tr><td><strong>GitHub Copilot</strong></td><td>OAuth</td><td>GPT-4o / Claude</td><td>企业授权场景</td></tr>
-    <tr><td><strong>Qwen（通义）</strong></td><td>Portal OAuth</td><td>Qwen Max / Qwen Turbo</td><td>中文优化</td></tr>
-    <tr><td><strong>Moonshot（Kimi）</strong></td><td>API Key</td><td>kimi-latest</td><td>长上下文（128K+）</td></tr>
-    <tr><td><strong>Together / HF</strong></td><td>API Key</td><td>开源模型池</td><td>开源模型托管</td></tr>
+    <tr><td><code>pi</code> 内嵌</td><td>网关进程</td><td>默认场景、需要完整工具与压缩控制</td><td>受单进程资源限制</td></tr>
+    <tr><td>插件 harness</td><td>外部 CLI 进程</td><td>复用已有编码 Agent、专门工具链</td><td>能力受 CLI 限制，凭据要转发</td></tr>
+    <tr><td>ACP</td><td>外部 Agent 进程</td><td>跨语言、跨机器、已有 Agent 服务</td><td>协议边界多，调试链路长</td></tr>
   </tbody>
 </table>
-<hr>
-<h5 id="deep-01-provider-adapters-3" data-toc-skip>适配架构</h5>
-<p>Provider 适配层采用<strong>三层架构</strong>，上层（调用层）无需关心底层使用哪个 Provider：</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 调用层["调用层 — Agent 视角"]
-        direction TB
-        C1["Agent Call&lt;br/&gt;model.generate(params)&lt;br/&gt;不知道底层是哪个 Provider"]:::callout
-    end
 
-    subgraph 适配层["适配层 — 路由与适配"]
-        direction TB
-        A1["Provider Adapter&lt;br/&gt;统一调用接口"]:::adapter
-        A2["Model Config&lt;br/&gt;模型路由表&lt;br/&gt;provider/model 映射"]:::adapter
-        A3["Auth Manager&lt;br/&gt;认证信息管理&lt;br/&gt;API Key / OAuth 轮换"]:::adapter
-    end
+<h3 id="sec-1.3">4.1.3 Auth Profile 是身份</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>同一个 Provider 可以有多份凭据：个人 Key、团队 Key、OAuth 登录、CLI 登录。它们是有顺序、有冷却、有禁用状态的独立身份，不只是备用 Key。认证失败时换的是身份，不是模型。</p>
+</div>
+<p>认证 Profile 存在 Agent 目录下的 `auth-profiles.json` 里，类型包括 API Key、OAuth Token、CLI 登录态等。Profile ID 通常是 `provider:default`、`provider:email` 或 `provider:cli` 的形式。配置里可以用 `auth.order` 指定轮换顺序，也可以在 `auth.profiles` 里声明每个 Profile 的 provider 和模式。</p>
+<p>Profile 的解析分三步：先看显式顺序，再看配置里声明的 Profile，最后看存储里已有的 Profile。解析时会检查 Profile 是否属于当前 Provider、模式是否匹配、凭据是否过期。任何一步不通过，这个 Profile 就不会进入候选。运行时会按顺序尝试，失败的 Profile 进入冷却，下一次运行自动跳过。</p>
 
-    subgraph 实现层["实现层 — 具体 Provider"]
-        direction TB
-        I1["Anthropic Adapter&lt;br/&gt;src/providers/anthropic.ts"]:::impl
-        I2["OpenAI Adapter&lt;br/&gt;src/providers/openai.ts"]:::impl
-        I3["Ollama Adapter&lt;br/&gt;src/providers/ollama.ts"]:::impl
-        I4["Others&lt;br/&gt;Gemini / Bedrock / ..."]:::impl
-    end
+<h2 id="seg-2">4.2 选择链</h2><div class="oc-part-lead"><strong>第二段 · 选择链</strong>一次运行从钩子开始，依次经过 harness、模型、凭据和候选链。这一段按代码顺序走一遍。</div>
 
-    C1 --&gt; A1
-    A1 --&gt; A2 --&gt; A3
-    A2 --&gt; I1 &amp; I2 &amp; I3 &amp; I4
+<h3 id="sec-2.1">4.2.1 钩子先于选择</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>`before_model_resolve` 在 harness 和模型解析之前执行。插件可以在这里改 Provider 和模型，也可以直接返回一个处理好的回复。这个钩子是「按消息内容动态选模型」的入口。</p>
+</div>
+<p>`runEmbeddedPiAgent()` 在进入队列之后，先执行 `before_agent_reply` 钩子，再调用 `resolveHookModelSelection()`。后者会运行 `before_model_resolve` 钩子，把当前的 Provider、模型和消息内容交给插件；插件可以返回新的选择，也可以直接接管这次回复。如果插件接管了，函数会构造一个处理好的负载直接返回，不再进入模型循环。</p>
+<p>这个顺序很重要。如果先解析模型再跑钩子，插件就没有机会改变选择；如果钩子可以接管回复，后面的模型解析和认证就不应该发生。代码里用 `hookResult.handled` 做短路，保证被接管的请求不会浪费一次模型调用。</p>
 
-    classDef callout fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef adapter fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef impl fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-</div><figcaption>图 6.3 · 四层详解</figcaption></figure>
-<h5 id="sec-23-5-1" data-toc-skip>模型命名规范</h5>
-<p>OpenClaw 使用 `provider/model` 格式唯一标识一个模型：</p>
-<pre>{
-  agents: {
-    defaults: {
-      model: {
-        primary: &quot;anthropic/claude-sonnet-4-5&quot;,   // 主模型
-        fallbacks: [&quot;openai/gpt-5.2&quot;],             // 回退模型
-      },
-    },
-  },
-}</pre>
+<h3 id="sec-2.2">4.2.2 harness 与模型解析</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>harness 的选择在模型解析之前。原因很实际：如果外部 harness 自己拥有传输层，网关就不需要为它准备模型目录和认证存储。先选 harness，可以少做很多无用功。</p>
+</div>
+<p>`selectAgentHarness()` 根据配置和 Provider 选择执行器。如果配置指定了 `pi`，直接返回内嵌执行器；如果指定了某个插件 harness，就在已注册的 harness 里找；如果指定了但没找到，按 `fallback` 策略决定报错还是退回 `pi`；如果是 `auto`，就遍历插件 harness，找第一个声明支持当前 Provider 和模型的，找不到再退回 `pi`。</p>
+<p>选定 harness 后，代码调用 `resolveModelAsync()` 解析模型。解析过程会读取配置里的模型引用、别名和 Provider 定义，必要时生成或更新模型目录。如果模型不存在，会抛出 `FailoverError`，由外层候选链接手。模型解析还会带上运行时的上下文信息，比如上下文窗口和是否支持工具调用。</p>
+<p>这里有一个容易忽略的分支：插件 harness 拥有传输层时，模型解析可以跳过 `pi` 的模型发现，直接使用插件提供的模型引用。这个优化避免了一次性模型运行被无关的 Provider 发现阻塞。读代码时看到 `skipPiDiscovery`，就知道走的是这条分支。</p>
+
+<h3 id="sec-2.3">4.2.3 凭据排序与候选链</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>认证 Profile 的排序发生在模型候选链内部。每个候选模型都有自己的 Provider，也就有自己的 Profile 列表。换模型时，Profile 列表会跟着换；这是逐候选解析，不是一层全局轮换。</p>
+</div>
+<p>`runWithModelFallback()` 先解析候选列表：第一个是请求的模型，后面是配置里的 fallbacks。如果调用方显式传了 fallbacks，就覆盖配置；如果请求的 Provider 和配置的主 Provider 不同，只有在请求模型已经出现在配置链里时，才使用配置的 fallbacks。这个规则避免「临时换了一个模型，却意外继承了另一条链」。</p>
+<p>对每个候选，函数会加载认证存储，解析该 Provider 的 Profile 顺序，检查是否有可用 Profile。如果所有 Profile 都在冷却，它会根据冷却原因决定是跳过、探测还是继续。探测有节流：同一个 Provider 在一次运行里最多探测一次，避免反复撞墙。候选链走完后，如果全部失败，会返回一个汇总错误，里面保留每次尝试的 Provider、模型、错误和原因。</p>
+<figure><div class="mermaid">sequenceDiagram
+  autonumber
+  participant AR as runEmbeddedPiAgent
+  participant HK as before_model_resolve
+  participant HS as selectAgentHarness
+  participant MR as resolveModelAsync
+  participant MF as runWithModelFallback
+  participant AU as auth profile order
+  participant AT as runEmbeddedAttempt
+
+  AR-&gt;&gt;HK: provider / model / prompt
+  HK--&gt;&gt;AR: 可能改写选择或直接接管
+  AR-&gt;&gt;HS: 配置 + provider
+  HS--&gt;&gt;AR: pi / 插件 harness
+  AR-&gt;&gt;MR: provider/model 引用
+  MR--&gt;&gt;AR: 模型 + 上下文信息
+  AR-&gt;&gt;MF: 候选链
+  MF-&gt;&gt;AU: 当前候选的 Profile 顺序
+  AU--&gt;&gt;MF: 可用 / 冷却 / 禁用
+  MF-&gt;&gt;AT: 单次尝试
+  AT--&gt;&gt;MF: 成功或失败
+  MF--&gt;&gt;AR: 结果或汇总错误</div><figcaption>图 4.1 · 一次运行的选择链。钩子可以改写选择，harness 决定谁来跑，候选链决定失败后换谁。</figcaption></figure>
+
+<h2 id="seg-3">4.3 故障转移</h2><div class="oc-part-lead"><strong>第三段 · 故障转移</strong>失败不是一种情况。限流、欠费、认证过期、模型不存在，对应的退避和切换策略完全不同。</div>
+
+<h3 id="sec-3.1">4.3.1 候选链怎么排</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>候选链的第一位永远是请求的模型，不是配置的主模型。这个细节保证了「临时指定一个模型」不会被配置里的主模型悄悄覆盖。fallbacks 只在第一位失败后生效。</p>
+</div>
+<p>候选解析会做三件事：规范化请求的 Provider 和模型，展开配置里的 fallbacks，按允许列表去重。模型别名会在这里被解析成真实引用；不允许的模型会被过滤掉。候选列表的顺序就是尝试顺序，第一位是请求模型，后面按配置顺序排列。</p>
+<p>当请求的 Provider 与配置主 Provider 不同时，代码会检查请求模型是否已经在配置的 fallback 链里。如果在，说明这是一次正常的降级，继续使用整条链；如果不在，说明用户临时指定了另一个 Provider，此时不应该把原配置的 fallbacks 强加上去，否则会跑到完全无关的模型上。</p>
+
+<h3 id="sec-3.2">4.3.2 Profile 冷却与账单退避</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>限流和欠费要分开处理。限流是短期的，几分钟后可能恢复；欠费是账户级的，短时间内重试只会继续失败。把它们塞进同一个退避公式，会让系统在欠费时疯狂重试，在限流时又等得太久。</p>
+</div>
+<p>普通限流和过载走短冷却：错误次数不超过两次时约一分钟，更多次时最多五分钟。冷却到期后，错误计数会被清零，Profile 重新进入候选。这个设计对应的是「临时抖动」，重试有意义。</p>
+<p>账单类失败走禁用通道：默认从五小时开始，每次失败翻倍，上限二十四小时。二十四小时内没有新的失败，计数重置。认证永久失败则走另一条通道，默认十分钟开始，上限一小时；代码里特意让它比账单恢复得更快，因为有些 Provider 会在故障期间返回看起来像认证失败的响应。</p>
 <table>
-  <thead>
-    <tr><th>命名示例</th><th>对应的 Provider</th><th>模型</th></tr>
-  </thead>
+  <thead><tr><th>失败类型</th><th>默认退避</th><th>上限</th><th>恢复方式</th></tr></thead>
   <tbody>
-    <tr><td><code>anthropic/claude-sonnet-4-5</code></td><td>Anthropic</td><td>Claude Sonnet 4.5</td></tr>
-    <tr><td><code>openai/gpt-5.2</code></td><td>OpenAI</td><td>GPT 5.2</td></tr>
-    <tr><td><code>ollama/llama3</code></td><td>Ollama</td><td>Llama 3（本地）</td></tr>
-    <tr><td><code>gemini/gemini-2.0-flash</code></td><td>Google</td><td>Gemini 2.0 Flash</td></tr>
+    <tr><td>限流 / 过载</td><td>约 1 分钟（≤2 次）</td><td>5 分钟</td><td>冷却到期后清零计数</td></tr>
+    <tr><td>账单 / 欠费</td><td>5 小时</td><td>24 小时</td><td>24 小时无失败后重置</td></tr>
+    <tr><td>认证永久失败</td><td>10 分钟</td><td>60 分钟</td><td>冷却到期后重试</td></tr>
   </tbody>
 </table>
-<hr>
-<h5 id="deep-01-provider-adapters-4" data-toc-skip>模型选择流程</h5>
-<p>当 Agent 发起模型调用时，按以下流程选择模型：</p>
-<figure><div class="mermaid">
-flowchart TB
-    REQ["Agent 请求"]:::start
-    --&gt; FACTORS{"选择因素"}:::factors
-    FACTORS --&gt; F1["模型能力&lt;br/&gt;工具调用 / 视觉 / 语音"]:::factor
-    FACTORS --&gt; F2["上下文窗口&lt;br/&gt;Token 上限"]:::factor
-    FACTORS --&gt; F3["成本考虑&lt;br/&gt;API 费用 / 预算"]:::factor
-    FACTORS --&gt; F4["可用性&lt;br/&gt;服务状态"]:::factor
+<p>这些默认值可以在 `auth.cooldowns` 里覆盖，也可以按 Provider 单独设置账单退避。生产环境通常会把账单退避调长，把认证退避调短，因为欠费恢复慢，而认证故障往往是瞬时的。</p>
 
-    F1 &amp; F2 &amp; F3 &amp; F4 --&gt; PRIMARY["选择主模型&lt;br/&gt;primary"]:::result
-    PRIMARY --&gt; FB["配置回退列表&lt;br/&gt;fallbacks"]:::result
-
-    classDef start fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef factors fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef factor fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef result fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 6.4 · 四层详解</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>选择因素</th><th>说明</th><th>影响</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>模型能力</strong></td><td>是否需要工具调用、视觉识别、语音处理</td><td>决定可选模型范围</td></tr>
-    <tr><td><strong>上下文窗口</strong></td><td>模型支持的最大 Token 数（4K / 8K / 32K / 100K / 200K）</td><td>决定能处理多长的对话</td></tr>
-    <tr><td><strong>成本考虑</strong></td><td>API 调用费用，不同模型价格差异大</td><td>影响日常运行成本</td></tr>
-    <tr><td><strong>可用性</strong></td><td>模型服务是否在线、有无速率限制</td><td>影响可靠性</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-01-provider-adapters-5" data-toc-skip>模型配置示例</h5>
-<pre>{
-  agents: {
-    defaults: {
-      model: {
-        primary: &quot;anthropic/claude-sonnet-4-5&quot;,
-        fallbacks: [&quot;openai/gpt-5.2&quot;],
-      },
-      // 模型别名（可选）
-      models: {
-        &quot;anthropic/claude-sonnet-4-5&quot;: { alias: &quot;Sonnet&quot; },
-        &quot;openai/gpt-5.2&quot;: { alias: &quot;GPT&quot; },
-      },
-    },
-  },
-}</pre>
-<h5 id="sec-23-8-1" data-toc-skip>CLI 快速查看</h5>
-<pre># 列出可用模型
-openclaw models list
-
-# 查看当前配置
-openclaw config get agents.defaults.model</pre>
-<hr>
-<h5 id="deep-01-provider-adapters-6" data-toc-skip>关键源码文件</h5>
-<table>
-  <thead>
-    <tr><th>文件</th><th>作用</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>src/providers/</code></td><td>各 Provider 适配实现</td></tr>
-    <tr><td><code>src/providers/anthropic.ts</code></td><td>Anthropic（Claude）的适配实现</td></tr>
-    <tr><td><code>src/providers/openai.ts</code></td><td>OpenAI（GPT）的适配实现</td></tr>
-    <tr><td><code>src/providers/ollama.ts</code></td><td>Ollama 本地模型的适配实现</td></tr>
-    <tr><td><code>src/agents/model-fallback.ts</code></td><td>模型回退逻辑（主模型失败 → fallback）</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-04-models-runtimes/#deep-02-model-failover-1">02 - 模型故障转移</a> · <a href="/2026/11/07/openclaw-04-models-runtimes/#deep-03-auth-cooldown-1">03 - 认证管理</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-02-config-system-1">02 - 配置系统与热重载</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-01-agent-loop-workflow-1">03 - 执行引擎</a></p></blockquote>
-
-
-
-
-
-
-
-  <h3 id="sec-2.3">4.2.3 四层如何组合？</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">同一 Provider + Model 可用不同 Harness</p>:<code>research</code> 用 <code>openclaw</code>（完整治理）；<code>quick_translate</code> 用 <code>codex</code>（轻量）。模型一样（都 Anthropic），但执行后端不同。
-
+<h3 id="sec-3.3">4.3.3 探测节流与汇总错误</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>所有 Profile 都在冷却时，系统不能直接放弃，也不能无限探测。代码的做法是「每个 Provider 每次运行最多探测一次」，用一次真实请求判断是否恢复。这个折中避免了两个极端。</p>
 </div>
-
-  <p>四层是正交的——任意组合都可以。</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>research</span>: {
-      <span>model</span>: {
-        <span>provider</span>: <span>"anthropic"</span>,
-        <span>id</span>: <span>"claude-sonnet-4"</span>
-      },
-      <span>runtime</span>: {
-        <span>type</span>: <span>"hybrid"</span>,       <span>// 并行 + 流式</span>
-        <span>parallelism</span>: <span>4</span>,
-        <span>stream</span>: <span>true</span>
-      },
-      <span>harness</span>: <span>"openclaw"</span>     <span>// 完整治理</span>
-    },
-    <span>quick_translate</span>: {
-      <span>model</span>: {
-        <span>provider</span>: <span>"ollama"</span>,
-        <span>id</span>: <span>"qwen2.5-7b"</span>
-      },
-      <span>runtime</span>: {
-        <span>type</span>: <span>"single-shot"</span>   <span>// 一次性</span>
-      },
-      <span>harness</span>: <span>"codex"</span>          <span>// 轻量后端</span>
-    }
-  }
-}</pre>
-
-
-
-
-
-  <h3 id="sec-2.4">4.2.4 四层对照</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>对照表的价值在于看清「<strong>谁决定什么</strong>」：模型身份由 Provider/Model 决定，执行形态由 Runtime 决定，隔离与沙箱由 Harness 决定。排查问题时先分清是哪一层在起作用。</p>
-</div>
-
-  <table>
-<thead><tr><th>层</th><th>回答的问题</th><th>粒度</th><th>变更频率</th></tr></thead>
-<tbody>
-<tr><td><strong>Provider</strong></td><td>谁提供 API？</td><td>公司 / 产品线</td><td>低（新增少）</td></tr>
-<tr><td><strong>Model</strong></td><td>哪个具体模型？</td><td>模型 ID</td><td>中（每月都有新）</td></tr>
-<tr><td><strong>Runtime</strong></td><td>怎么调？调用模式？</td><td>5 种类型</td><td>低（5 种已稳定）</td></tr>
-<tr><td><strong>Harness</strong></td><td>谁执行？</td><td>后端进程</td><td>低（5 种已稳定）</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-2.5">4.2.5 完整 4 层配置示例</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>一份完整配置从上到下读：先看 Provider/Model 确定身份，再看 Runtime 确定执行方式，最后看 Harness 确定隔离边界——三段各自独立，改一段不影响另两段。</p>
-</div>
-
-<pre>{
-  <span>providers</span>: {                                    <span>// L1 · Provider</span>
-    <span>anthropic</span>: {
-      <span>apiKey</span>: <span>"${ANTHROPIC_API_KEY}"</span>,
-      <span>baseUrl</span>: <span>"https://api.anthropic.com"</span>
-    },
-    <span>ollama</span>: {
-      <span>baseUrl</span>: <span>"http://localhost:11434"</span>          <span>// 本地模型</span>
-    }
-  },
-
-  <span>runtimes</span>: {                                       <span>// L3 · Runtime</span>
-    <span>default</span>: { <span>type</span>: <span>"loop"</span>, <span>maxIterations</span>: <span>10</span> },
-    <span>fast</span>:    { <span>type</span>: <span>"single-shot"</span> }
-  },
-
-  <span>harness</span>: <span>"openclaw"</span>,                            <span>// L4 · Harness(全局默认)</span>
-
-  <span>agents</span>: {
-    <span>default</span>: {
-      <span>model</span>: <span>"anthropic/claude-sonnet-4"</span>,          <span>// L2 · Model</span>
-      <span>runtime</span>: <span>"default"</span>,
-      <span>harness</span>: <span>"openclaw"</span>
-    },
-    <span>fast</span>: {
-      <span>model</span>: <span>"ollama/qwen2.5-7b"</span>,                   <span>// 用本地小模型</span>
-      <span>runtime</span>: <span>"fast"</span>
-    }
-  }
-}</pre>
-
-
-
-  <h2 id="seg-3">4.3 Runtime 与选型</h2><div class="oc-part-lead"><strong>第三段 · Runtime 与选型</strong>五种 Runtime 的差别本质上是「谁让 Agent 停下来」，以及模型该按哪四级查找。</div><h3 id="sec-3.1">4.3.1 5 种 Runtime 一览</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>五种 Runtime 不是「功能多少」的差别，而是「<strong>循环由谁驱动</strong>」：single-shot 一次返回，loop 自己转，streaming 边生成边推，其余两种是这两者的组合。</p>
-</div>
-
-  <div class="oc-cards">
-<div class="oc-card">
-Single-shot<small>一次调用就够</small>
-</div>
-    <div class="oc-card">
-Loop<small>多轮 ReAct</small>
-</div>
-    <div class="oc-card">
-Streaming<small>边生成边返回</small>
-</div>
-    <div class="oc-card">
-Parallel<small>多任务并发</small>
-</div>
-    <div class="oc-card">
-Hybrid<small>并行 + 流式</small>
-</div>
-</div>
-
-  <table>
-<thead><tr><th>Runtime</th><th>调用次数</th><th>工具调用</th><th>流式</th><th>典型用例</th></tr></thead>
-<tbody>
-<tr><td><strong>Single-shot</strong></td><td>1</td><td>不支持</td><td>可选</td><td>翻译 · 摘要 · 简单问答</td></tr>
-<tr><td><strong>Loop</strong></td><td>1..N</td><td>支持</td><td>可选</td><td>ReAct Agent（经典场景）</td></tr>
-<tr><td><strong>Streaming</strong></td><td>1</td><td>不支持</td><td>支持</td><td>长文本生成 · UX 优先</td></tr>
-<tr><td><strong>Parallel</strong></td><td>N 并发</td><td>不支持</td><td>不支持</td><td>批量处理 · 探索式任务</td></tr>
-<tr><td><strong>Hybrid</strong></td><td>N 并发 + 流式</td><td>支持</td><td>支持</td><td>复杂多步 · 评审 · 对比（v2026.9.2 新增）</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-3.2">4.3.2 5 种 Runtime 详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>选 Runtime 实际上是在选「<strong>谁负责让 Agent 停下来</strong>」：single-shot 靠模型自己判断，loop 靠上限与收敛条件，streaming 靠流的结束信号。</p>
-</div>
-
-  <div>
-    <span class="oc-chip">RUNTIME 1 · 最简单</span>
-    <h4 id="sec-3.2.1" data-toc-skip>Single-shot（一次性）</h4>
-    <p>一次 LLM 调用就返回结果——没有循环、没有工具调用。</p>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">适用场景</p>
-<ul>
-        <li><strong>翻译</strong>——输入一段文本，返回翻译</li>
-        <li><strong>摘要</strong>——输入长文，返回摘要</li>
-        <li><strong>分类</strong>——输入文本，返回分类标签</li>
-        <li><strong>简单问答</strong>——不需要外部信息</li>
-      </ul>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">性能特征</p>
-<div>延迟：~0.5-3s（单次 LLM 往返）</div>
-      <div>Token 开销：最小（无循环）</div>
-      <div>错误率：极低（简单调用）</div>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">配置示例</p>
-<pre>{
-  <span>agents</span>: {
-    <span>translator</span>: {
-      <span>runtime</span>: {
-        <span>type</span>: <span>"single-shot"</span>,
-        <span>stream</span>: <span>false</span>          <span>// 一次性返回</span>
-      }
-    }
-  }
-}</pre>
-</div>
-  </div>
-
-  <div>
-    <span class="oc-chip">RUNTIME 2 · 默认</span>
-    <h4 id="sec-3.2.2" data-toc-skip>Loop（ReAct 循环）</h4>
-    <p>多轮循环——LLM 思考 → 调用工具 → 观察结果 → 再思考 → 直到完成。这是 Agent 的默认模式。</p>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">适用场景</p>
-<ul>
-        <li><strong>工具调用密集的 Agent</strong>——文件操作、API 调用、数据库查询</li>
-        <li><strong>需要外部信息</strong>——RAG 检索、搜索</li>
-        <li><strong>多步推理</strong>——需要分步思考</li>
-        <li><strong>经典 ReAct</strong> — Thought → Action → Observation</li>
-      </ul>
-</div>
-
-    <figure><div class="mermaid">
-flowchart LR
-  L["LLM&lt;br/&gt;推理"] --&gt;|tool_call| T["Tool Runner&lt;br/&gt;执行工具"]
-  T --&gt;|tool_result| L
-  L --&gt;|达到 max 步数| DONE["结束 + 返回"]
-  L --&gt;|任务完成| DONE
-
-  style L fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style T fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style DONE fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 4.2 · Loop Runtime 执行流——LLM 循环至多轮，直到完成或达上限。</figcaption></figure>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">性能特征</p>
-<div>延迟：~5-60s（取决于轮数）</div>
-      <div>Token 开销：高（每轮都增加）</div>
-      <div>错误率：中（错误累积）</div>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">配置示例</p>
-<pre>{
-  <span>agents</span>: {
-    <span>coder</span>: {
-      <span>runtime</span>: {
-        <span>type</span>: <span>"loop"</span>,
-        <span>maxIterations</span>: <span>15</span>,         <span>// 最多 15 轮</span>
-        <span>stream</span>: <span>true</span>,                <span>// 流式返回中间结果</span>
-        <span>stopOnToolError</span>: <span>false</span>       <span>// 工具失败继续</span>
-      }
-    }
-  }
-}</pre>
-</div>
-  </div>
-
-  <div>
-    <span class="oc-chip">RUNTIME 3 · UX 优先</span>
-    <h4 id="sec-3.2.3" data-toc-skip>Streaming（流式生成）</h4>
-    <p>单次调用，但边生成边返回——用户能看到文本逐字出现，无需等完整响应。</p>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">适用场景</p>
-<ul>
-        <li><strong>长文本生成</strong>——报告、文章、文档</li>
-        <li><strong>UX 优先</strong>——用户希望快速看到响应</li>
-        <li><strong>聊天响应</strong>——让对话感觉更自然</li>
-        <li><strong>代码补全</strong>——逐字符出现的体验</li>
-      </ul>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">性能特征</p>
-<div>首 token 延迟（TTFT）：~200-800ms</div>
-      <div>总延迟：等同于非流式</div>
-      <div>UX 感受：极佳（立即看到内容）</div>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">配置示例</p>
-<pre>{
-  <span>agents</span>: {
-    <span>writer</span>: {
-      <span>runtime</span>: {
-        <span>type</span>: <span>"streaming"</span>,
-        <span>chunkSize</span>: <span>50</span>,              <span>// 每 50 字符推一次</span>
-        <span>firstChunkTimeout</span>: <span>"5s"</span>      <span>// 首块超时</span>
-      }
-    }
-  }
-}</pre>
-</div>
-  </div>
-
-  <div>
-    <span class="oc-chip">RUNTIME 4 · 批量并发</span>
-    <h4 id="sec-3.2.4" data-toc-skip>Parallel（并行执行）</h4>
-    <p>多个独立任务并发执行——每个任务是一个独立 LLM 调用，最终聚合成一个结果。</p>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">适用场景</p>
-<ul>
-        <li><strong>批量处理</strong>——100 封邮件分类、1000 条评论分析</li>
-        <li><strong>探索式任务</strong>——让 4 个不同视角同时回答</li>
-        <li><strong>投票/汇总</strong>——多次调用 + 共识</li>
-        <li><strong>独立子任务</strong>——没有依赖关系的并行</li>
-      </ul>
-</div>
-
-    <figure><div class="mermaid">
-flowchart LR
-  IN["输入"] --&gt; F["Fan-out&lt;br/&gt;分发"]
-  F --&gt; P1["任务 1"]
-  F --&gt; P2["任务 2"]
-  F --&gt; P3["任务 3"]
-  F --&gt; P4["任务 4"]
-  P1 --&gt; AGG["聚合器"]
-  P2 --&gt; AGG
-  P3 --&gt; AGG
-  P4 --&gt; AGG
-  AGG --&gt; OUT["最终结果"]
-
-  style F fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style AGG fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style OUT fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 4.3 · Parallel Runtime——输入分片，并发执行，聚合结果。</figcaption></figure>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">性能特征</p>
-<div>吞吐量：极高（N 倍加速）</div>
-      <div>Token 开销：N × 单次</div>
-      <div>成本：高（并发 = 多计费）</div>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">配置示例</p>
-<pre>{
-  <span>agents</span>: {
-    <span>classifier</span>: {
-      <span>runtime</span>: {
-        <span>type</span>: <span>"parallel"</span>,
-        <span>parallelism</span>: <span>8</span>,            <span>// 8 个并发</span>
-        <span>aggregation</span>: <span>"vote"</span>,        <span>// 投票聚合</span>
-        <span>consensusThreshold</span>: <span>0.6</span>   <span>// 60% 共识</span>
-      }
-    }
-  }
-}</pre>
-</div>
-  </div>
-
-  <div>
-    <span class="oc-chip">RUNTIME 5 · v2026.9.2 新增</span>
-    <h4 id="sec-3.2.5" data-toc-skip>Hybrid（并行 + 流式）</h4>
-    <p>Parallel + Streaming + Loop 的组合——并行多个子任务，每个子任务可流式返回，主任务协调它们。</p>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">适用场景</p>
-<ul>
-        <li><strong>代码评审</strong>——并行检查正确性、安全性、性能，边发现边报告</li>
-        <li><strong>文档对比</strong>——并行分析多个版本，流式输出差异</li>
-        <li><strong>多角度研究</strong>——并行探索多个角度，流式汇总</li>
-        <li><strong>复杂多步任务</strong>——既要并行又要协调</li>
-      </ul>
-</div>
-
-    <figure><div class="mermaid">
-flowchart LR
-  MAIN["主 Agent&lt;br/&gt;Loop"] --&gt;|派发| S1["子任务 A&lt;br/&gt;streaming"]
-  MAIN --&gt;|派发| S2["子任务 B&lt;br/&gt;streaming"]
-  MAIN --&gt;|派发| S3["子任务 C&lt;br/&gt;streaming"]
-  S1 --&gt;|stream| MAIN
-  S2 --&gt;|stream| MAIN
-  S3 --&gt;|stream| MAIN
-  MAIN --&gt;|继续推理| MAIN
-
-  style MAIN fill:#7c3aed,stroke:#5b21b6,color:#fff
-  style S1 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style S2 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style S3 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 4.4 · Hybrid Runtime——主 Agent 协调并行子任务，各子任务流式返回。</figcaption></figure>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">性能特征</p>
-<div>复杂度：高（需协调）</div>
-      <div>适用性：复杂任务最佳</div>
-      <div>调试难度：较高（并发 + 流式）</div>
-</div>
-
-    <div class="oc-sub">
-<p class="oc-sub-title">配置示例</p>
-<pre>{
-  <span>agents</span>: {
-    <span>code_reviewer</span>: {
-      <span>runtime</span>: {
-        <span>type</span>: <span>"hybrid"</span>,
-        <span>parallelism</span>: <span>4</span>,                <span>// 4 个评审维度并行</span>
-        <span>stream</span>: <span>true</span>,                    <span>// 流式报告发现</span>
-        <span>maxIterations</span>: <span>20</span>,            <span>// 主循环上限</span>
-        <span>subTaskTimeout</span>: <span>"60s"</span>
-      }
-    }
-  }
-}</pre>
-</div>
-  </div>
-
-
-
-  <h3 id="sec-3.3">4.3.3 Runtime 选择决策树</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>决策树只问两个问题：需要工具调用吗？需要流式输出吗？两个都「否」用 single-shot，要流式用 streaming，要工具循环用 loop，两者都要用 hybrid。</p>
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  Q{"需要工具调用?"}
-  Q --&gt;|否| Q2{"需要长文本&lt;br/&gt;实时反馈?"}
-  Q2 --&gt;|是| SS["Streaming"]
-  Q2 --&gt;|否| Q3{"多个独立任务?"}
-  Q3 --&gt;|是| P["Parallel"]
-  Q3 --&gt;|否| SS2["Single-shot"]
-  Q --&gt;|是| Q4{"复杂多步&lt;br/&gt;+ 并行子任务?"}
-  Q4 --&gt;|是| H["Hybrid"]
-  Q4 --&gt;|否| L["Loop"]
-
-  style SS fill:#d97706,stroke:#92400e,color:#fff
-  style SS2 fill:#2563eb,stroke:#1e3a8a,color:#fff
-  style P fill:#059669,stroke:#065f46,color:#fff
-  style H fill:#7c3aed,stroke:#5b21b6,color:#fff
-  style L fill:#c026d3,stroke:#7c3aed,color:#fff
-</div><figcaption>图 4.5 · Runtime 选择决策树——从"是否需要工具调用"开始，逐步定位。</figcaption></figure>
-
-
-
-  <h3 id="sec-3.4">4.3.4 4 级选择流程</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>4 级查找是「<strong>越精确越优先</strong>」：Agent 级 &gt; 账号级 &gt; Workspace 级 &gt; 全局默认。查「为什么用了这个模型」时，按这个顺序逐级排除就行。</p>
-</div>
-
-  <p>当用户问"用哪个模型"时，OpenClaw 有 4 层查找机制——越往后越通用，越靠前越精确。</p>
-
-  <figure><div class="mermaid">
-flowchart TB
-  L1["&lt;b&gt;Level 1 · Agent 级&lt;/b&gt;&lt;br/&gt;agents.[name].model&lt;br/&gt;(最精确)"]
-  L2["&lt;b&gt;Level 2 · Channel 级&lt;/b&gt;&lt;br/&gt;channels.[name].accounts.[acc].model"]
-  L3["&lt;b&gt;Level 3 · Workspace 级&lt;/b&gt;&lt;br/&gt;workspace.model"]
-  L4["&lt;b&gt;Level 4 · 全局默认&lt;/b&gt;&lt;br/&gt;defaults.model"]
-
-  L1 --&gt;|未配置| L2
-  L2 --&gt;|未配置| L3
-  L3 --&gt;|未配置| L4
-
-  L1 --&gt;|最终模型| OUT["调用 LLM"]
-  L2 --&gt;|最终模型| OUT
-  L3 --&gt;|最终模型| OUT
-  L4 --&gt;|最终模型| OUT
-
-  style L1 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style L2 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style L3 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style L4 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style OUT fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 4.6 · 4 级选择流程——从上到下，优先级递减。每一级找不到就跳到下一级。</figcaption></figure>
-
-
-
-  <h3 id="sec-3.5">4.3.5 4 级详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">何时用</p>：Agent 性质决定了模型选择——比如 <code>research</code> 用 Sonnet（质量优先），<code>translator</code> 用本地 qwen2.5-7b（成本优先）。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">何时用</p>：不同身份用不同模型——工作 bot 必须高质量，个人 bot 优先成本。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">何时用</p>：项目级别的策略——比如金融项目强制用 Opus（质量优先），个人项目用 Sonnet（成本优先）。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">必须配置 defaults</p>：OpenClaw 强制要求至少有一个 fallback——防止 Agent 误用随机模型。
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LEVEL 1 · 最高优先级</span>
-    <h4 id="sec-3.5.1" data-toc-skip>Agent 级配置</h4>
-    <p><strong>适用</strong>：某个 Agent 必须用某个模型。</p>
-    <p><strong>配置位置</strong>:<code>openclaw.json5</code> → <code>agents.[name].model</code></p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>research</span>: {
-      <span>model</span>: <span>"anthropic/claude-sonnet-4"</span>    <span>// 固定 Sonnet</span>
-    },
-    <span>translator</span>: {
-      <span>model</span>: <span>"ollama/qwen2.5-7b"</span>          <span>// 固定本地小模型</span>
-    }
-  }
-}</pre>
-
-    <p>这是<strong>最高优先级</strong>——只要 Agent 级配了模型，后续的 Level 2/3/4 都被忽略。</p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LEVEL 2 · 通道覆盖</span>
-    <h4 id="sec-3.5.2" data-toc-skip>Channel（账号）级配置</h4>
-    <p><strong>适用</strong>：某个通道/账号的所有消息都用特定模型。</p>
-    <p><strong>配置位置</strong>:<code>channels.[name].accounts.[acc].model</code></p>
-
-<pre>{
-  <span>channels</span>: {
-    <span>telegram</span>: {
-      <span>accounts</span>: {
-        <span>work</span>: {
-          <span>model</span>: <span>"anthropic/claude-sonnet-4"</span>   <span>// 工作 bot 用 Sonnet</span>
-        },
-        <span>personal</span>: {
-          <span>model</span>: <span>"ollama/qwen2.5-7b"</span>          <span>// 个人 bot 用本地小模型</span>
-        }
-      }
-    }
-  }
-}</pre>
-
-    <p><strong>回退触发</strong>：Agent 级未配置 → 使用 Channel 级。</p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LEVEL 3 · 工作区</span>
-    <h4 id="sec-3.5.3" data-toc-skip>Workspace 级配置</h4>
-    <p><strong>适用</strong>：某个工作目录的所有 Agent 都用同一模型。</p>
-    <p><strong>配置位置</strong>：工作目录的 <code>.openclaw/config.json5</code></p>
-
-<pre>{
-  <span>// /home/me/projects/secrets/.openclaw/config.json5</span>
-  <span>model</span>: <span>"anthropic/claude-opus-4"</span>      <span>// 敏感项目强制用 Opus</span>
-}</pre>
-
-    <p>Workspace 配置会<strong>覆盖</strong>用户根目录的默认，但被 Agent 级 / Channel 级覆盖。</p>
-</div>
-
-
-
-  <div class="oc-card">
-<span class="oc-chip">LEVEL 4 · 兜底默认</span>
-    <h4 id="sec-3.5.4" data-toc-skip>全局默认</h4>
-    <p><strong>适用</strong>：其他所有级别都没配置。</p>
-    <p><strong>配置位置</strong>:<code>openclaw.json5</code> → <code>defaults.model</code></p>
-
-<pre>{
-  <span>defaults</span>: {
-    <span>model</span>: <span>"anthropic/claude-sonnet-4"</span>     <span>// 兜底</span>
-  }
-}</pre>
-
-    <p>如果没有配置 <code>defaults.model</code>，OpenClaw 会<strong>报错并拒绝启动</strong>（fail-closed）。</p>
-</div>
-
-
-
-
-
-  <h3 id="sec-3.6">4.3.6 auto 模式 · 让 OpenClaw 选</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>auto 模式不是「随便挑一个」，而是按任务特征在候选里匹配——它省掉的是配置负担，不是可预测性。<strong>要可预测，就手动指定。</strong></p>
-</div>
-
-  <p>除了手动指定，你可以让 OpenClaw <strong>自动选择</strong>最适合的模型：</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>smart_router</span>: {
-      <span>model</span>: <span>"auto"</span>           <span>// OpenClaw 自动选</span>
-    }
-  },
-
-  <span>modelSelection</span>: {
-    <span>mode</span>: <span>"auto"</span>,
-    <span>strategy</span>: <span>"cost-quality-balanced"</span>,
-    <span>candidates</span>: [
-      <span>"anthropic/claude-sonnet-4"</span>,
-      <span>"openai/gpt-4o"</span>,
-      <span>"ollama/qwen2.5-72b"</span>          <span>// 本地兜底</span>
-    ],
-    <span>preferLocal</span>: <span>true</span>           <span>// 优先用本地模型</span>
-  }
-}</pre>
-
-  <p>auto 模式下，OpenClaw 根据<strong>任务复杂度、用户偏好、配额限制</strong>动态选择。</p>
-
-
-
-  <h2 id="seg-4">4.4 Provider 生态</h2><div class="oc-part-lead"><strong>第四段 · Provider 生态</strong>Fallback 链、优先级、调试手段，以及 30+ Provider 的接法与选型。</div><h3 id="sec-4.1">4.4.1 Fallback · 模型故障切换</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
-<ul>
-  <li>模型故障转移的两阶段处理分别做什么？失败后如何逐级降级？</li>
-  <li>Profile 轮换的优先顺序是什么？冷却（Cooldown）的指数退避如何工作？</li>
-  <li>账单禁用（Billing Disable）的退避策略和普通冷却有什么不同？</li>
-  <li>Fallback 模型切换的适用场景和不适用场景分别是什么？</li>
-</ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">本地模型作为最终兜底</p>：把 <code>ollama/qwen2.5-72b</code> 放在 fallback 链尾，确保云服务完全不可用时仍能工作。
-
-</div>
-
-  <p>如果首选模型调用失败（限流、断网、错误），OpenClaw 自动切换到下一个候选：</p>
-
-  <figure><div class="mermaid">
-flowchart TB
-  T["任务"] --&gt; M1["M1&lt;br/&gt;claude-sonnet-4"]
-  M1 --&gt;|失败| M2["M2&lt;br/&gt;gpt-4o"]
-  M2 --&gt;|失败| M3["M3&lt;br/&gt;qwen2.5-72b&lt;br/&gt;(本地)"]
-  M3 --&gt;|成功| OK["返回结果"]
-  M1 --&gt;|成功| OK
-  M2 --&gt;|成功| OK
-
-  style M1 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style M2 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style M3 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style OK fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style T fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-</div><figcaption>图 4.7 · Fallback 链路——第一个模型失败自动尝试下一个，直到成功或全部失败。</figcaption></figure>
-
-<pre>{
-  <span>agents</span>: {
-    <span>resilient</span>: {
-      <span>model</span>: {
-        <span>primary</span>: <span>"anthropic/claude-sonnet-4"</span>,
-        <span>fallback</span>: [
-          <span>"openai/gpt-4o"</span>,
-          <span>"ollama/qwen2.5-72b"</span>          <span>// 最后兜底:本地模型</span>
-        ],
-        <span>retryPolicy</span>: {
-          <span>maxRetries</span>: <span>2</span>,
-          <span>retryDelay</span>: <span>"1s"</span>,
-          <span>retryOn</span>: [<span>"rate_limit"</span>, <span>"timeout"</span>, <span>"network_error"</span>]
-        }
-      }
-    }
-  }
-}</pre>
-
-
-
-<h4 id="sec-4.1.1" data-toc-skip>模型故障转移</h4>
-
-<hr>
-<h5 id="deep-02-model-failover-1" data-toc-skip>两阶段故障处理</h5>
-<p>模型故障转移是 OpenClaw 的<strong>韧性保障</strong>，确保单模型失败不会导致整个系统不可用。</p>
+<p>冷却探测有独立的节流键，按 Provider 和 Agent 目录区分。一次运行里，如果某个 Provider 的所有 Profile 都在冷却，函数会尝试一次探测；如果探测也失败，就跳过这个 Provider 的其余候选，直接进入下一个 Provider。这样不会因为同一个 Provider 的多个模型反复撞墙，拖慢跨 Provider 的降级。</p>
+<p>候选链全部失败后，`runWithModelFallback()` 返回一个 `FallbackSummaryError`，里面包含每次尝试的详细信息。上层可以把这些信息写进日志，也可以转成用户可读的错误。排查「为什么最后用了这个模型」时，看这个汇总比看单条错误有用得多。</p>
 <figure><div class="mermaid">flowchart TD
-    subgraph 阶段一["阶段一：主模型 Profile 轮换"]
-        direction TB
-        REQ["Agent 请求"]:::start
-        P1["Profile 1&lt;br/&gt;anthropic:default"]:::profile
-        P1A["Profile 2&lt;br/&gt;anthropic:backup"]:::profile
-        P1B["Profile 3&lt;br/&gt;anthropic:secondary"]:::profile
-    end
+  REQ["请求模型"] --&gt; C1["候选 1"]
+  C1 --&gt;|"成功"| OK["返回结果"]
+  C1 --&gt;|"限流"| CD["Profile 短冷却"]
+  CD --&gt; C1B["同 Provider 下一 Profile"]
+  C1B --&gt;|"成功"| OK
+  C1B --&gt;|"全部冷却"| PROBE{"本 Provider 已探测?"}
+  PROBE --&gt;|"否"| P1["探测一次"]
+  P1 --&gt;|"成功"| OK
+  P1 --&gt;|"失败"| C2["候选 2"]
+  PROBE --&gt;|"是"| C2
+  C1 --&gt;|"欠费"| BILL["禁用 5h 起"]
+  BILL --&gt; C2
+  C2 --&gt;|"成功"| OK
+  C2 --&gt;|"失败"| SUM["汇总错误"]
 
-    subgraph 阶段二["阶段二：Fallback 模型切换"]
-        direction TB
-        FB1["Fallback 1&lt;br/&gt;openai/gpt-5.2"]:::fallback
-        FB2["Fallback 2&lt;br/&gt;gemini/gemini-2.0"]:::fallback
-        FAIL["All failed&lt;br/&gt;返回错误"]:::fail
-    end
+  style REQ fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style C1 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
+  style C1B fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
+  style C2 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
+  style CD fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style BILL fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
+  style PROBE fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style P1 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style OK fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style SUM fill:#fee2e2,stroke:#dc2626,color:#1a1f2b</div><figcaption>图 4.2 · 候选链与冷却。先在同 Provider 内轮换 Profile，再跨模型降级，最后才返回汇总错误。</figcaption></figure>
 
-    REQ --&gt; P1
-    P1 --&gt;|"认证/限流失败"| P1A
-    P1A --&gt;|"认证/限流失败"| P1B
-    P1B --&gt;|"全部 Profile 失败"| FB1
-    FB1 --&gt;|"失败"| FB2
-    FB2 --&gt;|"失败"| FAIL
+<h2 id="seg-4">4.4 接新 Provider 与选型</h2><div class="oc-part-lead"><strong>收束 · 接新 Provider</strong>把机制落成实践：一个 OpenAI 兼容的 API 怎么接进来，模型目录怎么维护，选型时该看哪些指标。</div>
 
-    classDef start fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef profile fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef fallback fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef fail fill:#fee2e2,stroke:#ef4444,color:#991b1b</div><figcaption>图 16.3 · Fallback · 模型故障切换</figcaption></figure>
+<h3 id="sec-4.1">4.4.1 OpenAI 兼容接入</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>多数新 Provider 不需要写新代码。只要它兼容 OpenAI 的 `/v1/chat/completions`，配置一个 baseUrl、API Key 和模型名就能接进来。真正要写适配器的，是协议不兼容或鉴权方式特殊的服务。</p>
+</div>
+<p>接入一个 OpenAI 兼容服务，通常只需要在 Provider 配置里声明 `type: "custom"`、`baseUrl`、`apiKey` 和默认模型。模型目录可以从服务端拉取，也可以手工列出。鉴权走 API Key，请求头按 OpenAI 规范带。工具调用、流式输出、结构化输出这些能力，取决于服务端实现，配置里要按实际能力声明。</p>
+<p>如果服务只兼容 Anthropic 协议，或者用 OAuth、IAM、签名请求，就需要写适配器。适配器负责协议转换、鉴权、错误码映射和流式解析。写完之后要在模型目录里注册模型，声明上下文窗口、是否支持工具调用、是否支持视觉。否则 Agent 层会按默认能力处理，可能在运行时才发现不支持。</p>
+
+<h3 id="sec-4.2">4.4.2 选型的四个指标</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>选模型不是选「最强」。生产环境更该看四个指标：任务成功率、首 token 延迟、单位成本、失败后的可恢复性。前三个决定体验，最后一个决定半夜会不会被叫醒。</p>
+</div>
 <table>
-  <thead>
-    <tr><th>阶段</th><th>处理内容</th><th>失败处理</th></tr>
-  </thead>
+  <thead><tr><th>指标</th><th>怎么量</th><th>为什么重要</th></tr></thead>
   <tbody>
-    <tr><td><strong>阶段一</strong></td><td>主模型内的 Profile 轮换（如多个 API Key）</td><td>Profile 1 → Profile 2 → Profile 3</td></tr>
-    <tr><td><strong>阶段二</strong></td><td>跨模型 Fallback 切换</td><td>fallback 1 → fallback 2 → 所有失败</td></tr>
+    <tr><td>任务成功率</td><td>同一批任务的成功率、工具调用正确率</td><td>模型再快，做不对也没有价值</td></tr>
+    <tr><td>首 token 延迟</td><td>TTFT 的 P50 / P95</td><td>用户最先感知的是「有没有开始响应」</td></tr>
+    <tr><td>单位成本</td><td>每千次调用的输入 / 输出费用</td><td>长期运行的成本主要由调用量决定</td></tr>
+    <tr><td>可恢复性</td><td>限流、过载、欠费时的错误类型</td><td>决定 fallback 能不能接住，而不是一起挂</td></tr>
   </tbody>
 </table>
-<hr>
-<h5 id="deep-02-model-failover-2" data-toc-skip>Profile 轮换顺序</h5>
-<p>当主模型配置了多个认证 Profile 时，按以下优先级轮换：</p>
-<figure><div class="mermaid">
-flowchart LR
-    O1["① 显式配置&lt;br/&gt;auth.order[provider]&lt;br/&gt;最高优先级"]:::order
-    O2["② 已配置 profiles&lt;br/&gt;按提供商过滤"]:::order
-    O3["③ 已存储 profiles&lt;br/&gt;auth-profiles.json"]:::order
+<p>一个常见的配置是「云上主力 + 本地兜底」：主模型用能力最强的云服务，fallback 链尾放一个本地 Ollama 模型。云服务限流或欠费时，本地模型至少能回答简单问题，保持系统可用。这个配置的代价是本地模型的能力和速度都有限，所以它只适合兜底，不适合当主力。</p>
 
-    O1 --&gt;|"优先"| O2 --&gt;|"其次"| O3
+<h3 id="sec-4.3">4.4.3 排查顺序</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型相关的问题，先分清是「选错了」还是「跑失败了」。选错了看配置和钩子，跑失败了看候选链和 Profile。两者的日志位置不同，排查手段也不同。</p>
+</div>
+<ol class="oc-points">
+  <li><strong>选错了模型。</strong>检查 Agent 级配置、Channel 级覆盖、Workspace 配置和默认值，确认优先级；再检查 `before_model_resolve` 钩子是否改写了选择。</li>
+  <li><strong>选错了执行器。</strong>检查 `agentRuntime.id` 和 `fallback`，确认插件 harness 是否已加载；如果配置了但没注册，日志里会有退回 `pi` 的警告。</li>
+  <li><strong>认证失败。</strong>检查 Profile 是否存在、Provider 是否匹配、凭据是否过期；再看冷却状态和禁用原因。</li>
+  <li><strong>模型失败。</strong>看候选链日志：每个候选的 Provider、模型、错误和原因；确认 fallback 链是否按预期排列。</li>
+  <li><strong>能力不符。</strong>检查模型目录里的上下文窗口和工具支持声明，确认不是配置声明和实际能力不一致。</li>
+</ol>
 
-    classDef order fill:#fef3c7,stroke:#f59e0b,color:#92400e
-</div><figcaption>图 16.4 · Fallback · 模型故障切换</figcaption></figure>
-<h5 id="sec-23-13-1" data-toc-skip>凭证类型</h5>
-<pre>// API Key 类型
-{ type: &quot;api_key&quot;, provider: &quot;anthropic&quot;, key: &quot;sk-ant-...&quot; }
+<h2 id="seg-5">4.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把模型与运行时的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
 
-// OAuth 类型
-{ type: &quot;oauth&quot;, provider: &quot;google-antigravity&quot;, access: &quot;...&quot;, refresh: &quot;...&quot;, expires: 123, email: &quot;user@gmail.com&quot; }</pre>
-<h5 id="sec-23-14-1" data-toc-skip>Profile ID 格式</h5>
-<table>
-  <thead>
-    <tr><th>类型</th><th>格式</th><th>示例</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>默认</strong></td><td><code>provider:default</code></td><td><code>anthropic:default</code></td></tr>
-    <tr><td><strong>OAuth</strong></td><td><code>provider:{email}</code></td><td><code>google-antigravity:user@gmail.com</code></td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-02-model-failover-3" data-toc-skip>冷却机制（Cooldown）</h5>
-<p>当 Profile 由于认证/速率限制错误失败时，OpenClaw 将其标记为<strong>冷却</strong>并移到下一个 Profile：</p>
-<figure><div class="mermaid">
-flowchart LR
-    C1["1 分钟"]:::cool
-    --&gt; C2["5 分钟"]:::cool
-    --&gt; C3["25 分钟"]:::cool
-    --&gt; C4["1 小时（上限）"]:::cool_max
+<h3 id="sec-5.1">4.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型与运行时的核心是「三个选择分开做」：执行器、模型、凭据。分开之后，替换和回退才有意义。</p>
+</div>
+<p>把这一篇记成一句话：`selectAgentHarness()` 选谁来跑，`resolveModelAsync()` 选用哪个模型，`resolveAuthProfileOrder()` 选哪份凭据，`runWithModelFallback()` 在失败时按顺序换下一个。</p>
 
-    classDef cool fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef cool_max fill:#fee2e2,stroke:#ef4444,color:#991b1b
-</div><figcaption>图 16.5 · Fallback · 模型故障切换</figcaption></figure>
-<h5 id="sec-23-16-1" data-toc-skip>冷却状态存储</h5>
-<pre>{
-  usageStats: {
-    &quot;anthropic:default&quot;: {
-      lastUsed: 1736160000000,
-      cooldownUntil: 1736160600000,  // 冷却到期时间
-      errorCount: 2,                  // 连续错误次数
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-02-model-failover-4" data-toc-skip>账单禁用（Billing Disable）</h5>
-<p>当遇到 "insufficient credits" 等账单/额度失败时，使用<strong>更长退避</strong>，不适用短冷却：</p>
-<figure><div class="mermaid">
-flowchart LR
-    B1["起点：5 小时"]:::bill
-    --&gt; B2["每次失败翻倍&lt;br/&gt;10h → 20h"]:::bill
-    --&gt; B3["上限：24 小时"]:::bill_max
-    --&gt; B4["24 小时未失败&lt;br/&gt;计数器重置"]:::bill_reset
+<h3 id="sec-5.2">4.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>Provider 和 Model 是身份，Harness 是执行方式。</strong>换模型不影响执行器，换执行器也不影响模型；两者独立配置。</li>
+  <li><strong>默认是 `pi`，不是「五种运行时」。</strong>插件 harness 和 ACP 是另外两条路径，选择由 `agentRuntime` 配置驱动。</li>
+  <li><strong>认证 Profile 是独立身份。</strong>有顺序、有冷却、有禁用状态；限流、欠费、认证永久失败走不同的退避策略。</li>
+  <li><strong>候选链逐候选解析 Profile。</strong>换模型时 Profile 列表跟着换，不是一层全局轮换。</li>
+  <li><strong>接新 Provider 多半是配置工作。</strong>OpenAI 兼容服务只需 baseUrl、Key 和模型名；协议不兼容才需要写适配器。</li>
+</ol>
 
-    classDef bill fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef bill_max fill:#fee2e2,stroke:#ef4444,color:#991b1b
-    classDef bill_reset fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 16.6 · Fallback · 模型故障切换</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>字段</th><th>默认值</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>账单退避起点</td><td>5 小时</td></tr>
-    <tr><td>翻倍</td><td>每次账单失败翻倍</td></tr>
-    <tr><td>上限</td><td>24 小时</td></tr>
-    <tr><td>计数器重置</td><td>24 小时未失败</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-02-model-failover-5" data-toc-skip>模型回退（Model Fallback）</h5>
-<p>如果提供商的所有 Profile 都失败，OpenClaw 移到 `agents.defaults.model.fallbacks` 中的下一个模型。</p>
-<table>
-  <thead>
-    <tr><th>适用场景</th><th>不适用场景</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>认证失败（所有 Profile 均失败）</td><td>非认证类错误</td></tr>
-    <tr><td>速率限制（所有 Profile 均触发）</td><td></td></tr>
-    <tr><td>耗尽 Profile 轮换后的超时</td><td></td></tr>
-  </tbody>
-</table>
-<blockquote><p>当运行以模型覆盖（钩子或 CLI）启动时，回退在尝试所有 fallback 后，最终回退到 `agents.defaults.model.primary`。</p></blockquote>
-<h5 id="sec-23-19-1" data-toc-skip>配置</h5>
-<pre>{
-  agents: {
-    defaults: {
-      model: {
-        primary: &quot;anthropic/claude-sonnet-4-5&quot;,   // 主模型
-        fallbacks: [&quot;openai/gpt-5.2&quot;],              // 回退列表
-      },
-    },
-  },
-}</pre>
-<h5 id="sec-23-20-1" data-toc-skip>完整配置示例</h5>
-<pre>{
-  auth: {
-    profiles: { &quot;...&quot;: &quot;...&quot; },
-    order: { anthropic: [&quot;anthropic:default&quot;] },
-    cooldowns: {
-      billingBackoffHours: 5,
-      billingMaxHours: 24,
-      failureWindowHours: 24,
-    },
-  },
-  agents: {
-    defaults: {
-      model: {
-        primary: &quot;anthropic/claude-sonnet-4-5&quot;,
-        fallbacks: [&quot;openai/gpt-5.2&quot;],
-      },
-    },
-  },
-}</pre>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-04-models-runtimes/#deep-01-provider-adapters-1">01 - Provider 适配层</a> · <a href="/2026/11/07/openclaw-04-models-runtimes/#deep-03-auth-cooldown-1">03 - 认证管理</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-02-config-system-1">02 - 配置系统与热重载</a></p></blockquote>
+<h3 id="sec-5.3">4.5.3 下一篇</h3>
+<p>下一篇是第 5 篇《会话与状态——生命周期与状态管理》。模型和执行器定了，接下来的问题是「它记得什么」：会话键怎么生成，历史存在哪里，上下文怎样组装，什么时候压缩，重置和隔离又怎样生效。</p>
 
-
-
-
-<h4 id="sec-4.1.2" data-toc-skip>认证管理</h4>
-<div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
+<h3 id="sec-5.4">4.5.4 相关阅读</h3>
 <ul>
-  <li>OpenClaw 的认证凭证存在哪里？支持哪两种凭证类型？</li>
-  <li>Profile 轮换的优先级顺序是怎样的？</li>
-  <li>如何通过环境变量注入 API Key？配置热重载如何影响认证变更？</li>
+  <li><a href="/2026/11/07/openclaw-02-architecture/"><strong>02 · 核心架构</strong></a>：执行段在选择链中的位置。</li>
+  <li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 消息通道</strong></a>：通道账号与身份隔离。</li>
+  <li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话与状态</strong></a>：会话键、上下文与压缩。</li>
+  <li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能与延迟</strong></a>：模型选择对 TTFT 与成本的影响。</li>
+  <li><a href="/2026/11/07/openclaw-09-error-handling/"><strong>09 · 错误与降级</strong></a>：候选链失败后的用户可见降级。</li>
 </ul>
-</div>
-<hr>
-<h5 id="deep-03-auth-cooldown-1" data-toc-skip>认证体系</h5>
-<p>OpenClaw 的认证管理负责所有 Provider 的 API Key、OAuth Token 等凭证的存储、轮换和故障恢复。</p>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 配置来源["认证信息来源"]
-        direction TB
-        S1["openclaw.json&lt;br/&gt;auth.profiles 配置"]:::cfg
-        S2["环境变量&lt;br/&gt;${API_KEY} 替换"]:::env
-        S3["auth-profiles.json&lt;br/&gt;运行时状态存储"]:::file
-    end
-
-    subgraph 认证管理["Auth Manager"]
-        direction LR
-        M1["Profile 解析"]:::mgr
-        M2["凭证校验"]:::mgr
-        M3["轮换调度"]:::mgr
-    end
-
-    subgraph Provider["Provider 调用"]
-        P1["API Key 注入"]:::prov
-        P2["OAuth Token 刷新"]:::prov
-    end
-
-    S1 &amp; S2 --&gt; M1
-    S3 --&gt; M1
-    M1 --&gt; M2 --&gt; M3
-    M3 --&gt; P1 &amp; P2
-
-    classDef cfg fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef env fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef file fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef mgr fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef prov fill:#fce7f3,stroke:#ec4899,color:#9d174d
-</div><figcaption>图 16.7 · Fallback · 模型故障切换</figcaption></figure>
-<hr>
-<h5 id="deep-03-auth-cooldown-2" data-toc-skip>凭证存储</h5>
-<h5 id="sec-23-24-1" data-toc-skip>存储路径</h5>
-<table>
-  <thead>
-    <tr><th>类型</th><th>路径</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>主配置</strong></td><td><code>~/.openclaw/openclaw.json</code></td><td><code>auth.profiles</code> 和 <code>auth.order</code> 配置（不含密钥明文）</td></tr>
-    <tr><td><strong>凭据文件</strong></td><td><code>~/.openclaw/agents/{agentId}/agent/auth-profiles.json</code></td><td>实际凭证存储，含密钥</td></tr>
-    <tr><td><strong>旧版兼容</strong></td><td><code>~/.openclaw/agent/auth-profiles.json</code></td><td>旧版本使用的路径</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-23-25-1" data-toc-skip>凭证类型</h5>
-<pre>// API Key 类型
-{
-  type: &quot;api_key&quot;,
-  provider: &quot;anthropic&quot;,
-  key: &quot;sk-ant-...&quot;,
-}
-
-// OAuth 类型
-{
-  type: &quot;oauth&quot;,
-  provider: &quot;google-antigravity&quot;,
-  access: &quot;ya29...&quot;,
-  refresh: &quot;1//...&quot;,
-  expires: 1736160000000,
-  email: &quot;user@gmail.com&quot;,
-}</pre>
-<table>
-  <thead>
-    <tr><th>类型</th><th>适用 Provider</th><th>自动刷新</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>api_key</strong></td><td>Anthropic, OpenAI, Ollama, Gemini</td><td>需手动更新</td></tr>
-    <tr><td><strong>oauth</strong></td><td>GitHub Copilot, Google, Azure</td><td>自动刷新 Token</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-auth-cooldown-3" data-toc-skip>Profile 轮换顺序</h5>
-<p>当 Provider 配置了多个认证 Profile 时，按以下优先级依次尝试：</p>
-<figure><div class="mermaid">
-flowchart LR
-    O1["① auth.order[provider]&lt;br/&gt;显式指定轮换顺序&lt;br/&gt;最高优先级"]:::pri
-    O2["② 已配置 profiles&lt;br/&gt;按提供商过滤"]:::mid
-    O3["③ 已存储 profiles&lt;br/&gt;auth-profiles.json 文件"]:::low
-
-    O1 --&gt; O2 --&gt; O3
-
-    classDef pri fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef mid fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef low fill:#f1f5f9,stroke:#64748b,color:#1e293b
-</div><figcaption>图 16.8 · Fallback · 模型故障切换</figcaption></figure>
-<h5 id="sec-23-27-1" data-toc-skip>Profile ID 格式</h5>
-<table>
-  <thead>
-    <tr><th>类型</th><th>格式</th><th>示例</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>默认</strong></td><td><code>{provider}:default</code></td><td><code>anthropic:default</code></td></tr>
-    <tr><td><strong>OAuth</strong></td><td><code>{provider}:{email}</code></td><td><code>google-antigravity:user@gmail.com</code></td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-auth-cooldown-4" data-toc-skip>环境变量注入</h5>
-<p>推荐将敏感凭证通过环境变量注入，避免明文存储在配置文件中：</p>
-<pre>{
-  models: {
-    providers: {
-      anthropic: { apiKey: &quot;${ANTHROPIC_API_KEY}&quot; },
-      openai: { apiKey: &quot;${OPENAI_API_KEY}&quot; },
-    },
-  },
-}</pre>
-<pre># .env 文件（自动加载）
-ANTHROPIC_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-proj-...
-GEMINI_API_KEY=AIza...</pre>
-<h5 id="sec-23-29-1" data-toc-skip>替换规则</h5>
-<table>
-  <thead>
-    <tr><th>语法</th><th>行为</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>${VAR}</code></td><td>替换为环境变量值，未设置时报错</td></tr>
-    <tr><td><code>${VAR:-default}</code></td><td>未设置时使用默认值</td></tr>
-    <tr><td><code>$${VAR}</code></td><td>转义为字面量 <code>$VAR</code></td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-auth-cooldown-5" data-toc-skip>认证与配置热重载</h5>
-<p>认证配置变更通过 Gateway 的热重载机制动态生效：</p>
-<table>
-  <thead>
-    <tr><th>变更类型</th><th>是否热生效</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>新增 API Key</td><td>是</td><td>新 Profile 立即可用</td></tr>
-    <tr><td>修改 auth.order</td><td>是</td><td>轮换顺序即时调整</td></tr>
-    <tr><td>OAuth Token 自动刷新</td><td>是</td><td>后台静默更新</td></tr>
-    <tr><td>新增 Provider</td><td>需要重启</td><td>Provider 适配器需重新加载</td></tr>
-  </tbody>
-</table>
-<hr>
-<h5 id="deep-03-auth-cooldown-6" data-toc-skip>关键源码文件</h5>
-<table>
-  <thead>
-    <tr><th>文件</th><th>作用</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>src/gateway/auth.ts</code></td><td>连接认证 Token 验证</td></tr>
-    <tr><td><code>src/gateway/auth-rate-limit.ts</code></td><td>认证速率限制</td></tr>
-    <tr><td><code>src/gateway/auth-mode-policy.ts</code></td><td>鉴权策略决议</td></tr>
-    <tr><td><code>src/gateway/auth-surface-resolution.ts</code></td><td>鉴权作用域解析</td></tr>
-    <tr><td><code>src/agents/model-fallback.ts</code></td><td>认证失败后的回退逻辑</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-04-models-runtimes/#deep-01-provider-adapters-1">01 - Provider 适配层</a> · <a href="/2026/11/07/openclaw-04-models-runtimes/#deep-02-model-failover-1">02 - 模型故障转移</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-02-config-system-1">02 - 配置系统与热重载</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-03-websocket-protocol-1">02 - WebSocket 协议层</a></p></blockquote>
-
-
-
-
-  <h3 id="sec-4.2">4.4.2 优先级总结</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>优先级只有一条规则：<strong>越靠近使用点越优先</strong>。记住这条，就不用背整张表了。</p>
-</div>
-
-  <table>
-<thead><tr><th>级别</th><th>优先级</th><th>配置位置</th><th>回退到</th></tr></thead>
-<tbody>
-<tr><td>Agent</td><td>1（最高）</td><td><code>agents.[name].model</code></td><td>Level 2</td></tr>
-<tr><td>Channel</td><td>2</td><td><code>channels.[name].accounts.[acc].model</code></td><td>Level 3</td></tr>
-<tr><td>Workspace</td><td>3</td><td><code>.openclaw/config.json5</code> in workspace</td><td>Level 4</td></tr>
-<tr><td>Defaults</td><td>4（最低）</td><td><code>defaults.model</code></td><td>—（必须配置）</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-4.3">4.4.3 调试 · 如何看当前生效的模型？</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>先 <code>doctor</code> 再 <code>inspect</code>：前者给全局健康与当前配置，后者给单个 Agent 的实际生效值。排查「模型不对」，从这两条命令开始比翻配置快得多。</p>
-</div>
-
-  <p>运行时调用 <code>openclaw doctor</code> 或 <code>openclaw inspect agent [name]</code>，会显示该 Agent 当前生效的模型来源：</p>
-
-<pre><code>$ openclaw inspect agent research
-
-Agent: research
-  Model: anthropic/claude-sonnet-4
-  Source: agents.research.model          ← Level 1 配置
-  Runtime: loop
-  Harness: openclaw
-</code></pre>
-
-
-
-
-
-  <h3 id="sec-4.4">4.4.4 30+ Provider 总览矩阵</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">自定义 Provider</p>：如果你的 LLM API 兼容 OpenAI 协议（很多都兼容），用 <code>custom</code> Provider + <code>baseUrl</code> 即可接入，无需写新代码。
-
-</div>
-
-  <p>OpenClaw 内置 30+ LLM Provider——云服务、本地推理、企业网关、聚合、自定义。接入前查这张表。</p>
-
-  <table>
-<thead><tr><th>Provider</th><th>类型</th><th>代表模型</th><th>工具</th><th>流式</th><th>特殊</th></tr></thead>
-<tbody>
-<tr><td><strong>anthropic</strong></td><td>云</td><td>claude-opus-4 · claude-sonnet-4 · claude-haiku-4</td><td><span></span></td><td><span></span></td><td>prompt caching · 200k</td></tr>
-<tr><td><strong>openai</strong></td><td>云</td><td>gpt-4o · gpt-4-turbo · o1 · o3-mini</td><td><span></span></td><td><span></span></td><td>structured outputs · 128k</td></tr>
-<tr><td><strong>google</strong></td><td>云</td><td>gemini-2.0-pro · gemini-1.5-flash</td><td><span></span></td><td><span></span></td><td>2M context · 视频理解</td></tr>
-<tr><td><strong>deepseek</strong></td><td>云</td><td>deepseek-chat · deepseek-coder · deepseek-r1</td><td><span></span></td><td><span></span></td><td>极低成本 · 中文优化</td></tr>
-<tr><td><strong>alibaba</strong></td><td>云</td><td>qwen-max · qwen-plus · qwen-turbo</td><td><span></span></td><td><span></span></td><td>中文最强 · 国内快</td></tr>
-<tr><td><strong>moonshot</strong></td><td>云</td><td>kimi-k2-0711-preview</td><td><span></span></td><td><span></span></td><td>长上下文（128k+）</td></tr>
-<tr><td><strong>zhipu</strong></td><td>云</td><td>glm-4-plus · glm-4-flash</td><td><span></span></td><td><span></span></td><td>国内快 · 工具调用</td></tr>
-<tr><td><strong>baidu</strong></td><td>云</td><td>ernie-4.0 · ernie-3.5</td><td><span>~</span></td><td><span></span></td><td>中文强</td></tr>
-<tr><td><strong>tencent</strong></td><td>云</td><td>hunyuan-pro · hunyuan-standard</td><td><span>~</span></td><td><span></span></td><td>中文</td></tr>
-<tr><td><strong>iflytek</strong></td><td>云</td><td>spark-v3.5 · spark-pro</td><td><span></span></td><td><span></span></td><td>语音转写</td></tr>
-<tr><td><strong>ollama</strong></td><td>本地</td><td>qwen2.5 · llama3.3 · mistral · codellama</td><td><span></span></td><td><span></span></td><td>本地运行 · 隐私优先</td></tr>
-<tr><td><strong>llamacpp</strong></td><td>本地</td><td>（任何 GGUF 模型）</td><td><span>~</span></td><td><span></span></td><td>GGUF 直接推理</td></tr>
-<tr><td><strong>vllm</strong></td><td>本地</td><td>（任何 HF 模型）</td><td><span></span></td><td><span></span></td><td>高性能推理</td></tr>
-<tr><td><strong>bedrock</strong></td><td>企业</td><td>所有 AWS 上的模型</td><td><span></span></td><td><span></span></td><td>VPC · 合规</td></tr>
-<tr><td><strong>azure-openai</strong></td><td>企业</td><td>gpt-4o · gpt-4（企业版）</td><td><span></span></td><td><span></span></td><td>SLA · 区域</td></tr>
-<tr><td><strong>vertex</strong></td><td>企业</td><td>gemini-2.0-pro · palm2</td><td><span></span></td><td><span></span></td><td>GCP 集成</td></tr>
-<tr><td><strong>openrouter</strong></td><td>聚合</td><td>所有主流模型（单 API）</td><td><span></span></td><td><span></span></td><td>聚合 100+ 模型</td></tr>
-<tr><td><strong>litellm</strong></td><td>聚合</td><td>（本地代理）</td><td><span></span></td><td><span></span></td><td>统一 API 协议</td></tr>
-<tr><td><strong>custom</strong></td><td>自定义</td><td>（OpenAI 兼容协议）</td><td><span></span></td><td><span></span></td><td>任何 OpenAI 兼容 API</td></tr>
-</tbody>
-</table>
-
-
-
-
-
-  <h3 id="sec-4.5">4.4.5 云 / 本地 / 企业——三大类 Provider</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">本地模型作为 fallback</p>：把 Ollama 放在 fallback 链尾，云服务完全不可用时仍能工作——是最稳健的离线兜底。
-
-</div>
-
-  <h4 id="sec-4.5.1" data-toc-skip>云服务——主力 + 主流 + 中文优化</h4>
-
-  <div class="oc-card">
-<span class="oc-chip">CLOUD · 主力</span>
-    <h4 id="sec-4.5.2" data-toc-skip>Anthropic</h4>
-    <p><strong>代表模型</strong>:<code>claude-opus-4</code> · <code>claude-sonnet-4</code> · <code>claude-haiku-4</code></p>
-    <p><strong>特色</strong>：200k 上下文 · prompt caching · 工具调用一流 · Computer Use（beta）</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>anthropic</span>: {
-      <span>apiKey</span>: <span>"${ANTHROPIC_API_KEY}"</span>,
-      <span>baseUrl</span>: <span>"https://api.anthropic.com"</span>,
-      <span>defaultModel</span>: <span>"claude-sonnet-4"</span>,
-      <span>promptCaching</span>: <span>true</span>          <span>// 开启缓存</span>
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">CLOUD · 主流</span>
-    <h4 id="sec-4.5.3" data-toc-skip>OpenAI</h4>
-    <p><strong>代表模型</strong>:<code>gpt-4o</code> · <code>gpt-4-turbo</code> · <code>o1</code> · <code>o3-mini</code></p>
-    <p><strong>特色</strong>：structured outputs · 视觉理解 · 工具调用</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>openai</span>: {
-      <span>apiKey</span>: <span>"${OPENAI_API_KEY}"</span>,
-      <span>organization</span>: <span>"${OPENAI_ORG_ID}"</span>,
-      <span>baseUrl</span>: <span>"https://api.openai.com/v1"</span>
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">CLOUD · 中文优化</span>
-    <h4 id="sec-4.5.4" data-toc-skip>DeepSeek</h4>
-    <p><strong>代表模型</strong>:<code>deepseek-chat</code> · <code>deepseek-coder</code> · <code>deepseek-r1</code></p>
-    <p><strong>特色</strong>：极低成本 · 中文优化 · 推理模型强</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>deepseek</span>: {
-      <span>apiKey</span>: <span>"${DEEPSEEK_API_KEY}"</span>,
-      <span>baseUrl</span>: <span>"https://api.deepseek.com/v1"</span>
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">CLOUD · 国内中文</span>
-    <h4 id="sec-4.5.5" data-toc-skip>Alibaba（通义千问）</h4>
-    <p><strong>代表模型</strong>:<code>qwen-max</code> · <code>qwen-plus</code> · <code>qwen-turbo</code></p>
-    <p><strong>特色</strong>：中文最强 · 国内访问快 · DashScope API</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>alibaba</span>: {
-      <span>apiKey</span>: <span>"${DASHSCOPE_API_KEY}"</span>,
-      <span>baseUrl</span>: <span>"https://dashscope.aliyuncs.com/compatible-mode/v1"</span>
-    }
-  }
-}</pre>
-</div>
-
-  <h4 id="sec-4.5.6" data-toc-skip>本地推理——隐私优先 + 高性能</h4>
-
-  <div class="oc-card">
-<span class="oc-chip">LOCAL · 隐私优先</span>
-    <h4 id="sec-4.5.7" data-toc-skip>Ollama</h4>
-    <p><strong>代表模型</strong>:<code>qwen2.5-72b</code> · <code>llama3.3-70b</code> · <code>mistral-large</code> · <code>codellama</code></p>
-    <p><strong>特色</strong>：本地运行 · 完全离线 · 无 API 费用</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>ollama</span>: {
-      <span>baseUrl</span>: <span>"http://localhost:11434"</span>,
-      <span>defaultModel</span>: <span>"qwen2.5-72b"</span>,
-      <span>keepAlive</span>: <span>"30m"</span>                    <span>// 模型驻留 30 分钟</span>
-    }
-  }
-}</pre>
-
-    <p><strong>部署</strong>:<a href="https://ollama.com" target="_blank">ollama.com</a> 下载 → <code>ollama pull qwen2.5-72b</code> → 启动 OpenClaw 即可。</p>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">LOCAL · 高性能</span>
-    <h4 id="sec-4.5.8" data-toc-skip>vLLM</h4>
-    <p><strong>特色</strong>：高性能推理服务 · PagedAttention · 适合并发</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>vllm</span>: {
-      <span>baseUrl</span>: <span>"http://localhost:8000/v1"</span>,     <span>// OpenAI 兼容</span>
-      <span>defaultModel</span>: <span>"meta-llama/Llama-3.3-70B-Instruct"</span>
-    }
-  }
-}</pre>
-</div>
-
-
-
-  <h4 id="sec-4.5.9" data-toc-skip>企业网关——合规 + SLA</h4>
-
-  <div class="oc-card">
-<span class="oc-chip">ENTERPRISE · 合规</span>
-    <h4 id="sec-4.5.10" data-toc-skip>AWS Bedrock</h4>
-    <p><strong>代表模型</strong>：Claude（Anthropic）、Llama（Meta）、Titan（Amazon）、Mistral——都在 AWS 上</p>
-    <p><strong>特色</strong>：VPC 私有部署 · 合规（SOC2、HIPAA） · 区域隔离</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>bedrock</span>: {
-      <span>region</span>: <span>"us-east-1"</span>,
-      <span>credentials</span>: {
-        <span>accessKeyId</span>: <span>"${AWS_ACCESS_KEY_ID}"</span>,
-        <span>secretAccessKey</span>: <span>"${AWS_SECRET_ACCESS_KEY}"</span>
-      },
-      <span>defaultModel</span>: <span>"anthropic.claude-sonnet-4-v1:0"</span>
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">ENTERPRISE · SLA</span>
-    <h4 id="sec-4.5.11" data-toc-skip>Azure OpenAI</h4>
-    <p><strong>代表模型</strong>：OpenAI 全系列 · 部署在 Azure 上</p>
-    <p><strong>特色</strong>：SLA · 区域 · 企业合规</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>azure-openai</span>: {
-      <span>apiKey</span>: <span>"${AZURE_OPENAI_KEY}"</span>,
-      <span>endpoint</span>: <span>"https://your-resource.openai.azure.com"</span>,
-      <span>deploymentName</span>: <span>"gpt-4o-prod"</span>,     <span>// 部署名</span>
-      <span>apiVersion</span>: <span>"2025-04-01-preview"</span>
-    }
-  }
-}</pre>
-</div>
-
-
-
-  <h3 id="sec-4.6">4.4.6 自定义 · 任何 OpenAI 兼容 API</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">协议兼容列表</p>:<code>openai-compatible</code>（绝大多数）、<code>anthropic-compatible</code>（部分）、<code>custom-http</code>（完全自定义，需要写 JSON Schema 转换）。
-
-</div>
-
-  <p>几乎所有 LLM 都提供 OpenAI 兼容 API（改 baseUrl 即可）。OpenClaw 用 <code>custom</code> Provider 一键接入：</p>
-
-<pre>{
-  <span>providers</span>: {
-    <span>my-llm</span>: {                                    <span>// 任意名字</span>
-      <span>type</span>: <span>"custom"</span>,
-      <span>protocol</span>: <span>"openai-compatible"</span>,
-      <span>baseUrl</span>: <span>"https://api.example-llm.com/v1"</span>,
-      <span>apiKey</span>: <span>"${MY_LLM_API_KEY}"</span>,
-      <span>defaultModel</span>: <span>"my-llm-large"</span>
-    }
-  }
-}</pre>
-
-
-
-  <h4 id="sec-4.6.1" data-toc-skip>怎么选 Provider？</h4>
-
-  <figure><div class="mermaid">
-flowchart LR
-  Q{"主要顾虑?"}
-  Q --&gt;|质量第一| A["Anthropic&lt;br/&gt;claude-sonnet-4"]
-  Q --&gt;|成本第一| B["DeepSeek&lt;br/&gt;deepseek-chat"]
-  Q --&gt;|中文| C["阿里通义&lt;br/&gt;qwen-max"]
-  Q --&gt;|隐私 / 离线| D["Ollama&lt;br/&gt;qwen2.5-72b"]
-  Q --&gt;|企业合规| E["AWS Bedrock"]
-  Q --&gt;|多模型聚合| F["OpenRouter"]
-
-  style A fill:#c026d3,stroke:#7c3aed,color:#fff
-  style B fill:#2563eb,stroke:#1e3a8a,color:#fff
-  style C fill:#d97706,stroke:#92400e,color:#fff
-  style D fill:#059669,stroke:#065f46,color:#fff
-  style E fill:#7c3aed,stroke:#5b21b6,color:#fff
-  style F fill:#dc2626,stroke:#991b1b,color:#fff
-</div><figcaption>图 4.9 · Provider 选择决策树——按"主要顾虑"分流。</figcaption></figure>
-
-
-
-  <h2 id="seg-5">4.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把四层抽象的判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-5.1">4.5.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">Provider/Model 是身份，Runtime/Harness 是执行方式——30+ Provider × 5 Runtime × 5 Harness 的全组合，加上 4 级选择 + Fallback 链路，让你不被任何单一厂商绑死。</p>
-    <br><br>
-    至少配 <code>defaults.model</code> 和至少 1 个 fallback；生产推荐云服务主用 + Ollama fallback。
-</div>
-
-  <h3 id="sec-5.2">4.5.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>身份与执行方式是两件事。</strong>换 Provider/Model 不影响 Runtime，换 Runtime 也不影响用哪个模型。</li>
-  <li><strong>四层正交，任意组合都成立。</strong>这正是「不被单一厂商绑死」的技术前提，而不是一句宣传。</li>
-  <li><strong>Runtime 的差别本质是「谁让 Agent 停下来」。</strong>模型自判、上限收敛、流结束信号——三种机制对应三种风险。</li>
-  <li><strong>模型选择是四级查找：越靠近使用点越优先。</strong>Agent &gt; 账号 &gt; Workspace &gt; 全局默认。</li>
-  <li><strong>Fallback 与 auto 解决的是可用性，不是能力。</strong>能力上限永远由链路里最弱的那一环决定。</li>
-</ol><h3 id="sec-5.3">4.5.3 下一篇</h3><p>下一篇 <strong>第 5 篇 · 会话与状态——生命周期与状态管理</strong>：模型和 Runtime 定了，接下来的问题是「它记得什么」——会话类型、存储分层、Prompt 栈与隔离策略。</p><h3 id="sec-5.4">4.5.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-02-architecture/#sec-2.1"><strong>02 · 核心架构 四层架构</strong></a> — L1 接入 / L2 协议 / L3 推理 / L4 资源——模块 04 占据 L3 推理层的具体实现。</li>
-<li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话 会话与状态</strong></a> — 模型选择如何与会话路由结合？Channel 级 model 如何影响消息分发？</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — Runtime 是如何调用工具的？Loop Runtime 与工具调用链的关系。</li>
-<li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能 性能与延迟</strong></a> — 5 种 Runtime 的实测延迟对比；Streaming 与 Parallel 的端到端优化策略。</li>
-</ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">4.1 定位与原则</a><a class="reading-toc-link level-3" href="#sec-1.1">4.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">4.1.2 推理层的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">4.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">4.2 四层抽象</a><a class="reading-toc-link level-3" href="#sec-2.1">4.2.1 四层抽象栈</a><a class="reading-toc-link level-3" href="#sec-2.2">4.2.2 四层详解</a><a class="reading-toc-link level-3" href="#sec-2.3">4.2.3 四层如何组合？</a><a class="reading-toc-link level-3" href="#sec-2.4">4.2.4 四层对照</a><a class="reading-toc-link level-3" href="#sec-2.5">4.2.5 完整 4 层配置示例</a><a class="reading-toc-link level-2" href="#seg-3">4.3 Runtime 与选型</a><a class="reading-toc-link level-3" href="#sec-3.1">4.3.1 5 种 Runtime 一览</a><a class="reading-toc-link level-3" href="#sec-3.2">4.3.2 5 种 Runtime 详解</a><a class="reading-toc-link level-3" href="#sec-3.3">4.3.3 Runtime 选择决策树</a><a class="reading-toc-link level-3" href="#sec-3.4">4.3.4 4 级选择流程</a><a class="reading-toc-link level-3" href="#sec-3.5">4.3.5 4 级详解</a><a class="reading-toc-link level-3" href="#sec-3.6">4.3.6 auto 模式 · 让 OpenClaw 选</a><a class="reading-toc-link level-2" href="#seg-4">4.4 Provider 生态</a><a class="reading-toc-link level-3" href="#sec-4.1">4.4.1 Fallback · 模型故障切换</a><a class="reading-toc-link level-3" href="#sec-4.2">4.4.2 优先级总结</a><a class="reading-toc-link level-3" href="#sec-4.3">4.4.3 调试 · 如何看当前生效的模型？</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4.4 30+ Provider 总览矩阵</a><a class="reading-toc-link level-3" href="#sec-4.5">4.4.5 云 / 本地 / 企业——三大类 Provider</a><a class="reading-toc-link level-3" href="#sec-4.6">4.4.6 自定义 · 任何 OpenAI 兼容 API</a><a class="reading-toc-link level-2" href="#seg-5">4.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">4.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">4.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">4.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">4.5.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>你的主模型挂掉时，系统会先换模型，还是先换凭据？这两个顺序如果反过来，故障恢复的时间会差多少？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">4.1 四层身份</a><a class="reading-toc-link level-3" href="#sec-1.1">4.1.1 Provider 与 Model</a><a class="reading-toc-link level-3" href="#sec-1.2">4.1.2 Harness 是执行后端</a><a class="reading-toc-link level-3" href="#sec-1.3">4.1.3 Auth Profile 是身份</a><a class="reading-toc-link level-2" href="#seg-2">4.2 选择链</a><a class="reading-toc-link level-3" href="#sec-2.1">4.2.1 钩子先于选择</a><a class="reading-toc-link level-3" href="#sec-2.2">4.2.2 harness 与模型解析</a><a class="reading-toc-link level-3" href="#sec-2.3">4.2.3 凭据排序与候选链</a><a class="reading-toc-link level-2" href="#seg-3">4.3 故障转移</a><a class="reading-toc-link level-3" href="#sec-3.1">4.3.1 候选链怎么排</a><a class="reading-toc-link level-3" href="#sec-3.2">4.3.2 Profile 冷却与账单退避</a><a class="reading-toc-link level-3" href="#sec-3.3">4.3.3 探测节流与汇总错误</a><a class="reading-toc-link level-2" href="#seg-4">4.4 接新 Provider 与选型</a><a class="reading-toc-link level-3" href="#sec-4.1">4.4.1 OpenAI 兼容接入</a><a class="reading-toc-link level-3" href="#sec-4.2">4.4.2 选型的四个指标</a><a class="reading-toc-link level-3" href="#sec-4.3">4.4.3 排查顺序</a><a class="reading-toc-link level-2" href="#seg-5">4.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">4.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">4.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">4.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">4.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-03-channels/"><small>← 上一篇</small><span>消息通道——适配器协议与统一信封</span></a></div><div><a href="/2026/11/07/openclaw-05-sessions/"><small>下一篇 →</small><span>会话与状态——生命周期与状态管理</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

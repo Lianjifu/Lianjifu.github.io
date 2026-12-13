@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 1 篇：OpenClaw 是什么——概览与心智模型 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 01 · OpenClaw 是什么——概览与心智模型。OpenClaw 是一个跨平台、个人优先的 AI 助手框架——通过单一可信网关连接模型、工具、消息通道和伴生应用。本篇不深入任何技术细节，只建立「OpenClaw 是什么 · 为什么存在 · 当前状态如何」的整体心智模型。">
+  <meta name="description" content="OpenClaw 源码手记开篇：从四个坐标、三条原则和一条消息链路建立运行时地图，说明为什么核心是单进程网关，而不是模型。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 1 篇：OpenClaw 是什么——概览与心智模型">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-01-overview/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 01 · OpenClaw 是什么——概览与心智模型。OpenClaw 是一个跨平台、个人优先的 AI 助手框架——通过单一可信网关连接模型、工具、消息通道和伴生应用。本篇不深入任何技术细节，只建立「OpenClaw 是什么 · 为什么存在 · 当前状态如何」的整体心智模型。">
+  <meta property="og:description" content="OpenClaw 源码手记开篇：从四个坐标、三条原则和一条消息链路建立运行时地图，说明为什么核心是单进程网关，而不是模型。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,583 +204,306 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
-<!-- ============ 导语引言 ============ -->
 <p class="oc-lead">
-  <strong>OpenClaw</strong> 是一个<strong>跨平台、个人优先</strong>的 AI 助手框架——通过单一可信网关连接模型、工具、消息通道和伴生应用。本篇不深入任何技术细节，只建立<strong>「OpenClaw 是什么 · 为什么存在 · 当前状态如何」</strong>的整体心智模型。
+  读 OpenClaw 的源码，难的地方不在代码量。真正难的是先要接受一个和多数 AI 产品相反的设定：模型不是系统的中心，网关才是。消息从 WhatsApp、Telegram、Slack 进来，先被翻译成同一种内部结构；模型只是网关在一次委托里调用的一段外部算力；工具、会话、策略、凭据全部由网关掌握。把这个顺序搞反，后面每一篇都会读得别扭。
+</p>
+<p>
+  这一篇不展开任何子系统，只做一件事：建立一张能反复回来的地图。地图上有四个坐标——它服务谁、跑在哪、状态归谁、边界在哪；有三条原则——可信的网关、不可信的执行、确定性的策略；还有一条主链路——一条外部消息怎样变成一次 Agent 运行，再变成一条回复。后面九篇都是这张地图的局部放大。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>AI 助手的控制权不在用户手里——云端助手的数据归平台，记住的每一件事都不算你的</li>
-          <li>本地模型只做推理，不接管通道与记忆；Slack 加 Bot 是企业云端，记忆互不相通</li>
-          <li>个人真正需要的是一个长期在线、能跨设备、状态归自己的控制面</li>
-        </ul>
-      </td>
+      <td>云端助手把记忆和通道都放在平台侧，本地模型只负责推理，企业 IM 里的 Bot 又各自为政。个人想要的是一个长期在线、跨设备、状态归自己的控制面，而不是再装一个聊天框。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>把对话、决策、执行、跨设备四件事收进同一个进程——一个 Gateway、一份记忆、一套策略</li>
-          <li>给出可复核的定位：这是个人 AI 时代的操作系统底座，不是又一个聊天框</li>
-          <li>先建立全局坐标系，再进子系统，避免一头扎进细节里迷路</li>
-        </ul>
-      </td>
+      <td>把通道接入、会话状态、模型调用、工具执行、权限策略收进同一个进程，让「一条消息从哪来、被谁处理、用了什么模型、动了什么文件」都能在一个地方查到。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>全系列的入口——01 到 06 讲系统由什么构成，07 把它串成一条消息链路，08 与 09 讲代价与失败，10 回到代码验证</li>
-          <li>对应 Hub-and-Spoke 架构里的 Hub：唯一可信的控制面</li>
-          <li>本系列其余篇章都是这一篇的细化，随时可以回到这里对照</li>
-        </ul>
-      </td>
+      <td>它是整个系列的入口。第 2 篇拆运行时骨架，第 3 到 6 篇分别拆通道、模型、会话、工具，第 7 篇把零件装成一条链路，第 8、9 篇看代价与失败，第 10 篇回到真实目录。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>三层结构：外部触点（消息通道与伴生节点）→ 单一 Gateway 控制面 → 本地优先存储</li>
-          <li>三条原则：可信的网关、不可信的执行、确定性的策略</li>
-          <li>关键数字全表：15+ 通道、30+ Provider、134+ 扩展、40+ 内置技能、1 个 Gateway 进程</li>
-        </ul>
-      </td>
+      <td>外部平台的消息经通道插件归一化后进入网关；网关完成鉴权、路由和排队，把一次运行交给 Agent Runner；Runner 组装上下文、调用模型、执行工具；回复沿原路返回。所有状态落在本机的会话文件与 SQLite 里。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>OpenClaw 不是一个又一个 AI 助手，而是<strong>长期运行在你机器上、掌控全部状态的控制面</strong>：一个 Gateway 进程（端口 18789）、一份记忆、一套策略，跨设备一致。</p>
-  <p>它靠三条原则立住：<strong>可信的网关</strong>（所有数据流过同一个控制面，信任边界因此只有一个）、<strong>不可信的执行</strong>（推理与工具跑在网关的隔离边界之外）、<strong>确定性的策略</strong>（策略集中在声明式配置里，不散落在各个执行上下文）。</p>
-  <p>这一篇只做一件事：把定位、边界和形态说清楚，把三原则的来龙去脉讲透。往后九篇分别拆通道、模型与会话、工具与钩子，最后用一条消息把整条链串起来。</p>
+  <p>OpenClaw 是一个自托管的 AI 网关。一个长期运行的 Node.js 进程同时承担四件事：接住外部消息、维护会话状态、调度模型与工具、执行声明式策略。它不训练模型，也不提供云端账号体系；它的价值在于把「个人 AI 助手」所需的状态和控制权收回到用户自己的机器上。</p>
+  <p>这个定位带来一个非常具体的架构后果：信任边界只有一条。网关内部掌握密钥、会话、连接和策略，外部输入和模型输出都按不可信数据处理。三条原则是这条边界的三种说法。</p>
+  <p>读这一篇的目标是能回答三个问题：一条消息最先落在哪个文件，一次运行由谁发起，哪些东西绝不能交给模型直接决定。能答上来，后面的源码就不会读散。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>OpenClaw 是什么、凭什么长期运行，以及它与云端助手、本地模型、IM Bot 的差别</td></tr>
-    <tr><td>核心机制</td><td>单一可信网关 + 三原则：可信的网关 · 不可信的执行 · 确定性的策略</td></tr>
-    <tr><td>关键数字</td><td>15+ 消息通道 · 30+ LLM Provider · 134+ 扩展包 · 40+ 内置技能 · 单 Gateway 进程 · 端口 18789</td></tr>
-    <tr><td>读完能做什么</td><td>判断一个需求该由 OpenClaw 承担还是交给云端助手，并读懂后面九篇反复出现的术语</td></tr>
+    <tr><td>本篇回答</td><td>OpenClaw 是什么、为什么是单进程网关、它与云端助手和本地推理服务的边界在哪</td></tr>
+    <tr><td>核心机制</td><td>单一可信网关 + 通道插件 + 路由与会话 + Agent Runner + 工具沙箱</td></tr>
+    <tr><td>关键结构</td><td>src/ 内核、extensions/ 通道与 Provider、skills/ 技能、apps/ 原生外壳</td></tr>
+    <tr><td>读完能做什么</td><td>判断一个需求该由 OpenClaw 承担还是交给别的系统，并带着正确的问题进入后面九篇</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
     <div>第一段 · 定位与边界</div>
-    <div>它是什么、凭什么成立、在技术栈里的位置。</div>
+    <div>它占的是哪个象限，单进程换来了什么，又放弃了什么。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 生态与形态</div>
-    <div>和谁竞争、长什么样、一次消息怎么走、它不是什么。</div>
+    <div>第二段 · 系统骨架</div>
+    <div>仓库怎么分层，一条消息从哪个入口进来，运行时有哪些路径。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 原则、版本与部署</div>
-    <div>三原则怎么落到代码与配置，版本、性能与部署的现实约束。</div>
+    <div>第三段 · 三原则的落点</div>
+    <div>可信网关、不可信执行、确定性策略分别落在哪些目录和函数上。</div>
   </div>
   <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的几条结论，以及下一篇的接口。</div>
+    <div>收束 · 阅读路径</div>
+    <div>十篇怎么排，哪些可以先跳过，哪些必须按顺序读。</div>
   </div>
 </div>
 
-<h2 id="seg-1">1.1 定位与边界</h2><div class="oc-part-lead"><strong>第一段 · 定位与边界</strong>先说清 OpenClaw 是什么、它凭什么成立，以及它在整条技术栈里的位置——后面九篇都建立在这三条判断上。</div><h3 id="sec-1.1">1.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">OpenClaw 不是"又一个 AI 助手"，而是个人 AI 时代的「操作系统底座」— 一个长期运行在你机器上、掌控全部状态的控制面。</p>
-    它独占「本地 × 个人」象限：云端助手（Claude.ai / ChatGPT）的数据归平台，本地模型（Ollama）只做推理、不接管通道与记忆，Slack + Bot 则是企业云端、记忆互不相通。OpenClaw 把<strong>对话、决策、执行、跨设备</strong>四件事收进同一个进程——一个 Gateway（端口 18789）、一份记忆、一套策略，跨设备一致。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>它的产品定位来自一句反问：<strong>如果 AI 助手的所有权不属于你，那它记住的每一件事都不算你的。</strong></p>
-    <ul>
-      <li>三原则不是营销话术——它们是 <strong>技术约束</strong>，会直接出现在代码结构里（见 1.3.1 三原则详解）</li>
-      <li>"单一可信网关"看起来反直觉（单点故障？）— 实际上它换来的是 <strong>简化到极致的信任模型</strong>，而不是性能瓶颈（异步 I/O + 队列 + 副本扩展）</li>
-    </ul>
+<h2 id="seg-1">1.1 定位与边界</h2><div class="oc-part-lead"><strong>第一段 · 定位与边界</strong>先把「它服务谁、跑在哪、状态归谁、边界在哪」四个坐标钉死，后面的架构判断才有依据。</div>
 
+<h3 id="sec-1.1">1.1.1 四个坐标</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>判断一个产品能不能被替代，看它占的象限比看功能列表更准。云端助手、本地推理服务、企业 IM Bot 都很强，但它们都不愿意把「状态」交给用户，这恰好留下了 OpenClaw 的位置。</p>
 </div>
+<p>把市面上的 AI 助手按两个维度摆开，会看到一个很空的位置。横轴是使用者：个人还是团队；纵轴是运行位置：本地还是云端。左上角是本地加个人，右下角是云端加团队。Claude.ai、ChatGPT 这类产品占云端加个人，数据存在平台；Ollama 这类工具占本地加团队甚至本地加个人，但它只负责推理，不接管通道、会话和记忆；Slack 加 Bot 占云端加团队，每个成员的记忆互不相通。本地、个人、长期在线、多通道这四个条件同时成立的产品，几乎没有。</p>
+<p>OpenClaw 占的就是这个位置。它不提供模型，也不要求你把对话搬到一个新 App 里；它把 WhatsApp、Telegram、Slack、Discord、邮件这些已有入口接进来，把会话、记忆、凭据和策略放在本机。对你来说，助手仍然活在原来的聊天软件里；对系统来说，控制面换了主人。</p>
+<p>这个定位还有一个不太显眼的好处：升级和迁移是文件级的。会话在本地目录里，配置是一份带注释的 JSON5，凭据可以走环境变量。换一台机器，复制目录、改几个路径就能继续用。云端助手做不到这一点，企业 IM Bot 也做不到，因为它们的记忆根本不属于使用者。</p>
 
+<h3 id="sec-1.2">1.1.2 单进程意味着什么</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>「单进程」经常被误读成「单点故障」。在 OpenClaw 里它首先是一种状态管理选择：只有一个进程持有会话写锁和通道连接，就不需要分布式锁，也不需要处理多副本之间的状态合并。可用性问题另算。</p>
+</div>
+<p>OpenClaw 的运行时核心是一个长期运行的 Node.js 进程。WebSocket 服务、HTTP 控制面、通道适配器、Agent Runner、工具执行器和配置监听都跑在这个进程里。这样做最直接的好处是状态简单：同一会话的写操作由一把进程内的锁串行化，通道连接不需要在多个实例之间迁移，配置热重载只需要替换一份内存中的配置对象。</p>
+<p>代价也很明确。单进程的吞吐上限就是单机的上限，CPU 密集的工具会阻塞事件循环，任何一个未捕获的异常都可能带走整个网关。工程上的应对是把重活挪出去：模型调用是网络 I/O，工具执行可以放进 Docker 沙箱或远端 SSH 后端，耗时的压缩与索引放到后台任务。网关自己尽量只做编排和状态管理。</p>
+<p>理解这一点，后面看排队、超时和取消才不会跑偏。OpenClaw 的并发控制放在一个进程里：用 lane 把任务分层排队，同一会话串行，不同会话并行，全局再设一个并发上限。真正的并行度由模型 API 和工具后端决定，不由网关进程数决定。</p>
 
+<h3 id="sec-1.3">1.1.3 它明确不是什么</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>边界清楚的系统才好维护。OpenClaw 把「训练模型」「提供云端账号」「做团队协作平台」三件事留给别人，自己只做协调层。这个取舍决定了它的代码里不会有训练框架，也不会有多租户计费。</p>
+</div>
+<p>它不是一个模型提供商。源码里没有任何训练或微调流程，模型通过 Provider 适配器调用外部 API，或者指向本机的 Ollama、vLLM。它也不是一个低代码平台：扩展要写 TypeScript，配置是结构化的 JSON5，不存在拖拽式的工作流编辑器。它更不是一个团队协作工具：默认面向单个用户或一个家庭，多用户支持靠通道账号和会话隔离拼出来，不是为几十人同时在线设计的。</p>
+<p>把这三条「不做」记住，读源码时会少很多困惑。比如为什么没有租户表、为什么权限模型围绕 owner 和 DM 策略展开、为什么配置里会有 workspace 这种单机概念。这些都是定位的直接结果。</p>
+<figure><div class="mermaid">flowchart LR
+  subgraph LOCAL["本地 · 个人"]
+    OC["&lt;b&gt;OpenClaw&lt;/b&gt;&lt;br/&gt;网关 · 会话 · 工具 · 策略"]
+  end
+  subgraph CLOUD["云端 · 个人"]
+    CA["Claude.ai / ChatGPT&lt;br/&gt;数据归平台"]
+  end
+  subgraph LOCAL_T["本地 · 团队"]
+    OL["Ollama / vLLM&lt;br/&gt;只做推理"]
+  end
+  subgraph CLOUD_T["云端 · 团队"]
+    SL["Slack + Bot&lt;br/&gt;记忆不互通"]
+  end
+  OC ~~~ CA
+  CA ~~~ OL
+  OL ~~~ SL
 
+  style OC fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
+  style CA fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style OL fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style SL fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b</div><figcaption>图 1.1 · 四个象限。OpenClaw 占的是「本地 + 个人 + 长期在线 + 多通道」，其他三格都有强势产品，但都不把状态交给用户。</figcaption></figure>
 
+<h2 id="seg-2">1.2 系统骨架</h2><div class="oc-part-lead"><strong>第二段 · 系统骨架</strong>从仓库目录看到进程内部：内核在哪、扩展在哪、一条消息从哪个入口进来，运行时又有哪几条路径。</div>
 
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>消息通道</td><td><strong>15+</strong></td><td>WhatsApp / Telegram / Slack…</td></tr>
-<tr><td>LLM Provider</td><td><strong>30+</strong></td><td>Anthropic / OpenAI / Ollama…</td></tr>
-<tr><td>扩展包</td><td><strong>134+</strong></td><td>extensions/</td></tr>
-<tr><td>内置技能</td><td><strong>40+</strong></td><td>开箱即用</td></tr>
-<tr><td>Gateway 进程</td><td><strong>1</strong></td><td>Node.js long-running</td></tr>
-<tr><td>控制面端口</td><td><strong>18789</strong></td><td>WebSocket loopback</td></tr>
-</tbody>
+<h3 id="sec-2.1">1.2.1 仓库的四个层级</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>读大型仓库，先看目录的所有权，再看文件。`src/` 是网关进程本身，`extensions/` 是可选能力，`skills/` 是给模型看的说明文档，`apps/` 是原生外壳。四类东西的生命周期完全不同，混在一起读会迷失。</p>
+</div>
+<p>OpenClaw 的仓库不是一个扁平的 monorepo。最核心的是 `src/`，它包含网关、通道注册、路由、自动回复、Agent 执行器、配置、插件系统和大量基础设施代码。第二层是 `extensions/`，每个子目录是一个可独立启用的能力包，通道、模型 Provider、工具都可能在这里。第三层是 `skills/`，它们不是可执行代码，而是带 front matter 的 Markdown 说明，运行时按需加载。第四层是 `apps/`，放的是 macOS、iOS、Android、共享库和本地 TTS 这类原生外壳。</p>
+<p>此外还有 `ui/`（浏览器控制台）、`packages/`（少量被外部复用的 SDK）、`tools/`、`scripts/`、`test/`。这些目录不在主链路上，但排查构建和部署问题时会用到。第 10 篇会给出完整的目录地图，这里只需要记住四个层级的职责差别。</p>
+<table>
+  <thead><tr><th>目录</th><th>职责</th><th>是否在主链路上</th></tr></thead>
+  <tbody>
+    <tr><td><code>src/</code></td><td>网关进程、路由、会话、Agent 执行、配置、插件加载</td><td>是，所有请求都经过</td></tr>
+    <tr><td><code>extensions/</code></td><td>通道适配器、模型 Provider、工具与集成</td><td>按配置启用</td></tr>
+    <tr><td><code>skills/</code></td><td>给模型读的操作说明与领域知识</td><td>按需注入</td></tr>
+    <tr><td><code>apps/</code></td><td>macOS、iOS、Android、共享库、本地 TTS</td><td>否，属于客户端</td></tr>
+    <tr><td><code>ui/</code></td><td>浏览器控制台，通过 WebSocket 连网关</td><td>否，属于客户端</td></tr>
+  </tbody>
 </table>
 
-
-
-
-
-
-
-  <h3 id="sec-1.2">1.1.2 概览的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>三条原则不是并列的清单，而是一条依赖链：<strong>可信的网关</strong>提供唯一状态源，<strong>不可信的执行</strong>划出安全边界，<strong>确定性的策略</strong>把人的判断固定下来。读后面任何一篇的架构图，都可以回到这三条对照。</p>
+<h3 id="sec-2.2">1.2.2 一条消息的入口</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>入口不是 `src/index.ts`，而是 `src/entry.ts` 之后的命令行路由。真正的网关服务由 `startGatewayServer()` 启动，消息则从 `dispatchInboundMessage()` 进入自动回复流水线。读源码时直接从这两个函数下手，比从 index 顺着 import 往下翻快得多。</p>
 </div>
+<p>进程启动时，`src/entry.ts` 先处理进程名、颜色开关、Windows 参数归一化和 CLI profile，然后把控制权交给 `src/cli/run-main.ts`。后者先尝试快路径命令，命中就直接执行；没命中才构建完整命令树，按主命令名懒加载子命令。网关模式最终会走到 `src/gateway/server.impl.ts` 的 `startGatewayServer()`，由它创建 HTTP 与 WebSocket 服务、注册方法处理器、加载插件和通道。</p>
+<p>消息进入系统有两条常见路径。Webhook 类通道把平台推送交给通道插件，插件完成签名校验和结构归一化；长连接类通道则由插件维持连接，收到事件后在本地触发同样的归一化流程。归一化之后，消息以内部消息上下文的形式进入 `src/auto-reply/dispatch.ts` 的 `dispatchInboundMessage()`。这个函数负责执行入站钩子、解析路由、决定是否自动回复，并把任务交给 Agent 执行器。</p>
+<p>所以一条消息的骨架可以压缩成四步：通道插件收下平台事件，自动回复层识别意图与会话，Agent Runner 完成一次模型与工具的循环，回复再经通道插件发回平台。第 2 篇会把每一步展开到函数级，第 7 篇会把它们装成一条完整时序。</p>
+<figure><div class="mermaid">flowchart LR
+  EXT["&lt;b&gt;外部平台&lt;/b&gt;&lt;br/&gt;WhatsApp · Telegram · Slack"] --&gt; CH["&lt;b&gt;通道插件&lt;/b&gt;&lt;br/&gt;extensions/*"]
+  CH --&gt; GW["&lt;b&gt;网关入口&lt;/b&gt;&lt;br/&gt;startGatewayServer()"]
+  GW --&gt; RT["&lt;b&gt;路由&lt;/b&gt;&lt;br/&gt;resolveAgentRoute()"]
+  RT --&gt; DP["&lt;b&gt;自动回复&lt;/b&gt;&lt;br/&gt;dispatchInboundMessage()"]
+  DP --&gt; AR["&lt;b&gt;Agent Runner&lt;/b&gt;&lt;br/&gt;runEmbeddedPiAgent()"]
+  AR --&gt; PR["&lt;b&gt;模型&lt;/b&gt;&lt;br/&gt;Provider Adapter"]
+  AR --&gt; TL["&lt;b&gt;工具&lt;/b&gt;&lt;br/&gt;工具策略 + 沙箱"]
+  AR --&gt; ST["&lt;b&gt;会话存储&lt;/b&gt;&lt;br/&gt;sessions.json + jsonl"]
+  AR --&gt; CH
 
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>可信的网关</strong></td><td>单进程长期运行，掌控所有密钥 · 会话 · 通道连接 · 策略执行。所有数据流过同一个控制面——信任边界因此只有一个，不需要信任模型矩阵。</td></tr>
-<tr><td><strong>不可信的执行</strong></td><td>LLM 推理 · 工具执行 · 文件访问都运行在网关的隔离边界之外。网关可信但不担保执行——提示注入最多影响沙箱里的这一次运行。</td></tr>
-<tr><td><strong>确定性的策略</strong></td><td>策略以声明式配置集中管理，不散落在各个执行上下文里。改一条规则不需要读代码，配置文件 + 钩子就够。</td></tr>
-</tbody>
-</table>
+  style EXT fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style CH fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style GW fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
+  style RT fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style DP fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style AR fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style PR fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style TL fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style ST fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 1.2 · 一条消息的骨架。网关不直接理解任何平台协议，通道插件也不决定用哪个模型；每个方框只做一件事。</figcaption></figure>
 
-
-
-  <h3 id="sec-1.3">1.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>这一节是全系列的地图：01–06 讲系统由什么构成，07 把它串成一条消息链路，08–09 讲代价与失败，10 回到代码验证。不知道从哪读起，就按这个顺序。</p>
+<h3 id="sec-2.3">1.2.3 运行时的三条路径</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>旧版本常被描述成「五种 Runtime」。真实代码里更准确的划分是三条执行路径：内嵌的 `pi` 执行器、插件注册的外部 harness、以及通过 ACP 接入的外部 Agent。所谓 single-shot、loop、streaming 是调用参数与循环形态，不是三套独立运行时。</p>
 </div>
+<p>OpenClaw 的 Agent 执行不是只有一条路。默认路径是内嵌的 `pi` 执行器：`runEmbeddedPiAgent()` 在进程内完成排队、上下文组装、模型调用、工具循环和事件流。第二条路是插件式 harness：插件可以注册自己的执行后端，比如 `codex`、`claude-cli` 或别的 CLI，由 `selectAgentHarness()` 根据配置和 Provider 选择。第三条路是 ACP：把外部的 Agent 进程通过协议接进来，网关只负责投递消息和收回结果。</p>
+<p>三条路共享同一套外层：会话、路由、队列、授权和事件。差别在「谁来跑模型循环」。内嵌路径把循环放在网关进程里，调试方便，但受单进程资源限制；外部 harness 把循环交给专门的 CLI，适合复用已有的编码 Agent；ACP 则把边界推到另一个进程，适合跨语言或跨机器的场景。理解这个分层，第 4 篇讲模型与运行时时就不会把「选模型」和「选执行方式」混为一谈。</p>
+<figure><div class="mermaid">flowchart TD
+  IN["一次 Agent 运行"] --&gt; SEL{"selectAgentHarness()"}
+  SEL --&gt;|"默认 / auto 无插件"| PI["&lt;b&gt;pi&lt;/b&gt;&lt;br/&gt;runEmbeddedPiAgent()&lt;br/&gt;进程内循环"]
+  SEL --&gt;|"配置指定插件"| PL["&lt;b&gt;插件 harness&lt;/b&gt;&lt;br/&gt;codex / claude-cli / 其它"]
+  SEL --&gt;|"ACP 会话"| ACP["&lt;b&gt;外部 Agent&lt;/b&gt;&lt;br/&gt;独立进程 + 协议"]
+  PI --&gt; OUT["回复与事件"]
+  PL --&gt; OUT
+  ACP --&gt; OUT
 
-  <figure><div class="mermaid">flowchart TD
-  A["&lt;b&gt;01 概览&lt;/b&gt;&lt;br/&gt;心智模型与现状"] --&gt; B["&lt;b&gt;02 核心架构&lt;/b&gt;&lt;br/&gt;四层 · Gateway"]
-  B --&gt; C["&lt;b&gt;03 消息通道&lt;/b&gt;&lt;br/&gt;适配器协议"]
-  C --&gt; D["&lt;b&gt;04 模型与运行时&lt;/b&gt;&lt;br/&gt;Provider · Runtime"]
-  D --&gt; E["&lt;b&gt;05 会话与状态&lt;/b&gt;&lt;br/&gt;Prompt 分层"]
-  E --&gt; F["&lt;b&gt;06 工具与钩子&lt;/b&gt;&lt;br/&gt;沙箱 · 拦截"]
-  F --&gt; G["&lt;b&gt;07 端到端流程&lt;/b&gt;&lt;br/&gt;9 阶段串联"]
-  G --&gt; H["&lt;b&gt;08 性能与延迟&lt;/b&gt;&lt;br/&gt;耗时分布"]
-  G --&gt; I["&lt;b&gt;09 异常与降级&lt;/b&gt;&lt;br/&gt;失败恢复"]
-  H --&gt; J["&lt;b&gt;10 源码导览&lt;/b&gt;&lt;br/&gt;代码验证"]
+  style IN fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style SEL fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style PI fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
+  style PL fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style ACP fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style OUT fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 1.3 · 三条执行路径。外层完全一致，差别只在模型循环由谁执行。</figcaption></figure>
+
+<h2 id="seg-3">1.3 三原则的落点</h2><div class="oc-part-lead"><strong>第三段 · 三原则的落点</strong>三条原则如果只停在口号层面就没有意义。这一段把它们分别落到目录、函数和配置上。</div>
+
+<h3 id="sec-3.1">1.3.1 可信的网关</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>「可信」指的是它唯一持有密钥和会话状态，不是说网关不会出错。所有需要授权的动作都必须回到它这里判断，外部客户端只能通过方法调用请求它做事。</p>
+</div>
+<p>网关的可信性体现在三个具体位置。第一是连接入口：`src/gateway/server.impl.ts` 创建 HTTP 与 WebSocket 服务，`src/gateway/server-methods.ts` 注册可调用的方法，`handleGatewayRequest()` 统一做方法分发。第二是鉴权：`src/gateway/auth.ts` 和相关的策略模块负责握手、Token 校验、角色与作用域检查，控制面写方法还会经过额外的权限判断。第三是状态所有权：会话、配置、通道连接、凭据都由网关进程持有，浏览器控制台和原生客户端只能查询，不能直接改本地文件。</p>
+<p>这三件事合起来，构成了「单一事实来源」。客户端不需要知道会话存在哪个文件，也不需要自己维护一份连接状态；它只需要连上网关，调用方法，订阅事件。网关重启后，状态从磁盘恢复，客户端重新连接即可。这个模型牺牲了分布式扩展的灵活性，换来的是排查问题时只有一个地方需要看。</p>
+
+<h3 id="sec-3.2">1.3.2 不可信的执行</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>不可信的对象不只是外部消息，还包括模型的输出。模型生成的工具参数、文件路径、Shell 命令都必须按不可信数据处理。沙箱和工具策略的意义，是把「最坏情况」限制在一次运行、一个目录、一个容器里。</p>
+</div>
+<p>执行侧的隔离落在 `src/agents/sandbox/`。沙箱并非四档抽象，它按配置选择后端：默认 `docker`，也支持 `ssh`；模式有 `off`、`non-main`、`all` 三档，作用域可以是 `session`、`agent` 或 `shared`。工作区访问权限分 `none`、`ro`、`rw`，容器里能看到的路径由 bind 配置决定。工具本身还要过 `src/agents/tool-policy.ts` 的策略：allow/deny 列表、工具组展开、owner-only 工具过滤，任何一层不通过，调用就到不了沙箱。</p>
+<p>这条链路的设计意图很清楚：先在策略层决定「这个工具能不能被这个发送者使用」，再在沙箱层决定「即使能使用，它最多能碰到什么」。两层都失效的概率，远低于只做其中一层。提示注入可以骗过模型，但骗不过工具策略；工具策略配置错了，沙箱还能兜住文件系统。第 6 篇会把这条链路逐步展开。</p>
+
+<h3 id="sec-3.3">1.3.3 确定性的策略</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>策略写在配置里，带来的不只是可审计，还有可复现。同一份配置、同一个版本、同一批消息，应该得到同一条路由和同一组工具权限。模型输出可以不确定，系统行为不能。</p>
+</div>
+<p>配置系统在 `src/config/`，主文件是 JSON5，加载后由 Zod schema 校验。热重载的逻辑在配置监听与运行时缓存之间：文件变化后重新解析、校验，安全的改动替换内存中的配置对象，需要重启的改动则记录日志并提示。通道的 DM 策略、群组策略、工具 allow/deny、模型主备、沙箱模式、会话重置规则，全部是声明式配置，不散落在各个执行上下文里。</p>
+<p>这种设计有一个容易被忽略的好处：策略可以被版本控制。把配置提交到 Git，每次改动都有 diff；出问题时能回滚到上一个版本；多台机器可以共享同一份基线。相比之下，把权限判断写进工具实现，改动要靠代码审查，回滚要靠发布，排查时要翻遍每个工具。OpenClaw 选择了前者。</p>
+
+<h2 id="seg-4">1.4 阅读路径</h2><div class="oc-part-lead"><strong>收束 · 阅读路径</strong>十篇不是并列的模块清单，而是一条从地图到链路、从链路到代价的阅读顺序。这一段说明为什么这样排，以及哪些地方可以按需跳读。</div>
+
+<h3 id="sec-4.1">1.4.1 十篇的顺序</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>第 1 到 6 篇是「系统由什么构成」，第 7 篇是「它们怎样咬合」，第 8、9 篇是「这样做的代价」，第 10 篇是「代码到底在哪」。顺序反过来读也能读懂，但会失去很多因果关系。</p>
+</div>
+<p>第 1 篇建立地图，第 2 篇拆运行时骨架，回答「谁调用谁」。第 3 到 6 篇分别拆四个子系统：通道负责外部世界的翻译，模型与运行时负责一次委托交给谁执行，会话负责状态和上下文，工具与钩子负责动作和拦截。第 7 篇用一条具体消息把这四块串起来，是第一次全局校验。第 8 篇加时间维度，第 9 篇加失败维度，第 10 篇回到目录和文件。</p>
+<p>如果你只想改一个通道，读第 2、3、7 篇就够了；想接一个新模型，读第 2、4、7 篇；想排查工具越权，读第 2、6、9 篇。但如果你要理解这套系统为什么这样设计，还是按顺序读一遍，尤其是第 7 篇，它会把前面所有抽象压到一条具体的调用链上。</p>
+<figure><div class="mermaid">flowchart TD
+  A["&lt;b&gt;01 概览&lt;/b&gt;&lt;br/&gt;地图与边界"] --&gt; B["&lt;b&gt;02 架构&lt;/b&gt;&lt;br/&gt;运行时骨架"]
+  B --&gt; C["&lt;b&gt;03 通道&lt;/b&gt;&lt;br/&gt;适配器协议"]
+  B --&gt; D["&lt;b&gt;04 模型与运行时&lt;/b&gt;&lt;br/&gt;Provider · Harness"]
+  B --&gt; E["&lt;b&gt;05 会话&lt;/b&gt;&lt;br/&gt;状态与上下文"]
+  B --&gt; F["&lt;b&gt;06 工具与钩子&lt;/b&gt;&lt;br/&gt;执行与拦截"]
+  C --&gt; G["&lt;b&gt;07 端到端&lt;/b&gt;&lt;br/&gt;一条消息"]
+  D --&gt; G
+  E --&gt; G
+  F --&gt; G
+  G --&gt; H["&lt;b&gt;08 性能&lt;/b&gt;&lt;br/&gt;耗时分布"]
+  G --&gt; I["&lt;b&gt;09 失败&lt;/b&gt;&lt;br/&gt;恢复与降级"]
+  H --&gt; J["&lt;b&gt;10 源码导览&lt;/b&gt;&lt;br/&gt;目录与阅读顺序"]
   I --&gt; J
 
-  style A fill:#7c3aed,stroke:#5b21b6,color:#fff,stroke-width:2px
-  style B fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style F fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style G fill:#0891b2,stroke:#0e7490,color:#fff,stroke-width:2px
-  style H fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style I fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style J fill:#eef2ff,stroke:#2563eb,color:#1a1f2b</div><figcaption>图 1.1 · 模块 01 是全站入口——01-06 讲"系统由什么构成"，07 把它串成一条消息链路，08-09 讲代价与失败，10 回到代码验证。</figcaption></figure>
+  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
+  style B fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style C fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style D fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style E fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style F fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style G fill:#0891b2,stroke:#0e7490,color:#fff
+  style H fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style I fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style J fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 1.4 · 十篇的依赖关系。第 7 篇是汇合点，第 8、9 篇在链路上加维度，第 10 篇回到代码。</figcaption></figure>
 
-
-
-  <h2 id="seg-2">1.2 生态与形态</h2><div class="oc-part-lead"><strong>第二段 · 生态与形态</strong>把它放到生态里看：和谁竞争、长什么样、一次消息怎么走，以及它明确不是什么。</div><h3 id="sec-2.1">1.2.1 生态定位</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p><strong>"本地 × 个人"象限的本质</strong>——把控制权从平台交还给用户。</p>
-  <ul>
-    <li><strong>归一化</strong>：所有通道（Webhook / WebSocket / Polling）都被适配器翻译成同一种数据——<code>Envelope</code> 统一信封</li>
-    <li><strong>单点可信</strong>：Hub 是唯一可信方——API Key、OAuth Token、会话状态、策略规则全部内部化，外部只暴露 1 个 18789 端口</li>
-    <li><strong>无状态 Spoke</strong>：伴生节点不存数据，只是 UI 渲染层——挂掉就重连，数据零丢失</li>
-  </ul>
-
+<h3 id="sec-4.2">1.4.2 版本与读法</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>源码笔记最大的风险是版本漂移。目录会改名，函数会拆分，配置项会迁移。读的时候先把版本对上，再相信路径；路径对不上时，以函数名和调用关系为准，不要死记目录。</p>
 </div>
+<p>本系列对齐的是 OpenClaw v2026.9.2。仓库在不同版本之间有过目录调整，`src/` 的内部结构也一直在长。正文里给出的路径是写作时能对上源码的那一版；如果你手上的版本更早或更晚，先 grep 函数名，再顺着调用关系找文件，通常比直接按路径找更可靠。</p>
+<p>读源码的顺序也有讲究。不要从 `index.ts` 顺着 import 一路往下翻，那样会被大量初始化代码带偏。更好的入口是三个函数：`startGatewayServer()` 看服务怎么起来，`dispatchInboundMessage()` 看消息怎么进入流水线，`runEmbeddedPiAgent()` 看一次运行怎么完成。这三条线覆盖了主链路的 80%。</p>
 
-  <blockquote>
-    <p><strong>一句话定义</strong>：OpenClaw 是一个<strong>跨平台、个人优先</strong>的 AI 助手框架，通过单一可信网关连接模型、工具、消息通道和伴生应用。</p>
-  </blockquote>
-
-  <p>理解一个产品最快的方式是看它<strong>不做什么</strong>。OpenClaw 把自己定位为 <em>"Your assistant, on your devices, in your chats"</em>——它填补的是一个<strong>具体象限</strong>:"<em>个人使用 + 长期在线 + 本地优先 + 多通道连接</em>"。下面用两个维度（谁使用、跑在哪）把它放进生态地图：</p>
-
-  <h4 id="sec-2.1.1" data-toc-skip>2×2 生态定位矩阵</h4>
-  <p>横轴决定"谁使用"（个人 / 团队），纵轴决定"跑在哪"（本地 / 云）。这四个象限各有强势产品：</p>
-  <table>
-    <thead><tr><th>位置</th><th>个人 / Personal</th><th>团队 / Team</th></tr></thead>
-    <tbody>
-      <tr>
-        <td><strong>本地优先</strong><br><span class="oc-meta">Local</span></td>
-        <td style="background:rgba(124,58,237,0.08);"><strong>OpenClaw · 本地长期助手</strong><br><span class="oc-meta">本站主角——单进程长期运行 · 跨通道接管 · 跨设备同步</span></td>
-        <td><strong>Ollama · 本地模型运行时</strong><br><span class="oc-meta">只负责<em>推理</em>，不接管通道/会话/记忆</span></td>
-      </tr>
-      <tr>
-        <td><strong>云服务</strong><br><span class="oc-meta">Cloud</span></td>
-        <td><strong>Claude.ai · 云端个人助手</strong><br><span class="oc-meta">数据在云端，无法控制存储位置</span></td>
-        <td><strong>Slack + AI Bot · 团队协作</strong><br><span class="oc-meta">每个用户 AI 记忆不互通，数据归属企业</span></td>
-      </tr>
-    </tbody>
-  </table>
-  <p class="oc-meta"><em>阅读方式</em>：OpenClaw 独占 <strong>本地 × 个人</strong> 象限——其他象限都有强势产品，这个象限几乎无人占位。</p>
-
-  <h4 id="sec-2.1.2" data-toc-skip>Hub-and-Spoke 架构</h4>
-  <p>架构图分三层：<strong>外部触点（消息通道 + 伴生节点）</strong> → <strong>单一 Gateway 控制面</strong> → <strong>本地优先存储</strong>。每个圆角矩形是一个进程，每条箭头是一次数据流。Gateway 是<strong>唯一可信方</strong>——外部不暴露任何内部状态，只通过反向连接（伴生节点）和受控协议（通道 Webhook）接入。</p>
-  <figure><div class="mermaid">
-flowchart LR
-  CH["&lt;b&gt;消息通道 (15+)&lt;/b&gt;&lt;br/&gt;WhatsApp · Telegram · Slack&lt;br/&gt;Discord · iMessage · Signal&lt;br/&gt;Web UI · CLI · 邮件"]
-  CL["&lt;b&gt;伴生节点&lt;/b&gt;&lt;br/&gt;macOS · iOS · Android&lt;br/&gt;浏览器扩展 · CLI"]
-  GW["&lt;b&gt;Gateway 控制面&lt;/b&gt;&lt;br/&gt;━━━━━━━━━━━&lt;br/&gt;Node.js 20 · Port 18789&lt;br/&gt;Channel → Session → Skill → LLM"]
-  ST["&lt;b&gt;本地优先存储&lt;/b&gt;&lt;br/&gt;SQLite (任务控制)&lt;br/&gt;Markdown (长期记忆)"]
-
-  CH --&gt;|① 消息流| GW
-  CL &lt;---&gt;|② 能力调用| GW
-  GW --&gt;|③ 持久化| ST
-
-  style CH fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style CL fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style GW fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b,stroke-width:3px
-  style ST fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 1.1 · OpenClaw 的 Hub-and-Spoke 架构——1 个 Gateway 控制面 + 2 类外部触点（通道、伴生） + 1 个本地存储。3 类数据流：① 消息流（入站） ② 能力调用（双向） ③ 持久化（异步）。</figcaption></figure>
-
-
-
-
-
-  <h3 id="sec-2.2">1.2.2 关键数据全表</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p><strong>数字不会说谎</strong>——但要看数字背后的分布。</p>
-  <ul>
-    <li><strong>15+ 通道 ≠ 15 个核心</strong>：核心实现是 Webhook + WebSocket 两种，其他 13 个都是适配器——加新通道只需写一个适配器</li>
-    <li><strong>30+ LLM ≠ 30 个好用的</strong>：主力是 Anthropic / OpenAI，Ollama 本地化是亮点，其他属于"能跑"级别</li>
-    <li><strong>18789 端口</strong>是 loopback only，不公网监听——远程访问走伴生节点反向连接（零暴露）</li>
-  </ul>
-
+<h3 id="sec-4.3">1.4.3 三个常见误区</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>把 OpenClaw 当成「多通道 ChatGPT」会低估它的状态复杂度；把它当成「Agent 框架」会高估它的通用性；把它当成「微服务网关」会误判它的部署方式。三个误区的共同点，是忽略了「单进程 + 本地状态」这个前提。</p>
 </div>
+<p>第一个误区是把它当成聊天产品。聊天只是入口，真正的工作量在会话状态、工具权限和失败恢复。第二个误区是把它当成通用 Agent 框架。它的抽象是围绕「个人长期在线助手」设计的，不是给任意多租户应用做底座。第三个误区是把它当成微服务网关。它确实有网关、路由、队列这些词，但所有模块都在一个进程里，通信是函数调用，不是网络请求。</p>
+<p>这三个误区会直接影响你读代码时的预期。比如看到没有服务注册与发现，不要以为漏了；看到没有分布式锁，也不要以为不完整。在这个架构里，那些东西本来就不需要。</p>
 
-  <p>OpenClaw 不是 PPT 项目——是一组<strong>可被验证的硬数字</strong>。这些数字直接决定了它的能力边界和适用场景。下面用 6 个核心数字 + 8 项关键事实回答"OpenClaw 现在到底做到了什么程度"。</p>
+<h2 id="seg-5">1.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把这一篇的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
 
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>消息通道</td><td><strong>15+</strong></td><td>WhatsApp / Telegram / Slack…</td></tr>
-<tr><td>LLM Provider</td><td><strong>30+</strong></td><td>Anthropic / OpenAI / Ollama…</td></tr>
-<tr><td>扩展包</td><td><strong>134+</strong></td><td>extensions/</td></tr>
-<tr><td>内置技能</td><td><strong>40+</strong></td><td>开箱即用</td></tr>
-<tr><td>Gateway 进程</td><td><strong>1</strong></td><td>Node.js long-running</td></tr>
-<tr><td>控制面端口</td><td><strong>18789</strong></td><td>WebSocket loopback</td></tr>
-</tbody>
-</table>
-
-  <table>
-    <thead><tr><th>维度</th><th>数值 / 实现</th></tr></thead>
-    <tbody>
-      <tr><td>GitHub stars</td><td>38.8 万+</td></tr>
-      <tr><td>支持通道</td><td>15+ （WhatsApp， Telegram， Slack， Discord， Signal， iMessage， LINE， IRC， WeChat 等）</td></tr>
-      <tr><td>支持 LLM</td><td>30+ （Anthropic， OpenAI， Gemini， Ollama， DeepSeek， Mistral 等）</td></tr>
-      <tr><td>插件总数</td><td>134+ 扩展目录（动态加载）</td></tr>
-      <tr><td>内置技能</td><td>40+</td></tr>
-      <tr><td>配置格式</td><td>JSON5 + Zod schema 校验，支持热重载</td></tr>
-      <tr><td>存储后端</td><td>SQLite （任务控制） + Markdown （记忆）</td></tr>
-      <tr><td>多语言</td><td>TypeScript · Go · Swift · Python · Rust · Elixir</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-
-  <h3 id="sec-2.3">1.2.3 多通道架构</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p><strong>消息生命周期图是 OpenClaw 最重要的"全局地图"</strong>——之后每个模块都会回到这张图作锚点。</p>
-  <ul>
-    <li><strong>SM （Session Manager） 是最忙的组件</strong>：查找会话、组装 Prompt、调 LLM、执行工具、持久化全过它</li>
-    <li><code>alt 工具调用</code> 是<strong>递归循环</strong>——工具结果回灌给 LLM，可能再次触发工具调用（直到没有更多工具或达到限制）</li>
-    <li><code>ST</code>（存储）在最后一步——持久化是<strong>副效应</strong>，不影响主路径的时延</li>
-  </ul>
-
+<h3 id="sec-5.1">1.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>OpenClaw 的核心是那个长期运行、持有全部状态的网关，模型可以换。模型可以换，通道可以加，工具可以扩展；网关一旦被绕过，整套设计就失去意义。</p>
 </div>
+<p>把 OpenClaw 记成一句话：一个自托管、单进程、状态归用户的 AI 网关，用通道插件接住外部世界，用 Agent Runner 完成一次委托，用沙箱和策略约束执行。</p>
 
-  <p>现代人的对话分散在 5-10 个 IM 应用中——微信、WhatsApp、邮件、Telegram、Discord... 但 AI 助手只能接其中一个，你被迫"绑定生态"。OpenClaw 的解法是<strong>通道适配器</strong>（Channel Adapter）：把不同平台的输入归一化为<strong>统一信封 Envelope</strong>。Gateway 不关心消息来自哪里，只看到「消息 + 发送者 + 会话」三要素——<strong>接入一个新通道只需写一个适配器，核心逻辑零侵入</strong>。</p>
+<h3 id="sec-5.2">1.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>定位决定架构。</strong>「本地 + 个人 + 长期在线 + 多通道」这四个条件，决定了单进程、本地状态和声明式策略，也决定了它不会走多租户微服务路线。</li>
+  <li><strong>网关是唯一可信方。</strong>密钥、会话、连接和策略都在网关内部，客户端只能通过方法调用请求它做事。信任边界只有一条。</li>
+  <li><strong>执行必须假定不可信。</strong>外部消息和模型输出都按不可信数据处理，工具策略与沙箱是两道独立的防线。</li>
+  <li><strong>运行时有三条路径。</strong>内嵌 `pi`、插件 harness、ACP 外部 Agent。选模型和选执行方式是两件事，第 4 篇会展开。</li>
+  <li><strong>读源码从函数入手。</strong>`startGatewayServer()`、`dispatchInboundMessage()`、`runEmbeddedPiAgent()` 是三条主线，比从 index 翻 import 高效得多。</li>
+</ol>
 
-  <p>下面是 9 个内置通道，可分 3 类：</p>
+<h3 id="sec-5.3">1.5.3 下一篇</h3>
+<p>下一篇是第 2 篇《核心架构——三原则如何落地》。它会把这一篇的骨架展开到模块级：网关进程怎样启动，请求怎样分发，路由、自动回复和 Agent 执行器之间怎样协作，以及那些看起来像「层」的东西在代码里到底是什么。</p>
 
-
-  <p class="oc-meta">完整 15+ 通道清单见 <a href="/2026/11/07/openclaw-03-channels/">模块 03 消息通道</a>。每条通道有：接入文档 + Webhook 协议 + 测试沙箱。</p>
-
-  <h4 id="sec-2.3.1" data-toc-skip>一条消息的完整生命周期</h4>
-  <figure><div class="mermaid">
-sequenceDiagram
-  autonumber
-  participant U as User
-  participant CH as Channel
-  participant GW as Gateway
-  participant SM as Session
-  participant LLM as LLM
-  participant TL as Tool
-  participant ST as Storage
-
-  U-&gt;&gt;CH: 发送消息
-  CH-&gt;&gt;GW: Webhook + Envelope
-  GW-&gt;&gt;SM: 查找/创建会话
-  SM-&gt;&gt;LLM: 组装 Prompt
-  LLM--&gt;&gt;SM: 文本/工具调用
-  alt 工具调用
-    SM-&gt;&gt;TL: 执行工具
-    TL--&gt;&gt;SM: 工具结果
-    SM-&gt;&gt;LLM: 继续推理
-  end
-  SM-&gt;&gt;GW: 最终回复
-  GW-&gt;&gt;CH: 出站消息
-  CH-&gt;&gt;U: 投递回复
-  SM-&gt;&gt;ST: 持久化(SQLite + Markdown)
-</div><figcaption>图 1.2 · 一条消息从发送到回复——完整 7 步时序。</figcaption></figure>
-
-
-
-
-
-  <h3 id="sec-2.4">1.2.4 差异化对比</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>"不是什么"往往比"是什么"更能定义产品边界——因为差异化竞争永远在<strong>负面空间</strong>。</p>
-  <ul>
-    <li>OpenClaw 不做云端——因为云端 AI 助手已经 <strong>被大厂垄断</strong>（Anthropic、OpenAI、Google），后入局者没有赢面</li>
-    <li>OpenClaw 不做模型训练——因为 LLM 训练是 <strong>千亿美金级</strong>的资本游戏，开源社区无法竞争</li>
-    <li>OpenClaw 不做团队协作——因为 Slack / Teams / 飞书 <strong>已经形成网络效应</strong>，后入局者没有迁移动力</li>
-  </ul>
-  <p>这三条"不做什么"是产品定位的关键——把战场从红海拉到蓝海。</p>
-
-</div>
-
-  <p>为什么 OpenClaw 在拥挤的 AI 助手市场还有立足之地？下面从 5 个<strong>用户最关心的维度</strong>做横向对比——这 5 个维度涵盖了"数据归属、覆盖范围、扩展能力、记忆延续、可控性"五个核心痛点。</p>
-
-  <table>
-    <thead><tr><th>维度</th><th>OpenClaw</th><th>Claude.ai / ChatGPT</th><th>Slack + AI Bot</th><th>AutoGPT / BabyAGI</th></tr></thead>
-    <tbody>
-      <tr><td><strong>数据位置</strong></td><td>本地优先（用户控制）</td><td>云端（平台控制）</td><td>企业云端</td><td>本地</td></tr>
-      <tr><td><strong>多通道</strong></td><td>15+ 通道统一接入</td><td>仅 Web/iOS/Android</td><td>仅 Slack</td><td>仅 CLI</td></tr>
-      <tr><td><strong>扩展性</strong></td><td>插件热加载</td><td>封闭</td><td>封闭</td><td>代码层</td></tr>
-      <tr><td><strong>长期记忆</strong></td><td>跨会话持久化（Markdown）</td><td>会话内</td><td>不互通</td><td>无</td></tr>
-      <tr><td><strong>策略控制</strong></td><td>声明式配置</td><td>不可配置</td><td>企业管理员</td><td>无</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-2.4.1" data-toc-skip>它不是什么</h4>
-  <ul>
-    <li><strong>不是云端 SaaS</strong>——OpenClaw 强调本地优先，数据归用户所有</li>
-    <li><strong>不是模型提供商</strong>——OpenClaw 是协调层，自己不训练/部署 LLM</li>
-    <li><strong>不是低代码平台</strong>——配置文件 + 插件代码，不是可视化拖拽</li>
-    <li><strong>不是团队协作工具</strong>——单一用户长期在线，不是 Slack 替代品</li>
-  </ul>
-
-
-
-
-
-  <h2 id="seg-3">1.3 原则、版本与部署</h2><div class="oc-part-lead"><strong>第三段 · 原则、版本与部署</strong>三条原则怎么落到代码与配置上，以及版本、性能、部署上的现实约束。</div><h3 id="sec-3.1">1.3.1 三原则详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>三原则不是"理想"，是 <strong>"经过权衡后的最优"</strong>。每个原则都有代价，但 OpenClaw 选择"原则优先于性能"。</p>
-  <ul>
-    <li>把"信任"集中到 1 个进程看似反直觉——但换来的是 <strong>1 个攻击面而不是 N 个</strong></li>
-    <li>把"执行"放到沙箱看似延迟更高——但换来的是 <strong>"即使被攻破也不会失守"</strong>的承诺</li>
-    <li>把"策略"集中到配置文件看似不够灵活——但换来的是 <strong>"1 行配置 = 1 条策略"</strong>的审计能力</li>
-  </ul>
-  <p>用性能换安全，用灵活换可控——这是 OpenClaw 的核心价值主张。</p>
-
-</div>
-
-  <p>三原则不是营销话术——是<strong>经过实战权衡后选定的"约束条件"</strong>。任何一个看似"理所当然"的设计背后，都有无数被放弃的备选方案。本节用 3 段逐条拆解：每条原则"在解决什么问题"、"用何种方式解决"、"在代码哪个位置实现"。</p>
-
-  <h4 id="sec-3.1.1" data-toc-skip>原则一 · 可信的网关</h4>
-  <p><strong>核心</strong>：单进程长期运行，掌控所有密钥 · 会话 · 通道连接 · 策略执行。</p>
-  <p><strong>为什么</strong>：把"信任边界"压缩到 1 个进程。所有需要保密的（API Key、OAuth Token、用户偏好、会话状态）都在 Gateway 内部，外部只暴露一个 18789 端口——即使被攻破，攻击者也只能从这一个入口进入。</p>
-  <p><strong>代码位置</strong>:<code>apps/gateway/src/index.ts</code>（主入口） + <code>apps/gateway/src/gateway/</code>（子模块）。</p>
-
-  <h4 id="sec-3.1.2" data-toc-skip>原则二 · 不可信的执行</h4>
-  <p><strong>核心</strong>：LLM 推理 · 工具执行 · 文件访问都运行在网关隔离之外。</p>
-  <p><strong>为什么</strong>：LLM 提示词注入（prompt injection）和工具参数污染是<strong>已知攻击面</strong>。把"执行"放到隔离沙箱，即使被攻击，影响范围<strong>限定在沙箱内</strong>——不会波及其他会话或本地文件。</p>
-  <p><strong>代码位置</strong>:<code>apps/gateway/src/tools/sandbox/</code>（4 种沙箱：none/process/container/vm）。</p>
-
-  <h4 id="sec-3.1.3" data-toc-skip>原则三 · 确定性的策略</h4>
-  <p><strong>核心</strong>：策略以声明式配置管理，不分散在各个执行上下文里。</p>
-  <p><strong>为什么</strong>：策略（谁能用什么工具、能否访问哪些路径、Token 限额）应该可审计、可回滚、可版本化——<strong>"1 行配置 = 1 条策略"</strong>的清晰性，胜过"代码里灵活散落"的便利。</p>
-  <p><strong>代码位置</strong>:<code>openclaw.config.yaml</code> + <code>apps/gateway/src/config/</code>（加载/校验/热重载）。</p>
-
-  <h4 id="sec-3.1.4" data-toc-skip>三原则的相互制衡</h4>
-  <p>三原则不是孤立的——它们之间有张力，需要平衡。下面的表格展示了"每个原则最可能被攻击的弱点"以及"OpenClaw 的应对方案"：</p>
-  <table>
-    <thead><tr><th>原则</th><th>可能冲突</th><th>OpenClaw 的取舍</th></tr></thead>
-    <tbody>
-      <tr><td>可信网关</td><td>性能——1 个进程 = 1 个瓶颈</td><td>异步 I/O + 队列吸收峰值，横向扩展 Gateway 副本</td></tr>
-      <tr><td>不可信执行</td><td>延迟——沙箱启动开销</td><td>4 档沙箱（none→process→container→vm），按需选档</td></tr>
-      <tr><td>确定性策略</td><td>灵活性——配置改动要重启</td><td>配置热重载（<code>watcher.ts</code>），无需重启</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-3.1.5" data-toc-skip>三原则失守的反面案例</h4>
-  <ul>
-    <li><strong>失守"可信网关"</strong>：把多个 Gateway 进程共享 Token 存储——一旦某个进程被攻击，Token 全军覆没</li>
-    <li><strong>失守"不可信执行"</strong>：在 Gateway 进程内直接执行 shell 命令——提示词注入 = 服务器沦陷</li>
-    <li><strong>失守"确定性策略"</strong>：把权限检查散落在每个工具里——漏改一个 = 漏洞</li>
-  </ul>
-
-
-
-
-
-  <h3 id="sec-3.2">1.3.2 版本与选型</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>技术栈选择 <strong>不是"最酷"，是"最适合"</strong>。</p>
-  <ul>
-    <li>Node.js 20 而不是 Rust/Go——因为 OpenClaw 主要是 IO 密集型，Node 异步事件循环反而更合适</li>
-    <li>SQLite 而不是 PostgreSQL——因为本地优先，单机数据库足矣；SQLite 单文件备份/迁移/版本化最简单</li>
-    <li>Zod 而不是 io-ts 或 yup——因为 Zod 的 <code>z.infer&lt;T&gt;</code> 让 schema 和类型共享同一真相来源</li>
-  </ul>
-
-</div>
-
-  <p>选型 = 决断。本节回答两个问题："现在跑的是哪个版本" + "为什么用这些技术"。技术栈不是越新越好——而是<strong>和"个人优先 + 长期在线 + 本地优先"的产品定位最匹配</strong>。</p>
-
-  <h4 id="sec-3.2.1" data-toc-skip>当前版本与发布时间</h4>
-  <table>
-    <thead><tr><th>字段</th><th>值</th></tr></thead>
-    <tbody>
-      <tr><td>当前版本</td><td><strong>v2026.9.2</strong></td></tr>
-      <tr><td>发布时间</td><td>2026-09-05</td></tr>
-      <tr><td>站点构建</td><td>#87d32a44</td></tr>
-      <tr><td>迭代节奏</td><td>月级，生产可用，长期支持承诺</td></tr>
-      <tr><td>发布说明</td><td><a href="https://github.com/openclaw/openclaw/releases/tag/v2026.9.2" target="_blank" rel="noopener">v8.2 release notes ↗</a></td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-3.2.2" data-toc-skip>技术栈构成</h4>
-  <table>
-    <thead><tr><th>层</th><th>技术</th><th>作用</th></tr></thead>
-    <tbody>
-      <tr><td>Gateway 核心</td><td>Node.js 20 + TypeScript 5</td><td>异步事件循环，长进程</td></tr>
-      <tr><td>WebSocket</td><td>ws 库</td><td>伴生节点 + 通道适配器连接</td></tr>
-      <tr><td>Schema 校验</td><td>Zod</td><td>配置 + Envelope 校验</td></tr>
-      <tr><td>存储</td><td>SQLite (better-sqlite3) + Markdown</td><td>任务控制 + 长期记忆</td></tr>
-      <tr><td>LLM 抽象</td><td>@anthropic-ai/sdk / openai / ollama</td><td>多 Provider 适配</td></tr>
-      <tr><td>工具沙箱</td><td>node:vm / child_process / Docker / firecracker</td><td>4 档隔离</td></tr>
-      <tr><td>Web UI</td><td>Next.js 14 + React 18 + Tailwind + shadcn/ui</td><td>浏览器客户端</td></tr>
-      <tr><td>桌面</td><td>Tauri 2 + React</td><td>macOS / Windows / Linux 客户端</td></tr>
-      <tr><td>CLI</td><td>Commander.js + chalk</td><td>运维命令</td></tr>
-      <tr><td>Monorepo</td><td>pnpm workspace + Turborepo + changesets</td><td>5 子项目 / 12 共享库 / 25+ 扩展</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-
-  <h3 id="sec-3.3">1.3.3 性能与部署</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>性能基线 <strong>是承诺，不是天花板</strong>。</p>
-  <ul>
-    <li>TTFT P50 0.8s 在 Sonnet 4 上是 OpenAI/Anthropic 直连速度——OpenClaw Gateway 自身开销 <strong>小于 100ms</strong></li>
-    <li>1，200 msg/s 的吞吐量是 <strong>单进程</strong>实测——横向扩展 Gateway 副本可线性提升</li>
-    <li>内存占用 1.4GB @ 100 并发会话——平均 <strong>14MB / 会话</strong>，对现代机器是 <strong>无感开销</strong></li>
-  </ul>
-  <p>已知限制（不直接支持 MCP / 语音 / 图像生成）是 <strong>有意为之</strong>——让社区通过扩展实现，而不是把它们硬塞进核心。</p>
-
-</div>
-
-  <p>性能基线<strong>是承诺，不是天花板</strong>。本节用 8 项实测指标 + 5 项系统要求 + 5 项兼容性约束，回答"OpenClaw 到底能跑多快、需要什么机器、跟上下游版本怎么对齐"。</p>
-
-  <h4 id="sec-3.3.1" data-toc-skip>性能基线（v2026.9.2 实测）</h4>
-  <table>
-    <thead><tr><th>指标</th><th>实测值</th><th>测试条件</th></tr></thead>
-    <tbody>
-      <tr><td>消息处理吞吐量</td><td><strong>1,200 msg/s</strong></td><td>单 Gateway 进程，4 核 8G，Sonnet 4</td></tr>
-      <tr><td>首 token 时间（TTFT） P50</td><td><strong>0.8s</strong></td><td>Sonnet 4，普通查询</td></tr>
-      <tr><td>TTFT P95</td><td>2.1s</td><td>同上，含网络抖动</td></tr>
-      <tr><td>完整响应 P95</td><td>3.5s</td><td>无工具调用</td></tr>
-      <tr><td>工具调用成功率</td><td>98.2%</td><td>所有内置工具</td></tr>
-      <tr><td>冷启动时间</td><td>1.2s</td><td>无沙箱模式</td></tr>
-      <tr><td>内存占用（空闲）</td><td>180MB</td><td>1 个会话</td></tr>
-      <tr><td>内存占用（高负载）</td><td>1.4GB</td><td>100 并发会话</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-3.3.2" data-toc-skip>系统要求</h4>
-  <table>
-    <thead><tr><th>场景</th><th>最低</th><th>推荐</th></tr></thead>
-    <tbody>
-      <tr><td><strong>个人 · 5 通道</strong></td><td>2 核 4GB / 20GB 磁盘</td><td>4 核 8GB / 50GB SSD</td></tr>
-      <tr><td><strong>个人 · 15 通道</strong></td><td>4 核 8GB / 50GB SSD</td><td>8 核 16GB / 100GB NVMe</td></tr>
-      <tr><td><strong>小团队 · 50 用户</strong></td><td>8 核 16GB / 100GB NVMe</td><td>16 核 32GB / 200GB NVMe</td></tr>
-      <tr><td><strong>Node.js</strong></td><td>20.0+</td><td>20.x LTS</td></tr>
-      <tr><td><strong>操作系统</strong></td><td>macOS 13+ / Ubuntu 22.04+ / Windows 11</td><td>macOS 14+ / Ubuntu 24.04 LTS</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-3.3.3" data-toc-skip>兼容性矩阵 · 与上下游的版本契约</h4>
-  <table>
-    <thead><tr><th>依赖</th><th>最低版本</th><th>最高测试版本</th><th>备注</th></tr></thead>
-    <tbody>
-      <tr><td>Anthropic API</td><td>2024-06-01</td><td>2026-08-15</td><td>Claude 3.5+</td></tr>
-      <tr><td>OpenAI API</td><td>v1.0+</td><td>2026-08-15</td><td>GPT-4o+</td></tr>
-      <tr><td>SQLite</td><td>3.35</td><td>3.46</td><td>WAL 模式</td></tr>
-      <tr><td>pnpm</td><td>9.0</td><td>9.12</td><td>monorepo 工具</td></tr>
-      <tr><td>Docker（沙箱）</td><td>24.0</td><td>27.x</td><td>container 沙箱</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-3.3.4" data-toc-skip>已知限制 · 不支持什么</h4>
-  <ul>
-    <li><strong>不直接支持 MCP 协议</strong>——需通过 <code>extensions/mcp-bridge</code> 桥接（实验性）</li>
-    <li><strong>不内置语音通道</strong>——Twilio / WebRTC 需第三方扩展</li>
-    <li><strong>不内置图像生成</strong>——DALL-E / Midjourney 需单独配置</li>
-    <li><strong>不直接支持实时协作</strong>——多用户同时编辑同一会话尚未实现</li>
-  </ul>
-
-
-
-
-
-  <h2 id="seg-4">1.4 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把这一篇的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-4.1">1.4.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">OpenClaw = 单一可信网关 + 15+ 通道适配 + 30+ LLM 抽象 + 134+ 扩展——个人 / 本地优先 / 长期在线的 AI 助手框架。</p>
-    <br><br>
-    <strong>三原则贯穿全文</strong>：可信的网关 · 不可信的执行 · 确定性的策略。任何架构决策都回到这里。
-    <br><br>
-    <strong>下一步</strong>:<a href="/2026/11/07/openclaw-02-architecture/">模块 02 核心架构</a> 会把"三原则"展开成"四层架构 + 7 大子模块"，从抽象原则走到具体代码。
-</div>
-
-  <h3 id="sec-4.2">1.4.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>差异不在模型，在控制面。</strong>云端助手的数据归平台，本地模型只做推理；OpenClaw 把对话、决策、执行、跨设备收进同一个进程，状态由它自己掌握。</li>
-  <li><strong>三原则是技术约束，不是宣传语。</strong>它们直接决定代码怎么分层：gateway 掌控状态，tools/sandbox 隔离执行，config 集中策略——后面每一篇都能对回这三条。</li>
-  <li><strong>单一网关不等于单点故障。</strong>它换来的是极简的信任模型，可用性由异步 I/O、队列和副本扩展承担。</li>
-  <li><strong>「它不是什么」比「它是什么」更省事。</strong>它不是云端助手、不是本地模型推理层、也不是企业 IM 里又一个孤立 Bot——边界清楚，才知道什么该交给它。</li>
-  <li><strong>规模已经到可以当底座用。</strong>15+ 通道、30+ Provider、134+ 扩展、40+ 技能，一个进程一个端口就能跑起来。</li>
-</ol><h3 id="sec-4.3">1.4.3 下一篇</h3><p>下一篇 <strong>第 2 篇 · 核心架构——三原则如何落地</strong>：把这一篇的三条原则展开成四层架构与 7 大 Gateway 子模块，从抽象判断走到具体代码位置。</p><h3 id="sec-4.4">1.4.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-02-architecture/"><strong>02 · 架构 核心架构</strong></a> — 三原则 + 四层架构 + 7 大子模块——本篇抽象原则的具体实现位置。</li>
-<li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 通道 消息通道</strong></a> — 15+ 通道统一接入——1.1 提到的所有通道都有完整协议 + Webhook 文档。</li>
-<li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型 模型与运行时</strong></a> — 30+ LLM Provider + 5 种 Runtime——1.5 关键数据全表里的"30+ LLM"完整清单。</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — "不可信执行"原则的实现——4 档沙箱 + 钩子拦截机制。</li>
-<li><a href="/2026/11/07/openclaw-10-source-walkthrough/"><strong>10 · 源码 源码导览</strong></a> — 想看真代码？这里有 5 大子项目 + 12 个共享库 + 25+ 扩展的完整目录树。</li>
+<h3 id="sec-5.4">1.5.4 相关阅读</h3>
+<ul>
+  <li><a href="/2026/11/07/openclaw-02-architecture/"><strong>02 · 核心架构</strong></a>：运行时骨架、模块边界与一条消息的调用链。</li>
+  <li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 消息通道</strong></a>：通道插件协议、入站归一化与账号隔离。</li>
+  <li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型与运行时</strong></a>：Provider、Model、Harness 与故障转移。</li>
+  <li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端流程</strong></a>：把前六篇装成一条完整链路。</li>
+  <li><a href="/2026/11/07/openclaw-10-source-walkthrough/"><strong>10 · 源码导览</strong></a>：真实目录结构与按需阅读路径。</li>
 </ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1.1 定位与边界</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">1.1.2 概览的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">1.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">1.2 生态与形态</a><a class="reading-toc-link level-3" href="#sec-2.1">1.2.1 生态定位</a><a class="reading-toc-link level-3" href="#sec-2.2">1.2.2 关键数据全表</a><a class="reading-toc-link level-3" href="#sec-2.3">1.2.3 多通道架构</a><a class="reading-toc-link level-3" href="#sec-2.4">1.2.4 差异化对比</a><a class="reading-toc-link level-2" href="#seg-3">1.3 原则、版本与部署</a><a class="reading-toc-link level-3" href="#sec-3.1">1.3.1 三原则详解</a><a class="reading-toc-link level-3" href="#sec-3.2">1.3.2 版本与选型</a><a class="reading-toc-link level-3" href="#sec-3.3">1.3.3 性能与部署</a><a class="reading-toc-link level-2" href="#seg-4">1.4 总结</a><a class="reading-toc-link level-3" href="#sec-4.1">1.4.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-4.2">1.4.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-4.3">1.4.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-4.4">1.4.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>如果你在自己的系统里实现同一条链路，最可能先省掉的是哪一层：通道归一化、会话隔离，还是工具沙箱？省掉之后，第一个出问题的场景会是什么？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1.1 定位与边界</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1.1 四个坐标</a><a class="reading-toc-link level-3" href="#sec-1.2">1.1.2 单进程意味着什么</a><a class="reading-toc-link level-3" href="#sec-1.3">1.1.3 它明确不是什么</a><a class="reading-toc-link level-2" href="#seg-2">1.2 系统骨架</a><a class="reading-toc-link level-3" href="#sec-2.1">1.2.1 仓库的四个层级</a><a class="reading-toc-link level-3" href="#sec-2.2">1.2.2 一条消息的入口</a><a class="reading-toc-link level-3" href="#sec-2.3">1.2.3 运行时的三条路径</a><a class="reading-toc-link level-2" href="#seg-3">1.3 三原则的落点</a><a class="reading-toc-link level-3" href="#sec-3.1">1.3.1 可信的网关</a><a class="reading-toc-link level-3" href="#sec-3.2">1.3.2 不可信的执行</a><a class="reading-toc-link level-3" href="#sec-3.3">1.3.3 确定性的策略</a><a class="reading-toc-link level-2" href="#seg-4">1.4 阅读路径</a><a class="reading-toc-link level-3" href="#sec-4.1">1.4.1 十篇的顺序</a><a class="reading-toc-link level-3" href="#sec-4.2">1.4.2 版本与读法</a><a class="reading-toc-link level-3" href="#sec-4.3">1.4.3 三个常见误区</a><a class="reading-toc-link level-2" href="#seg-5">1.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">1.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">1.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">1.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">1.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div></div><div><a href="/2026/11/07/openclaw-02-architecture/"><small>下一篇 →</small><span>核心架构——三原则如何落地</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

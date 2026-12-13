@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 6 篇：工具与钩子——执行与拦截机制 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 06 · 工具与钩子——执行与拦截机制。不可信执行原则的落地——工具调用是 LLM 与现实世界交互的桥梁，也是最大的攻击面。4 档沙箱 + 8+ 钩子拦截点构成 OpenClaw 的&quot;执行免疫系统&quot;。">
+  <meta name="description" content="工具负责能做什么，钩子与策略负责允许做什么：一次工具调用经过策略过滤、before_tool_call、执行审批和沙箱的完整路径。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 6 篇：工具与钩子——执行与拦截机制">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-06-tools-hooks/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 06 · 工具与钩子——执行与拦截机制。不可信执行原则的落地——工具调用是 LLM 与现实世界交互的桥梁，也是最大的攻击面。4 档沙箱 + 8+ 钩子拦截点构成 OpenClaw 的&quot;执行免疫系统&quot;。">
+  <meta property="og:description" content="工具负责能做什么，钩子与策略负责允许做什么：一次工具调用经过策略过滤、before_tool_call、执行审批和沙箱的完整路径。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,1213 +204,293 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>不可信执行原则的落地</strong>——工具调用是 LLM 与现实世界交互的桥梁，也是最大的攻击面。4 档沙箱 + 8+ 钩子拦截点构成 OpenClaw 的"执行免疫系统"。
+  工具是模型接触现实的地方，也是整条链路上最危险的地方。模型可以自由地「想」，但一旦调用工具，它就能读文件、跑命令、发消息、改配置。提示注入、参数幻觉、链式放大，三种风险都在这一个动作上汇合。OpenClaw 的应对不是让模型更小心，而是把「能做什么」和「允许做什么」拆成两层：工具提供能力，钩子和策略决定这次能不能用。
+</p>
+<p>
+  这一篇沿着一次工具调用走完整条路：工具从哪里来，模型看到的 schema 是什么，调用前后经过哪些检查，沙箱怎样限制影响范围，审批怎样把高危动作交回给人。读完这一篇，你应该能判断一个工具为什么没执行、为什么被改写、为什么进了沙箱，也能知道要加一个新工具时该改哪几个地方。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>工具调用是 LLM 与现实世界交互的桥梁，也是整条链路上最大的攻击面</li>
-          <li>提示注入只需要改一段外部文本，就能影响模型调什么工具</li>
-          <li>不可信执行这条原则，必须在工具层有具体落点</li>
-        </ul>
-      </td>
+      <td>没有工具，模型只能在聊天框里回答；有了工具，它才能查资料、读写文件、运行命令。但每多一个工具，就多一个攻击面。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>给每次工具调用套上四档沙箱与八个以上的钩子拦截点</li>
-          <li>让「策略」留在可信侧、「执行」留在不可信侧，两者之间只有受控接口</li>
-          <li>给出工具来源的边界：内置、插件、MCP 各自的能力与配置方式</li>
-        </ul>
-      </td>
+      <td>把工具来源、工具策略、执行审批和沙箱隔离组织成一条可控的链路，让每次调用都能被审计、被改写、被阻断。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>LLM 与外部世界的边界——工具执行加钩子策略就是安全与能力的交汇点</li>
-          <li>执行层的核心，运行时在沙箱里，网关在沙箱外</li>
-          <li>与模块 02 的信任模型、模块 05 的会话边界直接相关</li>
-        </ul>
-      </td>
+      <td>它在 Agent 循环内部，位于模型输出之后、结果回填之前。上游是模型给出的工具调用，下游是真实世界。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>三类工具来源：内置工具、插件工具、MCP 桥接，统一暴露给模型</li>
-          <li>四档沙箱：none 无隔离、process 进程级、container 容器级、vm 虚拟机级</li>
-          <li>钩子链在关键路径上拦截：模型解析前、提示词构建前、回复生成前、工具执行前后</li>
-        </ul>
-      </td>
+      <td>工具注册表提供工具，工具策略过滤可用集合，`before_tool_call` 钩子改写或阻断，执行审批决定是否放行，沙箱后端限制影响范围，`after_tool_call` 钩子处理结果。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>前面讲的都是「怎么想」，这一篇讲「<strong>怎么动手</strong>」。Agent 想调用一个工具，真正执行它的不是模型，而是 Gateway 里的工具网关。</p>
-  <p>主线只有一条：<strong>Tool Proposal → 参数与范围校验 → 策略判定 → 审批 → 沙箱执行 → 结果回填</strong>。每一关都能拦下来，工具执行因此才是可控的。</p>
-  <p>钩子是这套机制里唯一<strong>可扩展的信任边界</strong>：工具决定「能做什么」，钩子决定「允许做什么」。想加审计、改参数、阻断某类动作，都挂在钩子上，不必改核心代码。</p>
+  <p>工具来源有三类：网关内置工具、插件注册的工具、通过 MCP 桥接的外部工具。它们在模型眼里都是带 schema 的函数，差别在于谁提供实现、谁负责鉴权、谁承担失败。</p>
+  <p>一次工具调用要过四道关：工具策略决定这个发送者能不能看到并调用这个工具；`before_tool_call` 钩子可以改写参数、阻断调用或要求人工审批；执行审批按 `security` 和 `ask` 策略决定放行、询问还是拒绝；沙箱后端按 `mode`、`backend` 和 `workspaceAccess` 限制文件、网络和进程。</p>
+  <p>钩子不是装饰。它们挂在 Agent 生命周期的关键点上，可以观察、改写、阻断。真正做安全策略时，优先用工具策略和审批，钩子用来补审计、脱敏和特殊规则。三层各司其职，比把所有逻辑塞进一个钩子可靠。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>Agent 真正动手做事的地方——工具从哪来、在什么边界内执行、谁能在中途拦下来</td></tr>
-    <tr><td>核心机制</td><td>Tool Proposal → Tool Gateway → 沙箱 → 结果回填；钩子链在执行前后拦截</td></tr>
-    <tr><td>关键数字</td><td>3 类工具来源 · 4 级沙箱 · 5 类超时 · 3 大类钩子 · 8 个核心决策</td></tr>
-    <tr><td>读完能做什么</td><td>加一个工具、调通钩子拦截，并按固定顺序排查「工具为什么没执行」</td></tr>
+    <tr><td>本篇回答</td><td>工具从哪来、调用经过哪些检查、沙箱限制什么、钩子在哪拦截</td></tr>
+    <tr><td>核心机制</td><td>工具注册 + 工具策略 + before/after 钩子 + 执行审批 + 沙箱后端</td></tr>
+    <tr><td>关键文件</td><td><code>src/agents/tools/</code>、<code>src/agents/tool-policy.ts</code>、<code>src/infra/exec-approvals.ts</code>、<code>src/agents/sandbox/</code>、<code>src/plugins/hook-types.ts</code></td></tr>
+    <tr><td>读完能做什么</td><td>排查工具为什么没执行，配置工具白名单与审批，判断该改工具、策略还是钩子</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与原则</div>
-    <div>工具与钩子的分工，以及这一篇的读法。</div>
+    <div>第一段 · 工具来源</div>
+    <div>内置、插件、MCP 三类工具，以及模型看到的 schema。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 工具执行</div>
-    <div>执行流程的三类工具来源、四级沙箱与四道限制。</div>
+    <div>第二段 · 调用链路</div>
+    <div>从模型输出到结果回填，中间经过哪些检查和钩子。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 钩子拦截</div>
-    <div>三类钩子、注册方式、返回值约定与调试。</div>
+    <div>第三段 · 沙箱与审批</div>
+    <div>沙箱后端、工作区权限、exec 安全策略与审批决策。</div>
   </div>
   <div class="oc-card">
-    <div>第四段 · 核心决策</div>
-    <div>八个关键决策与四条设计哲学。</div>
-  </div>
-  <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 钩子模型</div>
+    <div>33 个钩子点怎么分组，阻断、改写和审批如何表达。</div>
   </div>
 </div>
 
-<h2 id="seg-1">6.1 定位与原则</h2><div class="oc-part-lead"><strong>第一段 · 定位与原则</strong>工具是 LLM 与外部世界的桥梁，钩子是 Gateway 在不可信侧与可信侧之间建立的受控接口。</div><h3 id="sec-1.1">6.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">工具是 LLM 与外部世界的桥梁，钩子是 Gateway 在不可信侧（Agent 执行）与可信侧（策略）之间建立受控接口。</p>本模块拆解：工具怎么执行、钩子怎么拦截、8 个关键路径决策在哪。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>工具是 LLM 与外部世界的桥梁，钩子是 Gateway 在不可信侧（Agent 执行）与可信侧（策略）之间建立的受控接口。一句话：<strong>工具负责「能做什么」，钩子负责「允许做什么」</strong>。</p>
+<h2 id="seg-1">6.1 工具来源</h2><div class="oc-part-lead"><strong>第一段 · 工具来源</strong>先看工具从哪里来，再看模型看到的工具是什么样子。来源决定了鉴权和失败责任，schema 决定了模型能不能正确调用。</div>
+
+<h3 id="sec-1.1">6.1.1 三类来源</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>工具来源不是实现细节。内置工具随网关发布，插件工具随插件启用，MCP 工具由外部进程提供。三者的信任级别、升级节奏和故障模式都不同，不能按同一套策略管理。</p>
 </div>
+<p>内置工具在 `src/agents/tools/` 下，覆盖文件读写、命令执行、网页抓取、图片生成、PDF 阅读、Canvas、消息发送、子会话、定时任务等。它们由网关直接提供，随版本发布，工具策略和安全检查也最完整。内置工具不一定都启用，很多要按配置和发送者身份过滤。</p>
+<p>插件工具由插件注册。插件可以提供一个或多个工具，工具的实现、schema 和鉴权都在插件里。网关只负责把它们合并进工具注册表，并按工具策略过滤。插件工具的风险在于来源多样：官方插件、社区插件、自研插件的能力边界不同，配置时要看清它到底做了什么。</p>
+<p>MCP 工具通过 Model Context Protocol 桥接。MCP 服务是独立进程，工具描述由服务端提供，网关把描述转换成模型可见的 schema。MCP 的好处是生态丰富，坏处是多了一层进程边界和协议转换，调试链路更长。工具调用失败时，要分清是模型参数错、网关转换错，还是 MCP 服务本身出错。</p>
+<figure><div class="mermaid">flowchart LR
+  REG["工具注册表"] --&gt; B["&lt;b&gt;内置工具&lt;/b&gt;&lt;br/&gt;src/agents/tools"]
+  REG --&gt; P["&lt;b&gt;插件工具&lt;/b&gt;&lt;br/&gt;plugins / extensions"]
+  REG --&gt; M["&lt;b&gt;MCP 工具&lt;/b&gt;&lt;br/&gt;外部进程"]
+  B --&gt; POL["工具策略"]
+  P --&gt; POL
+  M --&gt; POL
+  POL --&gt; SCHEMA["模型可见 schema"]
+  SCHEMA --&gt; LLM["模型"]
 
-
-
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>类工具来源</td><td><strong>3</strong></td><td>Built-in·Plugin·MCP</td></tr>
-<tr><td>级沙箱</td><td><strong>4</strong></td><td>none→vm</td></tr>
-<tr><td>类超时</td><td><strong>5</strong></td><td>文件·网络·Shell…</td></tr>
-<tr><td>个钩子点</td><td><strong>10+</strong></td><td>Agent·Tool·Command</td></tr>
-<tr><td>个核心钩子</td><td><strong>2</strong></td><td>before/after_tool_call</td></tr>
-<tr><td>个核心决策</td><td><strong>8</strong></td><td>贯穿全模块</td></tr>
-</tbody>
-</table>
-
-
-
-
-
-
-
-  <h3 id="sec-1.2">6.1.2 工具层的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>工具层最容易出的问题是「模型想干什么就干什么」。三条原则把它压住：<strong>工具必须显式声明、必须经过沙箱与策略检查、结果必须回到模型继续推理</strong>。</p>
-</div>
-
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>沙箱 = 不可信侧的安全护栏</strong></td><td>LLM 生成的工具调用天然不可信——提示注入、幻觉参数、链式放大。沙箱用 4 级隔离把"最坏情况的影响范围"圈在边界内。</td></tr>
-<tr><td><strong>钩子 = 唯一可扩展的信任边界</strong></td><td>不修改核心代码就能加策略、加审计、加改写、加阻断——<code>before_tool_call</code> 决定"能不能"，<code>after_tool_call</code> 决定"结果怎么处理"。</td></tr>
-<tr><td><strong>8 个决策 = 关键路径速查</strong></td><td>每个 Agent 决策路径都对应一个明确配置点——会话隔离、运行时选择、队列模式、工具钩子、压缩、流式、Prompt 分层、超时取消。</td></tr>
-</tbody>
-</table>
-
-
-
-  <h3 id="sec-1.3">6.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>读法三条：<strong>要加一个新工具</strong>看 3 类来源与钩子注册；<strong>要排查工具为什么被拒</strong>看沙箱与钩子链；<strong>要理解整体取舍</strong>直接看 8 个核心决策。</p>
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;05 会话&lt;/b&gt;&lt;br&gt;Prompt 组装"] --&gt; B["&lt;b&gt;06 工具&lt;/b&gt;&lt;br&gt;工具执行 + 钩子"]
-  B --&gt; C["&lt;b&gt;03 通道&lt;/b&gt;&lt;br&gt;结果如何回传"]
-  B --&gt; D["&lt;b&gt;02 架构&lt;/b&gt;&lt;br&gt;沙箱隔离机制"]
-  B --&gt; E["&lt;b&gt;09 错误处理&lt;/b&gt;&lt;br&gt;工具失败如何恢复"]
-
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#059669,stroke:#047857,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 6.1 · 模块 06 是 LLM 与外部世界的边界——工具执行 + 钩子策略 = 安全与能力的交汇点。</figcaption></figure>
-
-
-
-  <h2 id="seg-2">6.2 工具执行</h2><div class="oc-part-lead"><strong>第二段 · 工具执行</strong>一次工具调用要过的五道关，以及沙箱、超时、并发与重试这四道限制。</div><h3 id="sec-2.1">6.2.1 工具执行流程</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>工具执行流程只有一条线：模型提出 Tool Proposal → 网关校验参数与范围 → 策略判定是否放行 → 沙箱内执行 → 结果回填给模型。<strong>任何一步都能拦下来</strong>，这就是可控性的来源。</p>
-</div>
-
-  <figure><div class="mermaid">
-sequenceDiagram
-  participant LLM as 模型
-  participant Agent as Agent 循环
-  participant BH as before_tool_call 钩子
-  participant Pol as 策略引擎
-  participant SB as 沙箱
-  participant Tool as 工具实现
-  participant AH as after_tool_call 钩子
-
-  LLM-&gt;&gt;Agent: tool_use block
-  Agent-&gt;&gt;BH: 拦截工具调用
-  BH-&gt;&gt;Pol: 检查权限 (trust + 工具白名单)
-  Pol--&gt;&gt;BH: allow / deny
-  BH--&gt;&gt;Agent: 通过或阻断
-
-  alt 允许执行
-    Agent-&gt;&gt;SB: sandbox.create(level)
-    SB-&gt;&gt;Tool: execute(params, ctx)
-    Tool--&gt;&gt;SB: 结果
-    SB--&gt;&gt;AH: 拦截结果
-    AH-&gt;&gt;AH: 脱敏 / 审计
-    AH--&gt;&gt;Agent: 最终结果
-    Agent-&gt;&gt;LLM: 携带 tool_result 继续
-  else 拒绝
-    Agent-&gt;&gt;LLM: "Permission denied" 错误
-    LLM-&gt;&gt;LLM: 选择其他工具或重新规划
-  end
-</div><figcaption>图 6.2 · 工具执行流程——钩子拦截 → 策略检查 → 沙箱执行 → 结果审计 → 返回 LLM。</figcaption></figure>
-
-
-
-  <h3 id="sec-2.2">6.2.2 3 类工具来源</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">配置示例</p>：插件工具需要在 <code>openclaw.json5</code> 里显式启用，并配置凭据。
-
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  T["&lt;b&gt;工具注册表&lt;/b&gt;&lt;br/&gt;(registry)"]
-  B["&lt;b&gt; Built-in 内置&lt;/b&gt;&lt;br/&gt;核心自带"]
-  P["&lt;b&gt;Plugin 插件&lt;/b&gt;&lt;br/&gt;50+ 官方 + 社区"]
-  M["&lt;b&gt;MCP 协议&lt;/b&gt;&lt;br/&gt;外部服务"]
-
-  T --&gt; B
-  T --&gt; P
-  T --&gt; M
-
-  style T fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
+  style REG fill:#eef2ff,stroke:#2563eb,color:#1a1f2b,stroke-width:2px
   style B fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
   style P fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
   style M fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-</div><figcaption>图 6.3 · 3 类工具来源——内置 / 插件 / MCP，通过统一注册表暴露给 LLM。</figcaption></figure>
+  style POL fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style SCHEMA fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style LLM fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b</div><figcaption>图 6.1 · 工具来源与过滤。模型只看到策略允许的工具 schema，看不到被过滤掉的实现。</figcaption></figure>
 
-  <div class="oc-card">
-<span class="oc-chip">类型 1 · 核心内置</span>
-    <h4 id="sec-2.2.1" data-toc-skip>Built-in · 内置工具</h4>
-    <p><strong>是什么</strong>：OpenClaw 核心自带、无需额外安装的工具——所有部署默认可用。</p>
-    <p><strong>特点</strong>：稳定、高性能、沙箱级别固定。</p>
-
-    <table>
-      <thead><tr><th>工具</th><th>用途</th><th>沙箱</th></tr></thead>
-      <tbody>
-        <tr><td><code>read</code></td><td>读取文件（限制路径）</td><td>process</td></tr>
-        <tr><td><code>write</code></td><td>写入文件</td><td>process</td></tr>
-        <tr><td><code>edit</code></td><td>编辑文件（精准 patch）</td><td>process</td></tr>
-        <tr><td><code>exec</code></td><td>Shell 命令执行</td><td>container</td></tr>
-        <tr><td><code>web_fetch</code></td><td>抓取网页</td><td>none + 网络策略</td></tr>
-        <tr><td><code>web_search</code></td><td>网络搜索</td><td>none + 网络策略</td></tr>
-        <tr><td><code>image</code></td><td>图像理解</td><td>process</td></tr>
-      </tbody>
-    </table>
+<h3 id="sec-1.2">6.1.2 工具策略</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>工具策略不是「黑名单」，而是「可见集合」。被 deny 的工具不会出现在模型看到的 schema 里，模型也就不会尝试调用。这比调用后再拒绝更省 token，也更安全。</p>
 </div>
+<p>`src/agents/tool-policy.ts` 负责解析 allow/deny 列表、展开工具组、规范化工具名、应用 owner-only 过滤。工具组把常用工具打包成一个名字，配置里写组名就能一次启用或禁用一类工具。deny 优先于 allow；allow 为空时按默认集合处理，deny 为空时只受 allow 限制。</p>
+<p>owner-only 工具是另一层过滤：某些工具只允许所有者调用，非所有者即使策略允许也拿不到。代码在 `applyOwnerOnlyToolPolicy()` 里做这层包装，非所有者看到的是被过滤后的工具列表，而不是调用时报错。这个设计避免把「有这个工具但不能用」的信息暴露给普通用户。</p>
+<p>工具策略还受沙箱和群组策略影响。沙箱模式下，某些工具会被禁用或替换；群组里，工具权限可能比私聊更严。最终传给模型的工具集合是这些策略的交集，不是某一个配置项单独决定的。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类型 2 · 50+ 插件</span>
-    <h4 id="sec-2.2.2" data-toc-skip>Plugin · 插件工具</h4>
-    <p><strong>是什么</strong>：由插件提供的工具——官方插件 + 社区插件，通过 OpenClaw Plugin 系统加载。</p>
-    <p><strong>典型插件工具</strong>:</p>
-    <ul>
-      <li><code>calendar.list_events</code>——日历查询</li>
-      <li><code>github.create_issue</code>——GitHub Issue 创建</li>
-      <li><code>notion.search</code>——Notion 搜索</li>
-      <li><code>1password.get</code>——1Password 凭据读取</li>
-      <li><code>peekaboo.screenshot</code>——屏幕截图</li>
-      <li><code>slack.post_message</code>——Slack 发消息</li>
-    </ul>
-
-
+<h3 id="sec-1.3">6.1.3 schema 的成本</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>每个工具的完整 JSON Schema 都要发给模型，工具越多，上下文开销越大。工具策略过滤不只是安全措施，也是性能措施。一个 30 个工具的 Agent，schema 可能占掉几千 token。</p>
 </div>
+<p>工具 schema 包含名称、描述、参数类型、必填项和枚举值。描述越详细，模型越容易正确调用，但 token 开销也越大。OpenClaw 在系统提示里放一份简短的工具栏摘要，在真正的工具定义里放完整 schema；模型先看摘要决定要不要用，再按 schema 填参数。</p>
+<p>工具太多还会降低模型的选择准确率。相似的工具放在一起，模型容易选错。按场景拆分 Agent、按需启用工具组，比把所有工具都打开更有效。这也是多 Agent 配置的一个实际理由：理由是工具集合，不是人格。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类型 3 · MCP 桥接</span>
-    <h4 id="sec-2.2.3" data-toc-skip>MCP · 外部工具</h4>
-    <p><strong>是什么</strong>：通过 Model Context Protocol 暴露的外部工具——由 <code>mcporter</code> 桥接进 OpenClaw。</p>
-    <p><strong>特点</strong>:</p>
-    <ul>
-      <li><strong>跨进程</strong>——MCP 服务独立运行</li>
-      <li><strong>生态丰富</strong>——Anthropic 官方推动，生态快速扩张</li>
-      <li><strong>声明式</strong>——工具描述由 MCP 服务自动提供</li>
-    </ul>
+<h2 id="seg-2">6.2 调用链路</h2><div class="oc-part-lead"><strong>第二段 · 调用链路</strong>跟着一次工具调用走：模型给出参数，网关做检查，沙箱执行，结果回填。每一站都可能改写或终止。</div>
 
-<pre>{
-  <span>mcp</span>: {
-    <span>servers</span>: {
-      <span>filesystem</span>: {
-        <span>command</span>: <span>"npx"</span>,
-        <span>args</span>: [<span>"-y"</span>, <span>"@modelcontextprotocol/server-filesystem"</span>, <span>"/home/me"</span>]
-      },
-      <span>github</span>: {
-        <span>command</span>: <span>"mcp-server-github"</span>,
-        <span>env</span>: { <span>GITHUB_TOKEN</span>: <span>"${GITHUB_TOKEN}"</span> }
-      }
-    }
-  }
-}</pre>
+<h3 id="sec-2.1">6.2.1 从 tool_use 到执行</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型输出的 `tool_use` 只是「提议」，不是「命令」。网关要先确认工具存在、参数合法、发送者有权限，才进入执行。这个区分是整条安全链的起点。</p>
 </div>
+<p>模型在流式输出里产生一个工具调用块，包含工具名、参数和调用 ID。Agent 循环收到后，先按名称从当前工具集合里查找；找不到就返回错误，让模型重新选择。找到之后，参数会按 schema 校验，缺字段、类型错、枚举值非法都会被拒绝。校验通过，才进入钩子和策略。</p>
+<p>执行结果会以工具结果消息的形式回填给模型，带上调用 ID，保证多轮调用能对上。结果可能被截断、脱敏或改写；如果工具失败，错误信息也会回填，让模型决定重试、换工具还是结束。这个回填循环就是 Agent 与单次模型调用的根本区别。</p>
 
+<h3 id="sec-2.2">6.2.2 before_tool_call 能做什么</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>`before_tool_call` 的返回值有三种能力：改写参数、阻断调用、要求审批。它不能直接执行工具，也不能跳过沙箱。这个边界保证了钩子是策略层，不是执行层。</p>
+</div>
+<p>钩子收到的上下文包括工具名、参数、运行 ID、会话和发送者信息。返回值里，`params` 可以替换参数，`block: true` 加 `blockReason` 可以阻断，`requireApproval` 可以发起一次人工审批。审批可以设置标题、描述、严重级别、超时和超时行为；超时后默认放行还是拒绝，由配置决定。</p>
+<p>参数改写的典型用途是补全默认值、强制时区、去掉危险参数、把相对路径转成绝对路径。阻断的典型用途是禁止非管理员调用执行类工具、禁止在群聊里调用文件删除。审批的典型用途是高风险命令、写生产配置、发送对外消息。三者可以组合，但不要把所有逻辑塞进一个钩子，否则排查时很难判断是哪条规则生效。</p>
 
+<h3 id="sec-2.3">6.2.3 结果回填与清理</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>工具结果是上下文，不是原始数据。太大的结果必须截断或落盘，只把摘要和路径回填给模型。否则一次 `cat` 大文件就能把上下文撑爆。</p>
+</div>
+<p>结果回填前会经过几层处理：大小限制、类型处理、敏感信息脱敏、重复抑制。文本结果超过阈值会截断，保留头尾和省略标记；图片和音频可能转成缩略图或路径；二进制内容通常不内联。`after_tool_call` 钩子可以在这之后做进一步处理，比如脱敏 API Key、补充审计字段、把结果写入外部日志。</p>
+<p>结果还会被持久化到转录里，供后续轮次和压缩使用。持久化之前，`tool_result_persist` 钩子可以改写结果格式；`after_tool_call` 更偏向运行时处理。两个钩子的时机不同，用途也不同：一个管「怎么写进历史」，一个管「怎么回填给模型」。</p>
+<figure><div class="mermaid">sequenceDiagram
+  autonumber
+  participant LLM as 模型
+  participant AR as Agent 循环
+  participant HK as before_tool_call
+  participant POL as 工具策略 / 审批
+  participant SB as 沙箱后端
+  participant TL as 工具实现
+  participant AH as after_tool_call
 
-  <h3 id="sec-2.3">6.2.3 沙箱机制</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">学习要点</p>
+  LLM-&gt;&gt;AR: tool_use(name, params)
+  AR-&gt;&gt;AR: 查找工具 + schema 校验
+  AR-&gt;&gt;HK: 工具名 / 参数 / 会话
+  HK--&gt;&gt;AR: 改写 / 阻断 / 要求审批
+  AR-&gt;&gt;POL: 权限与执行审批
+  POL--&gt;&gt;AR: allow / ask / deny
+  AR-&gt;&gt;SB: 在沙箱中执行
+  SB-&gt;&gt;TL: 调用实现
+  TL--&gt;&gt;SB: 原始结果
+  SB--&gt;&gt;AR: 截断 / 清理后的结果
+  AR-&gt;&gt;AH: 结果与耗时
+  AH--&gt;&gt;AR: 脱敏 / 审计后的结果
+  AR--&gt;&gt;LLM: tool_result</div><figcaption>图 6.2 · 一次工具调用的完整链路。任何一站都可以阻断，只有全部通过才会真正执行。</figcaption></figure>
+
+<h2 id="seg-3">6.3 沙箱与审批</h2><div class="oc-part-lead"><strong>第三段 · 沙箱与审批</strong>策略决定「能不能用」，沙箱决定「用了能碰到什么」，审批决定「高危动作要不要人点头」。</div>
+
+<h3 id="sec-3.1">6.3.1 沙箱参数</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>沙箱由四个维度的组合决定：是否启用、用什么后端、工作区怎么挂、作用域多大。组合对了才安全，只配一个 `mode` 往往不够。</p>
+</div>
+<p>`mode` 决定是否启用沙箱：`off` 不启用，`non-main` 只对非主会话启用，`all` 对所有会话启用。`backend` 决定执行环境：默认 `docker`，也可以 `ssh` 到远端主机。`workspaceAccess` 决定工作区在沙箱里的权限：`none` 完全隔离，`ro` 只读，`rw` 可写。`scope` 决定沙箱按会话、按 Agent 还是共享。</p>
+<p>还有浏览器沙箱和文件桥接。浏览器沙箱用独立容器跑 Chrome，带网络和 CDP 端口；文件桥接负责在宿主机和容器之间安全地读写文件，处理路径穿越和符号链接。这些细节决定了「沙箱里的工具能不能看到工作区外的文件」，配置时要按实际需求收紧。</p>
+
+<h3 id="sec-3.2">6.3.2 exec 安全策略</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>命令执行的策略被拆成两个字段：`security` 决定允许范围，`ask` 决定什么时候询问。`deny`、`allowlist`、`full` 三档安全级别，配上 `off`、`on-miss`、`always` 三种询问策略，比一个五档模式更精确。</p>
+</div>
+<p>`security` 有三个值：`deny` 完全禁止，`allowlist` 只允许白名单内的命令，`full` 允许所有命令。`ask` 有三个值：`off` 不询问，`on-miss` 只在命令不在白名单时询问，`always` 每次询问。`target` 决定命令在哪里执行：`auto`、`sandbox`、`gateway` 或 `node`。最终生效的策略由配置文件和本机审批文件取更严格的一方。</p>
+<table>
+  <thead><tr><th>字段</th><th>取值</th><th>作用</th></tr></thead>
+  <tbody>
+    <tr><td><code>security</code></td><td>deny / allowlist / full</td><td>允许执行的范围</td></tr>
+    <tr><td><code>ask</code></td><td>off / on-miss / always</td><td>何时要求人工审批</td></tr>
+    <tr><td><code>target</code></td><td>auto / sandbox / gateway / node</td><td>命令在哪个环境执行</td></tr>
+    <tr><td>决策</td><td>allow-once / allow-always / deny</td><td>审批结果，默认超时 30 分钟</td></tr>
+  </tbody>
+</table>
+<p>白名单不是简单的字符串匹配。命令会被拆成段，检查每段是否命中安全命令、白名单或技能前置命令；参数模式可以进一步限制，比如只允许 `python3` 执行某个脚本。这个分析器是审批链里最复杂的部分，也是误报和漏报的主要来源。配置白名单时，宁可窄一点，也不要为了省事放开整类命令。</p>
+
+<h3 id="sec-3.3">6.3.3 审批流程</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>审批不是「弹窗点一下」这么简单。请求要带上命令、参数、工作目录、目标主机和绑定信息，决策要能被审计，超时要有一致的默认行为。否则审批会变成走过场。</p>
+</div>
+<p>一次执行审批的生命周期是：工具准备执行 → 计算生效策略 → 判断是否需要询问 → 生成审批请求 → 等待决策 → 执行或拒绝。请求里包含命令预览、参数、工作目录、目标主机、会话和 Agent 信息；决策可以是允许一次、总是允许或拒绝。选择「总是允许」会把命令模式加入白名单，后续不再询问。</p>
+<p>审批超时默认 30 分钟，超时后的行为由 `askFallback` 决定。生产环境通常把超时行为设为拒绝，避免无人值守时高危命令被自动放行。审批记录应该进审计日志，包含谁批准、什么时候、批准了什么；没有审计的审批，事后无法追责。</p>
+<figure><div class="mermaid">flowchart TD
+  REQ["工具请求执行命令"] --&gt; SEC{"security"}
+  SEC --&gt;|deny| DENY["拒绝"]
+  SEC --&gt;|allowlist| WL{"命中白名单?"}
+  SEC --&gt;|full| ASK{"ask"}
+  WL --&gt;|是| ASK
+  WL --&gt;|否| ASK
+  ASK --&gt;|off| RUN["执行"]
+  ASK --&gt;|on-miss 且未命中| APPROVE["请求审批"]
+  ASK --&gt;|always| APPROVE
+  APPROVE --&gt;|allow-once / allow-always| RUN
+  APPROVE --&gt;|deny / 超时| DENY
+
+  style REQ fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b
+  style SEC fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style WL fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style ASK fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style APPROVE fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style RUN fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style DENY fill:#fee2e2,stroke:#dc2626,color:#1a1f2b</div><figcaption>图 6.3 · exec 审批决策。security 决定范围，ask 决定是否询问，白名单和审批结果共同决定最终是否执行。</figcaption></figure>
+
+<h2 id="seg-4">6.4 钩子模型</h2><div class="oc-part-lead"><strong>收束 · 钩子模型</strong>钩子是 OpenClaw 里唯一可扩展的拦截层。它们不改变工具的能力，只改变「这次调用怎么被看待」。</div>
+
+<h3 id="sec-4.1">6.4.1 33 个钩子点</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>钩子数量看起来很多，但按生命周期分组后很清楚：入站、路由、模型、提示、工具、压缩、会话、子会话、网关。记不住名字没关系，记住「在哪个阶段能拦什么」就够了。</p>
+</div>
+<table>
+  <thead><tr><th>阶段</th><th>钩子</th><th>典型用途</th></tr></thead>
+  <tbody>
+    <tr><td>入站与路由</td><td><code>inbound_claim</code>、<code>before_dispatch</code>、<code>message_received</code></td><td>认领消息、改写投递、记录入站</td></tr>
+    <tr><td>模型与提示</td><td><code>before_model_resolve</code>、<code>before_prompt_build</code>、<code>before_agent_start</code>、<code>before_agent_reply</code></td><td>选模型、注入上下文、接管回复</td></tr>
+    <tr><td>工具调用</td><td><code>before_tool_call</code>、<code>after_tool_call</code>、<code>tool_result_persist</code></td><td>改写参数、阻断、审批、脱敏、落盘</td></tr>
+    <tr><td>压缩与收尾</td><td><code>before_compaction</code>、<code>after_compaction</code>、<code>before_agent_finalize</code>、<code>agent_end</code></td><td>观察压缩、调整最终负载、记录用量</td></tr>
+    <tr><td>会话与子会话</td><td><code>session_start</code>、<code>session_end</code>、<code>subagent_spawning</code>、<code>subagent_ended</code></td><td>初始化、清理、派生与回收</td></tr>
+    <tr><td>网关与消息</td><td><code>gateway_start</code>、<code>gateway_stop</code>、<code>message_sending</code>、<code>message_sent</code></td><td>启动任务、优雅关闭、出站改写</td></tr>
+  </tbody>
+</table>
+<p>这张表不完整，但覆盖了最常用的钩子。完整的 33 个钩子都在 `src/plugins/hook-types.ts` 里，按名称排列。新增钩子时，先看它属于哪个阶段，再看这个阶段的上下文里有哪些字段可用。不要在错误阶段做事情，比如在 `before_dispatch` 里改工具参数，或者在 `after_tool_call` 里阻断执行。</p>
+
+<h3 id="sec-4.2">6.4.2 阻断、改写与审批</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>不同钩子的返回值语义不同。`before_tool_call` 能阻断，`after_tool_call` 只能观察；`before_model_resolve` 能换模型，`agent_end` 只能记录。写插件前先确认钩子的返回类型，否则代码能编译，行为却不符合预期。</p>
+</div>
+<p>`before_tool_call` 的返回类型包含 `params`、`block`、`blockReason` 和 `requireApproval`。`params` 是替换后的参数，`block` 为真时终止调用，`requireApproval` 发起审批。`after_tool_call` 没有阻断能力，它的返回值只用于后续处理。`before_model_resolve` 可以返回新的 Provider 和模型；`before_prompt_build` 可以返回额外的上下文；`before_agent_reply` 可以直接接管回复。</p>
+<p>多个钩子的执行顺序按注册顺序，后置钩子通常按相反顺序执行。一个钩子阻断后，后续钩子和工具执行都会被跳过。这个语义要写进插件的文档，否则用户会奇怪为什么自己的钩子没被调用。钩子链的执行结果也应该记日志，尤其是阻断和审批，方便事后排查。</p>
+
+<h3 id="sec-4.3">6.4.3 加一个工具，还是加一个钩子</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>加工具是扩展能力，加钩子是扩展策略。如果需求是「让 Agent 能做一件新事」，写工具；如果需求是「这件事要按我们的规矩做」，写钩子或策略。两者混在一起，工具会越来越像业务代码。</p>
+</div>
+<p>写工具时，先把 schema 和错误处理做好，再考虑权限。工具的 `execute` 应该只做一件事，把策略留给外层。需要审批的动作，不要在工具里弹窗，交给 `requireApproval`；需要审计的动作，不要在工具里写日志，交给钩子。这样工具可以复用，策略可以按部署调整。</p>
+<p>写钩子时，先确认有没有现成的策略项。工具 allow/deny、exec security/ask、沙箱 mode 已经覆盖了大部分场景；只有这些不够时，才写钩子。钩子越多，执行路径越难预测，排查成本越高。一个团队维护十几个钩子时，最好有一张表，写清每个钩子的阶段、条件和副作用。</p>
+
+<h2 id="seg-5">6.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把工具与钩子的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
+
+<h3 id="sec-5.1">6.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>工具负责「能做什么」，钩子和策略负责「允许做什么」，沙箱负责「最多能碰到什么」。三层分开，系统才可控。</p>
+</div>
+<p>把这一篇记成一句话：工具从注册表来，经过策略过滤、钩子拦截、审批放行和沙箱执行，结果再经清理回填给模型。</p>
+
+<h3 id="sec-5.2">6.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>工具来源决定信任边界。</strong>内置、插件、MCP 的鉴权和故障模式不同，不能按同一套策略管理。</li>
+  <li><strong>工具策略是可见集合。</strong>被 deny 的工具不会出现在 schema 里，模型不会尝试调用；这比调用后拒绝更省也更安全。</li>
+  <li><strong>一次调用有四道关。</strong>策略过滤、`before_tool_call`、执行审批、沙箱后端。任何一关都能终止。</li>
+  <li><strong>沙箱是参数组合。</strong>`mode`、`backend`、`workspaceAccess`、`scope` 一起决定隔离强度；只配一个开关往往不够。</li>
+  <li><strong>钩子是策略层，不是执行层。</strong>它能观察、改写、阻断、要求审批，但不能绕过沙箱，也不能替工具执行。</li>
+</ol>
+
+<h3 id="sec-5.3">6.5.3 下一篇</h3>
+<p>下一篇是第 7 篇《端到端流程——一条消息的完整旅程》。前面六篇分别拆了通道、模型、会话、工具，这一篇会把它们装成一条具体的消息链路，看一次真实的委托怎样从平台事件走到回复。</p>
+
+<h3 id="sec-5.4">6.5.4 相关阅读</h3>
 <ul>
-  <li>Host Exec 的五种权限模式（deny/allowlist/ask/auto/full）分别怎样工作？</li>
-  <li>执行审批的完整流程是怎样的？Safe Bins、审批规则、权限模式如何协同？</li>
-  <li>运行列表（Run List）和限制参数（argPattern）如何实现精细化控制？</li>
-  <li>OpenClaw 内置的安全 Binaries 包含哪些类别的命令？</li>
+  <li><a href="/2026/11/07/openclaw-02-architecture/"><strong>02 · 核心架构</strong></a>：工具调用在执行段的位置。</li>
+  <li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 消息通道</strong></a>：入站消息与通道能力。</li>
+  <li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话与状态</strong></a>：上下文与工具 schema 的关系。</li>
+  <li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端流程</strong></a>：工具调用在完整链路中的位置。</li>
+  <li><a href="/2026/11/07/openclaw-09-error-handling/"><strong>09 · 错误与降级</strong></a>：工具失败、审批拒绝与降级路径。</li>
 </ul>
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">exec 工具必须 ≥ container</p>：Shell 执行是最高风险的工具——即使是 trusted 用户，也建议至少 container 级别，防止命令注入、文件误删。
-
-</div>
-
-  <h4 id="sec-2.3.1" data-toc-skip>为什么需要沙箱？</h4>
-  <p>LLM 驱动的工具调用有三个根本风险：</p>
-  <ul>
-    <li><strong>提示注入</strong>——用户消息或工具结果含恶意指令，诱导工具执行危险操作</li>
-    <li><strong>幻觉参数</strong>——模型生成错误的参数（<code>rm -rf /</code> 而不是 <code>rm -rf ./build</code>)</li>
-    <li><strong>链式放大</strong>——一个工具调用触发不可控的连锁反应</li>
-  </ul>
-  <p>沙箱的限制"最坏情况的影响范围"——即使出了事，也只损失沙箱内的内容。</p>
-
-  <h4 id="sec-2.3.2" data-toc-skip>4 级沙箱</h4>
-  <div class="oc-cards">
-<div class="oc-card">
-<div>none</div>
-      <div>无隔离——完全可信工具（自研、纯函数）</div>
-</div>
-    <div class="oc-card">
-<div>process</div>
-      <div>独立进程——默认级别，大多数工具</div>
-</div>
-    <div class="oc-card">
-<div>container</div>
-      <div>容器隔离——高危工具（shell、文件写）</div>
-</div>
-    <div class="oc-card">
-<div>vm</div>
-      <div>虚拟机隔离——极高危场景（网络下载执行）</div>
-</div>
-</div>
-
-  <table>
-    <thead><tr><th>级别</th><th>隔离方式</th><th>启动开销</th><th>适用</th></tr></thead>
-    <tbody>
-      <tr><td><strong>none</strong></td><td>无</td><td>~0ms</td><td>read · web_search</td></tr>
-      <tr><td><strong>process</strong></td><td>独立 Node 进程</td><td>~50ms</td><td>image · web_fetch</td></tr>
-      <tr><td><strong>container</strong></td><td>Docker / bubblewrap</td><td>~500ms</td><td>exec · write</td></tr>
-      <tr><td><strong>vm</strong></td><td>Firecracker / QEMU</td><td>~3s</td><td>外部代码执行</td></tr>
-    </tbody>
-  </table>
-
-
-
-<h4 id="sec-2.3.3" data-toc-skip>权限模式与审批</h4>
-
-<hr>
-<h5 id="deep-02-permission-approval-1" data-toc-skip>权限模式</h5>
-<p>权限模式决定 Agent 在运行主机命令、写文件或向后端请求更高权限时，需要经过什么审批。</p>
-<h5 id="sec-18-3-1" data-toc-skip>五种模式</h5>
-<figure><div class="mermaid">
-flowchart LR
-    subgraph 模式决策树["根据安全性逐步放宽"]
-        direction TB
-        D1["deny&lt;br/&gt;完全禁止"]:::deny
-        D2["allowlist&lt;br/&gt;仅白名单"]:::restrict
-        D3["ask&lt;br/&gt;逐个询问"]:::restrict
-        D4["auto&lt;br/&gt;自动审查"]:::auto
-        D5["full&lt;br/&gt;完全放行"]:::full
-    end
-
-    D1 --&gt; D2 --&gt; D3 --&gt; D4 --&gt; D5
-
-    classDef deny fill:#fee2e2,stroke:#ef4444,color:#991b1b
-    classDef restrict fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef auto fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef full fill:#d1fae5,stroke:#10b981,color:#065f46
-</div><figcaption>图 8.2 · 沙箱机制</figcaption></figure>
-<table>
-  <thead>
-    <tr><th>模式</th><th>行为</th><th>安全等级</th><th>适合场景</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>deny</strong></td><td>完全禁止 host exec</td><td>最高</td><td>不允许任何主机命令</td></tr>
-    <tr><td><strong>allowlist</strong></td><td>只运行 allowlist 中的命令</td><td>高</td><td>命令集合明确且固定</td></tr>
-    <tr><td><strong>ask</strong></td><td>allowlist 直接运行，其他弹框询问</td><td>中</td><td>每个新命令都要人工确认</td></tr>
-    <tr><td><strong>auto</strong> </td><td>allowlist 直接运行，其他自动审查</td><td>中</td><td>编码会话，实用且受控的访问</td></tr>
-    <tr><td><strong>full</strong></td><td>不提示，直接运行</td><td>低</td><td>完全可信的主机和会话</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-18-4-1" data-toc-skip>推荐默认值</h5>
-<pre>openclaw config set tools.exec.mode auto
-openclaw approvals get
-openclaw gateway restart
-openclaw exec-policy show</pre>
-<blockquote><p>建议从 `auto` 开始：先放行 allowlist 中确定安全的命令；没命中的走自动审查，必要时回退到人工审批。</p></blockquote>
-<hr>
-<h5 id="deep-02-permission-approval-2" data-toc-skip>执行审批流程</h5>
-<p>一次完整的命令执行审批经过以下步骤：</p>
-<figure><div class="mermaid">
-flowchart TB
-    REQ["Agent 请求执行命令"]:::start
-
-    --&gt; CHECK{"在 Safe Bins&lt;br/&gt;白名单中?"}:::check
-    CHECK --&gt;|"是"| SAFE["直接放行&lt;br/&gt;(安全内置命令)"]:::safe
-
-    CHECK --&gt;|"否"| RULES{"匹配审批规则?&lt;br/&gt;approvals.json"}:::check
-    RULES --&gt;|"auto"| AUTO["自动执行"]:::auto
-    RULES --&gt;|"ask"| ASK["显示确认框&lt;br/&gt;等待用户确认"]:::ask
-    RULES --&gt;|"deny"| DENY["拒绝执行&lt;br/&gt;通知 Agent 调方案"]:::deny
-
-    RULES --&gt;|"未命中规则"| MODE{"exec.mode&lt;br/&gt;全局模式?"}:::check
-    MODE --&gt;|"auto"| AUTO
-    MODE --&gt;|"ask"| ASK
-    MODE --&gt;|"deny/allowlist"| DENY
-    MODE --&gt;|"full"| FULL["直接执行"]:::safe
-
-    classDef start fill:#f1f5f9,stroke:#64748b,color:#1e293b
-    classDef check fill:#fef3c7,stroke:#f59e0b,color:#92400e
-    classDef safe fill:#d1fae5,stroke:#10b981,color:#065f46
-    classDef auto fill:#dbeafe,stroke:#3b82f6,color:#1e40af
-    classDef ask fill:#fce7f3,stroke:#ec4899,color:#9d174d
-    classDef deny fill:#fee2e2,stroke:#ef4444,color:#991b1b
-</div><figcaption>图 8.3 · 沙箱机制</figcaption></figure>
-<h5 id="sec-18-6-1" data-toc-skip>审批规则存储</h5>
-<pre>~/.openclaw/approvals.json</pre>
-<blockquote><p>主机命令最终会取 OpenClaw 配置和本机 `approvals.json` 中<strong>更严格</strong>的结果。</p></blockquote>
-<hr>
-<h5 id="deep-02-permission-approval-3" data-toc-skip>规则配置</h5>
-<h5 id="sec-18-8-1" data-toc-skip>策略类型</h5>
-<table>
-  <thead>
-    <tr><th>策略</th><th>说明</th><th>执行方式</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>auto</strong></td><td>命令自动执行，无需确认</td><td>静默放行</td></tr>
-    <tr><td><strong>ask</strong></td><td>每次执行前弹出确认框，由你决定</td><td>等待用户交互</td></tr>
-    <tr><td><strong>deny</strong></td><td>命令直接拒绝，Agent 收到通知并调整方案</td><td>返回拒绝</td></tr>
-  </tbody>
-</table>
-<h5 id="sec-18-9-1" data-toc-skip>规则示例</h5>
-<pre>{
-  rules: [
-    { pattern: &quot;git *&quot;, policy: &quot;auto&quot; },
-    { pattern: &quot;npm install *&quot;, policy: &quot;ask&quot; },
-    { pattern: &quot;rm -rf *&quot;, policy: &quot;deny&quot; },
-    { pattern: &quot;sudo *&quot;, policy: &quot;deny&quot; },
-  ],
-}</pre>
-<h5 id="sec-18-10-1" data-toc-skip>运行列表（Run List）</h5>
-<p>运行列表是预批准的命令模式集合，匹配的命令自动执行：</p>
-<pre>{
-  runList: [
-    &quot;git add *&quot;,
-    &quot;git commit *&quot;,
-    &quot;npm run build&quot;,
-    &quot;npm run test&quot;,
-  ],
-}</pre>
-<h5 id="sec-18-11-1" data-toc-skip>限制参数：argPattern</h5>
-<p>允许命令但限制参数范围：</p>
-<pre>{
-  version: 1,
-  agents: {
-    main: {
-      allowlist: [
-        { pattern: &quot;python3&quot;, argPattern: &quot;^safe\\.py$&quot; },
-        { pattern: &quot;cat&quot;, argPattern: &quot;^/workspace/.*\\.(md\|txt)$&quot; },
-      ],
-    },
-  },
-}</pre>
-<hr>
-<h5 id="deep-02-permission-approval-4" data-toc-skip>安全 Binaries（Safe Bins）</h5>
-<p>OpenClaw 内置的安全命令白名单，这些命令<strong>自动放行</strong>，无需审批：</p>
-<table>
-  <thead>
-    <tr><th>类别</th><th>命令</th><th>说明</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><strong>文件查看</strong> </td><td><code>ls</code>, <code>cat</code>, <code>head</code>, <code>tail</code>, <code>grep</code>, <code>find</code>, <code>wc</code>, <code>sort</code>, <code>uniq</code></td><td>读取文件内容</td></tr>
-    <tr><td><strong>版本控制</strong> </td><td><code>git status</code>, <code>git log</code>, <code>git diff</code>, <code>git branch</code></td><td>只读 git 操作</td></tr>
-    <tr><td><strong>系统信息</strong> </td><td><code>pwd</code>, <code>whoami</code>, <code>date</code>, <code>echo</code>, <code>env</code>, <code>which</code></td><td>环境查询</td></tr>
-    <tr><td><strong>包管理</strong> </td><td><code>npm list</code>, <code>pip list</code>, <code>pip show</code></td><td>只读包查询</td></tr>
-  </tbody>
-</table>
-<blockquote><p>不在白名单中的命令会进入审批流程（取决于 `approvals.json` 和 `exec.mode` 配置）。</p></blockquote>
-<hr>
-<h5 id="deep-02-permission-approval-5" data-toc-skip>快速参考</h5>
-<table>
-  <thead>
-    <tr><th>命令</th><th>用途</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><code>openclaw config set tools.exec.mode auto</code></td><td>启用自动审批模式</td></tr>
-    <tr><td><code>openclaw approvals list</code></td><td>查看审批规则</td></tr>
-    <tr><td><code>openclaw approvals add "npm run *" --policy auto</code></td><td>添加自动批准规则</td></tr>
-    <tr><td><code>openclaw exec-policy show</code></td><td>查看最终生效策略</td></tr>
-    <tr><td><code>openclaw control</code></td><td>打开管理界面</td></tr>
-  </tbody>
-</table>
-<hr>
-<blockquote><p><strong>相关模块</strong>：<a href="/2026/11/07/openclaw-02-architecture/#deep-01-tool-system-1">01 - 工具系统架构</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-03-safety-strategy-1">03 - 安全策略配置</a> · <a href="/2026/11/07/openclaw-02-architecture/#deep-02-config-system-1">02 - 配置系统与热重载</a></p></blockquote>
-
-
-
-
-  <h3 id="sec-2.4">6.2.4 执行器实现</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>执行器是「工具声明」和「真实动作」之间的翻译层：同一份 Schema，落到 Shell、容器、浏览器还是 HTTP，差别只在执行器。</p>
-</div>
-
-<pre><span>// 工具执行器伪代码</span>
-<span>async function</span> executeTool(name, params, ctx) {
-  <span>// 1. 解析工具</span>
-  <span>const</span> tool = registry.get(name);
-  <span>if</span> (!tool) <span>return</span> { error: <span>`Unknown tool: ${name}`</span> };
-
-  <span>// 2. 钩子拦截(before)</span>
-  <span>const</span> beforeResult = <span>await</span> runHook(<span>"before_tool_call"</span>, {
-    tool, params, session: ctx.session
-  });
-  <span>if</span> (!beforeResult.allow) {
-    <span>return</span> { error: beforeResult.reason || <span>"Permission denied"</span> };
-  }
-  params = beforeResult.params || params;  <span>// 可改写参数</span>
-
-  <span>// 3. 沙箱创建与执行</span>
-  <span>const</span> sandbox = sandboxFactory.create(tool.sandboxLevel);
-  <span>let</span> result;
-  <span>try</span> {
-    result = <span>await</span> sandbox.run(
-      () =&gt; tool.execute(params, ctx),
-      {
-        timeoutMs:  tool.timeoutMs || <span class="oc-chip">30000</span>,
-        memoryMb:   tool.memoryMb  || <span class="oc-chip">512</span>,
-        netPolicy:  tool.networkPolicy
-      }
-    );
-  } <span>catch</span> (err) {
-    <span>return</span> { error: err.message, timeout: err.code === <span>"ETIMEOUT"</span> };
-  }
-
-  <span>// 4. 结果钩子(after)</span>
-  <span>const</span> afterResult = <span>await</span> runHook(<span>"after_tool_call"</span>, {
-    tool, params, result
-  });
-  <span>return</span> afterResult.result || result;
-}</pre>
-
-
-
-  <h3 id="sec-2.5">6.2.5 超时控制</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">超时后</p>：工具被 kill，返回 <code>{ error: "Timeout exceeded", timeout: true }</code> 给 LLM——LLM 可重试或选择其他工具。
-
-</div>
-
-  <p>每个工具有自己的默认超时，防止失控占用资源：</p>
-
-  <table>
-    <thead><tr><th>工具类型</th><th>默认超时</th><th>可配置</th></tr></thead>
-    <tbody>
-      <tr><td>文件操作（<code>read</code>、<code>write</code>)</td><td><strong>5s</strong></td><td>是</td></tr>
-      <tr><td>网络请求（<code>web_fetch</code>)</td><td><strong>30s</strong></td><td>是</td></tr>
-      <tr><td>Shell 命令（<code>exec</code>)</td><td><strong>60s</strong></td><td>是</td></tr>
-      <tr><td>长时间任务（自定义）</td><td><strong>5min</strong></td><td>是</td></tr>
-      <tr><td>图像理解（<code>image</code>)</td><td><strong>30s</strong></td><td>否</td></tr>
-    </tbody>
-  </table>
-
-<pre>{
-  <span>tools</span>: {
-    <span>exec</span>: {
-      <span>timeoutMs</span>: <span>60000</span>,              <span>// 60s</span>
-      <span>memoryMb</span>: <span>512</span>,                <span>// 512MB</span>
-      <span>networkPolicy</span>: <span>"deny-all"</span>     <span>// 禁止网络</span>
-    },
-    <span>web_fetch</span>: {
-      <span>timeoutMs</span>: <span>30000</span>,
-      <span>domainAllowlist</span>: [<span>"docs.example.com"</span>, <span>"*.wikipedia.org"</span>]
-    }
-  }
-}</pre>
-
-
-
-
-
-  <h3 id="sec-2.6">6.2.6 并发 · 结果限制 · 重试</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">设计哲学</p>：工具结果给 LLM 是"上下文"，不是"原始数据"——超大的结果应该写到文件，只让 LLM 看路径。
-
-</div>
-
-  <h4 id="sec-2.6.1" data-toc-skip>并发控制</h4>
-  <p>OpenClaw 默认 <strong>串行</strong> 执行工具调用——避免竞态与依赖问题：</p>
-
-  <ul>
-    <li><strong>同一会话内串行</strong>——保证状态一致性</li>
-    <li><strong>不同会话可并行</strong>——Gateway 调度多个 Runtime</li>
-    <li><strong>显式并行</strong>——工具声明 <code>parallel: true</code> 才并发</li>
-  </ul>
-
-<pre>{
-  <span>tools</span>: {
-    <span>web_fetch</span>: {
-      <span>parallel</span>: <span>true</span>,      <span>// 多个 web_fetch 可并发</span>
-      <span>maxConcurrency</span>: <span>5</span>   <span>// 最多 5 个并发</span>
-    },
-    <span>exec</span>: {
-      <span>parallel</span>: <span>false</span>       <span>// shell 必须串行</span>
-    }
-  }
-}</pre>
-
-  <h4 id="sec-2.6.2" data-toc-skip>结果大小限制</h4>
-  <p>为防止 LLM 上下文爆炸，工具结果有大小限制：</p>
-
-  <table>
-    <thead><tr><th>类型</th><th>限制</th><th>超出处理</th></tr></thead>
-    <tbody>
-      <tr><td>文本</td><td>最大 100KB</td><td>截断 + <code>[truncated: ...]</code></td></tr>
-      <tr><td>JSON</td><td>最大 100K tokens</td><td>截断字段 + 摘要</td></tr>
-      <tr><td>图像</td><td>最大 5MB / 张</td><td>缩略图 + 路径</td></tr>
-      <tr><td>媒体（视频/音频）</td><td>不内联</td><td>仅返回路径</td></tr>
-      <tr><td>二进制</td><td>不内联</td><td>Base64 仅小文件</td></tr>
-    </tbody>
-  </table>
-
-
-
-  <h4 id="sec-2.6.3" data-toc-skip>重试与降级</h4>
-  <p>工具失败时的默认行为：</p>
-
-  <ul>
-    <li><strong>网络错误</strong>——自动重试 2 次（指数退避）</li>
-    <li><strong>超时</strong>——不重试，直接返回错误</li>
-    <li><strong>权限拒绝</strong>——不重试，让 LLM 换工具</li>
-    <li><strong>沙箱崩溃</strong>——重试 1 次（可能是偶然）</li>
-  </ul>
-
-<pre>{
-  <span>tools</span>: {
-    <span>web_fetch</span>: {
-      <span>retry</span>: {
-        <span>maxAttempts</span>: <span>3</span>,
-        <span>backoffMs</span>: <span>1000</span>,
-        <span>retryOn</span>: [<span>"ETIMEDOUT"</span>, <span>"ECONNRESET"</span>]
-      }
-    }
-  }
-}</pre>
-
-
-
-  <h2 id="seg-3">6.3 钩子拦截</h2><div class="oc-part-lead"><strong>第三段 · 钩子拦截</strong>钩子挂在 Agent 生命周期、工具调用与内部命令三类点上，是唯一可扩展的信任边界。</div><h3 id="sec-3.1">6.3.1 3 大类钩子</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">最重要的两个钩子</p>:<code>before_tool_call</code> 决定"能不能调"，<code>after_tool_call</code> 决定"结果怎么处理"。所有安全策略都从这两个钩子落地。
-
-</div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt; 钩子&lt;/b&gt;&lt;br/&gt;10+ 个拦截点"]
-  B["&lt;b&gt;Agent 生命周期&lt;/b&gt;&lt;br/&gt;模型 / Prompt / Reply"]
-  C["&lt;b&gt;Tool 工具调用&lt;/b&gt;&lt;br/&gt;before / after"]
-  D["&lt;b&gt;Command 内部命令&lt;/b&gt;&lt;br/&gt;/new /reset /stop"]
-
-  A --&gt; B
-  A --&gt; C
-  A --&gt; D
-
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style C fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style D fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-</div><figcaption>图 6.4 · 钩子分类——Agent 钩子改模型决策，Tool 钩子拦截工具调用，Command 钩子扩展用户命令。</figcaption></figure>
-
-  <div class="oc-card">
-<span class="oc-chip">类别 1 · AGENT</span>
-    <h4 id="sec-3.1.1" data-toc-skip>Agent 生命周期钩子</h4>
-    <p>Agent 循环各阶段的拦截点——改模型、改 Prompt、改消息列表。</p>
-
-    <table>
-      <thead><tr><th>钩子</th><th>时机</th><th>用途</th></tr></thead>
-      <tbody>
-        <tr><td>before_model_resolve</td><td>模型解析前</td><td>覆盖 provider/model 选择</td></tr>
-        <tr><td>before_prompt_build</td><td>提示词构建前</td><td>注入额外上下文</td></tr>
-        <tr><td>before_agent_reply</td><td>内联动作后，LLM 调用前</td><td>修改 LLM 输入</td></tr>
-        <tr><td>agent_end</td><td>完成后</td><td>处理最终消息列表</td></tr>
-        <tr><td>session_start</td><td>会话开始</td><td>初始化会话状态</td></tr>
-        <tr><td>session_end</td><td>会话结束</td><td>清理会话资源</td></tr>
-        <tr><td>gateway_start</td><td>Gateway 启动</td><td>启动时初始化</td></tr>
-        <tr><td>gateway_stop</td><td>Gateway 停止</td><td>清理资源</td></tr>
-      </tbody>
-    </table>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">类别 2 · TOOL · 最重要</span>
-    <h4 id="sec-3.1.2" data-toc-skip>Tool · 工具调用钩子</h4>
-    <p>工具执行前后——这是 OpenClaw <strong>安全模型的核心</strong>：审计、改写、阻断。</p>
-
-    <table>
-      <thead><tr><th>钩子</th><th>时机</th><th>典型用途</th></tr></thead>
-      <tbody>
-        <tr><td>before_tool_call</td><td>工具调用前</td><td><strong>权限检查 · 参数改写 · 阻断</strong></td></tr>
-        <tr><td>after_tool_call</td><td>工具调用后</td><td><strong>脱敏 · 审计 · 缓存</strong></td></tr>
-      </tbody>
-    </table>
-
-
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">类别 3 · COMMAND</span>
-    <h4 id="sec-3.1.3" data-toc-skip>Command · 内部命令钩子</h4>
-    <p>用户通过 <code>/xxx</code> 触发的命令——拦截后可以扩展行为。</p>
-
-    <table>
-      <thead><tr><th>钩子</th><th>触发</th></tr></thead>
-      <tbody>
-        <tr><td>agent:bootstrap</td><td>构建 bootstrap 文件时</td></tr>
-        <tr><td>command:new</td><td>/new 命令触发时</td></tr>
-        <tr><td>command:reset</td><td>/reset 命令触发时</td></tr>
-        <tr><td>command:stop</td><td>/stop 命令触发时</td></tr>
-      </tbody>
-    </table>
-</div>
-
-
-
-  <h3 id="sec-3.2">6.3.2 钩子注册</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>钩子在插件里用 <code>api.on()</code> 注册，注册的是「事件 + 处理函数」。要做的不是写钩子，而是知道该在哪个事件上挂——Agent 生命周期、Tool 调用、Command 三类。</p>
-</div>
-
-  <p>钩子在插件中通过 <code>api.on()</code> 注册：</p>
-
-<pre><span>// plugin.ts — 一个完整的安全审计插件</span>
-<span>export default</span> {
-  id: <span>"audit-plugin"</span>,
-  type: <span>"tool"</span>,
-  <span>register</span>(api) {
-
-    <span>// 前置钩子:审计 + 阻断 + 改写</span>
-    api.on(<span>"before_tool_call"</span>, <span>async</span> (ctx) =&gt; {
-      <span>const</span> { tool, params, session } = ctx;
-
-      <span>// 1. 审计日志</span>
-      logger.info(<span>"tool_call"</span>, {
-        tool: tool.name, params, user: session.peer, trust: session.trustLevel
-      });
-
-      <span>// 2. 阻断 — 非管理员不能调 shell</span>
-      <span>if</span> (tool.name === <span>"exec"</span> &amp;&amp; session.trustLevel !== <span>"TRUSTED"</span>) {
-        <span>return</span> { allow: <span>false</span>, reason: <span>"Admin only"</span> };
-      }
-
-      <span>// 3. 改写参数 — 强制时区</span>
-      <span>if</span> (tool.name === <span>"calendar.list_events"</span>) {
-        <span>return</span> {
-          allow: <span>true</span>,
-          params: { ...params, tz: session.userTimezone || <span>"Asia/Shanghai"</span> }
-        };
-      }
-
-      <span>return</span> { allow: <span>true</span> };
-    });
-
-    <span>// 后置钩子:脱敏 API Key</span>
-    api.on(<span>"after_tool_call"</span>, <span>async</span> (ctx) =&gt; {
-      <span>const</span> { result } = ctx;
-      <span>if</span> (<span>typeof</span> result === <span>"string"</span> &amp;&amp; result.includes(<span>"sk-"</span>)) {
-        <span>return</span> { result: result.replace(/sk-[a-zA-Z0-9]+/g, <span>"sk-***"</span>) };
-      }
-      <span>return</span> { result };
-    });
-
-    <span>// Agent 钩子:自动写入审计摘要</span>
-    api.on(<span>"agent_end"</span>, <span>async</span> (ctx) =&gt; {
-      <span>await</span> auditLog.write({
-        sessionId: ctx.sessionId,
-        messages: ctx.messages.length,
-        tokens: ctx.metrics.totalTokens,
-        duration: ctx.metrics.duration
-      });
-    });
-  }
-};</pre>
-
-
-
-  <h3 id="sec-3.3">6.3.3 返回值约定 + 钩子链</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">阻断语义</p>：只有 <code>before_*</code> 钩子能返回 <code>{ allow: false }</code>。<code>after_*</code> 钩子只是"数据加工"，不能改变"是否执行"的决定。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">LIFO 后置</p>：前置钩子按 1→2→3 顺序执行（注册顺序），后置钩子按 3→2→1 反向执行——这样后置钩子的处理顺序与前置钩子的拦截顺序"配对"。
-</div>
-
-  <h4 id="sec-3.3.1" data-toc-skip>返回值约定</h4>
-  <p>每个钩子有约定的返回值——不返回值或返回 <code>undefined</code> 等于"放行"。</p>
-
-  <table>
-    <thead><tr><th>钩子</th><th>返回值</th></tr></thead>
-    <tbody>
-      <tr><td>before_tool_call</td><td><code>{ allow: bool, reason?, params? }</code></td></tr>
-      <tr><td>after_tool_call</td><td><code>{ result }</code></td></tr>
-      <tr><td>before_model_resolve</td><td><code>{ provider?, model? }</code></td></tr>
-      <tr><td>before_prompt_build</td><td><code>{ context? }</code></td></tr>
-      <tr><td>before_agent_reply</td><td><code>{ messages? }</code></td></tr>
-      <tr><td>agent_end</td><td><code>{ messages? }</code></td></tr>
-    </tbody>
-  </table>
-
-
-
-  <h4 id="sec-3.3.2" data-toc-skip>钩子链执行</h4>
-  <p>多个钩子按注册顺序链式执行——任何一个返回 <code>allow: false</code>，后续钩子和工具执行都被跳过：</p>
-
-  <figure><div class="mermaid">flowchart TD
-  LLM["LLM 请求&lt;br/&gt;tool_use block"] --&gt; H1
-  H1["&lt;b&gt;钩子 1&lt;/b&gt;&lt;br/&gt;用户插件&lt;br/&gt;allow/transform"] --&gt; H2
-  H2["&lt;b&gt;钩子 2&lt;/b&gt;&lt;br/&gt;团队插件&lt;br/&gt;allow/transform"] --&gt; H3
-  H3["&lt;b&gt;钩子 3&lt;/b&gt;&lt;br/&gt;系统策略&lt;br/&gt;allow/transform"] --&gt; EXEC{"全部&lt;br/&gt;allow?"}
-  EXEC --&gt;|否| DENY["返回&lt;br/&gt;Permission denied"]
-  EXEC --&gt;|是| TOOL["&lt;b&gt;工具执行&lt;/b&gt;&lt;br/&gt;沙箱内运行"]
-  TOOL --&gt; H3b["&lt;b&gt;钩子 3&lt;/b&gt;&lt;br/&gt;sanitize"]
-  H3b --&gt; H2b["&lt;b&gt;钩子 2&lt;/b&gt;&lt;br/&gt;sanitize"]
-  H2b --&gt; H1b["&lt;b&gt;钩子 1&lt;/b&gt;&lt;br/&gt;sanitize"]
-  H1b --&gt; RES["最终结果&lt;br/&gt;返回 LLM"]
-
-  style LLM fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style H1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style H2 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style H3 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style EXEC fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style DENY fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style TOOL fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style H3b fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style H2b fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style H1b fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style RES fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 6.5 · 钩子链——前置钩子 1→2→3 顺序执行，后置钩子 3→2→1 反向执行（LIFO）。</figcaption></figure>
-
-
-
-
-
-  <h3 id="sec-3.4">6.3.4 调试技巧 · 钩子 vs 中间件</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">设计选择</p>：OpenClaw 选钩子而非中间件——因为 LLM 调用是"任务级"，不是"请求级"。钩子让你能在"完整任务"的视角下决策。
-
-</div>
-
-  <h4 id="sec-3.4.1" data-toc-skip>调试技巧</h4>
-  <p>OpenClaw 提供 CLI 调试钩子：</p>
-
-<pre><span># 列出所有已注册钩子</span>
-openclaw hooks list
-
-<span># 查看特定钩子的调用历史</span>
-openclaw hooks log --name before_tool_call --limit 50
-
-<span># 临时禁用某个钩子</span>
-openclaw hooks disable my-plugin:before_tool_call
-
-<span># 启用</span>
-openclaw hooks enable my-plugin:before_tool_call
-
-<span># 实时跟踪钩子调用</span>
-openclaw hooks trace --name after_tool_call --follow</pre>
-
-  <h4 id="sec-3.4.2" data-toc-skip>钩子 vs 中间件</h4>
-  <table>
-    <thead><tr><th>差异</th><th>钩子</th><th>中间件</th></tr></thead>
-    <tbody>
-      <tr><td>时机</td><td>离散事件点</td><td>请求/响应链</td></tr>
-      <tr><td>粒度</td><td>粗（几个关键时刻）</td><td>细（每个调用）</td></tr>
-      <tr><td>上下文</td><td>任务级（整个会话）</td><td>请求级（单次请求）</td></tr>
-      <tr><td>适合</td><td>业务逻辑扩展</td><td>通用拦截</td></tr>
-      <tr><td>OpenClaw 用</td><td>钩子</td><td>不提供</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-
-  <h2 id="seg-4">6.4 核心决策</h2><div class="oc-part-lead"><strong>第四段 · 核心决策</strong>如果只能记住一节，就是这八个决策：它们串起前面所有篇章的取舍。</div><h3 id="sec-4.1">6.4.1 8 个核心决策</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>8 个决策是理解整个系统的关键节点：会话隔离、运行时选择、队列模式、工具钩子、压缩触发、流式策略、提示词分层、超时与取消。读到这里，OpenClaw 的取舍就不再是零散的了。</p>
-</div>
-
-  <p>如果只能记住一节 OpenClaw 文档，就是这一节。8 个决策是理解整个系统的"关键节点"。</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  D1["&lt;b&gt;#1 会话隔离&lt;/b&gt;&lt;br/&gt;session.dmScope"]
-  D2["&lt;b&gt;#2 运行时选择&lt;/b&gt;&lt;br/&gt;模型级 → Provider 级"]
-  D3["&lt;b&gt;#3 队列模式&lt;/b&gt;&lt;br/&gt;queue.mode"]
-  D4["&lt;b&gt;#4 工具钩子&lt;/b&gt;&lt;br/&gt;before / after_tool_call"]
-  D5["&lt;b&gt;#5 压缩触发&lt;/b&gt;&lt;br/&gt;compaction.threshold"]
-  D6["&lt;b&gt;#6 流式策略&lt;/b&gt;&lt;br/&gt;block / preview"]
-  D7["&lt;b&gt;#7 Prompt 分层&lt;/b&gt;&lt;br/&gt;8 层结构"]
-  D8["&lt;b&gt;#8 超时取消&lt;/b&gt;&lt;br/&gt;AbortSignal"]
-
-  style D1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style D2 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style D3 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style D4 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style D5 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style D6 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style D7 fill:#cffafe,stroke:#0891b2,color:#1a1f2b
-  style D8 fill:#f3f4f6,stroke:#6b7280,color:#1a1f2b
-</div><figcaption>图 6.6 · 8 个决策——按执行时序排列：1→2→3（进入）→4→5→6→7（循环）→8（超时）。</figcaption></figure>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 1 · 阶段 2 网关路由</span>
-    <h4 id="sec-4.1.1" data-toc-skip>1⃣ 会话隔离策略</h4>
-    <p><strong>配置位置</strong>:<code>session.dmScope</code></p>
-    <p><strong>影响阶段</strong>：阶段 2（网关路由）——消息如何归类到哪个会话</p>
-
-    <table>
-      <thead><tr><th>值</th><th>行为</th></tr></thead>
-      <tbody>
-        <tr><td><code>main</code></td><td>所有 DM 共享主会话</td></tr>
-        <tr><td><code>per-peer</code></td><td>按发送者隔离</td></tr>
-        <tr><td><code>per-channel-peer</code></td><td>按通道+发送者隔离</td></tr>
-        <tr><td><code>per-account-channel-peer</code></td><td>按账户+通道+发送者隔离</td></tr>
-      </tbody>
-    </table>
-
-<pre>{
-  <span>session</span>: {
-    <span>dmScope</span>: <span>"per-account-channel-peer"</span>  <span>// 最严格隔离</span>
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 2 · 阶段 3 Agent 循环启动</span>
-    <h4 id="sec-4.1.2" data-toc-skip>2⃣ 运行时选择</h4>
-    <p><strong>配置位置</strong>：模型级 → Provider 级 → <code>auto</code> → fallback（4 级回退）</p>
-    <p><strong>影响阶段</strong>：阶段 3（Agent 循环启动）——用哪个模型</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>research</span>: {
-      <span>model</span>: <span>"anthropic/claude-sonnet-4"</span>     <span>// Level 1(最高优先级)</span>
-    },
-    <span>auto</span>: {
-      <span>strategy</span>: <span>"cost-quality-balanced"</span>     <span>// 自动选模型</span>
-    }
-  },
-  <span>fallback</span>: {
-    <span>chain</span>: [<span>"anthropic/claude-sonnet-4"</span>, <span>"openai/gpt-4o"</span>, <span>"ollama/llama3.1-70b"</span>]
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 3 · 阶段 2/3 路由与启动</span>
-    <h4 id="sec-4.1.3" data-toc-skip>3⃣ 队列模式</h4>
-    <p><strong>配置位置</strong>:<code>queue.mode</code></p>
-    <p><strong>影响阶段</strong>：阶段 2 网关路由 / 阶段 3 循环启动——新消息到达时怎么处理</p>
-
-    <table>
-      <thead><tr><th>模式</th><th>行为</th><th>风险</th></tr></thead>
-      <tbody>
-        <tr><td><code>steer</code> <strong>（默认）</strong></td><td>注入到当前运行时</td><td>可能干扰当前思考</td></tr>
-        <tr><td><code>followup</code></td><td>排队等待当前完成</td><td>延迟感知</td></tr>
-        <tr><td><code>collect</code></td><td>合并多条消息</td><td>用户连续发时合并</td></tr>
-        <tr><td><code>interrupt</code></td><td>中止当前，运行新消息</td><td>浪费 token</td></tr>
-      </tbody>
-    </table>
-
-<pre>{
-  <span>queue</span>: {
-    <span>mode</span>: <span>"steer"</span>,                       <span>// 默认</span>
-    <span>collectWindowMs</span>: <span>1500</span>           <span>// collect 模式窗口</span>
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 4 · 阶段 6 工具执行 · 核心安全门</span>
-    <h4 id="sec-4.1.4" data-toc-skip>4⃣ 工具钩子</h4>
-    <p><strong>配置位置</strong>：插件注册 <code>before_tool_call</code> / <code>after_tool_call</code></p>
-    <p><strong>影响阶段</strong>：阶段 6（工具执行）——安全策略的落地点</p>
-
-    <p><strong>核心规则</strong>:</p>
-    <ul>
-      <li>任何一个钩子返回 <code>{ allow: false }</code>，后续钩子和工具执行都被跳过</li>
-      <li>钩子链按注册顺序执行（前置），反向执行（后置 LIFO）</li>
-      <li>钩子是 OpenClaw 安全模型的核心——所有信任边界都在这里实现</li>
-    </ul>
-
-<pre>{
-  <span>plugins</span>: [
-    {
-      <span>id</span>: <span>"security"</span>,
-      <span>hooks</span>: {
-        <span>before_tool_call</span>: <span>"./hooks/audit.ts"</span>,
-        <span>after_tool_call</span>:  <span>"./hooks/sanitize.ts"</span>
-      }
-    }
-  ]
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 5 · 阶段 7 流式输出与持久化</span>
-    <h4 id="sec-4.1.5" data-toc-skip>5⃣ 压缩触发</h4>
-    <p><strong>配置位置</strong>:<code>compaction.threshold</code></p>
-    <p><strong>影响阶段</strong>：阶段 7——控制上下文大小</p>
-
-    <ul>
-      <li>超过 N 轮后自动调用 <code>compactTranscript</code></li>
-      <li>把较早回合摘要归档</li>
-      <li>让活跃上下文保持在窗口限制内</li>
-    </ul>
-
-<pre>{
-  <span>compaction</span>: {
-    <span>threshold</span>: <span>50</span>,             <span>// 50 轮后触发压缩</span>
-    <span>summaryMaxTokens</span>: <span>500</span>,
-    <span>keepRecent</span>: <span>10</span>             <span>// 保留最近 10 轮完整</span>
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 6 · 阶段 7→8 流式输出</span>
-    <h4 id="sec-4.1.6" data-toc-skip>6⃣ 流式策略</h4>
-    <p><strong>配置位置</strong>：通道插件 <code>streaming</code> 选项</p>
-    <p><strong>影响阶段</strong>：阶段 7 → 阶段 8（通道回复）——如何把 LLM 输出展示给用户</p>
-
-    <table>
-      <thead><tr><th>模式</th><th>行为</th><th>适用</th></tr></thead>
-      <tbody>
-        <tr><td><code>block</code></td><td>最终块流式发送</td><td>大多数通道</td></tr>
-        <tr><td><code>preview</code></td><td>持续更新可编辑草稿</td><td>Telegram（用户体验更好）</td></tr>
-        <tr><td><code>off</code></td><td>等待完整响应再发送</td><td>短消息</td></tr>
-      </tbody>
-    </table>
-
-<pre>{
-  <span>channels</span>: {
-    <span>telegram</span>: {
-      <span>accounts</span>: {
-        <span>work</span>: {
-          <span>streaming</span>: <span>"preview"</span>      <span>// Telegram 推荐 preview</span>
-        }
-      }
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 7 · 阶段 4 提示词组装</span>
-    <h4 id="sec-4.1.7" data-toc-skip>7⃣ 提示词分层</h4>
-    <p><strong>配置位置</strong>:<code>agents.defaults.systemPrompt</code> + <code>bootstrap files</code></p>
-    <p><strong>影响阶段</strong>：阶段 4——Prompt 怎么组装</p>
-
-    <p><strong>8 层叠加</strong>:</p>
-    <ol>
-      <li><code>basePrompt</code>——基础角色</li>
-      <li><code>skills snapshot</code>——技能上下文</li>
-      <li><code>bootstrap files</code>——启动文件</li>
-      <li><code>memory context</code>——长期记忆</li>
-      <li><code>history</code>——对话历史</li>
-      <li><code>session context</code>——会话上下文</li>
-      <li><code>per-run overrides</code>——本次运行覆盖</li>
-      <li><code>user input</code>——用户消息</li>
-    </ol>
-
-<pre>{
-  <span>agents</span>: {
-    <span>defaults</span>: {
-      <span>systemPrompt</span>: <span>"./prompts/base.md"</span>,
-      <span>bootstrapFiles</span>: [<span>"./bootstrap.md"</span>, <span>"./safety.md"</span>]
-    }
-  }
-}</pre>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">DECISION 8 · 贯穿所有阶段</span>
-    <h4 id="sec-4.1.8" data-toc-skip>8⃣ 超时与取消</h4>
-    <p><strong>配置位置</strong>:<code>agents.defaults.timeout</code></p>
-    <p><strong>影响阶段</strong>：贯穿所有阶段——防止失控</p>
-
-    <table>
-      <thead><tr><th>类型</th><th>默认</th><th>作用</th></tr></thead>
-      <tbody>
-        <tr><td><code>agent.wait</code></td><td>30s</td><td>用户消息后等待 LLM 启动</td></tr>
-        <tr><td>Agent 运行时</td><td>48h</td><td>整个任务最长</td></tr>
-        <tr><td>模型空闲（云端）</td><td>120s</td><td>流式 token 间隔</td></tr>
-        <tr><td>模型空闲（本地）</td><td>300s</td><td>本地模型更宽容</td></tr>
-        <tr><td>工具执行</td><td>5-300s</td><td>每个工具的 deadline</td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>AbortSignal</strong>：在任意阶段中断，下游事件不被吞</p>
-
-<pre>{
-  <span>agents</span>: {
-    <span>defaults</span>: {
-      <span>timeout</span>: {
-        <span>agentMs</span>: <span>172800000</span>,       <span>// 48h</span>
-        <span>idleMs</span>: <span>120000</span>,            <span>// 2min(云端)</span>
-        <span>toolMs</span>: <span>60000</span>              <span>// 1min(默认工具)</span>
-      }
-    }
-  }
-}</pre>
-</div>
-
-
-
-  <h3 id="sec-4.2">6.4.2 决策速查表 + 设计哲学</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">这 4 条不是空话</p>：每个核心决策都能对应到至少一条——比如会话隔离 = 声明式；fallback = 可恢复；hook log = 可观测；插件机制 = 可扩展。
-
-</div>
-
-  <h4 id="sec-4.2.1" data-toc-skip>8 决策速查</h4>
-  <table>
-    <thead><tr><th>#</th><th>决策</th><th>影响阶段</th><th>配置位置</th></tr></thead>
-    <tbody>
-      <tr><td>1</td><td>会话隔离</td><td>阶段 2</td><td><code>session.dmScope</code></td></tr>
-      <tr><td>2</td><td>运行时选择</td><td>阶段 3</td><td><code>agents.[name].model</code></td></tr>
-      <tr><td>3</td><td>队列模式</td><td>阶段 2-3</td><td><code>queue.mode</code></td></tr>
-      <tr><td>4</td><td>工具钩子</td><td>阶段 6</td><td>插件钩子</td></tr>
-      <tr><td>5</td><td>压缩触发</td><td>阶段 7</td><td><code>compaction.threshold</code></td></tr>
-      <tr><td>6</td><td>流式策略</td><td>阶段 7-8</td><td>通道插件 <code>streaming</code></td></tr>
-      <tr><td>7</td><td>提示词分层</td><td>阶段 4</td><td><code>agents.defaults.systemPrompt</code></td></tr>
-      <tr><td>8</td><td>超时取消</td><td>全部</td><td><code>agents.defaults.timeout</code></td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-4.2.2" data-toc-skip>4 个设计哲学</h4>
-  <p>OpenClaw 的所有设计决策都遵循以下 4 个原则：</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  P1["&lt;b&gt;声明式&lt;/b&gt;&lt;br/&gt;优于命令式"]
-  P2["&lt;b&gt;可恢复&lt;/b&gt;&lt;br/&gt;优于防御性"]
-  P3["&lt;b&gt;可观测&lt;/b&gt;&lt;br/&gt;优于静默"]
-  P4["&lt;b&gt;可扩展&lt;/b&gt;&lt;br/&gt;优于完整"]
-
-  P1 --&gt; P2 --&gt; P3 --&gt; P4
-
-  style P1 fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style P2 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style P3 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style P4 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-</div><figcaption>图 6.7 · 4 个设计哲学——决策的元规则。</figcaption></figure>
-
-  <table>
-    <thead><tr><th>原则</th><th>含义</th><th>实例</th></tr></thead>
-    <tbody>
-      <tr><td><strong>声明式</strong></td><td>策略在 config 中声明，不在代码中硬编码</td><td>DM 策略、超时、压缩阈值</td></tr>
-      <tr><td><strong>可恢复</strong></td><td>大部分错误有降级路径，而非直接失败</td><td>fallback chain、自动重试</td></tr>
-      <tr><td><strong>可观测</strong></td><td>所有关键事件都推送，便于调试</td><td>events 表、metrics、hooks log</td></tr>
-      <tr><td><strong>可扩展</strong></td><td>通过插件扩展，而非堆叠配置</td><td>50+ 插件、钩子机制</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-
-  <h2 id="seg-5">6.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把工具层的判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-5.1">6.5.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">工具 = 3 类来源 × 4 级沙箱 × 5 类超时 × 显式并发——钩子 = 唯一可扩展的信任边界——8 个决策 = 关键路径速查。</p>
-    <br><br>
-    安全默认：exec → container、并行默认关闭、超时必设、结果必截断；钩子默认审计、不阻断。
-</div>
-
-  <h3 id="sec-5.2">6.5.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>工具与钩子是两种不同的东西。</strong>工具扩展「能做什么」，钩子决定「允许做什么」——钩子是唯一可扩展的信任边界。</li>
-  <li><strong>一次工具调用要过五关：</strong>参数校验、范围匹配、策略判定、审批、沙箱执行。任何一关都能拦下来，可控性就来自这里。</li>
-  <li><strong>默认串行执行是有意的。</strong>并行会引入竞态，依赖型工具调用会拿到错乱的结果；真要并行，得显式声明无依赖。</li>
-  <li><strong>沙箱四级的差别是隔离强度，不是功能多少。</strong>能用更弱的隔离就别用更强的——隔离越强，调试越难。</li>
-  <li><strong>超时、结果大小、并发、重试这四项限制，</strong>决定了工具调用在生产环境会不会失控。</li>
-</ol><h3 id="sec-5.3">6.5.3 下一篇</h3><p>下一篇 <strong>第 7 篇 · 端到端流程——一条消息的完整旅程</strong>：把前六篇的零件装成一条链路——一条 WhatsApp 消息进来，经过 9 个阶段、13 个参与者、31 步之后回到用户手上。</p><h3 id="sec-5.4">6.5.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话 会话与状态</strong></a> — Layer 2 的 Tools Schema 怎么生成的？8 层 Prompt 与工具调用的关系。</li>
-<li><a href="/2026/11/07/openclaw-02-architecture/#sec-4.1"><strong>02 · 核心架构 信任边界</strong></a> — 3 级信任度模型与钩子拦截的关系——工具钩子就是信任边界的实现机制。</li>
-<li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端 端到端流程</strong></a> — 消息从进入到回复的完整时序——工具钩子在哪一步拦截、审计、脱敏。</li>
-<li><a href="/2026/11/07/openclaw-10-source-walkthrough/"><strong>10 · 源码 源码导览</strong></a> — src/tools/、src/hooks/、src/sandbox/——工具与钩子实现的源码位置。</li>
-</ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">6.1 定位与原则</a><a class="reading-toc-link level-3" href="#sec-1.1">6.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">6.1.2 工具层的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">6.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">6.2 工具执行</a><a class="reading-toc-link level-3" href="#sec-2.1">6.2.1 工具执行流程</a><a class="reading-toc-link level-3" href="#sec-2.2">6.2.2 3 类工具来源</a><a class="reading-toc-link level-3" href="#sec-2.3">6.2.3 沙箱机制</a><a class="reading-toc-link level-3" href="#sec-2.4">6.2.4 执行器实现</a><a class="reading-toc-link level-3" href="#sec-2.5">6.2.5 超时控制</a><a class="reading-toc-link level-3" href="#sec-2.6">6.2.6 并发 · 结果限制 · 重试</a><a class="reading-toc-link level-2" href="#seg-3">6.3 钩子拦截</a><a class="reading-toc-link level-3" href="#sec-3.1">6.3.1 3 大类钩子</a><a class="reading-toc-link level-3" href="#sec-3.2">6.3.2 钩子注册</a><a class="reading-toc-link level-3" href="#sec-3.3">6.3.3 返回值约定 + 钩子链</a><a class="reading-toc-link level-3" href="#sec-3.4">6.3.4 调试技巧 · 钩子 vs 中间件</a><a class="reading-toc-link level-2" href="#seg-4">6.4 核心决策</a><a class="reading-toc-link level-3" href="#sec-4.1">6.4.1 8 个核心决策</a><a class="reading-toc-link level-3" href="#sec-4.2">6.4.2 决策速查表 + 设计哲学</a><a class="reading-toc-link level-2" href="#seg-5">6.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">6.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">6.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">6.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">6.5.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>你更愿意把「禁止删库」写成工具策略、钩子，还是审批规则？三种做法在误报、延迟和可审计性上各有什么代价？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">6.1 工具来源</a><a class="reading-toc-link level-3" href="#sec-1.1">6.1.1 三类来源</a><a class="reading-toc-link level-3" href="#sec-1.2">6.1.2 工具策略</a><a class="reading-toc-link level-3" href="#sec-1.3">6.1.3 schema 的成本</a><a class="reading-toc-link level-2" href="#seg-2">6.2 调用链路</a><a class="reading-toc-link level-3" href="#sec-2.1">6.2.1 从 tool_use 到执行</a><a class="reading-toc-link level-3" href="#sec-2.2">6.2.2 before_tool_call 能做什么</a><a class="reading-toc-link level-3" href="#sec-2.3">6.2.3 结果回填与清理</a><a class="reading-toc-link level-2" href="#seg-3">6.3 沙箱与审批</a><a class="reading-toc-link level-3" href="#sec-3.1">6.3.1 沙箱参数</a><a class="reading-toc-link level-3" href="#sec-3.2">6.3.2 exec 安全策略</a><a class="reading-toc-link level-3" href="#sec-3.3">6.3.3 审批流程</a><a class="reading-toc-link level-2" href="#seg-4">6.4 钩子模型</a><a class="reading-toc-link level-3" href="#sec-4.1">6.4.1 33 个钩子点</a><a class="reading-toc-link level-3" href="#sec-4.2">6.4.2 阻断、改写与审批</a><a class="reading-toc-link level-3" href="#sec-4.3">6.4.3 加一个工具，还是加一个钩子</a><a class="reading-toc-link level-2" href="#seg-5">6.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">6.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">6.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">6.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">6.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-05-sessions/"><small>← 上一篇</small><span>会话与状态——生命周期与状态管理</span></a></div><div><a href="/2026/11/07/openclaw-07-end-to-end/"><small>下一篇 →</small><span>端到端流程——一条消息的完整旅程</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

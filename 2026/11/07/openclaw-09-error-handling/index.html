@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 9 篇：错误与降级——失败分类与恢复策略 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 09 · 错误与降级——失败分类与恢复策略。11 种异常场景 + 4 级重试策略——失败不是异常，是常态。OpenClaw 的容错设计让系统在部分组件挂掉时仍能降级运行。">
+  <meta name="description" content="失败不是异常，是常态：五类错误怎样分类，候选链、认证冷却、中止清理与压缩超时怎样恢复，用户最终看到什么。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 9 篇：错误与降级——失败分类与恢复策略">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-09-error-handling/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 09 · 错误与降级——失败分类与恢复策略。11 种异常场景 + 4 级重试策略——失败不是异常，是常态。OpenClaw 的容错设计让系统在部分组件挂掉时仍能降级运行。">
+  <meta property="og:description" content="失败不是异常，是常态：五类错误怎样分类，候选链、认证冷却、中止清理与压缩超时怎样恢复，用户最终看到什么。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,825 +204,249 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>11 种异常场景 + 4 级重试策略</strong>——失败不是异常，是常态。OpenClaw 的容错设计让系统在部分组件挂掉时仍能降级运行。
+  单进程网关有一个无法回避的后果：任何一处没处理好的失败，都可能把整条链路拖下水。模型限流、工具超时、通道断线、配置写错、磁盘写满，这些问题不会因为架构简单就消失，反而因为所有状态集中在一个进程里而更显眼。错误处理的目标不是「消灭失败」，而是让失败发生时系统还能保持可控。
+</p>
+<p>
+  这一篇按「分类、恢复、降级、观测」四段走。先按发生位置把错误分成五类，再看 OpenClaw 已经实现了哪些恢复机制，然后看用户最终看到什么，最后给出上线前该有的观测和运行手册。读完这一篇，你应该能判断一个错误属于哪一类、该用哪个机制、什么时候该告警而不是继续重试。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>失败不是异常，是常态——通道会限流、模型会超时、配置会写错</li>
-          <li>单一可信网关意味着单点故障必须被显式处理，而不是假设它不会发生</li>
-          <li>没有错误处理设计，降级就无从谈起</li>
-        </ul>
-      </td>
+      <td>失败是常态。通道会限流，模型会过载，工具会超时，配置会写错。没有错误处理，一次局部故障就会变成整条链路不可用。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>按发生位置把错误分成五类，每类给出可恢复性判断与默认处理</li>
-          <li>把「可恢复优于防御性」落成具体的回退链路与自动重试策略</li>
-          <li>给出可观测性四件套与关键 SLO，让失败能被看见</li>
-        </ul>
-      </td>
+      <td>把错误按位置分类，按可恢复性选择重试、回退、熔断或降级；同时留下足够的日志，让问题在用户投诉前被发现。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>给模块 02 的单一可信网关加上错误处理维度</li>
-          <li>覆盖通道层、网关层、模型层、工具层与配置层五处</li>
-          <li>与模块 08 的性能篇章互补：一个讲快，一个讲挂</li>
-        </ul>
-      </td>
+      <td>它横跨所有模块：通道、网关、模型、工具、配置、会话。每一篇讲的机制都有自己的失败路径，这一篇把它们汇总。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>五类错误：通道层、网关层、模型层、工具层、配置层，各自有默认处理</li>
-          <li>四类恢复策略：自动重试、降级回退、人工接管与丢弃告警</li>
-          <li>重试遵循指数退避，连续失败后告警而不是无限重试</li>
-        </ul>
-      </td>
+      <td>模型失败走候选链和认证冷却，工具失败回填给模型，通道失败重连，运行超时用中止信号清理，配置错误在启动时拒绝。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-<!-- ============ 9.1 · 一句话定位 ============ -->
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>前八篇讲的都是「顺利的时候怎么走」。这一篇讲失败：<strong>错误发生了，系统怎么自救，以及怎么在用户投诉之前就知道</strong>。</p>
-  <p>核心判断是「<strong>可恢复优于防御性</strong>」：与其在每个可能出错的地方堆防御，不如把错误当正常流程设计——分类、判定可恢复性、选策略、必要时告警。</p>
-  <p>整篇是三块拼起来的：<strong>5 类错误 × 4 类恢复策略 × 4 件套可观测性</strong>。前两块决定系统扛不扛得住，第三块决定你知不知道它扛不住。</p>
+  <p>错误按位置分五类：通道层、网关与协议层、模型与认证层、工具与沙箱层、配置与状态层。每一类的恢复动作不同：通道重连，网关拒绝或排队，模型换候选，工具把错误交还给模型，配置直接拒绝启动。</p>
+  <p>OpenClaw 已经实现的恢复机制包括：模型候选链、认证 Profile 冷却与账单退避、运行中止与清理、压缩超时、会话写锁、通道重连。它们各自解决一段问题，不能互相替代。把「可恢复」和「不可恢复」混在一起重试，只会浪费时间和配额。</p>
+  <p>用户可见的降级是最后一层：能回就回，不能回就明确告诉用户，而不是静默失败。降级不是「假装成功」，而是「用更少的保证完成这次交互」。日志、运行 ID、钩子和诊断事件是观测的基础；指标和告警要按部署自己接。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>失败之后系统怎么自救，以及怎么在用户投诉之前就知道</td></tr>
-    <tr><td>核心机制</td><td>5 类错误分类 × 可恢复性判定 × 4 类恢复策略 × 4 件套可观测性</td></tr>
-    <tr><td>关键数字</td><td>5 大错误类别 · 4 类恢复策略 · 4 件套可观测性 · 4 个关键 SLO</td></tr>
-    <tr><td>读完能做什么</td><td>判断一个错误属于哪类、该用哪个策略，并配出上线前该有的告警</td></tr>
+    <tr><td>本篇回答</td><td>错误发生在哪、哪些能自动恢复、用户最终看到什么、上线前该观测什么</td></tr>
+    <tr><td>核心机制</td><td>五类错误 + 候选链/冷却/中止/压缩超时/写锁 + 可见降级 + 日志与告警</td></tr>
+    <tr><td>关键文件</td><td><code>src/agents/model-fallback.ts</code>、<code>src/agents/auth-profiles/</code>、<code>src/agents/pi-embedded-runner/runs.ts</code>、<code>src/agents/pi-embedded-runner/compaction-safety-timeout.ts</code></td></tr>
+    <tr><td>读完能做什么</td><td>判断错误类别、选择恢复动作、配置降级话术，并搭出最基本的观测</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与原则</div>
-    <div>可恢复优于防御性，以及这一篇的读法。</div>
+    <div>第一段 · 失败分类</div>
+    <div>五类错误的位置、症状与可恢复性。</div>
   </div>
   <div class="oc-card">
-    <div>第二段 · 错误分类</div>
-    <div>五类错误各在哪一层，以及可恢复性怎么判定。</div>
+    <div>第二段 · 恢复机制</div>
+    <div>候选链、冷却、中止、压缩超时、写锁与重连。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 恢复策略</div>
-    <div>退避重试、主备链、熔断、优雅降级与决策流程。</div>
+    <div>第三段 · 可见降级</div>
+    <div>回复整形、错误话术、纯文本降级与静默。</div>
   </div>
   <div class="oc-card">
-    <div>第四段 · 可观测性与 SLO</div>
-    <div>指标、日志、追踪、告警与关键 SLO。</div>
-  </div>
-  <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 观测与手册</div>
+    <div>运行 ID、日志、钩子、告警与上线检查清单。</div>
   </div>
 </div>
 
-<h2 id="seg-1">9.1 定位与原则</h2><div class="oc-part-lead"><strong>第一段 · 定位与原则</strong>可恢复优于防御性：把错误当作正常流程的一部分来设计。</div><h3 id="sec-1.1">9.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">"可恢复优于防御性"——把错误视为正常流程的一部分，设计 fallback 链路、监控告警、自动重试，而不是把所有错误都当作异常抛出。</p>本模块拆解：5 类错误、4 类恢复策略、可观测性 4 件套 + 关键 SLO。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>「<strong>可恢复优于防御性</strong>」——把错误视为正常流程的一部分，设计 fallback 链路、监控告警、自动重试，而不是把所有错误都当异常抛出。</p>
+<h2 id="seg-1">9.1 失败分类</h2><div class="oc-part-lead"><strong>第一段 · 失败分类</strong>先按位置分，再按可恢复性分。位置决定查哪里，可恢复性决定做什么。</div>
+
+<h3 id="sec-1.1">9.1.1 五类错误</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>分类的用途是路由恢复动作，不是写文档。通道错误重连，配置错误停机，模型错误换候选，工具错误交还模型。分类错了，恢复动作也会错。</p>
 </div>
-
-
-
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>大类错误</td><td><strong>5</strong></td><td>通道·网关·Agent·工具·配置</td></tr>
-<tr><td>类恢复策略</td><td><strong>4</strong></td><td>重试·Fallback·熔断·降级</td></tr>
-<tr><td>次重试（默认）</td><td><strong>3</strong></td><td>1s→2s→4s 指数退避</td></tr>
-<tr><td>件套可观测性</td><td><strong>4</strong></td><td>Metrics·Logs·Traces·Alerts</td></tr>
-<tr><td>个关键 SLO</td><td><strong>5</strong></td><td>99.5%·TTFT·延迟·成功率</td></tr>
-<tr><td>个 Prometheus 指标</td><td><strong>7</strong></td><td>内置</td></tr>
-</tbody>
+<table>
+  <thead><tr><th>类别</th><th>发生位置</th><th>典型症状</th><th>可恢复性</th></tr></thead>
+  <tbody>
+    <tr><td>通道层</td><td>平台连接、Webhook、出站发送</td><td>消息不进来、回复发不出、401/429</td><td>较高，重连或退避</td></tr>
+    <tr><td>网关与协议层</td><td>握手、鉴权、方法分发、Schema 校验</td><td>连接被拒、方法不存在、参数错误</td><td>中，部分需改配置</td></tr>
+    <tr><td>模型与认证层</td><td>Provider 调用、Profile 解析、冷却</td><td>限流、超时、欠费、模型不存在</td><td>较高，换候选或换 Profile</td></tr>
+    <tr><td>工具与沙箱层</td><td>工具执行、审批、沙箱启动</td><td>超时、拒绝、容器启动失败</td><td>较高，交还模型换方案</td></tr>
+    <tr><td>配置与状态层</td><td>配置加载、会话写入、磁盘</td><td>启动失败、写锁超时、磁盘满</td><td>低，通常要人介入</td></tr>
+  </tbody>
 </table>
 
-
-<!-- ============ 9.2 · 回答/不回答 ============ -->
-
-
-<!-- ============ 9.3 · 关键事实 ============ -->
-
-
-<!-- ============ 9.2 · 三原则 ============ -->
-
-  <h3 id="sec-1.2">9.1.2 错误处理的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>错误处理最容易走偏的地方是「一律重试」。三条原则划线：<strong>先分类再判定可恢复性，能恢复的自动恢复，不能恢复的立即告警</strong>。</p>
+<h3 id="sec-1.2">9.1.2 可恢复性判断</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>判断可恢复性，问三个问题：同样的输入重试会成功吗？换一个模型或工具会成功吗？失败会影响其他会话吗？三个都否，就不要重试，直接告警。</p>
 </div>
+<p>可恢复错误通常是临时的、外部的、与具体请求无关的：网络抖动、平台限流、模型过载、工具超时。重试或换候选有意义。不可恢复错误通常是确定性的、配置相关的：Schema 不合法、API Key 错误、模型名不存在、权限配置错误。重试一万次也不会成功。</p>
+<p>还有一类「部分可恢复」：比如模型上下文溢出，可以通过压缩后重试；工具参数错误，可以把错误交还模型，让它修正参数。这类错误不能简单重试，也不能直接放弃，要交给上一层做决策。</p>
 
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>可恢复优于防御性</strong></td><td>把错误处理设计为正常流程的一部分，而不是 try/catch 附加层。失败路径要像正常路径一样被主动规划。</td></tr>
-<tr><td><strong>可观测性 = 4 件套</strong></td><td>Metrics + Logs + Traces + Alerts 缺一不可——用户报障前你必须知道。OpenClaw 内置全部，你接 Prometheus + Grafana 就行。</td></tr>
-<tr><td><strong>4 类失败 → 4 类策略</strong></td><td>抖动（重试）、主备（Fallback）、雪崩（熔断）、末日（降级）——错误先分类，再决定走哪条恢复路径。</td></tr>
-</tbody>
-</table>
-
-
-<!-- ============ 9.3 · 模块位置 ============ -->
-
-  <h3 id="sec-1.3">9.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>读法三条：<strong>出错先定位类别</strong>，五类错误对应五套处理方式；<strong>想知道线上有没有出事</strong>看指标与告警；<strong>要给用户一个承诺</strong>看 SLO。</p>
+<h3 id="sec-1.3">9.1.3 错误传播</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>错误在链路上会变形。工具超时可能在模型层变成「工具结果为空」，在回复层变成「答非所问」，在用户侧变成「Bot 坏了」。保留原始错误和上下文，才能还原真相。</p>
 </div>
+<p>工具失败时，Agent 循环会把错误信息回填给模型，让模型决定重试、换工具还是向用户说明。这个设计把一部分恢复责任交给了模型，优点是灵活，缺点是模型可能忽略错误或编造结果。日志里要保留原始错误，不能只记录模型最终说了什么。</p>
+<p>模型失败时，候选链会尝试下一个模型；全部失败后返回汇总错误，里面保留每次尝试的 Provider、模型和原因。上层可以把这个错误转成用户可读的话术，也可以记录到告警系统。不要把汇总错误直接丢给用户，那通常是一长串技术细节。</p>
 
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;02 架构&lt;/b&gt;&lt;br/&gt;单一可信网关"] --&gt; B["&lt;b&gt;09 错误处理&lt;/b&gt;&lt;br/&gt;分类 + 重试 + 监控"]
-  B --&gt; C["&lt;b&gt;06 工具钩子&lt;/b&gt;&lt;br/&gt;工具级错误处理"]
-  B --&gt; D["&lt;b&gt;04 模型&lt;/b&gt;&lt;br/&gt;fallback chain"]
-  B --&gt; E["&lt;b&gt;08 性能&lt;/b&gt;&lt;br/&gt;超时与降级"]
+<h2 id="seg-2">9.2 恢复机制</h2><div class="oc-part-lead"><strong>第二段 · 恢复机制</strong>OpenClaw 已经实现了几套恢复路径。理解它们的边界，比记住配置项更重要。</div>
 
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#dc2626,stroke:#dc2626,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 9.1 · 模块 09 是"失败视角"——把模块 02 的"单一可信网关"加上错误处理维度。</figcaption></figure>
-
-
-<!-- ============ 9.6 · 5 大错误类别 ============ -->
-
-  <h2 id="seg-2">9.2 错误分类</h2><div class="oc-part-lead"><strong>第二段 · 错误分类</strong>五类错误对应五套处理方式，先分类，再判定能不能恢复。</div><h3 id="sec-2.1">9.2.1 5 大错误类别</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>按发生位置分类，是为了让处理方式也能按位置确定：通道层错误重试即可，配置层错误重试没有意义，<strong>必须人工改配置</strong>。</p>
+<h3 id="sec-2.1">9.2.1 模型候选链与认证冷却</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型失败先换 Profile，再换模型。顺序不能反：同一个 Provider 换一份凭据通常比换一个模型便宜，也更可能成功。候选链和冷却机制就是按这个顺序设计的。</p>
 </div>
+<p>`runWithModelFallback()` 按候选列表逐个尝试。每个候选先解析该 Provider 的 Profile 顺序，检查是否有可用凭据；如果所有 Profile 都在冷却，按冷却原因决定跳过、探测还是继续。限流走短冷却，欠费走长退避，认证永久失败走中等退避。候选链全部失败后返回 `FallbackSummaryError`。</p>
+<p>这套机制能处理大部分模型侧故障，但不能处理「所有 Provider 同时故障」或「所有凭据都欠费」。前者需要降级话术或本地模型兜底，后者需要人工充值。系统能做的是快速失败并告警，而不是无限重试。</p>
 
-  <p>把错误按发生位置分类——不同位置有不同的恢复策略。先识别你的错误属于哪类。</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  E["&lt;b&gt;错误分类&lt;/b&gt;"]
-  E --&gt; C1["&lt;b&gt;1 通道层&lt;/b&gt;&lt;br/&gt;ChannelError&lt;br/&gt; 网络/平台"]
-  E --&gt; C2["&lt;b&gt;2 网关层&lt;/b&gt;&lt;br/&gt;GatewayError&lt;br/&gt; 路由/Schema"]
-  E --&gt; C3["&lt;b&gt;3 Agent 层&lt;/b&gt;&lt;br/&gt;AgentError&lt;br/&gt; 推理/超时"]
-  E --&gt; C4["&lt;b&gt;4 工具层&lt;/b&gt;&lt;br/&gt;ToolError&lt;br/&gt; 沙箱/超时"]
-  E --&gt; C5["&lt;b&gt;5 配置层&lt;/b&gt;&lt;br/&gt;ConfigError&lt;br/&gt;校验/缺失"]
-
-  style E fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style C1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style C2 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style C3 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style C4 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style C5 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-</div><figcaption>图 9.2 · 5 类错误按发生位置——从外到内：通道（外） → 配置（内）。</figcaption></figure>
-
-
-<!-- ============ 9.5 · 5 大类详解 ============ -->
-
-  <h3 id="sec-2.2">9.2.2 5 大类详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>五类错误的共同点是「恢复动作不一样」：通道层重连，网关层排队，Agent 层降级，工具层换工具，配置层停机等人。</p>
+<h3 id="sec-2.2">9.2.2 中止与清理</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>中止意味着停止执行并清理，不只是停止等待。正在跑的工具、排队的消息、活跃的运行句柄都要处理，否则会留下孤儿进程或卡住的会话。</p>
 </div>
+<p>运行中止通过 `AbortSignal` 传递。模型请求、工具执行、压缩都会检查信号；收到中止后，当前操作抛出 `AbortError`，外层捕获并进入清理。`abortEmbeddedPiRun()` 按会话 ID 中止运行，`waitForEmbeddedPiRunEnd()` 等待运行真正结束，`clearActiveEmbeddedRun()` 清理活跃句柄。清理顺序通常是：停止当前运行、丢弃排队消息、停止子会话、发出生命周期结束事件。</p>
+<p>中止后要区分「用户主动停止」和「系统超时」。前者不需要告警，后者可能意味着配置的超时太短或某个工具卡住。日志里要记录中止原因，不能只记录「已中止」。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类别 1 · ChannelError</span>
-    <h4 id="sec-2.2.1" data-toc-skip>通道层错误</h4>
-    <p><strong>位置</strong>：通道接入与出站（<a href="/2026/11/07/openclaw-03-channels/">模块 03</a>)</p>
-    <p><strong>示例</strong>:</p>
-    <ul>
-      <li><code>WEBHOOK_429</code>——Meta/Telegram/Slack 限流</li>
-      <li><code>WEBHOOK_TIMEOUT</code>——Webhook 投递超时</li>
-      <li><code>AUTH_REVOKED</code>——Bot token 失效</li>
-      <li><code>RATE_LIMIT_EXCEEDED</code>——用户消息频率超限</li>
-      <li><code>CHANNEL_DOWN</code>——通道平台宕机</li>
-    </ul>
-    <p><strong>可恢复性</strong>:<span>高</span> 大多数自动重试</p>
-    <p><strong>默认处理</strong>：指数退避 + 平台重试 + 失败 N 次后丢弃并告警</p>
+<h3 id="sec-2.3">9.2.3 压缩超时与写锁</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>压缩本身也会失败。摘要模型超时、上下文仍然超限、压缩结果写不回，都会让运行卡住。压缩需要独立的超时和降级路径，不能假设它一定成功。</p>
 </div>
+<p>压缩通过 `withTimeout()` 包裹，超时后放弃本次压缩，返回错误或继续用原上下文。代码里还有压缩安全超时和重试等待，避免压缩把整个运行拖死。压缩失败时，系统可以选择截断历史、跳过压缩或用更小的模型重新摘要；具体策略取决于配置和版本。</p>
+<p>会话写入由写锁保护，锁超时后会回收。锁竞争激烈时，消息会排队，表现为「卡住」而不是报错。排查时要看锁文件和运行日志，确认是锁没释放，还是运行本身太慢。写锁和 lane 是两层保护：lane 管运行顺序，写锁管文件写入。</p>
+<figure><div class="mermaid">flowchart TD
+  FAIL["运行失败"] --&gt; KIND{"失败类别"}
+  KIND --&gt;|"模型/认证"| MF["候选链 + Profile 冷却"]
+  KIND --&gt;|"中止/超时"| AB["AbortSignal + 清理"]
+  KIND --&gt;|"压缩"| CP["超时 + 截断/重试"]
+  KIND --&gt;|"工具"| TL["错误回填给模型"]
+  KIND --&gt;|"配置/状态"| CF["拒绝启动 / 告警"]
+  MF --&gt;|"恢复"| OK["继续运行"]
+  AB --&gt;|"清理"| END["结束并通知"]
+  CP --&gt;|"恢复"| OK
+  TL --&gt;|"模型换方案"| OK
+  CF --&gt;|"人工修复"| END
 
-  <div class="oc-card">
-<span class="oc-chip">类别 2 · GatewayError</span>
-    <h4 id="sec-2.2.2" data-toc-skip>网关层错误</h4>
-    <p><strong>位置</strong>：网关路由、Schema 校验、会话解析</p>
-    <p><strong>示例</strong>:</p>
-    <ul>
-      <li><code>SCHEMA_VALIDATION_FAILED</code>——Envelope 字段缺失/类型错</li>
-      <li><code>SESSION_NOT_FOUND</code>——会话 ID 不存在（罕见）</li>
-      <li><code>QUEUE_FULL</code>——队列满（过载）</li>
-      <li><code>PERMISSION_DENIED</code>——通道权限配置错误</li>
-    </ul>
-    <p><strong>可恢复性</strong>:<span>中</span> 部分自动恢复</p>
-    <p><strong>默认处理</strong>：Schema 错直接拒绝（不可恢复）；队列满等几秒重试；权限错告警。</p>
+  style FAIL fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
+  style KIND fill:#fef3c7,stroke:#d97706,color:#1a1f2b
+  style MF fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
+  style AB fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
+  style CP fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
+  style TL fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style CF fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
+  style OK fill:#d1fae5,stroke:#059669,color:#1a1f2b
+  style END fill:#f5f5f5,stroke:#94a3b8,color:#1a1f2b</div><figcaption>图 9.1 · 失败分类与恢复动作。能自动恢复的走恢复，不能的走告警或降级。</figcaption></figure>
+
+<h2 id="seg-3">9.3 可见降级</h2><div class="oc-part-lead"><strong>第三段 · 可见降级</strong>系统内部恢复失败后，用户最终看到什么？这一段讲回复整形、错误话术和静默的边界。</div>
+
+<h3 id="sec-3.1">9.3.1 回复整形</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>最终回复不是模型输出的原样转发。它要经过 NO_REPLY 过滤、重复消息去除、空负载检查和错误兜底。整形的目标是「用户看到有意义的东西」，而不是「把内部状态原样倒出来」。</p>
 </div>
+<p>回复整形会做几件事：去掉模型用于表示「不需要回复」的静默标记；合并重复的工具确认消息；检查最终负载是否为空；如果为空且存在工具错误，生成一条兜底错误回复。这个流程保证用户不会收到空消息，也不会收到一长串内部错误。</p>
+<p>整形还会处理格式：把 Markdown 转成平台支持的格式，把过长的消息拆分，把不支持的富文本降级为纯文本。降级是用平台能接受的方式表达同样的意思，不是失败。如果连纯文本都发不出去，才进入最终失败。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类别 3 · AgentError</span>
-    <h4 id="sec-2.2.3" data-toc-skip>Agent 层错误</h4>
-    <p><strong>位置</strong>：模型推理、Prompt 组装、Agent 循环</p>
-    <p><strong>示例</strong>:</p>
-    <ul>
-      <li><code>LLM_5XX</code>——Anthropic/OpenAI 服务异常</li>
-      <li><code>LLM_TIMEOUT</code>——模型响应超时（> 30s）</li>
-      <li><code>LLM_CONTEXT_OVERFLOW</code>——Prompt 超上下文窗口</li>
-      <li><code>LLM_AUTH_FAILED</code>——API Key 无效</li>
-      <li><code>MAX_TOOL_ROUNDS_EXCEEDED</code>——工具循环超 20 轮</li>
-      <li><code>STREAM_INTERRUPTED</code>——流式连接中断</li>
-    </ul>
-    <p><strong>可恢复性</strong>:<span>高</span> fallback chain 重试</p>
-    <p><strong>默认处理</strong>：Sonnet → Haiku fallback；5xx/timeout 重试；context overflow 截断历史；超 20 轮强制结束。</p>
+<h3 id="sec-3.2">9.3.2 错误话术</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>错误话术要区分「谁的问题」。模型限流是服务方的问题，告诉用户稍后再试；工具失败是任务的问题，告诉用户哪一步没完成；配置错误是部署方的问题，告诉用户联系管理员。三类话术不能混用。</p>
 </div>
+<p>好的错误话术包含三件事：发生了什么、用户可以做什么、系统已经做了什么。比如「模型服务暂时不可用，已切换到备用模型，回复可能略有延迟」比「Error 500」有用得多。对于不可恢复的错误，要明确告诉用户「这次没有完成」，不要假装成功。</p>
+<p>错误话术应该集中管理，不要散落在各个工具和通道里。同一个错误在不同通道上应该有一致的表达；不同语言可以翻译，但语义要一致。话术里不要包含密钥、内部路径、堆栈信息。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类别 4 · ToolError</span>
-    <h4 id="sec-2.2.4" data-toc-skip>工具层错误</h4>
-    <p><strong>位置</strong>：工具执行、沙箱、钩子</p>
-    <p><strong>示例</strong>:</p>
-    <ul>
-      <li><code>TOOL_TIMEOUT</code>——工具执行超时（默认 30s）</li>
-      <li><code>SANDBOX_INIT_FAILED</code>——container 沙箱启动失败</li>
-      <li><code>TOOL_NOT_FOUND</code>——工具未注册</li>
-      <li><code>TOOL_ARG_INVALID</code>——参数校验失败</li>
-      <li><code>HOOK_REJECTED</code>——钩子拒绝（审计不通过）</li>
-      <li><code>POLICY_DENIED</code>——策略引擎拒绝</li>
-    </ul>
-    <p><strong>可恢复性</strong>:<span>高</span> 错误返回给 LLM</p>
-    <p><strong>默认处理</strong>：超时重试 3 次；沙箱失败 1 次重试；钩子拒绝告知 LLM，LLM 换工具；参数错直接返回 LLM 修正。</p>
+<h3 id="sec-3.3">9.3.3 静默的边界</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>静默是一种降级，但不能滥用。后台任务、心跳、记忆刷新可以静默；用户主动发起的请求失败时，静默会让用户以为系统没收到。静默只适用于「用户不需要知道结果」的场景。</p>
 </div>
+<p>OpenClaw 用静默标记处理内部任务：Agent 可以返回一个特殊标记，表示这次不需要发送回复。回复派发器识别后吞掉消息，不发送给平台。这个机制让后台任务复用同一条链路，而不需要单独开旁路。</p>
+<p>但用户请求失败时，不能静默。即使用户只是发了一句「你好」，系统也应该给出某种反馈：正常回复、错误话术、或者至少一个「处理中」的状态。没有任何反馈，用户会重复发送，进一步加重系统负担。</p>
 
-  <div class="oc-card">
-<span class="oc-chip">类别 5 · ConfigError</span>
-    <h4 id="sec-2.2.5" data-toc-skip>配置层错误</h4>
-    <p><strong>位置</strong>：配置加载、Schema 校验、模型/工具注册</p>
-    <p><strong>示例</strong>:</p>
-    <ul>
-      <li><code>CONFIG_INVALID</code>——YAML/JSON 格式错</li>
-      <li><code>CONFIG_REQUIRED_MISSING</code>——必填字段缺失</li>
-      <li><code>MODEL_NOT_FOUND</code>——模型名错</li>
-      <li><code>TOOL_NOT_REGISTERED</code>——工具未在 config 中声明</li>
-      <li><code>DISK_FULL</code>——SQLite 磁盘满</li>
-      <li><code>PERMISSION_DENIED_FILE</code>——文件权限错</li>
-    </ul>
-    <p><strong>可恢复性</strong>:<span>低</span> 需要人工修复</p>
-    <p><strong>默认处理</strong>:<strong>启动失败</strong>，Gateway 拒绝启动。运行期发生的（磁盘满）立即告警 + 拒绝新请求。</p>
+<h2 id="seg-4">9.4 观测与运行手册</h2><div class="oc-part-lead"><strong>收束 · 观测与运行手册</strong>错误处理做完之后，还要能看见它。这一段给出日志、指标、告警和上线检查的实践。</div>
+
+<h3 id="sec-4.1">9.4.1 日志与运行 ID</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>没有运行 ID，日志只是一堆散落的行。一次运行从入站到回复应该有一个稳定的 ID，贯穿路由、模型、工具、压缩和回复。排查时按 ID 串起来，比按时间猜快得多。</p>
 </div>
+<p>OpenClaw 使用子系统的结构化日志，网关、Agent、认证、通道各有自己的 logger。日志里通常带运行 ID、会话键、Provider、模型、工具名和耗时。生产环境要把日志收集到集中式系统，按运行 ID 和会话键建立索引。</p>
+<p>日志级别要区分：`debug` 用于开发和临时排查，`info` 记录关键事件，`warn` 记录降级和回退，`error` 记录失败，`fatal` 记录进程级错误。不要把每一条消息都打成 `info`，否则日志量会淹没真正重要的信号。</p>
 
-
-<!-- ============ 9.6 · 可恢复性矩阵 + 可恢复 vs 不可恢复 ============ -->
-
-  <h3 id="sec-2.3">9.2.3 可恢复性矩阵 + 错误处理配置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">设计原则</p>：把可恢复错误处理为"正常流程"——用户看不到重试，直接得到结果。不可恢复错误要 <strong>立即告警</strong>，而不是悄悄重试无限次。
-
+<h3 id="sec-4.2">9.4.2 指标与告警</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>OpenClaw 自带的是日志和诊断事件，不是一套开箱即用的 Prometheus 指标。指标和告警要按你的部署接入；不要假设某个 `openclaw_*` 指标一定存在，先在代码里确认。</p>
 </div>
+<p>建议至少采集四类指标：请求量与错误率、TTFT 与总耗时分布、工具成功率与耗时、认证冷却与回退次数。错误率按通道、模型、工具维度拆分，才能定位是哪一段在失败。耗时看 P95/P99，不要只看平均值。</p>
+<p>告警规则要从业务出发：错误率持续超过阈值、P99 延迟持续超时、所有模型候选都失败、认证 Profile 全部冷却、磁盘使用率过高、通道长时间断线。每条告警都要有对应的运行手册：先看什么、再做什么、什么时候升级。</p>
 
-  <h4 id="sec-2.3.1" data-toc-skip>可恢复性矩阵</h4>
-  <table>
-    <thead><tr><th>类别</th><th>示例错误</th><th>频率</th><th>可恢复</th><th>默认策略</th></tr></thead>
-    <tbody>
-      <tr><td>1 通道</td><td>429, timeout</td><td>中</td><td><span>高</span></td><td>指数退避 + 平台重试</td></tr>
-      <tr><td>2 网关</td><td>Schema 错</td><td>低</td><td><span>中</span></td><td>拒绝 + 队列等</td></tr>
-      <tr><td>3 Agent</td><td>5xx， 超时</td><td>中</td><td><span>高</span></td><td>fallback chain</td></tr>
-      <tr><td>4 工具</td><td>超时， 沙箱失败</td><td>中</td><td><span>高</span></td><td>重试 + 告知 LLM</td></tr>
-      <tr><td>5 配置</td><td>YAML 错， 磁盘满</td><td>低</td><td><span>低</span></td><td>启动失败 + 告警</td></tr>
-    </tbody>
-  </table>
-
-  <h4 id="sec-2.3.2" data-toc-skip>可恢复 vs 不可恢复</h4>
-  <p><strong>可恢复错误</strong>：临时性、相同输入重试可能成功、对最终结果影响小。</p>
-  <ul>
-    <li>网络超时、5xx、限流</li>
-    <li>沙箱启动失败（资源临时不足）</li>
-    <li>LLM stream 中断（可重连）</li>
-    <li>磁盘写失败（可重试到 WAL）</li>
-  </ul>
-  <p><strong>不可恢复错误</strong>：相同输入必然失败、需要人工介入。</p>
-  <ul>
-    <li>Schema 校验失败（消息格式错）</li>
-    <li>API Key 无效</li>
-    <li>YAML 格式错</li>
-    <li>磁盘满（除非扩容）</li>
-    <li>钩子拒绝（审计不通过）</li>
-  </ul>
-
-
-  <h4 id="sec-2.3.3" data-toc-skip>错误处理配置</h4>
-<pre><span># config/openclaw.yaml — 错误处理全局配置</span>
-<span>errors</span>:
-  <span>retry</span>:
-    <span>maxAttempts</span>: <span class="oc-chip">3</span>          <span># 默认重试次数</span>
-    <span>initialDelay</span>: <span>"1s"</span>       <span># 初始延迟</span>
-    <span>maxDelay</span>: <span>"30s"</span>          <span># 最大延迟</span>
-    <span>backoffMultiplier</span>: <span class="oc-chip">2</span>     <span># 指数退避倍数</span>
-  <span>circuitBreaker</span>:
-    <span>errorThreshold</span>: <span class="oc-chip">0.5</span>     <span># 50% 错误率熔断</span>
-    <span>window</span>: <span>"60s"</span>           <span># 滑动窗口</span>
-    <span>cooldown</span>: <span>"5m"</span>          <span># 熔断持续</span>
-  <span>fallbackChain</span>:
-    - <span>claude-sonnet-4</span>          <span># 首选</span>
-    - <span>claude-haiku-4-5</span>        <span># fallback</span>
-    - <span>"static:I'm having trouble..."</span>  <span># 静态 fallback</span></pre>
-
-
-<!-- ============ 9.7 · 4 类恢复策略 ============ -->
-
-  <h2 id="seg-3">9.3 恢复策略</h2><div class="oc-part-lead"><strong>第三段 · 恢复策略</strong>退避重试、主备链、熔断、优雅降级——四个层次，逐层加码。</div><h3 id="sec-3.1">9.3.1 4 类恢复策略</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>四个策略不是四个选项，而是四个层次：<strong>退避重试</strong>解决临时抖动，<strong>主备链</strong>解决单点失效，<strong>熔断</strong>解决雪崩，<strong>优雅降级</strong>解决「不完美但可用」。</p>
+<h3 id="sec-4.3">9.4.3 上线检查清单</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>错误处理不是上线后补的。上线前至少要确认：超时设了、回退配了、日志能查、告警能响、降级话术能看。缺一项，出事时就只能靠猜。</p>
 </div>
+<ol class="oc-points">
+  <li>模型候选链至少有一个 fallback，认证 Profile 至少有两份可用凭据。</li>
+  <li>模型、工具、回复都设置了超时，超时后有明确错误和处理路径。</li>
+  <li>工具策略和 exec 审批按最小权限配置，高危命令默认拒绝或询问。</li>
+  <li>会话写锁、压缩超时、运行中止的日志可见，能按运行 ID 追踪。</li>
+  <li>通道断线、模型全失败、磁盘满、配置错误都有对应告警。</li>
+  <li>用户可见的错误话术已经写好，覆盖模型、工具、权限和网络四类。</li>
+  <li>备份和恢复流程演练过，至少能恢复会话和配置。</li>
+</ol>
 
-  <p>失败不可怕，可怕的是失败的方式不可控——4 个策略让失败变得可控、可预测、可恢复。</p>
+<h2 id="seg-5">9.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把失败视角收成几条可以带走的结论，并交代下一篇的接口。</div>
 
-  <figure><div class="mermaid">
-flowchart LR
-  E["&lt;b&gt;错误发生&lt;/b&gt;"]
-  E --&gt; Q{"类型?"}
-
-  Q --&gt;|临时抖动| R["&lt;b&gt;策略 1&lt;/b&gt;&lt;br/&gt;指数退避重试"]
-  Q --&gt;|主备切换| F["&lt;b&gt;策略 2&lt;/b&gt;&lt;br/&gt;Fallback Chain"]
-  Q --&gt;|持续失败| CB["&lt;b&gt;策略 3&lt;/b&gt;&lt;br/&gt;Circuit Breaker"]
-  Q --&gt;|不可恢复| D["&lt;b&gt;策略 4&lt;/b&gt;&lt;br/&gt;优雅降级"]
-
-  R --&gt; S["&lt;b&gt;用户无感&lt;/b&gt;&lt;br/&gt;成功"]
-  F --&gt; S
-  CB --&gt; W["&lt;b&gt;5min 冷却后重试&lt;/b&gt;"]
-  D --&gt; G["&lt;b&gt;静态兜底回复&lt;/b&gt;"]
-
-  style E fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style Q fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style R fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style F fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style CB fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style D fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style S fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style W fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style G fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-</div><figcaption>图 9.3 · 4 类策略决策树——不同错误类型走不同恢复路径。</figcaption></figure>
-
-
-<!-- ============ 9.8 · 4 策略详解 ============ -->
-
-  <h3 id="sec-3.2">9.3.2 4 策略详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">防雪崩</p>：OpenClaw 可能在 1 分钟内涌入 1000 个消息，如果 LLM 限流 5xx，没有熔断会全部堆积。Circuit breaker 让失败请求 <strong>立即返回</strong>，不堆积在队列。
-
+<h3 id="sec-5.1">9.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>错误处理的核心是出错时知道该怎么办，不是不出错。分类、恢复、降级、观测，四件事缺一不可。</p>
 </div>
-
-  <div class="oc-card">
-<span class="oc-chip">策略 1 · 临时抖动</span>
-    <h4 id="sec-3.2.1" data-toc-skip>指数退避重试（Exponential Backoff）</h4>
-    <p><strong>适用</strong>：网络抖动、5xx、超时——临时性问题，重试大概率成功。</p>
-    <p><strong>原理</strong>：第 N 次重试等待 <code>initialDelay × multiplier^N</code>，加随机 jitter 防雪崩。</p>
-
-    <table>
-      <thead><tr><th>次数</th><th>延迟</th><th>累计</th></tr></thead>
-      <tbody>
-        <tr><td>第 1 次</td><td>1s</td><td>1s</td></tr>
-        <tr><td>第 2 次</td><td>2s</td><td>3s</td></tr>
-        <tr><td>第 3 次</td><td>4s</td><td>7s</td></tr>
-        <tr><td>第 4 次</td><td>8s</td><td>15s</td></tr>
-        <tr><td>第 5 次</td><td>16s</td><td>31s</td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>配置</strong>:</p>
-<pre><span>errors</span>:
-  <span>retry</span>:
-    <span>maxAttempts</span>: <span class="oc-chip">3</span>          <span># 默认重试 3 次</span>
-    <span>initialDelay</span>: <span>"1s"</span>
-    <span>maxDelay</span>: <span>"30s"</span>
-    <span>backoffMultiplier</span>: <span class="oc-chip">2</span>
-    <span>jitter</span>: <span>"full"</span>             <span># 0-100% 随机抖动</span></pre>
-
-    <p><strong>注意</strong>：不是所有错误都该重试。4xx（客户端错）直接拒绝，不重试。</p>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">策略 2 · 主备切换</span>
-    <h4 id="sec-3.2.2" data-toc-skip>Fallback Chain（主备链）</h4>
-    <p><strong>适用</strong>：主服务失败但备服务可用——比如 Sonnet 限流时切到 Haiku。</p>
-
-    <p><strong>原理</strong>：按顺序尝试多个 provider，直到成功或全部失败。</p>
-
-<pre><span>providers</span>:
-  - <span>name</span>: <span>claude-sonnet-4</span>
-    <span>primary</span>: <span>true</span>
-  - <span>name</span>: <span>claude-haiku-4-5</span>
-    <span>fallback</span>: <span>true</span>
-  - <span>name</span>: <span>ollama:llama-3.3</span>
-    <span>fallback</span>: <span>true</span>
-    <span>triggerOn</span>: [<span>"LLM_5XX"</span>, <span>"LLM_TIMEOUT"</span>]</pre>
-
-    <p><strong>触发切换的错误类型</strong>:</p>
-    <ul>
-      <li><code>LLM_5XX</code>——主服务 5xx</li>
-      <li><code>LLM_TIMEOUT</code>——主服务超时</li>
-      <li><code>LLM_RATE_LIMITED</code>——主服务限流</li>
-      <li><code>LLM_OVERLOADED</code>——主服务过载</li>
-    </ul>
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">策略 3 · 防雪崩</span>
-    <h4 id="sec-3.2.3" data-toc-skip>Circuit Breaker（熔断器）</h4>
-    <p><strong>适用</strong>：下游服务持续失败时，防止请求堆积把上游拖垮。</p>
-
-    <figure><div class="mermaid">
-stateDiagram-v2
-  direction LR
-  [*] --&gt; Closed
-  Closed --&gt; Open: 错误率 &gt; 50%
-  Open --&gt; HalfOpen: 5min 冷却
-  HalfOpen --&gt; Closed: 测试请求成功
-  HalfOpen --&gt; Open: 测试请求失败
-
-  note right of Closed: 正常请求
-  note right of Open: 直接失败,5min 后试
-  note right of HalfOpen: 放 1 个测试请求
-</div><figcaption>图 9.4 · 熔断器三状态机——Closed → Open → HalfOpen → Closed。</figcaption></figure>
-
-    <p><strong>三个状态</strong>:</p>
-    <ul>
-      <li><strong>Closed</strong>：正常，所有请求通过</li>
-      <li><strong>Open</strong>：熔断，直接返回错误（5 分钟冷却）</li>
-      <li><strong>Half-Open</strong>：放 1 个测试请求，成功 → Closed，失败 → Open</li>
-    </ul>
-
-    <p><strong>配置</strong>:</p>
-<pre><span>circuitBreaker</span>:
-  <span>errorThreshold</span>: <span class="oc-chip">0.5</span>      <span># 50% 错误率触发</span>
-  <span>minRequests</span>: <span class="oc-chip">10</span>         <span># 至少 10 个请求</span>
-  <span>window</span>: <span>"60s"</span>            <span># 滑动窗口</span>
-  <span>cooldown</span>: <span>"5m"</span>            <span># Open 持续</span>
-  <span>halfOpenMax</span>: <span class="oc-chip">1</span>          <span># 测试请求数</span></pre>
-
-
-</div>
-
-  <div class="oc-card">
-<span class="oc-chip">策略 4 · 不可恢复</span>
-    <h4 id="sec-3.2.4" data-toc-skip>优雅降级（Graceful Degradation）</h4>
-    <p><strong>适用</strong>：所有重试/fallback 都失败的"末日场景"——必须给用户一个体面的回复。</p>
-
-    <p><strong>降级层级</strong>（从好到差）：</p>
-
-    <table>
-      <thead><tr><th>层级</th><th>方案</th><th>用户感受</th></tr></thead>
-      <tbody>
-        <tr><td>1</td><td>完整回复（Sonnet）</td><td></td></tr>
-        <tr><td>2</td><td>简化回复（Haiku）</td><td></td></tr>
-        <tr><td>3</td><td>缓存回复（历史相似问题）</td><td></td></tr>
-        <tr><td>4</td><td>FAQ 静态回复</td><td></td></tr>
-        <tr><td>5</td><td>告知稍后重试</td><td></td></tr>
-      </tbody>
-    </table>
-
-    <p><strong>配置</strong>:</p>
-<pre><span>degradation</span>:
-  <span>tiers</span>:
-    - <span>model</span>: <span>claude-haiku-4-5</span>
-      <span>trigger</span>: <span>"primary_failed"</span>
-    - <span>source</span>: <span>cache</span>
-      <span>matchStrategy</span>: <span>semantic</span>      <span># 语义相似</span>
-      <span>minSimilarity</span>: <span class="oc-chip">0.85</span>
-    - <span>source</span>: <span>faq</span>
-      <span>file</span>: <span>faq.md</span>
-    - <span>"我暂时无法处理请求,请稍后再试 "</span></pre>
-</div>
-
-
-<!-- ============ 9.9 · 决策流程 + 案例 ============ -->
-
-  <h3 id="sec-3.3">9.3.3 决策流程 + 案例</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>决策流程把上面所有判断压成一棵可执行的树：<strong>先判断可恢复性，再选策略，最后才决定是否告警</strong>。照着走，就不会在半夜对着日志猜。</p>
-</div>
-
-  <h4 id="sec-3.3.1" data-toc-skip>决策流程</h4>
-  <figure><div class="mermaid">
-flowchart TB
-  Start["&lt;b&gt;错误发生&lt;/b&gt;"] --&gt; Q1{"可恢复?"}
-  Q1 --&gt;|否| D4["&lt;b&gt;降级&lt;/b&gt;&lt;br/&gt;静态兜底"]
-  Q1 --&gt;|是| Q2{"临时抖动?"}
-  Q2 --&gt;|是| R["&lt;b&gt;策略 1&lt;/b&gt;&lt;br/&gt;指数退避重试"]
-  Q2 --&gt;|否| Q3{"有 fallback?"}
-  Q3 --&gt;|是| F["&lt;b&gt;策略 2&lt;/b&gt;&lt;br/&gt;Fallback chain"]
-  Q3 --&gt;|否| Q4{"错误率 &gt; 50%?"}
-  Q4 --&gt;|是| CB["&lt;b&gt;策略 3&lt;/b&gt;&lt;br/&gt;熔断 5min"]
-  Q4 --&gt;|否| R
-
-  style Start fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style Q1 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style Q2 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style Q3 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style Q4 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style R fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style F fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style CB fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style D4 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-</div><figcaption>图 9.5 · 4 策略决策流程——错误先判断可恢复性，再决定走哪条路径。</figcaption></figure>
-
-  <h4 id="sec-3.3.2" data-toc-skip>案例</h4>
-
-  <h5 id="sec-11-3-1" data-toc-skip>案例 1：LLM 限流</h5>
-  <p>用户消息突然激增，Sonnet 4 触发 429。</p>
-  <ol>
-    <li>第 1 次：Sonnet 429 → 等待 1s 重试</li>
-    <li>第 2 次：Sonnet 429 → 等待 2s 重试</li>
-    <li>第 3 次：Sonnet 429 → <strong>切换 Haiku</strong>(fallback)</li>
-    <li>Haiku 成功 → 用户无感</li>
-  </ol>
-
-  <h5 id="sec-11-4-1" data-toc-skip>案例 2：LLM 持续失败</h5>
-  <p>所有 provider 都返回 5xx。</p>
-  <ol>
-    <li>请求 1-10：部分失败，错误率 < 50% → 继续重试</li>
-    <li>请求 11+：错误率 80% → <strong>熔断器触发</strong>（Open 状态）</li>
-    <li>后续 5 分钟：直接返回降级回复，不调用 LLM</li>
-    <li>5 分钟后：测试 1 个请求 → 成功 → 恢复 Closed</li>
-  </ol>
-
-  <h5 id="sec-11-5-1" data-toc-skip>案例 3：磁盘满</h5>
-  <p>SQLite 写入失败（disk full）。</p>
-  <ol>
-    <li>持久化失败 → 重试 3 次</li>
-    <li>仍失败 → <strong>告警</strong>（磁盘满）</li>
-    <li>主流程继续——内存中暂存，等磁盘恢复后持久化</li>
-    <li>用户感知不到（响应正常返回）</li>
-  </ol>
-
-
-<!-- ============ 9.10 · 可观测性 4 件套 ============ -->
-
-  <h2 id="seg-4">9.4 可观测性与 SLO</h2><div class="oc-part-lead"><strong>第四段 · 可观测性与 SLO</strong>指标、日志、追踪、告警——在用户报障之前先知道。</div><h3 id="sec-4.1">9.4.1 可观测性 4 件套</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>出了问题怎么知道？用户报障前必须知道。四件套：<strong>指标、日志、追踪、告警</strong>——缺一件，故障发现就会从「告警」退化到「用户投诉」。</p>
-</div>
-
-  <p>出了问题怎么知道？用户报障前必须知道——OpenClaw 内置的可观测性 4 件套 + 关键 SLO。</p>
-
-  <div class="oc-cards">
-<div class="oc-card">
-<div>指标 Metrics</div>
-      <div>数值型时间序列——计数、延迟、直方图。Prometheus 格式输出。</div>
-</div>
-    <div class="oc-card">
-<div>日志 Logs</div>
-      <div>结构化 JSON 日志——每条事件都带 traceId， 可关联到追踪。</div>
-</div>
-    <div class="oc-card">
-<div>追踪 Traces</div>
-      <div>跨组件追踪——OpenTelemetry 标准，可视化请求链路。</div>
-</div>
-    <div class="oc-card">
-<div>告警 Alerts</div>
-      <div>基于指标触发——PagerDuty / Slack / 邮件，分级响应。</div>
-</div>
-</div>
-
-
-<!-- ============ 9.11 · 指标 + 日志 ============ -->
-
-  <h3 id="sec-4.2">9.4.2 指标 + 日志</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>指标回答「有没有事」，日志回答「发生了什么」，追踪回答「在哪一步」。<strong>三者缺一</strong>，排查就会从「定位」退化到「翻日志猜」。</p>
-</div>
-
-  <h4 id="sec-4.2.1" data-toc-skip>指标（Metrics）</h4>
-  <p>OpenClaw 默认暴露 Prometheus 指标，端口 <code>9090/metrics</code>:</p>
-
-  <table>
-    <thead><tr><th>指标</th><th>类型</th><th>含义</th></tr></thead>
-    <tbody>
-      <tr><td><code>openclaw_messages_total</code></td><td>Counter</td><td>处理消息总数（channel 标签）</td></tr>
-      <tr><td><code>openclaw_response_time_seconds</code></td><td>Histogram</td><td>响应时间分布（分阶段）</td></tr>
-      <tr><td><code>openclaw_errors_total</code></td><td>Counter</td><td>错误总数（error_type 标签）</td></tr>
-      <tr><td><code>openclaw_tool_calls_total</code></td><td>Counter</td><td>工具调用总数（tool_name 标签）</td></tr>
-      <tr><td><code>openclaw_tokens_total</code></td><td>Counter</td><td>LLM token 消耗（input/output 标签）</td></tr>
-      <tr><td><code>openclaw_queue_size</code></td><td>Gauge</td><td>当前队列长度</td></tr>
-      <tr><td><code>openclaw_circuit_state</code></td><td>Gauge</td><td>熔断器状态（0=Closed，1=Open，2=HalfOpen）</td></tr>
-    </tbody>
-  </table>
-
-  <p><strong>Grafana 仪表盘模板</strong>（开箱即用）：</p>
-
-<pre><span># grafana/dashboards/openclaw.json</span>
-<span># 5 个核心面板:</span>
-<span>#   1. 请求量 + 错误率(双 Y 轴)</span>
-<span>#   2. P50/P95/P99 延迟</span>
-<span>#   3. Token 消耗趋势</span>
-<span>#   4. 各通道消息量(stacked area)</span>
-<span>#   5. 熔断器状态时间线</span></pre>
-
-  <h4 id="sec-4.2.2" data-toc-skip>日志（Logs）</h4>
-  <p>OpenClaw 输出 <strong>结构化 JSON 日志</strong>（默认 stdout，生产建议收 Loki / CloudWatch）：</p>
-
-<pre><span>// 单条日志示例</span>
-{
-  <span>"timestamp"</span>: <span>"2026-09-05T10:23:45.123Z"</span>,
-  <span>"level"</span>: <span>"info"</span>,
-  <span>"traceId"</span>: <span>"5f3a..."</span>,
-  <span>"sessionId"</span>: <span>"whatsapp:user1:bot123"</span>,
-  <span>"channel"</span>: <span>"whatsapp"</span>,
-  <span>"event"</span>: <span>"message_received"</span>,
-  <span>"toolCalls"</span>: <span class="oc-chip">1</span>,
-  <span>"durationMs"</span>: <span class="oc-chip">2340</span>,
-  <span>"tokens"</span>: {<span>"input"</span>: <span class="oc-chip">1250</span>, <span>"output"</span>: <span class="oc-chip">340</span>}
-}</pre>
-
-  <p><strong>日志级别</strong>:</p>
-  <ul>
-    <li><code>debug</code>——调试信息（默认关闭）</li>
-    <li><code>info</code>——关键事件（message_received / tool_called / response_sent）</li>
-    <li><code>warn</code>——降级、fallback 触发</li>
-    <li><code>error</code>——失败、超出重试</li>
-    <li><code>fatal</code>——进程级错误（立即告警）</li>
-  </ul>
-
-
-<!-- ============ 9.12 · 追踪 + 告警 ============ -->
-
-  <h3 id="sec-4.3">9.4.3 追踪 + 告警</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>追踪把散在多个服务里的调用串成一条链，告警决定什么时候叫人。两者配合，才有「<strong>用户还没投诉，我们已经知道</strong>」。</p>
-</div>
-
-  <h4 id="sec-4.3.1" data-toc-skip>追踪（Traces）</h4>
-  <p>OpenClaw 默认开启 OpenTelemetry，导出到 Jaeger / Tempo / Honeycomb：</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  T["&lt;b&gt;请求 Trace&lt;/b&gt;&lt;br/&gt;5f3a..."] --&gt; S1["&lt;b&gt;Span 1&lt;/b&gt;&lt;br/&gt;gateway.receive"]
-  S1 --&gt; S2["&lt;b&gt;Span 2&lt;/b&gt;&lt;br/&gt;agent.run"]
-  S2 --&gt; S3["&lt;b&gt;Span 3&lt;/b&gt;&lt;br/&gt;llm.invoke"]
-  S3 --&gt; S4["&lt;b&gt;Span 4&lt;/b&gt;&lt;br/&gt;tool.execute"]
-  S4 --&gt; S5["&lt;b&gt;Span 5&lt;/b&gt;&lt;br/&gt;channel.send"]
-
-  style T fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style S1 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style S2 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style S3 fill:#cffafe,stroke:#0891b2,color:#1a1f2b
-  style S4 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style S5 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-</div><figcaption>图 9.6 · 一次请求的 trace 树——每阶段是一个 span，可独立查看耗时。</figcaption></figure>
-
-  <p><strong>Span 属性</strong>（标准 OpenTelemetry）：</p>
-  <ul>
-    <li><code>openclaw.channel</code>——通道类型</li>
-    <li><code>openclaw.session.id</code>——会话 ID</li>
-    <li><code>openclaw.tool.name</code>——工具名</li>
-    <li><code>openclaw.llm.model</code>——模型名</li>
-    <li><code>openclaw.tokens.input</code>——输入 token</li>
-  </ul>
-
-  <h4 id="sec-4.3.2" data-toc-skip>告警（Alerts）</h4>
-  <p>推荐配置——基于 PromQL 的告警规则：</p>
-
-<pre><span>groups</span>:
-  - <span>name</span>: openclaw_critical
-    <span>rules</span>:
-      <span># 告警 1:错误率 &gt; 5%</span>
-      - <span>alert</span>: OpenClawHighErrorRate
-        <span>expr</span>: |
-          rate(openclaw_errors_total[5m]) /
-          rate(openclaw_messages_total[5m]) &gt; <span class="oc-chip">0.05</span>
-        <span>for</span>: <span>5m</span>
-        <span>labels</span>: { <span>severity</span>: <span class="oc-warn">warning</span> }
-        <span>annotations</span>:
-          <span>summary</span>: <span>"错误率 5 分钟内 &gt; 5%"</span>
-
-      <span># 告警 2:P99 延迟 &gt; 30s</span>
-      - <span>alert</span>: OpenClawSlowResponse
-        <span>expr</span>: |
-          histogram_quantile(<span class="oc-chip">0.99</span>,
-            rate(openclaw_response_time_seconds_bucket[5m])
-          ) &gt; <span class="oc-chip">30</span>
-        <span>for</span>: <span>10m</span>
-        <span>labels</span>: { <span>severity</span>: <span class="oc-warn">warning</span> }
-
-      <span># 告警 3:熔断器持续 Open</span>
-      - <span>alert</span>: OpenClawCircuitOpen
-        <span>expr</span>: openclaw_circuit_state == <span class="oc-chip">1</span>
-        <span>for</span>: <span>2m</span>
-        <span>labels</span>: { <span>severity</span>: <span class="oc-warn">critical</span> }
-
-      <span># 告警 4:Token 消耗异常</span>
-      - <span>alert</span>: OpenClawTokenSpike
-        <span>expr</span>: |
-          rate(openclaw_tokens_total[1h]) &gt;
-          rate(openclaw_tokens_total[24h] offset 1d) * <span class="oc-chip">3</span>
-        <span>for</span>: <span>15m</span>
-        <span>labels</span>: { <span>severity</span>: <span class="oc-warn">warning</span> }</pre>
-
-
-<!-- ============ 9.13 · 关键 SLO + 模板 + 清单 ============ -->
-
-  <h3 id="sec-4.4">9.4.4 关键 SLO + 模板 + 清单</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">错误预算</p>：99.5% 可用性 = 每月允许 ~3.6 小时停机。如果用完，新功能冻结——这是 SRE 用来平衡"速度 vs 稳定"的工具。
-
-</div>
-
-  <h4 id="sec-4.4.1" data-toc-skip>关键 SLO</h4>
-  <p>SLO（Service Level Objective）是你对用户的承诺：</p>
-
-  <table>
-    <thead><tr><th>SLO</th><th>目标</th><th>测量方式</th></tr></thead>
-    <tbody>
-      <tr><td>可用性</td><td>99.5%</td><td>成功响应 / 总请求（5min 滑动）</td></tr>
-      <tr><td>TTFT P95</td><td>&lt; 3s</td><td>首 token 时间 P95</td></tr>
-      <tr><td>总延迟 P95</td><td>&lt; 10s</td><td>完整响应 P95</td></tr>
-      <tr><td>工具成功率</td><td>&gt; 95%</td><td>tool_calls.success / tool_calls.total</td></tr>
-      <tr><td>Fallback 触发率</td><td>&lt; 5%</td><td>fallback_calls / total_calls</td></tr>
-    </tbody>
-  </table>
-
-
-
-  <h4 id="sec-4.4.2" data-toc-skip>模板与工具</h4>
-  <ul>
-    <li><strong>Grafana 仪表盘</strong>:<code>openclaw/grafana/openclaw-overview.json</code>（开箱即用）</li>
-    <li><strong>Prometheus 告警规则</strong>:<code>openclaw/prometheus/alerts.yml</code>（上文示例）</li>
-    <li><strong>OpenTelemetry Collector 配置</strong>:<code>openclaw/otel-collector-config.yaml</code></li>
-    <li><strong>健康检查端点</strong>:<code>GET /healthz</code>（200 OK 表示健康）</li>
-    <li><strong>就绪检查端点</strong>:<code>GET /readyz</code>（检查依赖）</li>
-  </ul>
-
-  <h4 id="sec-4.4.3" data-toc-skip>上线检查清单</h4>
-  <ul>
-    <li>Prometheus 已 scrape <code>:9090/metrics</code></li>
-    <li>Grafana 仪表盘已导入</li>
-    <li>日志已接 Loki / CloudWatch</li>
-    <li>Trace 已接 Jaeger / Tempo</li>
-    <li>告警已接 PagerDuty / Slack</li>
-    <li>至少 4 个告警规则（error rate / latency / circuit / token）</li>
-    <li><code>/healthz</code> 已接入 LB 健康检查</li>
-    <li>错误预算看板已建立</li>
-  </ul>
-
-
-<!-- ============ 9.14 · 总结 + 相关阅读 ============ -->
-
-  <h2 id="seg-5">9.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把失败视角的判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-5.1">9.5.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">5 类错误 × 4 类策略 × 4 件套可观测性 = 完整的"失败视角"。</p>
-    <br><br>
-    <strong>用户报障前必须知道</strong>——4 件套缺一不可。OpenClaw 内置全部，你只需要接 Prometheus + Grafana + Jaeger。
-</div>
-
-  <h3 id="sec-5.2">9.5.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>可恢复优于防御性。</strong>把错误当正常流程设计，比堆防御代码更省事也更可靠。</li>
-  <li><strong>先分类再判定。</strong>五类错误对应五套处理方式，重试不是万能药——配置错误重试一万次也没用。</li>
-  <li><strong>四个策略是四个层次：</strong>退避重试、主备链、熔断、优雅降级，逐层加码，不必一步到位。</li>
-  <li><strong>熔断不是可选项。</strong>没有熔断，一次限流就能把队列堆满，把局部故障放大成全局故障。</li>
-  <li><strong>可观测性要在上线前配好。</strong>四件套齐全，故障发现才靠告警而不是靠用户。</li>
-</ol><h3 id="sec-5.3">9.5.3 下一篇</h3><p>下一篇 <strong>第 10 篇 · 源码导览——目录树与阅读顺序</strong>：回到代码本身——5 大子项目、12 个共享库、25+ 扩展的目录树，以及一条按模块给定的阅读路径。</p><h3 id="sec-5.4">9.5.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端 端到端流程</strong></a> — 9 阶段时序图——看到每一步可能失败的位置，对应 9.4-5 的错误分类。</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — before/after_tool_call 钩子——实现 9.7 策略 1（重试）和 4（降级）的钩子级实现。</li>
-<li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型 模型与运行时</strong></a> — 4 级 fallback chain + 4 类 Runtime——9.7 策略 2 的模型层基础。</li>
-<li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能 性能与延迟</strong></a> — SLO 与延迟基线——配合 9.13 一起定义可观测的 SLO 目标。</li>
+<p>把这一篇记成一句话：按位置分类错误，按可恢复性选择重试、回退、中止或拒绝；用户侧要有明确降级；系统侧要有日志和告警。</p>
+
+<h3 id="sec-5.2">9.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>先分类，再恢复。</strong>通道、网关、模型、工具、配置五类错误，恢复动作完全不同；混在一起重试只会浪费时间。</li>
+  <li><strong>模型失败先换 Profile，再换模型。</strong>候选链和认证冷却是两层恢复，顺序不能反。</li>
+  <li><strong>中止要清理。</strong>停运行、丢排队、停子会话、发事件，缺一步都会留下孤儿状态。</li>
+  <li><strong>压缩也会失败。</strong>压缩需要独立超时和降级路径，不能假设它一定成功。</li>
+  <li><strong>降级要可见。</strong>能回就回，不能回就明确告诉用户；静默只适用于后台任务。</li>
+</ol>
+
+<h3 id="sec-5.3">9.5.3 下一篇</h3>
+<p>下一篇是第 10 篇《源码导览——目录树与阅读顺序》。前面九篇讲的是机制，最后一篇回到真实目录：仓库长什么样，核心代码在哪，按什么顺序读，想改一个功能该从哪里下手。</p>
+
+<h3 id="sec-5.4">9.5.4 相关阅读</h3>
+<ul>
+  <li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型与运行时</strong></a>：候选链、Profile 冷却与账单退避。</li>
+  <li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话与状态</strong></a>：写锁、压缩与持久化失败。</li>
+  <li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具与钩子</strong></a>：工具失败、审批拒绝与钩子阻断。</li>
+  <li><a href="/2026/11/07/openclaw-07-end-to-end/"><strong>07 · 端到端流程</strong></a>：失败在完整链路上的位置。</li>
+  <li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能与延迟</strong></a>：超时、尾部延迟与容量。</li>
 </ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">9.1 定位与原则</a><a class="reading-toc-link level-3" href="#sec-1.1">9.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">9.1.2 错误处理的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">9.1.3 模块位置</a><a class="reading-toc-link level-2" href="#seg-2">9.2 错误分类</a><a class="reading-toc-link level-3" href="#sec-2.1">9.2.1 5 大错误类别</a><a class="reading-toc-link level-3" href="#sec-2.2">9.2.2 5 大类详解</a><a class="reading-toc-link level-3" href="#sec-2.3">9.2.3 可恢复性矩阵 + 错误处理配置</a><a class="reading-toc-link level-2" href="#seg-3">9.3 恢复策略</a><a class="reading-toc-link level-3" href="#sec-3.1">9.3.1 4 类恢复策略</a><a class="reading-toc-link level-3" href="#sec-3.2">9.3.2 4 策略详解</a><a class="reading-toc-link level-3" href="#sec-3.3">9.3.3 决策流程 + 案例</a><a class="reading-toc-link level-2" href="#seg-4">9.4 可观测性与 SLO</a><a class="reading-toc-link level-3" href="#sec-4.1">9.4.1 可观测性 4 件套</a><a class="reading-toc-link level-3" href="#sec-4.2">9.4.2 指标 + 日志</a><a class="reading-toc-link level-3" href="#sec-4.3">9.4.3 追踪 + 告警</a><a class="reading-toc-link level-3" href="#sec-4.4">9.4.4 关键 SLO + 模板 + 清单</a><a class="reading-toc-link level-2" href="#seg-5">9.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">9.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">9.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">9.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">9.5.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>你的系统里，哪一类错误最容易被「重试」掩盖？重试之后看起来成功了，但实际上只是把问题推迟到了下一次？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">9.1 失败分类</a><a class="reading-toc-link level-3" href="#sec-1.1">9.1.1 五类错误</a><a class="reading-toc-link level-3" href="#sec-1.2">9.1.2 可恢复性判断</a><a class="reading-toc-link level-3" href="#sec-1.3">9.1.3 错误传播</a><a class="reading-toc-link level-2" href="#seg-2">9.2 恢复机制</a><a class="reading-toc-link level-3" href="#sec-2.1">9.2.1 模型候选链与认证冷却</a><a class="reading-toc-link level-3" href="#sec-2.2">9.2.2 中止与清理</a><a class="reading-toc-link level-3" href="#sec-2.3">9.2.3 压缩超时与写锁</a><a class="reading-toc-link level-2" href="#seg-3">9.3 可见降级</a><a class="reading-toc-link level-3" href="#sec-3.1">9.3.1 回复整形</a><a class="reading-toc-link level-3" href="#sec-3.2">9.3.2 错误话术</a><a class="reading-toc-link level-3" href="#sec-3.3">9.3.3 静默的边界</a><a class="reading-toc-link level-2" href="#seg-4">9.4 观测与运行手册</a><a class="reading-toc-link level-3" href="#sec-4.1">9.4.1 日志与运行 ID</a><a class="reading-toc-link level-3" href="#sec-4.2">9.4.2 指标与告警</a><a class="reading-toc-link level-3" href="#sec-4.3">9.4.3 上线检查清单</a><a class="reading-toc-link level-2" href="#seg-5">9.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">9.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">9.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">9.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">9.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-08-performance/"><small>← 上一篇</small><span>性能与延迟——基线与耗时分布</span></a></div><div><a href="/2026/11/07/openclaw-10-source-walkthrough/"><small>下一篇 →</small><span>源码导览——目录树与阅读顺序</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>

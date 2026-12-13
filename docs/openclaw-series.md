@@ -110,7 +110,7 @@ h2  篇.段 总结
 
 ## 图示规则
 
-本系列共有 155 张 Mermaid 图示，全部带题注（`图 X.Y · 说明`），题注随正文一并维护。
+本系列共有 24 张 Mermaid 图示，全部带题注（`图 X.Y · 说明`），题注随正文一并维护。2026-12-13 重写时从 155 张压到 24 张：原来的图示大量重复、编号跨篇串位，很多只是给列表配图；重写后每篇保留 1–4 张承担结构或时序的图，其余用段落和表格表达。
 
 - 图示写 `<figure><div class="mermaid">…</div><figcaption>…</figcaption></figure>`，不要用 `<pre class="mermaid">`。
 - **图示源码是文本，不是标记**：节点标签里的 `<br/>`、`<b>` 必须转义成 `&lt;br/&gt;`、`&lt;b&gt;` 再写进页面。直接写尖括号，浏览器会把它当元素吃掉，渲染器读到的源码里换行和加粗就没了——标签会连成一长串。
@@ -183,3 +183,47 @@ flowchart TD
 篇章编号变了，跨篇引用一并更新：模块 02 → 01 的三原则链接改指 `#sec-1.2`，模块 03/05/06 → 02 的信任模型改指 `#sec-4.1`，模块 04 → 02 的四层架构改指 `#sec-2.1`；正文里「本模块 2.2 原则一」这类自引用同步改成新编号，「相关阅读」标签里残留的旧编号（`02.4 · 架构`、`06.2 · 钩子` 等）一并清掉。
 
 正文基准同步重算。
+
+## 全系列重写（2026-12-13）
+
+十篇在 2026-11-08 做过一次结构迁移，但内容仍是多个子篇的拼接：同一篇里出现两份「本篇要点」、图示编号从别的篇章串进来（`图 4.3`、`图 8.2`）、路由与会话材料混进通道篇、`apps/gateway/src/` 与 `src/` 两种路径口径并存。这次不是润色，是按真实源码重写正文。
+
+**结构**
+
+- 每篇统一为四段正文加一段总结：定位与边界、核心链路、关键设计、工程启发（部分篇目按主题换成对应四段），最后是「一句话总结 / 本篇结论 / 下一篇 / 相关阅读」。
+- 正文以完整段落为主，列表只用于步骤和优缺点对比；每段一个小节级「本篇要点」，不再每个 h3 都重复一遍要点，每个 h3 一个「思考笔记」，笔记写具体代码观察，不重复段落结论。
+- 每篇结尾加一个开放问题，指向读者自己的系统经验，不再用「下一篇预告」收尾。
+- 每篇 21–22 个目录锚点（5 个 h2 + 16–17 个 h3），TOC 由脚本按正文 h2/h3 重新生成，与 `docs/article-manifest.json` 的 `headings` 一致。
+
+**按源码纠正的事实**
+
+- 运行时不是「5 种 Runtime（single-shot / loop / streaming / parallel / hybrid）」，而是三条执行路径：内嵌 `pi`（`runEmbeddedPiAgent()` / `runEmbeddedAttempt()`）、插件注册的 harness（如 `codex`、`claude-cli`）、ACP 外部 Agent；选择入口是 `selectAgentHarness()`。
+- 沙箱不是 `none / process / container / vm` 四档，而是 `mode`（off / non-main / all）+ `backend`（docker / ssh）+ `workspaceAccess`（none / ro / rw）+ `scope`（session / agent / shared）的组合。
+- 网关路径统一为 `src/gateway/server.impl.ts`、`src/gateway/server-methods.ts`，不再出现 `apps/gateway/src/`。
+- 仓库结构按真实快照描述：`src/` 内核、`extensions/` 一百多个能力目录、`skills/` 五十多个 Markdown 技能、`apps/` 五个原生外壳、`packages/` 三个对外 SDK；不再写「12 个共享库」。
+- 工具审批改为真实字段：`security`（deny / allowlist / full）、`ask`（off / on-miss / always）、`target`（auto / sandbox / gateway / node）、决策（allow-once / allow-always / deny）。
+- 钩子按 `src/plugins/hook-types.ts` 的真实名称与分组描述，不再使用不存在的 `src/hooks/chain.ts`。
+
+**砍掉的内容**
+
+- 通道篇删掉路由与会话生命周期（归第 5 篇），只保留通道插件、归一化、账号隔离与出站。
+- 会话篇删掉整段记忆子系统与「8 层 Prompt 栈」，改为系统提示组装、上下文守卫、压缩与重置。
+- 架构篇删掉重复的「四层架构 / 5 层状态机 / 三张重复时序图」，改为启动、入站、执行三段调用链。
+- 性能篇保留一组单机基线，但标明场景与边界，不再把示例数字写成官方 benchmark。
+- 失败篇删掉虚构的 `openclaw_*` Prometheus 指标，改为结构化日志、运行 ID 与自建告警建议。
+
+**图示与索引**
+
+- Mermaid 从 155 张压到 24 张；图内箭头与 `<br/>` 全部转义，`scripts/verify-links.cjs` 通过。
+- 重写后正文合计约 9.1 万字，不再有跨篇重复的表格和编号。
+- 首页「思考的边角」中指向 `openclaw-06-tools-hooks/#sec-2.6` 的摘记链接改指 `#sec-2.3`（结果回填与清理）。
+- `docs/article-manifest.json` 本次只重算了十篇 OpenClaw 的 `bodyHash` / `bodyLength` / `headings`；工作区里 Claude Code 与 DeepSeek Harness 系列的行由并行改动带入，未纳入本次核对。
+
+**验证**
+
+```bash
+node scripts/verify-links.cjs     # OpenClaw 相关链接与锚点全部有效
+node scripts/update-manifest.cjs  # OpenClaw 十篇不再出现在变更列表里
+```
+
+十篇 OpenClaw 的正文哈希单独核对全部通过。整站 `verify-links.cjs` 与 `verify-articles.cjs` 当前会被并行进行的 Claude Code / DeepSeek Harness 改写挡住（例如首页指向 `claude-code-25-philosophy` 的旧锚点），不属于本次范围。

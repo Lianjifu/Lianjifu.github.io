@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>第 7 篇：端到端流程——一条消息的完整旅程 | OpenClaw 源码手记</title>
-  <meta name="description" content="模块 07 · 端到端流程——一条消息的完整旅程。从发送到回复：完整 e2e 时序——把之前 6 个模块串成一条完整的消息旅程。9 个阶段 × 13 个参与者 × 全链路追踪。">
+  <meta name="description" content="用一条 Telegram 私聊把前六篇串起来：从平台事件到路由、排队、模型与工具循环、压缩、回复派发和持久化的完整时序。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="第 7 篇：端到端流程——一条消息的完整旅程">
   <meta property="og:url" content="http://lianjifu.cn/2026/11/07/openclaw-07-end-to-end/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模块 07 · 端到端流程——一条消息的完整旅程。从发送到回复：完整 e2e 时序——把之前 6 个模块串成一条完整的消息旅程。9 个阶段 × 13 个参与者 × 全链路追踪。">
+  <meta property="og:description" content="用一条 Telegram 私聊把前六篇串起来：从平台事件到路由、排队、模型与工具循环、压缩、回复派发和持久化的完整时序。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-11-07T10:00:00.000Z">
@@ -204,867 +204,286 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body openclaw-body" itemprop="articleBody">
-
 <p class="oc-lead">
-  <strong>从发送到回复：完整 e2e 时序</strong>——把之前 6 个模块串成一条完整的消息旅程。9 个阶段 × 13 个参与者 × 全链路追踪。
+  前六篇拆完之后，系统在脑子里仍然是散的：知道有通道、路由、会话、模型、工具，但不知道它们怎样首尾相接。这一篇用一个具体场景把它们装起来：一条 Telegram 私聊消息，触发一次工具调用，最后回到用户手机。所有抽象都要在这条链上找到位置，找不到就说明前面的理解有缺口。
+</p>
+<p>
+  场景选 Telegram，不是因为它最有代表性，而是因为它的路径最干净：官方 Bot API、长轮询、没有第三方桥接。这样可以把注意力放在网关内部的链路上，而不是平台协议的坑上。读完这一篇，你应该能对着源码把一条消息的每一步指出来，也能判断一次延迟或失败落在哪一段。
 </p>
 <table class="guide-card collapsed">
-    <thead>
-      <tr>
-        <th>思考维度</th>
-        <th>内容</th>
-      </tr>
-    </thead>
-    <tbody>
+  <thead>
+    <tr><th>思考维度</th><th>内容</th></tr>
+  </thead>
+  <tbody>
     <tr class="guide-card-header">
       <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>
     </tr>
     <tr>
       <td><strong>它为什么存在</strong></td>
-      <td>
-        <ul>
-          <li>六个模块分别读完，运行时仍然是散的——不知道它们怎么首尾相接</li>
-          <li>真实问题从来不是单点，而是「一条消息从进来到回复经历了什么」</li>
-          <li>需要一条可以逐段对照源码的完整时序</li>
-        </ul>
-      </td>
+      <td>模块分开讲清楚，不等于系统能跑通。真实的 bug 往往出在模块之间：路由给了错误的键、回复派发器丢了块、工具结果没有回填。只有走完整条链，才能看到这些接缝。</td>
     </tr>
     <tr>
       <td><strong>它解决什么问题</strong></td>
-      <td>
-        <ul>
-          <li>用一条具体消息把前面六个模块串起来：9 个阶段、13 个参与者</li>
-          <li>给出端到端的参与者名单与每个阶段的输入输出</li>
-          <li>提供全局视角——这是验证前六篇理解的最佳入口</li>
-        </ul>
-      </td>
+      <td>把一条消息从平台事件到最终回复的每一步串起来，标出参与者、函数、状态变化和失败点，作为读源码和排查问题的参照。</td>
     </tr>
     <tr>
       <td><strong>它在系统中的位置</strong></td>
-      <td>
-        <ul>
-          <li>全系列的汇聚点：把架构、通道、会话、模型、工具、钩子在一个场景里组合起来</li>
-          <li>场景从 WhatsApp 私聊出发，触发一次日历工具调用并返回自然语言答复</li>
-          <li>后续两篇在这条时序上加耗时维度与失败视角</li>
-        </ul>
-      </td>
+      <td>它是全系列的汇合点。第 3 到 6 篇分别讲通道、模型、会话、工具，这一篇把它们放进同一条时间线；第 8、9 篇在这条线上加耗时和失败。</td>
     </tr>
     <tr>
       <td><strong>它如何工作</strong></td>
-      <td>
-        <ul>
-          <li>九个阶段：通道接入、网关路由、Agent 启动、Prompt 组装、模型推理、工具执行、结果回填、回复生成、通道回复</li>
-          <li>阶段五到七可以循环，阶段八与九异步执行</li>
-          <li>十三个参与者按通道、网关、Agent、模型、工具、存储与出站七类分布</li>
-        </ul>
-      </td>
+      <td>平台事件 → 通道插件 → `dispatchInboundMessage()` → `resolveAgentRoute()` → `runEmbeddedPiAgent()` → harness/模型/工具循环 → 压缩与持久化 → 回复派发 → 通道出站。</td>
     </tr>
-    </tbody>
-  </table>
+  </tbody>
+</table>
 
-
-<!-- ============ 侧边 TOC(参考 01 风格) ============ -->
-
-  <div class="oc-keypoint">
+<div class="oc-keypoint">
   <h3>本篇全景</h3>
-  <p>前面六篇各自成立，但都是零件。这一篇用一条具体消息把它们装起来：<strong>一条 WhatsApp 私聊，触发一次日历工具调用，3–8 秒后回到用户手上</strong>。</p>
-  <p>整条链路记成三段九阶段：<strong>接入与路由</strong>（1–3）、<strong>组装与推理</strong>（4–7）、<strong>交付与善后</strong>（8–9）。阶段 5–6 会循环，阶段 8–9 是异步。</p>
-  <p>这一篇也是验证前面六篇的最好入口：<strong>读完能对着源码逐段核对一条消息的完整链路</strong>，并判断耗时落在哪一段、失败会停在哪一步。</p>
+  <p>一条消息的旅程可以压成三段：接入与路由、执行与循环、回复与善后。第一段决定「这条消息归谁」，第二段决定「这次运行怎么做」，第三段决定「结果怎么回去、状态怎么留下」。</p>
+  <p>链路上有三个循环或异步点。模型和工具之间是循环：模型给出工具调用，工具返回结果，模型继续推理，直到没有工具调用或达到上限。压缩可能在循环中间触发，压缩完成后原请求重试。回复派发和持久化是异步的：用户先看到文字，转录和索引随后写入。</p>
+  <p>这条链路也是排查问题的地图。消息没进来，看第一段的通道和路由；模型答非所问，看第二段的上下文和工具；回复格式不对，看第三段的派发和通道适配。把段分清楚，排查就不会在错误的层里打转。</p>
 </div>
 
 <table class="oc-overview">
   <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>
   <tbody>
-    <tr><td>本篇回答</td><td>一条消息从进来到回复，中间到底发生了什么</td></tr>
-    <tr><td>核心机制</td><td>9 个阶段 · 13 个参与者 · 31 步时序 · 8 个核心决策的实例化</td></tr>
-    <tr><td>关键数字</td><td>9 阶段 · 13 参与者 · 31 步 · 总耗时 3–8 秒</td></tr>
-    <tr><td>读完能做什么</td><td>对着源码逐段核对完整链路，判断耗时落在哪一段、失败停在哪一步</td></tr>
+    <tr><td>本篇回答</td><td>一条消息从平台事件到用户回复，中间经过了哪些函数、状态和循环</td></tr>
+    <tr><td>核心机制</td><td>入站归一化 + 路由 + 排队 + harness/模型 + 工具循环 + 压缩 + 回复派发</td></tr>
+    <tr><td>关键文件</td><td><code>src/auto-reply/dispatch.ts</code>、<code>src/routing/resolve-route.ts</code>、<code>src/agents/pi-embedded-runner/run.ts</code>、<code>src/agents/pi-embedded-subscribe.ts</code></td></tr>
+    <tr><td>读完能做什么</td><td>对着源码指出每一步的位置，判断延迟和失败落在哪一段，验证前六篇的理解</td></tr>
   </tbody>
 </table>
 
 <div class="oc-cards">
   <div class="oc-card">
-    <div>第一段 · 定位与场景</div>
-    <div>这一篇的定位、三条原则，以及那条贯穿全文的具体消息。</div>
+    <div>第一段 · 场景与参与者</div>
+    <div>一条 Telegram 私聊、参与者名单、起点和终点。</div>
   </div>
   <div class="oc-card">
     <div>第二段 · 九个阶段</div>
-    <div>九阶段概览、逐段详解、时间线与两张流程图。</div>
+    <div>接入、路由、排队、执行、工具循环、压缩、回复、善后。</div>
   </div>
   <div class="oc-card">
-    <div>第三段 · 关键环节</div>
-    <div>耗时与瓶颈、模型工具循环、完整时序图与关键步骤拆解。</div>
+    <div>第三段 · 循环与并发</div>
+    <div>模型与工具的循环、lane 排队、流式事件与持久化顺序。</div>
   </div>
   <div class="oc-card">
-    <div>收束 · 本篇结论</div>
-    <div>可以带走的结论，以及下一篇的接口。</div>
+    <div>收束 · 失败与耗时</div>
+    <div>每一步的失败点、时间花在哪、怎样验证这条链路。</div>
   </div>
 </div>
 
-<h2 id="seg-1">7.1 定位与场景</h2><div class="oc-part-lead"><strong>第一段 · 定位与场景</strong>这是全系列的汇聚点：前面六篇是零件，这一篇是装配图。</div><h3 id="sec-1.1">7.1.1 一句话定位</h3><div class="oc-keypoint">
-<h3>本篇要点</h3>
-<p class="oc-callout-lead">端到端 = 用一条具体消息，把前面 6 个模块串起来看——是"全局视角"的最佳入口。</p>本模块是 OpenClaw 文档的"汇聚点"，从一条 WhatsApp 消息出发，走完 9 个阶段、13 个参与者，把架构、通道、会话、模型、工具、钩子全串起来。
-</div><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>端到端 = 用一条具体消息，把前面 6 个模块串起来看。前六篇各自成立，但<strong>只有一条消息走完全程</strong>，才看得出它们是怎么咬合的。</p>
+<h2 id="seg-1">7.1 场景与参与者</h2><div class="oc-part-lead"><strong>第一段 · 场景与参与者</strong>先把场景钉死：谁在发消息、发到哪里、期望发生什么。后面的每一步都回到这个场景。</div>
+
+<h3 id="sec-1.1">7.1.1 一条 Telegram 私聊</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>场景越具体，链路越容易验证。不要用「用户发了一条消息」这种抽象说法，要明确通道、账号、发送者、消息内容和预期动作。否则每一步都可以含糊过去。</p>
 </div>
+<p>场景设定：用户在 Telegram 私聊里给一个已配对的 Bot 发消息：「今天下午三点提醒我开会」。Bot 由个人账号的 Telegram 通道接入，`dmScope` 配成 `per-channel-peer`，工具集里启用了提醒类工具。期望结果是：Agent 解析时间、调用提醒工具、返回一句确认，提醒在下午三点触发。</p>
+<p>这个场景包含一次工具调用，但不包含多轮复杂推理，适合观察完整链路又不会太长。如果需要观察循环，可以把问题换成「查一下我今天的日程，然后提醒我下一个会议」，这样会触发查询和提醒两次工具调用。第 7.3 节会用这个变体说明循环。</p>
 
-
-
-  <table>
-<thead>
-<tr>
-<th>指标</th>
-<th>规模</th>
-<th>代表</th>
-</tr>
-</thead>
-<tbody>
-<tr><td>个参与者</td><td><strong>13</strong></td><td>U·WA·Ch·GW·Q·AL…</td></tr>
-<tr><td>个阶段</td><td><strong>9</strong></td><td>通道接入→善后</td></tr>
-<tr><td>步时序图</td><td><strong>31</strong></td><td>完整消息流</td></tr>
-<tr><td>典型总耗时</td><td><strong>3-8s</strong></td><td>从发送到回复</td></tr>
-<tr><td>耗时占比</td><td><strong>~70%</strong></td><td>LLM 推理最大</td></tr>
-<tr><td>个场景</td><td><strong>2</strong></td><td>WhatsApp·9 步概览</td></tr>
-</tbody>
+<h3 id="sec-1.2">7.1.2 参与者</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>参与者不是「组件清单」，而是「有状态或有时序的角色」。同一个进程里的两个模块，如果在时间线上有明确的先后和消息传递，就值得分开画；只是函数调用，可以合并。</p>
+</div>
+<table>
+  <thead><tr><th>参与者</th><th>职责</th><th>关键位置</th></tr></thead>
+  <tbody>
+    <tr><td>用户与 Telegram</td><td>发送消息、接收回复</td><td>平台侧</td></tr>
+    <tr><td>通道插件</td><td>长轮询、事件解析、身份与账号判定</td><td><code>extensions/telegram/</code></td></tr>
+    <tr><td>自动回复层</td><td>入站钩子、发送策略、命令处理、回复派发</td><td><code>src/auto-reply/</code></td></tr>
+    <tr><td>路由</td><td>九级绑定匹配、会话键生成</td><td><code>src/routing/</code></td></tr>
+    <tr><td>Agent Runner</td><td>排队、上下文、harness、模型、工具循环</td><td><code>src/agents/pi-embedded-runner/</code></td></tr>
+    <tr><td>模型 Provider</td><td>推理、流式输出、工具调用</td><td>Provider 适配器</td></tr>
+    <tr><td>工具与沙箱</td><td>执行提醒工具、限制影响范围</td><td><code>src/agents/tools/</code>、<code>src/agents/sandbox/</code></td></tr>
+    <tr><td>会话存储</td><td>元数据、转录、写锁</td><td><code>src/config/sessions/</code></td></tr>
+  </tbody>
 </table>
 
-
-
-
-
-
-
-  <h3 id="sec-1.2">7.1.2 端到端流程的三个原则</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>流程三条原则：<strong>状态在网关</strong>（不依赖客户端）、<strong>阶段可观测</strong>（每一步都有事件）、<strong>失败可恢复</strong>（中断后能从检查点接上）。</p>
+<h3 id="sec-1.3">7.1.3 起点与终点</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>起点是平台事件，不是消息文本；终点是用户收到消息并且状态落盘，不是模型回复。这两个边界如果画错，链路会少掉最容易出问题的两段。</p>
 </div>
+<p>起点是 Telegram 的长轮询返回一个 `Update`。插件解析出消息、发送者、聊天类型和消息 ID，做完身份判定后，把它翻译成内部消息上下文。终点是 Telegram 的 `sendMessage` 调用成功，用户看到回复；同时，会话转录已经写入，提醒任务已经注册。只画到「模型返回文本」会漏掉出站失败和持久化失败。</p>
+<p>这条链上还有一个隐形的终点：提醒任务。它不在这次运行的回复路径上，但它是用户真正想要的结果。工具调用成功不等于提醒一定能触发；调度器、时区、任务存储都可能出错。端到端验证时，要把这个副作用也纳入检查。</p>
 
-  <table>
-<thead>
-<tr>
-<th>原则</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody>
-<tr><td><strong>具体场景 = 知识的具体化</strong></td><td>用一条真实消息走完全链路——比抽象架构图有效 10 倍。WhatsApp 日程查询是最经典的"含工具调用"场景。</td></tr>
-<tr><td><strong>阶段 5-6 是循环的</strong></td><td>模型推理 ↔ 工具执行 形成闭环，直到 LLM 输出最终答案——这就是 Agent 与单次 LLM 调用的根本区别。</td></tr>
-<tr><td><strong>单一可信网关 + 不可信执行</strong></td><td>所有消息过 Gateway 集中路由，所有外部动作走沙箱 + 钩子——这就是 OpenClaw 安全模型的物理落地点。</td></tr>
-</tbody>
-</table>
+<h2 id="seg-2">7.2 九个阶段</h2><div class="oc-part-lead"><strong>第二段 · 九个阶段</strong>把链路拆成九段，每段给出参与者、函数和状态变化。九段是同一条链上的九个时刻，不是九个服务。</div>
 
-
-
-  <h3 id="sec-1.3">7.1.3 模块位置</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>这是全系列的汇聚点：第一次读到这里，建议把 02–06 的对应小节回头对一遍；<strong>只查性能</strong>跳 7.10，<strong>只想看图</strong>跳 7.8。</p>
+<h3 id="sec-2.1">7.2.1 接入与路由</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>接入段的关键是「翻译」，路由段的关键是「判定」。翻译错了，后面全错；判定错了，消息会落到错误的会话。两段都发生在模型之前，所以它们的错误不会被模型纠正。</p>
 </div>
-
-  <figure><div class="mermaid">
-flowchart LR
-  A["&lt;b&gt;01-06 分散模块&lt;/b&gt;&lt;br/&gt;架构/通道/会话/工具/..."] --&gt; B["&lt;b&gt;07 端到端&lt;/b&gt;&lt;br&gt;完整链路串联"]
-  B --&gt; C["&lt;b&gt;08 性能&lt;/b&gt;&lt;br/&gt;耗时分布"]
-  B --&gt; D["&lt;b&gt;09 错误处理&lt;/b&gt;&lt;br/&gt;失败时怎么办"]
-  B --&gt; E["&lt;b&gt;10 源码&lt;/b&gt;&lt;br/&gt;代码层验证"]
-
-  style A fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style B fill:#0891b2,stroke:#0e7490,color:#fff,stroke-width:2px
-  style C fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style D fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-  style E fill:#eef2ff,stroke:#2563eb,color:#1a1f2b
-</div><figcaption>图 7.1 · 模块 07 是"汇聚点"——把前面模块的组件在具体场景中组合起来。</figcaption></figure>
-
-
-
-  <h3 id="sec-1.4">7.1.4 场景设定 + 13 参与者</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>场景是所有数字的锚点：一条 WhatsApp 私聊、一次日历工具调用、3–8 秒总耗时。后面的每个阶段、每张图都回到这个场景上。</p>
-</div>
-
-  <h4 id="sec-1.4.1" data-toc-skip>场景设定</h4>
-  <ul>
-    <li><strong>通道</strong>：WhatsApp DM（私聊）</li>
-    <li><strong>触发消息</strong>:<code>Hey, what's on my calendar today?</code></li>
-    <li><strong>预期路径</strong>：触发 <code>calendar.list_events</code> 工具调用，返回自然语言答复</li>
-    <li><strong>用户</strong>：已配对的个人账号（work_bot）</li>
-  </ul>
-
-  <h4 id="sec-1.4.2" data-toc-skip>13 个参与者</h4>
-  <p class="oc-metric"><strong>U 用户终端</strong><span>WhatsApp App</span></p>
-<p class="oc-metric"><strong>WA WhatsApp Cloud</strong><span>Meta 服务器</span></p>
-<p class="oc-metric"><strong>Ch 通道插件</strong><span>extensions/whatsapp/</span></p>
-<p class="oc-metric"><strong>GW 网关</strong><span>src/gateway/</span></p>
-<p class="oc-metric"><strong>Q 命令队列</strong><span>网关内进程</span></p>
-<p class="oc-metric"><strong>AL Agent Runner</strong><span>src/agents/</span></p>
-<p class="oc-metric"><strong>PB Prompt 构建器</strong><span>packages/agent-core/</span></p>
-<p class="oc-metric"><strong>PR 模型 Provider</strong><span>extensions/anthropic</span></p>
-<p class="oc-metric"><strong>TX 工具执行器</strong><span>src/tools/ + 沙箱</span></p>
-<p class="oc-metric"><strong>SM 会话管理器</strong><span>session-manager.ts</span></p>
-<p class="oc-metric"><strong>CP 压缩</strong><span>compaction.ts</span></p>
-<p class="oc-metric"><strong>SP 持久化</strong><span>SQLite</span></p>
-<p class="oc-metric"><strong>WM 出站发送器</strong><span>WhatsApp 出站</span></p>
-
-
-
-  <h2 id="seg-2">7.2 九个阶段</h2><div class="oc-part-lead"><strong>第二段 · 九个阶段</strong>9 个阶段拆成三段看：接入与路由、组装与推理、交付与善后。</div><h3 id="sec-2.1">7.2.1 9 个阶段概览</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>九个阶段记成三段更省力：<strong>接入与路由</strong>（1–3）、<strong>组装与推理</strong>（4–7）、<strong>交付与善后</strong>（8–9）。</p>
-</div>
-
-  <figure><div class="mermaid">flowchart TD
-  subgraph P1["① 接入与路由"]
-    direction LR
-    S1["&lt;b&gt;阶段 1&lt;/b&gt;&lt;br/&gt;通道接入"]
-    S2["&lt;b&gt;阶段 2&lt;/b&gt;&lt;br/&gt;网关路由"]
-    S3["&lt;b&gt;阶段 3&lt;/b&gt;&lt;br/&gt;Agent 启动"]
-    S1 --&gt; S2 --&gt; S3
-  end
-  subgraph P2["② 组装与推理"]
-    direction LR
-    S4["&lt;b&gt;阶段 4&lt;/b&gt;&lt;br/&gt;Prompt 组装"]
-    S5["&lt;b&gt;阶段 5&lt;/b&gt;&lt;br/&gt;模型推理"]
-    S6["&lt;b&gt;阶段 6&lt;/b&gt;&lt;br/&gt;工具执行"]
-    S4 --&gt; S5 --&gt; S6
-  end
-  subgraph P3["③ 交付与善后"]
-    direction LR
-    S7["&lt;b&gt;阶段 7&lt;/b&gt;&lt;br/&gt;流式 + 持久化"]
-    S8["&lt;b&gt;阶段 8&lt;/b&gt;&lt;br/&gt;通道回复"]
-    S9["&lt;b&gt;阶段 9&lt;/b&gt;&lt;br/&gt;善后"]
-    S7 --&gt; S8 --&gt; S9
-  end
-  P1 --&gt; P2 --&gt; P3
-
-  style S1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style S2 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style S3 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style S4 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style S5 fill:#cffafe,stroke:#0891b2,color:#1a1f2b
-  style S6 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style S7 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style S8 fill:#f3f4f6,stroke:#6b7280,color:#1a1f2b
-  style S9 fill:#fef3c7,stroke:#f59e0b,color:#1a1f2b</div><figcaption>图 7.2 · 9 个阶段——阶段 5-7 可循环，阶段 8-9 异步。</figcaption></figure>
-
-
-
-  <h3 id="sec-2.2">7.2.2 9 阶段详解</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>阶段详解是逐段展开的地图，每个阶段都标了参与方、输入输出和耗时。查「这一步为什么慢」，从这里开始。</p>
-</div>
-
-  <div>
-    <span class="oc-chip">阶段 1 · 通道接入</span>
-    <h4 id="sec-2.2.1" data-toc-skip>1⃣ 通道接入——消息进 Gateway</h4>
-    <p><strong>参与</strong>:U → WA → Ch</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>用户 WhatsApp App 发送消息到 Meta 服务器</li>
-      <li>Meta Webhook 推送到 <code>extensions/whatsapp/</code></li>
-      <li>规范化（去除 WhatsApp 特定字段）→ <strong>Envelope</strong></li>
-      <li>WebSocket 帧发送到 Gateway 控制平面</li>
-    </ul>
-    <p><strong>耗时</strong>:50-200ms</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 2 · 网关路由</span>
-    <h4 id="sec-2.2.2" data-toc-skip>2⃣ 网关路由——Schema + 会话 + 入队</h4>
-    <p><strong>参与</strong>:GW → Q</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>JSON Schema 校验 Envelope</li>
-      <li>解析 <code>channel:account:peer</code> → 定位 Session ID</li>
-      <li>查 <code>session.dmScope</code>（决策 1）确定会话范围</li>
-      <li>消息入队（<code>queue.mode</code> 决策 3）</li>
-    </ul>
-    <p><strong>耗时</strong>:5-20ms</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 3 · Agent 启动</span>
-    <h4 id="sec-2.2.3" data-toc-skip>3⃣ Agent 循环启动——加载 + 解析</h4>
-    <p><strong>参与</strong>:AL + SM</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>从队列取出消息</li>
-      <li>加载历史（SQLite + Markdown 记忆）</li>
-      <li>解析 model/runtime/skills（决策 2）</li>
-      <li>初始化运行栈</li>
-    </ul>
-    <p><strong>耗时</strong>:50-200ms</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 4 · Prompt 组装</span>
-    <h4 id="sec-2.2.4" data-toc-skip>4⃣ 提示词组装——8 层叠加</h4>
-    <p><strong>参与</strong>:PB</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>加载 basePrompt + skills + bootstrap</li>
-      <li>注入 memory（history summary）</li>
-      <li>追加历史 messages</li>
-      <li>附 user input + attachments</li>
-    </ul>
-    <p><strong>耗时</strong>:10-100ms</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 5 · 模型推理</span>
-    <h4 id="sec-2.2.5" data-toc-skip>5⃣ 模型推理——鉴权 + 流式</h4>
-    <p><strong>参与</strong>:PR</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>鉴权（OAuth / API Key）</li>
-      <li>发送请求到 LLM API</li>
-      <li>流式接收 token → 触发阶段 7 事件</li>
-      <li>检测 <code>tool_use</code> block → 进入阶段 6</li>
-    </ul>
-    <p><strong>耗时</strong>：1-5s（典型）</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 6 · 工具执行 · 核心</span>
-    <h4 id="sec-2.2.6" data-toc-skip>6⃣ 工具执行——钩子 + 沙箱</h4>
-    <p><strong>参与</strong>:TX</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li><code>before_tool_call</code> 钩子链（决策 4）→ 审计/阻断/改写</li>
-      <li>沙箱创建（container 级别）</li>
-      <li>执行 <code>calendar.list_events</code></li>
-      <li>返回结果 → <code>after_tool_call</code> 脱敏</li>
-    </ul>
-    <p><strong>耗时</strong>:500ms-30s</p>
-    <p><strong>可循环</strong>：模型拿到结果后，可能继续推理（回到阶段 5）</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 7 · 流式 + 持久化</span>
-    <h4 id="sec-2.2.7" data-toc-skip>7⃣ 流式输出 + 持久化——事件推送</h4>
-    <p><strong>参与</strong>：SP + 通道</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>流式 token 推到通道（<code>streaming</code> 决策 6）</li>
-      <li>检查 <code>compaction.threshold</code>（决策 5）</li>
-      <li>写入 SQLite（messages / tool_calls / events）</li>
-    </ul>
-    <p><strong>耗时</strong>：与阶段 5 并行</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 8 · 通道回复</span>
-    <h4 id="sec-2.2.8" data-toc-skip>8⃣ 通道回复——出站 + 送达回执</h4>
-    <p><strong>参与</strong>:WM → WA → U</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>最终消息格式化为 WhatsApp 模板</li>
-      <li>通过 Meta API 发送</li>
-      <li>接收送达/已读回执</li>
-    </ul>
-    <p><strong>耗时</strong>:100-500ms</p>
-  </div>
-
-  <div>
-    <span class="oc-chip">阶段 9 · 善后</span>
-    <h4 id="sec-2.2.9" data-toc-skip>9⃣ 善后——异步清理</h4>
-    <p><strong>参与</strong>:CP + Q</p>
-    <p><strong>动作</strong>:</p>
-    <ul>
-      <li>压缩超期会话（用户无感知）</li>
-      <li>更新统计 metrics</li>
-      <li>推进队列里的下一条</li>
-    </ul>
-    <p><strong>耗时</strong>：0-数秒（后台）</p>
-  </div>
-
-
-
-  <h3 id="sec-2.3">7.2.3 用户体验时间线</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">教学价值</p>：这条场景展示了 OpenClaw 的 3 个核心特征——<strong>单一可信网关</strong>（阶段 2 集中路由）、<strong>不可信执行</strong>（阶段 6 沙箱 + 钩子）、<strong>声明式策略</strong>（所有决策在 config 里）。
-
-</div>
-
-  <div>
-    <p class="oc-metric"><strong>0s</strong><span>用户在 WhatsApp 发送消息</span></p>
-    <p class="oc-metric"><strong>0.05s</strong><span>OpenClaw 收到消息（经过阶段 1-3）</span></p>
-    <p class="oc-metric"><strong>0.1s</strong><span>Prompt 组装完成（阶段 4）</span></p>
-    <p class="oc-metric"><strong>1-3s</strong><span>开始看到首个 token（阶段 5 → 7）</span></p>
-    <p class="oc-metric"><strong>2-5s</strong><span>看到工具调用 <code>calendar.list_events</code>（阶段 6）</span></p>
-    <p class="oc-metric"><strong>3-8s</strong><span>完整回复结束（阶段 7-8）</span></p>
-    <p class="oc-metric"><strong>8s+</strong><span>异步善后处理（阶段 9，用户无感知）</span></p>
-  </div>
-
-
-
-
-
-  <h3 id="sec-2.4">7.2.4 9 步流程图（鸟瞰）</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>鸟瞰图的价值在一眼看完：哪些是单向、哪两段会循环、哪两段是异步——<strong>结构问题看这张就够</strong>，细节留给详解。</p>
-</div>
-
-  <p>把上面 9 阶段压缩成一张概览图——阶段 5-6 是循环（模型 ↔ 工具），其余单向。</p>
-
-  <figure><div class="mermaid">flowchart TD
-  Start(["用户消息"]) --&gt; S1
-  S1["&lt;b&gt;1 通道接入&lt;/b&gt;&lt;br/&gt;WA → 规范化&lt;br/&gt;→ WebSocket 帧"]
-  S1 --&gt; S2
-  S2["&lt;b&gt;2 网关路由&lt;/b&gt;&lt;br/&gt;Schema + 会话解析&lt;br/&gt;+ 入队"]
-  S2 --&gt; S3
-  S3["&lt;b&gt;3 Agent 启动&lt;/b&gt;&lt;br/&gt;加载历史 + 解析 model"]
-  S3 --&gt; S4
-  S4["&lt;b&gt;4 Prompt 组装&lt;/b&gt;&lt;br/&gt;8 层叠加"]
-  S4 --&gt; S5
-  S5["&lt;b&gt;5 模型推理&lt;/b&gt;&lt;br/&gt;流式生成"]
-  S5 --&gt; Q1{"有&lt;br/&gt;tool_use?"}
-  Q1 --&gt;|是| S6
-  S6["&lt;b&gt;6 工具执行&lt;/b&gt;&lt;br/&gt;钩子 + 沙箱"]
-  S6 --&gt; S5
-  Q1 --&gt;|否| S7
-  S7["&lt;b&gt;7 持久化 + 流式&lt;/b&gt;&lt;br/&gt;SQLite + 推送通道"]
-  S7 --&gt; S8
-  S8["&lt;b&gt;8 通道回复&lt;/b&gt;&lt;br/&gt;出站 + 送达回执"]
-  S8 --&gt; S9
-  S9["&lt;b&gt;9 善后&lt;/b&gt;&lt;br/&gt;压缩 + 状态更新"]
-  S9 --&gt; End(["用户收到回复"])
-
-  style Start fill:#f3f4f6,stroke:#6b7280,color:#1a1f2b
-  style S1 fill:#dbeafe,stroke:#2563eb,color:#1a1f2b
-  style S2 fill:#ede9fe,stroke:#7c3aed,color:#1a1f2b
-  style S3 fill:#fce7f3,stroke:#c026d3,color:#1a1f2b
-  style S4 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style S5 fill:#cffafe,stroke:#0891b2,color:#1a1f2b
-  style S6 fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style S7 fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-  style S8 fill:#f3f4f6,stroke:#6b7280,color:#1a1f2b
-  style S9 fill:#fef3c7,stroke:#f59e0b,color:#1a1f2b
-  style Q1 fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style End fill:#d1fae5,stroke:#059669,color:#1a1f2b</div><figcaption>图 7.3 · 9 步流程——阶段 5-6 是循环（模型 ↔ 工具），其余单向。</figcaption></figure>
-
-
-
-  <h3 id="sec-2.5">7.2.5 9 步详解（快速卡片）</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>快速卡片是给「已经懂原理、只想查某一步」的人用的：九个阶段各一张卡，一分钟扫完。</p>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">1</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.1" data-toc-skip>通道接入</h4>
-      <p>WhatsApp/Telegram/Slack → <strong>规范化</strong> → Envelope → WebSocket 帧。</p>
-      <div>
-        <span>模块 03</span>
-        <span>50-200ms</span>
-        <span>失败：Webhook 重试</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">2</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.2" data-toc-skip>网关路由</h4>
-      <p>Schema 校验 → 会话 ID 解析（<code>channel:account:peer</code>) → <code>queue.mode</code> 入队。</p>
-      <div>
-        <span>决策 1·3</span>
-        <span>5-20ms</span>
-        <span>失败：Schema 错直接拒绝</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">3</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.3" data-toc-skip>Agent 启动</h4>
-      <p>加载历史（SQLite + Markdown） → 解析 <code>model/runtime/skills</code> → 初始化运行栈。</p>
-      <div>
-        <span>决策 2</span>
-        <span>50-200ms</span>
-        <span>失败：fallback model</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">4</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.4" data-toc-skip>Prompt 组装</h4>
-      <p>basePrompt + skills + bootstrap + memory + history + user input → 完整 Prompt。</p>
-      <div>
-        <span>决策 7</span>
-        <span>10-100ms</span>
-        <span>失败：截断历史</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">5</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.5" data-toc-skip>模型推理</h4>
-      <p>鉴权 → 流式调用 LLM → 接收 token 流 → 检测 <code>tool_use</code> block。</p>
-      <div>
-        <span>决策 2</span>
-        <span>1-5s</span>
-        <span>失败：fallback chain 重试</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">6</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.6" data-toc-skip>工具执行</h4>
-      <p><code>before_tool_call</code> 钩子 → 沙箱创建 → 执行 → <code>after_tool_call</code> 脱敏。</p>
-      <div>
-        <span>决策 4·核心</span>
-        <span>0.5-30s</span>
-        <span>失败：返回错误给 LLM</span>
-      </div>
-      <p><strong>可循环</strong>：模型拿到 tool_result 后可能继续推理，回到步骤 5。</p>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">7</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.7" data-toc-skip>持久化 + 流式推送</h4>
-      <p>流式 token 推到通道（<code>streaming</code>） → 检查压缩阈值 → 写入 SQLite。</p>
-      <div>
-        <span>决策 5·6</span>
-        <span>与步骤 5 并行</span>
-        <span>失败：WAL 模式保护</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">8</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.8" data-toc-skip>通道回复</h4>
-      <p>格式化为通道模板 → Meta/Telegram API → 接收送达/已读回执。</p>
-      <div>
-        <span>模块 03</span>
-        <span>100-500ms</span>
-        <span>失败：平台 API 重试</span>
-      </div>
-    </div>
-</div>
-</div>
-
-  <div class="oc-step">
-<p class="oc-step-num">9</p>
-<div class="oc-step-body">
-<div>
-      <h4 id="sec-2.5.9" data-toc-skip>善后</h4>
-      <p>压缩超期会话 → 更新 metrics → 推进队列里的下一条消息。</p>
-      <div>
-        <span>决策 5</span>
-        <span>0-数秒（后台）</span>
-        <span>用户无感知</span>
-      </div>
-    </div>
-</div>
-</div>
-
-
-
-  <h2 id="seg-3">7.3 关键环节</h2><div class="oc-part-lead"><strong>第三段 · 关键环节</strong>耗时落在哪、循环在哪、完整时序怎么画——把链路上最要紧的几处单独拎出来。</div><h3 id="sec-3.1">7.3.1 性能瓶颈 + 错误恢复</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">优化方向</p>：LLM 推理占大头——用更小的模型 / prompt caching / streaming / batch 处理。详见 <a href="/2026/11/07/openclaw-08-performance/">模块 08 性能</a>。
-<p><strong>要点</strong></p>
-<p class="oc-callout-lead">不可恢复的失败</p>：Schema 校验失败、配置错误、磁盘满——这些只能报错给用户。建议在生产环境配置监控告警（详见 <a href="/2026/11/07/openclaw-09-error-handling/">09.3 监控</a>）。
-</div>
-
-  <h4 id="sec-3.1.1" data-toc-skip>性能瓶颈</h4>
-  <p>从 9 步流程中识别出 4 个典型瓶颈：</p>
-
-  <table>
-    <thead><tr><th>瓶颈</th><th>位置</th><th>典型耗时</th><th>占比</th></tr></thead>
-    <tbody>
-      <tr><td><strong>LLM 推理</strong></td><td>步骤 5</td><td>1-5s</td><td>~70%</td></tr>
-      <tr><td><strong>工具调用</strong></td><td>步骤 6</td><td>0.5-30s</td><td>~25%</td></tr>
-      <tr><td><strong>Prompt 组装</strong></td><td>步骤 4</td><td>10-100ms</td><td>~2%</td></tr>
-      <tr><td><strong>通道传输</strong></td><td>步骤 1， 8</td><td>100-300ms</td><td>~3%</td></tr>
-    </tbody>
-  </table>
-
-
-
-  <h4 id="sec-3.1.2" data-toc-skip>错误恢复路径</h4>
-  <p>每个步骤都有对应的恢复策略——这就是"可恢复优于防御性"：</p>
-
-  <table>
-    <thead><tr><th>失败步骤</th><th>恢复策略</th></tr></thead>
-    <tbody>
-      <tr><td>1 通道接入</td><td>Webhook 重试 / 丢弃（超 N 次）</td></tr>
-      <tr><td>2 网关路由</td><td>Schema 错拒绝（不可恢复）</td></tr>
-      <tr><td>3 Agent 启动</td><td>回退到默认 model</td></tr>
-      <tr><td>4 Prompt 组装</td><td>截断历史 + 简化 memory</td></tr>
-      <tr><td>5 模型推理</td><td>fallback chain（模型 1→2→3）</td></tr>
-      <tr><td>6 工具执行</td><td>错误返回给 LLM，LLM 换工具</td></tr>
-      <tr><td>7 持久化</td><td>WAL 模式 + retry queue</td></tr>
-      <tr><td>8 通道回复</td><td>平台 API 重试 / 降级到邮件</td></tr>
-      <tr><td>9 善后</td><td>后台任务，不阻塞主流程</td></tr>
-    </tbody>
-  </table>
-
-
-
-
-
-  <h3 id="sec-3.2">7.3.2 模型 ↔ 工具循环</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">循环上限</p>：默认 20 轮（可在 <code>agents.defaults.maxToolRounds</code> 配置）。超出后强制结束——防止"无限循环烧 token"。
-
-</div>
-
-  <p>阶段 5-6 是 <strong>可循环</strong> 的——这就是 Agent 与 LLM 一次性调用的根本区别：</p>
-
-  <figure><div class="mermaid">
-flowchart LR
-  L["&lt;b&gt;5 模型推理&lt;/b&gt;&lt;br/&gt;生成响应"] --&gt; Q{"有 tool_use?"}
-  Q --&gt;|是| T["&lt;b&gt;6 工具执行&lt;/b&gt;&lt;br/&gt;沙箱调用"]
-  T --&gt;|"tool_result"| L
-  Q --&gt;|否| Next["&lt;b&gt;7 流式 + 持久化&lt;/b&gt;"]
-
-  style L fill:#cffafe,stroke:#0891b2,color:#1a1f2b
-  style T fill:#d1fae5,stroke:#059669,color:#1a1f2b
-  style Q fill:#fef3c7,stroke:#d97706,color:#1a1f2b
-  style Next fill:#fee2e2,stroke:#dc2626,color:#1a1f2b
-</div><figcaption>图 7.4 · 模型 ↔ 工具循环——这是 Agent 的核心特征，直至 LLM 输出最终回答。</figcaption></figure>
-
-
-
-
-
-  <h3 id="sec-3.3">7.3.3 完整 Mermaid 时序图</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>三张时序图合起来是完整的 31 步：接入与入队（1–7）、准备与推理（8–25）、交付与善后（26–31）。适合教学演示、文档插图与跨团队沟通。</p>
-</div>
-
-  <p>用 sequenceDiagram 把完整消息流画出来——适合教学演示、文档插图、跨团队沟通。31 步挤进一张图会变成一条读不完的横线，所以按三段拆开：接入与入队、Agent 准备与推理、交付与善后。</p>
-
-  <figure><div class="mermaid">sequenceDiagram
-  participant U as 用户
-  participant WA as WhatsApp
-  participant Ch as 通道插件
-  participant GW as Gateway
-  participant Q as 队列
-  participant AL as Agent
-  U-&gt;&gt;WA: 1. 发送消息
-  WA-&gt;&gt;Ch: 2. Webhook 推送
-  Ch-&gt;&gt;Ch: 3. 规范化 → Envelope
-  Ch-&gt;&gt;GW: 4. WebSocket 帧
-  GW-&gt;&gt;GW: 5. 校验 Schema + 解析 session
-  GW-&gt;&gt;Q: 6. 入队(按 queue.mode)
-  Q-&gt;&gt;AL: 7. 出队 + 触发 Agent</div><figcaption>图 7.5 · 接入与入队（1–7 步）——消息从 WhatsApp 进入 Gateway 队列并触发 Agent。</figcaption></figure><figure><div class="mermaid">sequenceDiagram
-  participant AL as Agent
-  participant PB as Prompt Builder
-  participant SP as SQLite
-  participant PR as Provider
-  participant TX as 工具
-  AL-&gt;&gt;SP: 8. 加载历史
-  SP--&gt;&gt;AL: 9. 历史消息
-  AL-&gt;&gt;PB: 10. 请求组装 Prompt
-  PB-&gt;&gt;SP: 11. 读 memory 文件
-  SP--&gt;&gt;PB: 12. memory 摘要
-  PB--&gt;&gt;AL: 13. 完整 Prompt (8 层)
-  AL-&gt;&gt;PR: 14. 调用 LLM(完整 Prompt)
-  PR--&gt;&gt;AL: 15. 流式 token(开始)
-  Note over AL,PR: token 流持续推送到通道
-  PR--&gt;&gt;AL: 16. tool_use block
-  AL-&gt;&gt;AL: 17. 触发 before_tool_call 钩子
-  Note right of AL: 钩子:审计/阻断/改写
-  AL-&gt;&gt;TX: 18. 在沙箱内执行工具
-  TX-&gt;&gt;TX: 19. 创建容器沙箱
-  TX--&gt;&gt;AL: 20. tool_result
-  AL-&gt;&gt;AL: 21. 触发 after_tool_call 钩子
-  Note right of AL: 钩子:脱敏/审计
-  AL-&gt;&gt;PR: 22. 携带 tool_result 继续
-  PR--&gt;&gt;AL: 23. 最终响应(无 tool_use)
-  AL-&gt;&gt;SP: 24. 写入 messages/tool_calls/events
-  SP--&gt;&gt;AL: 25. 持久化完成</div><figcaption>图 7.6 · Agent 准备与推理（8–25 步）——历史加载、Prompt 组装、模型推理与工具调用循环。</figcaption></figure><figure><div class="mermaid">sequenceDiagram
-  participant U as 用户
-  participant WA as WhatsApp
-  participant Ch as 通道插件
-  participant AL as Agent
-  participant CP as Compressor
-  participant SP as SQLite
-  participant Q as 队列
-  AL-&gt;&gt;Ch: 26. 推送最终回复
-  Ch-&gt;&gt;WA: 27. 出站 API
-  WA-&gt;&gt;U: 28. 用户看到回复
-  AL-&gt;&gt;CP: 29. 异步压缩检查
-  CP-&gt;&gt;SP: 30. 归档超期会话
-  AL-&gt;&gt;Q: 31. 推进下一条消息
-  Note over U,CP: 主流程总耗时 3-8s</div><figcaption>图 7.7 · 交付与善后（26–31 步）——回复送达、异步压缩与下一条消息推进。</figcaption></figure>
-<p class="note-meta">三张图合起来是完整的 31 步。会话管理器（SM）与出站发送器（WM）的动作并入了相邻步骤，13 个参与者的完整对照见 <a href="#sec-4.2">7.4.2 参与者名单</a>。</p>
-
-  <h4 id="sec-3.3.1" data-toc-skip>参与者对照表</h4>
-  <table>
-    <thead><tr><th>标识</th><th>角色</th><th>位置</th></tr></thead>
-    <tbody>
-      <tr><td>U</td><td>用户终端</td><td>WhatsApp App</td></tr>
-      <tr><td>WA</td><td>WhatsApp Cloud</td><td>Meta 服务器</td></tr>
-      <tr><td>Ch</td><td>通道插件</td><td><code>extensions/whatsapp/</code></td></tr>
-      <tr><td>GW</td><td>网关</td><td><code>src/gateway/</code></td></tr>
-      <tr><td>Q</td><td>命令队列</td><td>网关内进程</td></tr>
-      <tr><td>AL</td><td>Agent Runner</td><td><code>src/agents/</code></td></tr>
-      <tr><td>PB</td><td>Prompt Builder</td><td><code>packages/agent-core/</code></td></tr>
-      <tr><td>PR</td><td>Provider</td><td><code>extensions/anthropic</code> 等</td></tr>
-      <tr><td>TX</td><td>工具执行器</td><td><code>src/tools/</code> + 沙箱</td></tr>
-      <tr><td>SP</td><td>持久化层</td><td>SQLite (WAL)</td></tr>
-      <tr><td>CP</td><td>压缩器</td><td><code>compaction.ts</code></td></tr>
-    </tbody>
-  </table>
-
-
-
-  <h3 id="sec-3.4">7.3.4 关键步骤拆解 + 4 个亮点</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>关键步骤按耗时分组拆解：1–6 步是通道与路由，7–13 步是 Agent 准备，14–23 步是模型与工具循环，24–28 步是回复与持久化，29–31 步是异步善后。</p>
-</div>
-
-  <h4 id="sec-3.4.1" data-toc-skip>关键步骤拆解</h4>
-
-  <div class="oc-card">
-<h4 id="sec-3.4.2" data-toc-skip>步骤 1-6 · 消息进 Gateway（50-200ms）</h4>
-    <p>用户消息从手机 → WhatsApp 服务器 → 通道插件 → Gateway 队列。</p>
-    <p><strong>关键决策</strong>:<code>session.dmScope</code>（决策 1）、<code>queue.mode</code>（决策 3）</p>
-</div>
-
-  <div class="oc-card">
-<h4 id="sec-3.4.3" data-toc-skip>步骤 7-13 · Agent 准备（50-300ms）</h4>
-    <p>从队列取出 → 加载历史 → 组装 8 层 Prompt → 准备调用 LLM。</p>
-    <p><strong>关键决策</strong>:<code>model</code> 选择（决策 2）、<code>systemPrompt</code> 配置（决策 7）</p>
-</div>
-
-  <div class="oc-card">
-<h4 id="sec-3.4.4" data-toc-skip>步骤 14-23 · 模型 ↔ 工具循环（1-30s）</h4>
-    <p>LLM 推理 → 流式推送 → 检测 <code>tool_use</code> → 钩子拦截 → 沙箱执行 → 回到 LLM。</p>
-    <p><strong>关键决策</strong>：钩子（决策 4）、沙箱级别、<code>compaction.threshold</code>（决策 5）</p>
-</div>
-
-  <div class="oc-card">
-<h4 id="sec-3.4.5" data-toc-skip>步骤 24-28 · 回复与持久化（200-500ms）</h4>
-    <p>写入 SQLite → 通道出站 → 用户看到消息。</p>
-    <p><strong>关键决策</strong>:<code>streaming</code>（决策 6）</p>
-</div>
-
-  <div class="oc-card">
-<h4 id="sec-3.4.6" data-toc-skip>步骤 29-31 · 异步善后（后台）</h4>
-    <p>压缩超期会话、更新 metrics、推进下一条消息——用户无感知。</p>
-</div>
-
-  <h4 id="sec-3.4.7" data-toc-skip>4 个亮点</h4>
-  <ol>
-    <li><strong>步骤 5 集中路由</strong>：所有消息都过 Gateway Schema 校验——这是 OpenClaw 单一可信入口的核心。</li>
-    <li><strong>步骤 17/21 钩子拦截</strong>：工具调用的审计/阻断/脱敏都在这两个步骤——安全模型的物理落地点。</li>
-    <li><strong>步骤 18 沙箱隔离</strong>：哪怕模型被注入，工具也只能在容器内乱搞——这是"不可信执行"的边界。</li>
-    <li><strong>步骤 29 异步善后</strong>：压缩不阻塞用户响应，这是"流式先于善后"的体现。</li>
-  </ol>
-
-
-
-  <h3 id="sec-3.5">7.3.5 Mermaid 源码</h3><div class="thinking-note">
-<h3>思考笔记</h3>
-<p>图能改，链路不能乱：改这张图之前先确认哪一段的参与者被合并了——参与者一多就会超宽，<strong>分图是最省事的办法</strong>。</p>
-</div>
-
-  <p>如果想自己修改这张图，直接复制下面的 Mermaid 源码：</p>
-
-<pre><span># OpenClaw 完整时序图 · Mermaid 源码</span>
-<span>sequenceDiagram</span>
+<p>第一段，Telegram 插件从长轮询拿到 `Update`，校验 Bot Token 和更新类型，解析发送者、聊天 ID、消息 ID 和文本。它还要判断这个消息是不是重复投递、是不是编辑消息、是不是群里需要提及的消息。解析完成后，插件把结果组装成内部消息上下文。</p>
+<p>第二段，`dispatchInboundMessage()` 补齐上下文，执行入站钩子，判断发送策略。如果消息来自未配对用户，配对流程会在这里介入；如果命中重置命令，会话会在这里切换；如果命中发送策略的拒绝规则，消息会在这里终止。通过之后，消息进入 Agent 运行。</p>
+<p>第三段，`resolveAgentRoute()` 按九级绑定匹配选出 Agent，再按 `dmScope` 和 `identityLinks` 生成会话键。这个键决定消息落到哪个会话，也决定后面加载哪份历史。路由结果还会算出主会话键和最后路由策略，供回复和心跳使用。</p>
+<figure><div class="mermaid">sequenceDiagram
   autonumber
-  participant U as 用户
-  participant WA as WhatsApp
-  participant Ch as 通道插件
-  participant GW as Gateway
-  participant Q as 队列
-  participant AL as Agent
-  participant PB as Prompt Builder
-  participant PR as Provider
-  participant TX as 工具
-  participant SP as SQLite
-  participant CP as Compressor
+  participant TG as Telegram
+  participant CH as Telegram 插件
+  participant DP as dispatchInboundMessage
+  participant RT as resolveAgentRoute
+  participant Q as lane 队列
 
-  U-&gt;&gt;WA: 发送消息
-  WA-&gt;&gt;Ch: Webhook
-  Ch-&gt;&gt;Ch: 规范化
-  Ch-&gt;&gt;GW: WebSocket 帧
-  GW-&gt;&gt;GW: Schema 校验
-  GW-&gt;&gt;Q: 入队
-  Q-&gt;&gt;AL: 出队
-  AL-&gt;&gt;SP: 加载历史
-  SP--&gt;&gt;AL: 历史
-  AL-&gt;&gt;PB: 组装 Prompt
-  PB-&gt;&gt;SP: 读 memory
-  SP--&gt;&gt;PB: memory
-  PB--&gt;&gt;AL: Prompt (8 层)
-  AL-&gt;&gt;PR: 调用 LLM
-  PR--&gt;&gt;AL: 流式 token
-  PR--&gt;&gt;AL: tool_use
-  AL-&gt;&gt;AL: before_tool_call 钩子
-  AL-&gt;&gt;TX: 沙箱执行
-  TX--&gt;&gt;AL: tool_result
-  AL-&gt;&gt;AL: after_tool_call 钩子
-  AL-&gt;&gt;PR: 继续推理
-  PR--&gt;&gt;AL: 最终响应
-  AL-&gt;&gt;SP: 写入
-  AL-&gt;&gt;Ch: 推送回复
-  Ch-&gt;&gt;WA: 出站
-  WA-&gt;&gt;U: 用户看到
-  AL-&gt;&gt;CP: 异步压缩
-  CP-&gt;&gt;SP: 归档</pre>
+  TG-&gt;&gt;CH: Update(消息)
+  CH-&gt;&gt;CH: 校验 + 解析 + 身份判定
+  CH-&gt;&gt;DP: MsgContext
+  DP-&gt;&gt;DP: 入站钩子 + 发送策略
+  DP-&gt;&gt;RT: channel / account / peer
+  RT--&gt;&gt;DP: agentId + sessionKey
+  DP-&gt;&gt;Q: 提交一次运行</div><figcaption>图 7.1 · 接入与路由。这一段决定消息归谁，模型还没有参与。</figcaption></figure>
 
-
-
-  <h2 id="seg-4">7.4 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把整条链路的判断收成几条结论，并交代下一篇的接口。</div>
-
-  <h3 id="sec-4.1">7.4.1 一句话总结</h3>
-  <div class="thinking-note">
-<h3>思考笔记</h3>
-<p class="oc-callout-lead">一条 WhatsApp 消息 = 9 个阶段 × 13 个参与者 × 31 步时序 × 8 个核心决策 × 4 个设计哲学的实例化。</p>
-    <br><br>
-    理解这条场景 = 理解 OpenClaw 怎么把"用户问一句"变成"系统安全地行动"。本模块是文档的"汇聚点"——用 1 页把前面 6 个模块串成一张图。
+<h3 id="sec-2.2">7.2.2 排队与执行</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>`runEmbeddedPiAgent()` 的第一件事是排队，不是调模型。先 session lane，再 global lane。同一会话串行，不同会话并行，全局再设一个并发上限。这个顺序决定了消息在高峰期的行为。</p>
 </div>
+<p>第四段，`runEmbeddedPiAgent()` 解析会话 lane 和全局 lane，把任务排进队列。同一会话的任务会等前一个运行结束，避免转录并发写；不同会话可以并行，但受全局并发上限约束。排队时间不算模型延迟，但在高峰期会明显拉长用户等待。</p>
+<p>第五段，任务出队后，函数解析工作区、加载插件、执行 `before_agent_reply` 钩子、选择 harness、解析模型、准备认证 Profile。这一步不调用模型，但决定了用哪个执行器、哪个模型、哪份凭据。任何一项解析失败，都会在进入模型前终止。</p>
+<p>第六段，`runEmbeddedAttempt()` 组装上下文：系统提示、工具 schema、技能列表、历史、记忆、附件。它还会解析沙箱上下文，决定工作区在沙箱里的权限。上下文组装完成后，才向 Provider 发起请求。</p>
 
-  <h3 id="sec-4.2">7.4.2 本篇结论</h3><ol class="oc-points">
-  <li><strong>前六篇是零件，这一篇是装配图。</strong>只有一条消息走完全程，才看得出各模块的接口是怎么咬合的。</li>
-  <li><strong>九个阶段记三段：</strong>接入与路由（1–3）、组装与推理（4–7）、交付与善后（8–9）。</li>
-  <li><strong>阶段 5–6 会循环，阶段 8–9 是异步。</strong>这两条决定了耗时结构，也决定了「用户看到回复」和「系统真正收尾」不是同一时刻。</li>
-  <li><strong>总耗时 3–8 秒里大头在模型推理。</strong>工具调用与路由只占毫秒到百毫秒级——优化前先看占比。</li>
-  <li><strong>31 步是 8 个核心决策的实例化。</strong>每个决策在链路上都对应具体的一步，对照着看最省力。</li>
-</ol><h3 id="sec-4.3">7.4.3 下一篇</h3><p>下一篇 <strong>第 8 篇 · 性能与延迟——基线与耗时分布</strong>：给这条链路装上刻度——9 阶段耗时分布、P50/P95/P99 波动，以及五类优化的优先级。</p><h3 id="sec-4.4">7.4.4 相关阅读</h3>
-  <ul>
-<li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 通道 消息通道</strong></a> — 阶段 1 + 8 详解——Envelope 归一化、出站消息的块到平台映射。</li>
-<li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型 模型与运行时</strong></a> — 阶段 5 的 LLM 调用——4 级模型选择 + Fallback 链路。</li>
-<li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具 工具与钩子</strong></a> — 阶段 6 详解——钩子拦截、沙箱执行、4 级沙箱 + 5 类超时。</li>
-<li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能 性能与延迟</strong></a> — 9 步耗时分布、TTFT 优化、prompt caching、流式策略。</li>
+<h3 id="sec-2.3">7.2.3 模型与工具循环</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>模型和工具之间是一个循环，不是一次调用。模型可能先查日程，再决定提醒时间，再调用提醒工具，最后总结。每一轮工具结果都会回填，改变下一轮的输入。</p>
+</div>
+<p>第七段，Provider 返回流式事件：助手文本增量、工具调用、生命周期信号。订阅器把事件分成三路，分别推给回复派发器、工具执行器和运行状态。模型如果只返回文本，循环结束；如果返回工具调用，进入第八段。</p>
+<p>第八段，工具执行。参数先按 schema 校验，再经过 `before_tool_call` 钩子、工具策略和执行审批，最后在沙箱里执行。结果经过截断、脱敏和持久化，回填给模型。模型拿到结果后继续推理，可能再次调用工具，直到没有工具调用或达到轮次上限。</p>
+<p>第九段，压缩与收尾。如果上下文接近上限，压缩会在这里触发；压缩生成摘要，写回转录，原请求重试。运行结束后，助手文本、工具结果和用量被写入转录，回复派发器发出最终负载。</p>
+<figure><div class="mermaid">sequenceDiagram
+  autonumber
+  participant AR as runEmbeddedPiAgent
+  participant AT as runEmbeddedAttempt
+  participant PR as Provider
+  participant TL as 工具
+  participant SS as 会话存储
+  participant OUT as ReplyDispatcher
+
+  AR-&gt;&gt;AT: 单次尝试
+  AT-&gt;&gt;AT: 组装上下文 + 沙箱
+  AT-&gt;&gt;PR: 请求
+  PR--&gt;&gt;AT: 流式文本
+  PR--&gt;&gt;AT: tool_use
+  AT-&gt;&gt;TL: 校验 + 策略 + 执行
+  TL--&gt;&gt;AT: tool_result
+  AT-&gt;&gt;PR: 携带结果继续
+  PR--&gt;&gt;AT: 最终文本
+  AT-&gt;&gt;SS: 写入转录
+  AT--&gt;&gt;OUT: 最终负载
+  OUT--&gt;&gt;OUT: 分块 + 发送</div><figcaption>图 7.2 · 执行与循环。工具结果回填后，模型可能继续推理；持久化和回复派发在循环结束后完成。</figcaption></figure>
+
+<h3 id="sec-2.4">7.2.4 回复与善后</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>用户看到回复和系统完成持久化不是同一时刻。回复派发可以边生成边发送，转录写入通常在运行结束后；如果进程在这之间崩溃，用户看到了回复，历史却可能缺一段。</p>
+</div>
+<p>回复派发器把助手文本按块合并，调用 Telegram 插件的发送函数。插件把文本转成 Telegram 消息，处理 MarkdownV2 转义、消息长度限制和重试。流式模式下，插件可能编辑同一条消息；普通模式下，块会作为独立消息发送。发送成功后，派发器统计块数和最终负载。</p>
+<p>善后包括几件事：把运行结果写入转录，更新会话元数据，触发记忆刷新或索引，推进队列里的下一条消息。提醒工具可能已经注册了一个定时任务，这个任务由调度器在后台执行，不阻塞当前回复。所有这些副作用都应该能在日志里找到对应记录，否则端到端验证会缺一块。</p>
+
+<h2 id="seg-3">7.3 循环与并发</h2><div class="oc-part-lead"><strong>第三段 · 循环与并发</strong>这条链路里有两个容易混淆的循环：模型与工具的循环，以及消息在 lane 里的排队。前者影响一次运行的长度，后者影响多条消息的顺序。</div>
+
+<h3 id="sec-3.1">7.3.1 模型与工具的循环</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>循环的终止条件有三个：模型不再调用工具、达到最大轮次、运行被中止。三个条件都要有，缺一个就可能在异常情况下无限循环。</p>
+</div>
+<p>每次模型返回工具调用，Agent 循环就执行工具并把结果回填，然后再次请求模型。这个过程会重复，直到模型返回纯文本、达到配置的最大轮次，或者收到中止信号。最大轮次是硬上限，防止模型在工具之间来回打转；中止信号来自用户、超时或网关关闭。</p>
+<p>循环中间还可能插入压缩。如果工具结果太大，上下文接近上限，压缩会在下一次模型请求前触发。压缩会改变历史，但不改变当前运行的意图；压缩完成后，原请求用新的上下文重试。这个重试对用户透明，但会增加延迟。</p>
+
+<h3 id="sec-3.2">7.3.2 lane 排队</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>lane 解决的是「同一会话不能并发」和「全局不能无限并发」两个问题。它是命令队列，不是线程池；任务的执行仍然是单进程内的异步调用。</p>
+</div>
+<p>`resolveSessionLane()` 把会话键加上 `session:` 前缀，保证同一会话的任务落在同一个 lane。`resolveGlobalLane()` 返回全局 lane，cron 任务会被映射到 `cron-nested`，避免和普通任务互相阻塞。任务先入 session lane，再入 global lane，两层都通过后才执行。</p>
+<p>这个设计带来一个实际效果：同一会话的消息严格按到达顺序处理，不同会话可以并行。如果 Alice 发了一条慢查询，Bob 的消息不会被它阻塞；但如果 Alice 连发两条，第二条必须等第一条结束。这个语义对聊天场景很重要，也是会话一致性的基础。</p>
+
+<h3 id="sec-3.3">7.3.3 流式事件与持久化顺序</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>流式输出和持久化是两条独立的路径。前者追求低延迟，后者追求完整；两者之间没有强同步。理解这一点，才能解释「用户看到了回复，但历史里没有」这类现象。</p>
+</div>
+<p>订阅器把 Provider 的事件分成三路：`assistant` 是文本增量，`tool` 是工具调用状态，`lifecycle` 是开始、结束和错误。回复派发器消费 `assistant` 和 `tool`，按块发送；运行状态消费 `lifecycle`，更新 UI 和日志。持久化在运行结束后写入转录，或者在压缩时写入摘要。</p>
+<p>这个顺序意味着，如果进程在回复发送后、转录写入前崩溃，用户看到了回复，历史却可能缺这一段。系统可以通过重放或补偿来修复，但不是强一致。对个人助手来说，这个取舍可以接受；对审计要求高的场景，需要额外的写前日志或同步持久化。</p>
+
+<h2 id="seg-4">7.4 失败与耗时</h2><div class="oc-part-lead"><strong>收束 · 失败与耗时</strong>同一条链，换两个视角看：每一步可能怎么失败，时间又花在哪一段。这两节是第 8、9 篇的接口。</div>
+
+<h3 id="sec-4.1">7.4.1 每一步的失败点</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>失败点要按「谁能恢复」分类。通道重试、模型回退、工具换方案，是系统能自动处理的；配置错误、权限拒绝、Schema 不合法，通常要人介入。混在一起重试，只会浪费时间。</p>
+</div>
+<table>
+  <thead><tr><th>阶段</th><th>典型失败</th><th>默认处理</th></tr></thead>
+  <tbody>
+    <tr><td>平台接入</td><td>网络断开、Token 失效、限流</td><td>重连、退避、告警</td></tr>
+    <tr><td>归一化</td><td>字段缺失、附件下载失败</td><td>降级为文本或拒绝</td></tr>
+    <tr><td>路由</td><td>没有匹配绑定、会话键异常</td><td>落到默认 Agent 或报错</td></tr>
+    <tr><td>排队</td><td>队列满、任务超时</td><td>拒绝或等待</td></tr>
+    <tr><td>模型</td><td>限流、过载、欠费、上下文溢出</td><td>换 Profile、换模型、压缩</td></tr>
+    <tr><td>工具</td><td>参数错、审批拒绝、沙箱失败</td><td>回填错误、让模型换方案</td></tr>
+    <tr><td>回复</td><td>平台限流、格式不支持、连接断</td><td>重试、降级为纯文本</td></tr>
+    <tr><td>持久化</td><td>磁盘满、写锁超时</td><td>重试、告警、保留内存状态</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sec-4.2">7.4.2 时间花在哪</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>这条链上，网关本地处理通常是毫秒级，模型推理是秒级，工具调用取决于外部服务。优化前先量占比，不要凭感觉改路由或队列。</p>
+</div>
+<p>接入、归一化、路由、排队、上下文组装加起来通常在几十到几百毫秒；模型推理取决于 Provider 和回复长度，通常在一秒到几秒；工具调用取决于外部 API，可能几百毫秒到几十秒；回复发送取决于平台，通常几百毫秒。压缩是额外的，可能增加数秒。</p>
+<p>第 8 篇会给出更细的基线和波动范围。这里只需要记住一个判断：如果用户抱怨「慢」，先看模型和工具，再看通道；如果抱怨「没反应」，先看接入和排队；如果抱怨「答得不对」，看上下文和工具结果。</p>
+
+<h3 id="sec-4.3">7.4.3 怎么验证这条链路</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>验证端到端，不要只看最终回复。要在每一步留下可观察的信号：入站日志、路由结果、运行 ID、工具调用记录、回复发送结果。缺哪一段，就在哪一段加日志。</p>
+</div>
+<ol class="oc-points">
+  <li><strong>发一条最小消息。</strong>不带附件、不触发工具，确认接入、路由、模型和回复都通。</li>
+  <li><strong>加一次工具调用。</strong>确认工具被选中、参数正确、结果回填、回复引用了结果。</li>
+  <li><strong>查会话转录。</strong>确认用户消息、助手回复、工具调用和结果都写入，sessionId 与元数据一致。</li>
+  <li><strong>制造一次失败。</strong>断开通道、用错模型、拒绝审批，确认失败被分类、日志可查、用户收到可理解的错误。</li>
+  <li><strong>观察耗时。</strong>在每一步打时间戳，确认瓶颈在模型、工具还是通道，而不是凭感觉优化。</li>
+</ol>
+
+<h2 id="seg-5">7.5 总结</h2><div class="oc-part-lead"><strong>收束 · 本篇结论</strong>把整条链路的判断收成几条可以带走的结论，并交代下一篇的接口。</div>
+
+<h3 id="sec-5.1">7.5.1 一句话总结</h3>
+<div class="thinking-note">
+  <h3>思考笔记</h3>
+  <p>一条消息的旅程，本质上是三次判定：归谁、怎么跑、怎么回。三次判定分别落在路由、执行器和回复派发器上。</p>
+</div>
+<p>把这一篇记成一句话：平台事件经通道翻译成内部消息，路由决定会话，执行器完成模型与工具的循环，回复派发器把结果送回平台，持久化在后台留下记录。</p>
+
+<h3 id="sec-5.2">7.5.2 本篇结论</h3>
+<ol class="oc-points">
+  <li><strong>端到端不是模块清单，是时间线。</strong>每个模块都要在时间线上有位置，找不到位置就说明理解有缺口。</li>
+  <li><strong>模型与工具是循环。</strong>终止条件有三个：无工具调用、达到轮次上限、收到中止信号。缺一个都可能失控。</li>
+  <li><strong>lane 决定消息顺序。</strong>同一会话串行，不同会话并行，全局有并发上限；这是会话一致性的基础。</li>
+  <li><strong>流式与持久化不同步。</strong>用户看到回复和系统写入历史不是同一时刻，崩溃时可能出现「看到了但没记住」。</li>
+  <li><strong>失败要按可恢复性分类。</strong>能自动恢复的重试，不能恢复的告警；混在一起只会浪费时间。</li>
+</ol>
+
+<h3 id="sec-5.3">7.5.3 下一篇</h3>
+<p>下一篇是第 8 篇《性能与延迟——基线与耗时分布》。它会给这条链路装上刻度：每一段花多少时间，波动有多大，优化应该先动哪里。第 9 篇则从失败视角看同一条链路。</p>
+
+<h3 id="sec-5.4">7.5.4 相关阅读</h3>
+<ul>
+  <li><a href="/2026/11/07/openclaw-03-channels/"><strong>03 · 消息通道</strong></a>：接入段的归一化与身份判定。</li>
+  <li><a href="/2026/11/07/openclaw-04-models-runtimes/"><strong>04 · 模型与运行时</strong></a>：执行段的 harness、模型与凭据选择。</li>
+  <li><a href="/2026/11/07/openclaw-05-sessions/"><strong>05 · 会话与状态</strong></a>：上下文组装、压缩与持久化。</li>
+  <li><a href="/2026/11/07/openclaw-06-tools-hooks/"><strong>06 · 工具与钩子</strong></a>：工具调用与拦截链路。</li>
+  <li><a href="/2026/11/07/openclaw-08-performance/"><strong>08 · 性能与延迟</strong></a>：同一条链路的耗时分布。</li>
 </ul>
-
-
-
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">7.1 定位与场景</a><a class="reading-toc-link level-3" href="#sec-1.1">7.1.1 一句话定位</a><a class="reading-toc-link level-3" href="#sec-1.2">7.1.2 端到端流程的三个原则</a><a class="reading-toc-link level-3" href="#sec-1.3">7.1.3 模块位置</a><a class="reading-toc-link level-3" href="#sec-1.4">7.1.4 场景设定 + 13 参与者</a><a class="reading-toc-link level-2" href="#seg-2">7.2 九个阶段</a><a class="reading-toc-link level-3" href="#sec-2.1">7.2.1 9 个阶段概览</a><a class="reading-toc-link level-3" href="#sec-2.2">7.2.2 9 阶段详解</a><a class="reading-toc-link level-3" href="#sec-2.3">7.2.3 用户体验时间线</a><a class="reading-toc-link level-3" href="#sec-2.4">7.2.4 9 步流程图（鸟瞰）</a><a class="reading-toc-link level-3" href="#sec-2.5">7.2.5 9 步详解（快速卡片）</a><a class="reading-toc-link level-2" href="#seg-3">7.3 关键环节</a><a class="reading-toc-link level-3" href="#sec-3.1">7.3.1 性能瓶颈 + 错误恢复</a><a class="reading-toc-link level-3" href="#sec-3.2">7.3.2 模型 ↔ 工具循环</a><a class="reading-toc-link level-3" href="#sec-3.3">7.3.3 完整 Mermaid 时序图</a><a class="reading-toc-link level-3" href="#sec-3.4">7.3.4 关键步骤拆解 + 4 个亮点</a><a class="reading-toc-link level-3" href="#sec-3.5">7.3.5 Mermaid 源码</a><a class="reading-toc-link level-2" href="#seg-4">7.4 总结</a><a class="reading-toc-link level-3" href="#sec-4.1">7.4.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-4.2">7.4.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-4.3">7.4.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-4.4">7.4.4 相关阅读</a></nav></details></aside>
+<blockquote>
+  <p>如果让你给这条链路加一个观测点，你会加在哪一步？是入站、路由、模型、工具，还是回复发送？为什么那一步最值得被看见？</p>
+</blockquote>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">7.1 场景与参与者</a><a class="reading-toc-link level-3" href="#sec-1.1">7.1.1 一条 Telegram 私聊</a><a class="reading-toc-link level-3" href="#sec-1.2">7.1.2 参与者</a><a class="reading-toc-link level-3" href="#sec-1.3">7.1.3 起点与终点</a><a class="reading-toc-link level-2" href="#seg-2">7.2 九个阶段</a><a class="reading-toc-link level-3" href="#sec-2.1">7.2.1 接入与路由</a><a class="reading-toc-link level-3" href="#sec-2.2">7.2.2 排队与执行</a><a class="reading-toc-link level-3" href="#sec-2.3">7.2.3 模型与工具循环</a><a class="reading-toc-link level-3" href="#sec-2.4">7.2.4 回复与善后</a><a class="reading-toc-link level-2" href="#seg-3">7.3 循环与并发</a><a class="reading-toc-link level-3" href="#sec-3.1">7.3.1 模型与工具的循环</a><a class="reading-toc-link level-3" href="#sec-3.2">7.3.2 lane 排队</a><a class="reading-toc-link level-3" href="#sec-3.3">7.3.3 流式事件与持久化顺序</a><a class="reading-toc-link level-2" href="#seg-4">7.4 失败与耗时</a><a class="reading-toc-link level-3" href="#sec-4.1">7.4.1 每一步的失败点</a><a class="reading-toc-link level-3" href="#sec-4.2">7.4.2 时间花在哪</a><a class="reading-toc-link level-3" href="#sec-4.3">7.4.3 怎么验证这条链路</a><a class="reading-toc-link level-2" href="#seg-5">7.5 总结</a><a class="reading-toc-link level-3" href="#sec-5.1">7.5.1 一句话总结</a><a class="reading-toc-link level-3" href="#sec-5.2">7.5.2 本篇结论</a><a class="reading-toc-link level-3" href="#sec-5.3">7.5.3 下一篇</a><a class="reading-toc-link level-3" href="#sec-5.4">7.5.4 相关阅读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/11/07/openclaw-06-tools-hooks/"><small>← 上一篇</small><span>工具与钩子——执行与拦截机制</span></a></div><div><a href="/2026/11/07/openclaw-08-performance/"><small>下一篇 →</small><span>性能与延迟——基线与耗时分布</span></a></div><a class="article-series-return" href="/categories/openclaw/">返回OpenClaw 源码手记 ↗</a></nav>
   </article>
