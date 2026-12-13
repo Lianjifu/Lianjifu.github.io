@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>存储与计算底座 18 · 协同编辑的 OT 与 CRDT | 系统设计实战手记</title>
-  <meta name="description" content="多副本并发操作后收敛到同一份文档，且合并结果仍符合各自意图：OT 与 CRDT 两条路线的取舍。">
+  <meta name="description" content="两个人在同一位置各插一个字，两端看到不同文本；离线十分钟后重连，丢了一段字。协同编辑的难点不是同步，是收敛与意图。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="存储与计算底座 18 · 协同编辑的 OT 与 CRDT">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-18-collaborative-editing/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="多副本并发操作后收敛到同一份文档，且合并结果仍符合各自意图：OT 与 CRDT 两条路线的取舍。">
+  <meta property="og:description" content="两个人在同一位置各插一个字，两端看到不同文本；离线十分钟后重连，丢了一段字。协同编辑的难点不是同步，是收敛与意图。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
@@ -207,201 +207,49 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p><strong>引言</strong>：协同编辑的难点不是把输入同步过去，而是多个用户在不同副本上并发操作后，最终收敛到同一份文档，并且合并结果仍然符合各自意图。</p>
-  <p>OT 与 CRDT 是两条不同的路：前者靠中心服务器定序与转换，后者靠可交换的合并操作各自收敛。选哪条不取决于偏好，而取决于你要不要中心点、能不能接受离线编辑、冲突语义有多复杂。两条路之外，revision 定序与 rebase、离线合并、快照与 presence 怎么落地，也在这一篇里。</p>
+  <p><strong>引言</strong>：那次故障的截图很直观：同一份文档，A 端显示 <code>XAYB</code>，B 端显示 <code>XYAB</code>。两个人都没看错，服务端也没报错，只是同一个位置插入的两个操作，按不同顺序应用到了不同副本上。另一次更隐蔽：一位作者离线十分钟改了一段，重连后本地队列被直接丢掉重放，丢了十七个字，而系统显示「已保存」。</p>
+  <p>协同编辑的难点不是把输入同步过去，而是多个用户在不同副本上并发操作后，最终收敛到同一份文档，并且合并结果仍然符合各自意图。OT 与 CRDT 是两条不同的路：前者靠中心服务器定序与转换，后者靠可交换的合并操作各自收敛。</p>
+  <p>这一篇按那两次故障的排查顺序写：先看现场，再看第一版为什么把「覆盖」当成了「合并」，然后一次只解一个瓶颈，最后把操作模型、定序、离线重连与快照日志拼回一张图。</p>
 </blockquote>
 
-<h2 id="sdp-18-1-核心定义与业务定位">18.1 核心定义与业务定位</h2>
+<h2 id="sdp-18-1-事故现场-同一个文档-两个版本">18.1 事故现场：同一个文档，两个版本</h2>
 
-<p><strong>定义</strong>：文档协同编辑系统让多个用户通过长连接同时编辑同一文档，并把并发操作在所有副本上收敛为一致内容。它完成连接接入、房间管理、操作校验与变换、定序与广播、日志与快照、presence、权限与审计，最终交付一份所有端看到相同、可回溯、可恢复的文档。</p>
-<p><strong>业务定位</strong>：</p>
+<p>先看量级。日活 50 万，同时在线 5 万，同时编辑文档 5000 个，同时编辑者约 1.5 万，日操作 2 亿，峰值操作约 2.3 万每秒，单文档 1MB 级，快照间隔 1000 操作或 5 分钟。</p>
+<p>第一版用轮询保存加整篇覆盖：客户端每三秒把整篇文档 PUT 上去，服务端按到达顺序覆盖。两个人在同一段改，后到的覆盖先到的；同位置插入按到达顺序应用，于是 A 端和 B 端看到不同结果。离线重连时，客户端把本地缓存直接覆盖上去，服务端的操作序列被跳过，丢字。</p>
+<p>协同编辑的成本大头是连接，真正稀缺的是「同一个文档只有一条定序线」。因此该问的是「这个文档会不会有 50 个人同时改」，而不是「要不要上协同编辑」。单文档串行、revision 单调递增、<code>op_id</code> 幂等、快照加日志，这些护栏都为同文档并发设计；同文档并发不存在时，轮询加版本号就够了。</p>
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">本篇的答案</th></tr>
+    <tr><th scope="col">维度</th><th scope="col">这一题的答案</th></tr>
   </thead>
   <tbody>
-      <tr><td>谁买单 / 省了谁的钱</td><td>企业与团队买单，省的是同一份文档多人同时修改时的等待与对账成本。平台侧的钱花在长连接：同时在线 5 万对应 10 个网关节点 × 5000 连接；操作存储是中等开销，日操作 2 亿 × 100B ≈ 20GB/日</td></tr>
-      <tr><td>买的是什么</td><td>三件单机编辑器不提供的能力：收敛（所有副本最终一致，SLO 是收敛失败 = 0）、意图保持（合并后语义合理，不只是内容一致）、可回溯（快照 + 操作日志，版本历史可回滚，快照落后 &lt; 5min）</td></tr>
-      <tr><td>为什么不能只用单机编辑器</td><td>单机编辑器状态本地唯一、没有并发、无需合并。协同的核心问题是并发操作在不同副本上以不同顺序应用会导致内容发散（§18.3.8），收敛、因果、意图、持久四类正确性都建立在确定性合并规则上</td></tr>
-      <tr><td>为什么不能各业务方各写一套合并逻辑</td><td>收敛失败的目标是 0，而收敛依赖统一操作模型、确定性定序与 TP1/TP2 这类可验证性质（§18.3.12）。分散实现只能靠「测过没出错」判断正确性，无法复现也无法审计</td></tr>
-      <tr><td>成本结构</td><td>长连接最大，操作存储与计算居中，文档渲染在客户端。数字上：日志 20GB/日、快照 100 万文档 × 1MB ≈ 1TB、presence 1.5 万人 × 1 次/2s ≈ 7500/s 且不入日志。成本大头是连接，不是数据</td></tr>
-      <tr><td>供给约束</td><td>单文档串行是硬约束：同时编辑文档 5000 个、同时编辑者约 1.5 万、峰值 2.3 万 op/s，定序按「单文档串行、跨文档并行」。一个文档只有一条定序线，同一文档的并发人数是结构上限，不是花钱能买的（§18.3.21 / §18.4.3）</td></tr>
-      <tr><td>商业上的失败形态</td><td>退化成「谁都能改、谁都不敢用」的一层：两端看到不同文本、离线重连后丢字、无权限的人改到文档。用户退回各自改完再人工合并，协同编辑变成一个更慢的网盘</td></tr>
+      <tr><td>谁买单</td><td>企业与团队买单，省的是同一份文档多人同时修改时的等待与对账成本；平台侧的钱花在长连接，同时在线 5 万对应 10 个网关节点乘 5000 连接</td></tr>
+      <tr><td>买的是什么</td><td>收敛、意图保持、可回溯：所有副本最终一致，合并后语义合理，快照加操作日志可回滚</td></tr>
+      <tr><td>为什么不能只用单机编辑器</td><td>单机编辑器状态本地唯一、没有并发、无需合并；协同的核心问题是并发操作在不同副本上以不同顺序应用会导致内容发散</td></tr>
+      <tr><td>为什么不能各业务方各写一套合并逻辑</td><td>收敛失败的目标是 0，收敛依赖统一操作模型、确定性定序与 TP1、TP2 这类可验证性质；分散实现只能靠「测过没出错」判断正确性</td></tr>
+      <tr><td>成本结构</td><td>长连接最大，操作存储与计算居中，文档渲染在客户端；日志约 20GB 每天，快照约 1TB，presence 约 7500 次每秒且不入日志</td></tr>
+      <tr><td>供给约束</td><td>单文档串行是硬约束：同时编辑文档 5000 个、同时编辑者约 1.5 万、峰值 2.3 万 op/s，定序按单文档串行、跨文档并行</td></tr>
+      <tr><td>失败形态</td><td>退化成谁都能改、谁都不敢用的一层：两端看到不同文本、离线重连后丢字、无权限的人改到文档</td></tr>
   </tbody>
 </table>
-<p>协同编辑的成本大头是连接，真正稀缺的是「同一个文档只有一条定序线」。因此该问的是「这个文档会不会有 50 个人同时改」，而不是「要不要上协同编辑」。单文档串行、revision 单调递增、<code>op_id</code> 幂等、快照加日志，这些护栏都为同文档并发设计；同文档并发不存在时，轮询加版本号就够了（§18.6.1 的 L0）。</p>
-<p><strong>核心目标</strong>：在低延迟下实现最终一致、意图保持、可离线、可恢复、可审计，让用户感觉像在编辑同一份本地文档。</p>
-<p><strong>五类核心场景</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">场景</th><th scope="col">典型能力</th><th scope="col">主要风险</th><th scope="col">关键护栏</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>多人文档</td><td>富文本、评论、版本</td><td>并发冲突、丢字</td><td>OT/CRDT + revision</td></tr>
-      <tr><td>协同表格</td><td>单元格并发写</td><td>覆盖、公式错乱</td><td>单元格级操作</td></tr>
-      <tr><td>白板/画布</td><td>图形并发移动</td><td>坐标冲突</td><td>对象级 CRDT</td></tr>
-      <tr><td>代码协作</td><td>多光标、补全</td><td>语法破坏</td><td>操作变换 + 校验</td></tr>
-      <tr><td>评论/批注</td><td>定位随文本移动</td><td>锚点漂移</td><td>相对位置/标记</td></tr>
-  </tbody>
-</table>
-<p><strong>典型用户</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">用户</th><th scope="col">诉求</th><th scope="col">关注点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>编辑者</td><td>实时、不丢字、不跳</td><td>延迟、收敛</td></tr>
-      <tr><td>审阅者</td><td>版本、评论、权限</td><td>历史、审计</td></tr>
-      <tr><td>管理员</td><td>权限、合规</td><td>ACL、留存</td></tr>
-      <tr><td>平台</td><td>稳定、成本</td><td>连接、存储</td></tr>
-  </tbody>
-</table>
-<p><strong>与单机编辑器/IM 的差异</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">单机编辑器</th><th scope="col">IM</th><th scope="col">协同编辑</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>状态</td><td>本地唯一</td><td>消息流</td><td>多副本收敛</td></tr>
-      <tr><td>并发</td><td>无</td><td>无序可接受</td><td>必须收敛</td></tr>
-      <tr><td>协议</td><td>本地 API</td><td>消息</td><td>操作 + revision</td></tr>
-      <tr><td>离线</td><td>天然</td><td>可延迟</td><td>需合并</td></tr>
-      <tr><td>正确性</td><td>本地保存</td><td>送达</td><td>最终一致 + 意图</td></tr>
-  </tbody>
-</table>
-<p><strong>系统边界</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">范围内</th><th scope="col">范围外</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>长连接、房间、操作协议</td><td>富文本渲染引擎</td></tr>
-      <tr><td>OT/CRDT 合并与定序</td><td>浏览器输入法</td></tr>
-      <tr><td>快照、日志、版本历史</td><td>对象存储底层</td></tr>
-      <tr><td>presence、权限、审计</td><td>企业身份系统</td></tr>
-  </tbody>
-</table>
-<p><strong>核心指标</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>延迟</td><td>操作 ack P99、广播 P99</td></tr>
-      <tr><td>一致性</td><td>收敛失败数、内容分歧</td></tr>
-      <tr><td>可用性</td><td>连接成功率、重连成功率</td></tr>
-      <tr><td>存储</td><td>日志增长、快照大小</td></tr>
-      <tr><td>体验</td><td>光标延迟、冲突提示率</td></tr>
-  </tbody>
-</table>
-<p><strong>SLO 示例</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">指标</th><th scope="col">目标</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>操作 ack P99</td><td>小于 100ms</td></tr>
-      <tr><td>广播 P99</td><td>小于 150ms</td></tr>
-      <tr><td>收敛失败</td><td>0</td></tr>
-      <tr><td>重连恢复 P99</td><td>小于 2s</td></tr>
-      <tr><td>快照落后</td><td>小于 5min</td></tr>
-  </tbody>
-</table>
+<p>系统边界要划清：长连接、房间、操作协议、OT 与 CRDT 合并与定序、快照、日志、版本历史、presence、权限、审计在范围内；富文本渲染引擎、浏览器输入法、对象存储底层、企业身份系统在范围外。</p>
+<p>SLO 是几条硬线：操作 ack P99 小于 100ms，广播 P99 小于 150ms，收敛失败为 0，重连恢复 P99 小于 2 秒，快照落后小于 5 分钟。</p>
 
-<h2 id="sdp-18-2-核心解读与关键矛盾">18.2 核心解读与关键矛盾</h2>
+<h2 id="sdp-18-2-第一版为什么不行-把覆盖当成了合并">18.2 第一版为什么不行：把覆盖当成了合并</h2>
 
+<p>第一版的四个假设，后来全被证伪。</p>
+<p><strong>假设一：单文档串行定序加一条确定性规则，就足以让所有副本收敛。</strong> 这条其实成立，但第一版没有规则：它按到达顺序覆盖，而到达顺序在不同副本上不一致。峰值 2.3 万 op/s、同时编辑者约 1.5 万、同时编辑文档 5000 的规模下，ack P99 小于 100ms、收敛失败为 0 是可以做到的，前提是每个操作都经过同一条定序线。</p>
+<p><strong>假设二：冲突与离线都能事后补救。</strong> 同位置并发插入必须用客户端 ID 或操作 ID 确定性排序；重发无 <code>op_id</code> 幂等会产生重复字符；离线队列不持久化会丢操作。第一版三条都没做。</p>
+<p><strong>假设三：CRDT 是 OT 的无脑替代，随时可以切换。</strong> OT 靠中心定序与 revision，意图保持好；CRDT 靠唯一 ID 与因果顺序，离线友好但元数据与内存开销更大。选型是文档级决策，不是框架级偏好。</p>
+<p><strong>假设四：日志和快照二选一，靠存储扛住历史就行。</strong> 纯日志重放慢，纯快照丢中间版本。必须快照加增量日志，间隔取 1000 操作或 5 分钟。</p>
 <p>协同编辑的核心矛盾是本地即时响应与全局最终一致之间的冲突。每个客户端先改本地，再等服务器确认；并发越多，越需要一套确定性的合并规则。</p>
-<p><strong>三个放大器</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">放大器</th><th scope="col">说明</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>并发放大</td><td>同段落多人同时改</td><td>丢字、错位、意图破坏</td></tr>
-      <tr><td>离线放大</td><td>长时间离线后大量操作</td><td>合并困难、冲突集中</td></tr>
-      <tr><td>文档放大</td><td>大文档 + 长历史</td><td>快照与日志成本</td></tr>
-  </tbody>
-</table>
-<p><strong>八组关键矛盾</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">矛盾</th><th scope="col">典型表现</th><th scope="col">默认策略</th><th scope="col">何时反转</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>低延迟 vs 一致性</td><td>本地先应用可能回滚</td><td>本地乐观 + 服务端定序</td><td>强一致场景可等待</td></tr>
-      <tr><td>OT vs CRDT</td><td>中心定序 vs 去中心</td><td>文档大、意图优先用 OT</td><td>离线/P2P 用 CRDT</td></tr>
-      <tr><td>中心化 vs 去中心</td><td>中心简单但单点</td><td>中心房间 + 多副本</td><td>P2P 可去中心</td></tr>
-      <tr><td>意图保持 vs 收敛</td><td>收敛但语义变差</td><td>变换规则尽量保意图</td><td>简单结构可牺牲</td></tr>
-      <tr><td>元数据成本 vs 离线</td><td>CRDT 元数据大</td><td>墓碑清理/压缩</td><td>离线优先可接受</td></tr>
-      <tr><td>快照 vs 日志</td><td>日志完整但回放慢</td><td>快照 + 增量日志</td><td>短文档可纯日志</td></tr>
-      <tr><td>presence vs 存储</td><td>光标高频</td><td>节流 + 独立通道</td><td>小团队可低频</td></tr>
-      <tr><td>权限 vs 协作</td><td>分享与管控冲突</td><td>文档级 ACL + 链接权限</td><td>企业可更严</td></tr>
-  </tbody>
-</table>
-<p><strong>四类正确性</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">层次</th><th scope="col">要求</th><th scope="col">保障手段</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>收敛</td><td>所有副本最终一致</td><td>OT 变换/CRDT 合并</td></tr>
-      <tr><td>因果</td><td>先发生的操作先应用</td><td>revision/向量时钟</td></tr>
-      <tr><td>意图</td><td>合并后语义合理</td><td>确定性定序 + 变换规则</td></tr>
-      <tr><td>持久</td><td>确认的操作不丢</td><td>日志落盘 + 快照</td></tr>
-  </tbody>
-</table>
-<p><strong>八类失败模式</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">失败</th><th scope="col">表现</th><th scope="col">根因</th><th scope="col">防线</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>内容发散</td><td>两人看到不同文本</td><td>无变换/无定序</td><td>OT/CRDT + revision</td></tr>
-      <tr><td>丢字</td><td>插入被覆盖</td><td>并发覆盖</td><td>位置变换</td></tr>
-      <tr><td>重复字符</td><td>重试应用两次</td><td>无幂等</td><td>op_id 去重</td></tr>
-      <tr><td>光标错位</td><td>选区跳变</td><td>未同步位置</td><td>相对位置变换</td></tr>
-      <tr><td>离线冲突</td><td>重连后内容乱</td><td>未 rebase</td><td>本地队列 + rebase</td></tr>
-      <tr><td>快照落后</td><td>重放很慢</td><td>快照间隔过大</td><td>定期压缩</td></tr>
-      <tr><td>越权编辑</td><td>无权限可改</td><td>鉴权缺失</td><td>ACL + 房间校验</td></tr>
-      <tr><td>日志膨胀</td><td>存储成本高</td><td>无压缩</td><td>快照 + 截断</td></tr>
-  </tbody>
-</table>
-<p><strong>六条设计原则</strong>：</p>
-<ul>
-<li>统一操作模型：所有编辑都表达为可变换或可合并的操作。</li>
-<li>服务端定序或 CRDT 收敛：必须有一个确定性规则。</li>
-<li>本地乐观、服务端确认：先响应，再确认，失败可回滚。</li>
-<li>操作幂等：<code>op_id</code> 去重，重发不产生重复字符。</li>
-<li>快照 + 日志：既能快速加载，又能完整回放。</li>
-<li>presence 与内容分离：光标高频但不入日志。</li>
-</ul>
-<p><strong>威胁模型</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">威胁</th><th scope="col">路径</th><th scope="col">防线</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>越权访问</td><td>猜文档 ID</td><td>ACL + token</td></tr>
-      <tr><td>恶意刷操作</td><td>高频洪泛</td><td>限流、操作大小上限</td></tr>
-      <tr><td>注入内容</td><td>富文本 XSS</td><td>白名单清洗</td></tr>
-      <tr><td>历史篡改</td><td>改日志</td><td>追加写、审计</td></tr>
-      <tr><td>链接泄露</td><td>公开链接被转发</td><td>有效期、密码、水印</td></tr>
-  </tbody>
-</table>
-<p><strong>成本结构</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">成本项</th><th scope="col">占比量级</th><th scope="col">优化手段</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>长连接</td><td>大</td><td>连接复用、分区</td></tr>
-      <tr><td>操作存储</td><td>中</td><td>快照压缩、日志截断</td></tr>
-      <tr><td>计算</td><td>中</td><td>批量、增量变换</td></tr>
-      <tr><td>文档渲染</td><td>客户端</td><td>增量渲染</td></tr>
-  </tbody>
-</table>
+<pre><code>并发放大：同段落多人同时改   → 丢字、错位、意图破坏
+离线放大：长时间离线后大量操作 → 合并困难、冲突集中
+文档放大：大文档加长历史     → 快照与日志成本</code></pre>
+<p>由此得到六条原则：统一操作模型，所有编辑都表达为可变换或可合并的操作；服务端定序或 CRDT 收敛，必须有一个确定性规则；本地乐观、服务端确认，先响应再确认，失败可回滚；操作幂等，<code>op_id</code> 去重，重发不产生重复字符；快照加日志，既能快速加载又能完整回放；presence 与内容分离，光标高频但不入日志。</p>
 
-<h2 id="sdp-18-3-总体架构与方法论">18.3 总体架构与方法论</h2>
+<h2 id="sdp-18-3-演进-一次只解一个瓶颈">18.3 演进：一次只解一个瓶颈</h2>
+
+<p>改造按连接与协议、操作定序、并发变换、离线重连、快照与历史的顺序推进。每一轮只改一个瓶颈，改完压测，再决定下一轮。</p>
 
 <h3 id="sdp-18-3-1-4s-总览">18.3.1 4S 总览</h3>
 
@@ -410,11 +258,11 @@
       → Storage 定操作日志、快照、版本、权限的存储
          → Scale 定单房间串行、跨房间并行、广播与降级</code></pre>
 
-<h3 id="sdp-18-3-2-scenario-场景与规模">18.3.2 Scenario：场景与规模</h3>
+<h3 id="sdp-18-3-2-场景与规模">18.3.2 场景与规模</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">示例</th></tr>
+    <tr><th scope="col">维度</th><th scope="col">数值</th></tr>
   </thead>
   <tbody>
       <tr><td>日活</td><td>50 万</td></tr>
@@ -422,55 +270,41 @@
       <tr><td>同时编辑文档</td><td>5000</td></tr>
       <tr><td>同时编辑者</td><td>约 1.5 万</td></tr>
       <tr><td>日操作量</td><td>2 亿</td></tr>
-      <tr><td>峰值操作</td><td>约 2.3 万/s</td></tr>
+      <tr><td>峰值操作</td><td>约 2.3 万每秒</td></tr>
       <tr><td>单文档大小</td><td>1MB 级</td></tr>
       <tr><td>快照间隔</td><td>1000 操作或 5 分钟</td></tr>
   </tbody>
 </table>
 <p>这组参数里，同时在线与单文档并发决定连接和定序成本，日操作量与快照间隔决定存储与恢复成本。日活 50 万只是入口，不能直接用于定容。</p>
 
-<h3 id="sdp-18-3-3-service-服务与接口">18.3.3 Service：服务与接口</h3>
+<h3 id="sdp-18-3-3-服务与接口">18.3.3 服务与接口</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步/异步</th><th scope="col">关键点</th></tr>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th></tr>
   </thead>
   <tbody>
-      <tr><td>WS Gateway</td><td>连接、鉴权、心跳</td><td>同步</td><td>无状态、粘滞</td></tr>
-      <tr><td>Room Service</td><td>文档房间与成员</td><td>同步</td><td>单房间 Actor</td></tr>
-      <tr><td>Op Service</td><td>操作校验、变换、定序</td><td>同步</td><td>revision</td></tr>
-      <tr><td>Snapshot Service</td><td>快照生成与加载</td><td>异步</td><td>压缩</td></tr>
-      <tr><td>Presence Service</td><td>光标/在线状态</td><td>异步</td><td>节流、不入日志</td></tr>
-      <tr><td>History Service</td><td>版本历史与回滚</td><td>异步</td><td>日志重放</td></tr>
-      <tr><td>Permission Service</td><td>ACL 与分享</td><td>同步</td><td>文档级</td></tr>
+      <tr><td>WS Gateway</td><td>连接、鉴权、心跳</td><td>同步</td></tr>
+      <tr><td>Room Service</td><td>文档房间与成员</td><td>同步</td></tr>
+      <tr><td>Op Service</td><td>操作校验、变换、定序</td><td>同步</td></tr>
+      <tr><td>Snapshot Service</td><td>快照生成与加载</td><td>异步</td></tr>
+      <tr><td>Presence Service</td><td>光标与在线状态</td><td>异步</td></tr>
+      <tr><td>History Service</td><td>版本历史与回滚</td><td>异步</td></tr>
+      <tr><td>Permission Service</td><td>ACL 与分享</td><td>同步</td></tr>
   </tbody>
 </table>
-<p><strong>核心 API / 消息</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">类型</th><th scope="col">名称</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>WS</td><td><code>join</code></td><td>加入房间</td></tr>
-      <tr><td>WS</td><td><code>op</code></td><td>提交操作（<code>base_revision</code> + op）</td></tr>
-      <tr><td>WS</td><td><code>ack</code></td><td>服务端确认</td></tr>
-      <tr><td>WS</td><td><code>sync</code></td><td>拉取缺失操作</td></tr>
-      <tr><td>WS</td><td><code>presence</code></td><td>光标/在线状态</td></tr>
-      <tr><td>WS</td><td><code>leave</code></td><td>离开房间</td></tr>
-  </tbody>
-</table>
-<p>接口的设计边界由单文档串行决定：<code>op</code> 必须携带 <code>base_revision</code>，服务端在房间 Actor 内串行变换并分配新 revision。把定序放在网关或客户端，等于把唯一事实源拆散。</p>
+<p>核心消息只有六类：加入房间、提交操作、服务端确认、拉取缺失操作、光标状态、离开房间。接口的设计边界由单文档串行决定：操作必须携带 <code>base_revision</code>，服务端在房间 Actor 内串行变换并分配新 revision。把定序放在网关或客户端，等于把唯一事实源拆散。</p>
 
-<h3 id="sdp-18-3-4-storage-数据模型">18.3.4 Storage：数据模型</h3>
+<h3 id="sdp-18-3-4-数据模型">18.3.4 数据模型</h3>
 
 <table>
   <thead>
     <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
   </thead>
   <tbody>
-      <tr><td>文档快照</td><td>对象存储/DB</td><td>版本、压缩</td></tr>
-      <tr><td>操作日志</td><td>追加写日志</td><td><code>doc_id + revision</code></td></tr>
-      <tr><td>版本历史</td><td>快照 + 日志</td><td>可回滚</td></tr>
+      <tr><td>文档快照</td><td>对象存储或数据库</td><td>版本、压缩</td></tr>
+      <tr><td>操作日志</td><td>追加写日志</td><td><code>doc_id</code> 加 revision</td></tr>
+      <tr><td>版本历史</td><td>快照加日志</td><td>可回滚</td></tr>
       <tr><td>房间状态</td><td>Redis</td><td>在线成员、最新 revision</td></tr>
       <tr><td>Presence</td><td>Redis</td><td>TTL、节流</td></tr>
       <tr><td>权限</td><td>MySQL</td><td>ACL、分享链接</td></tr>
@@ -479,7 +313,7 @@
 </table>
 <p>操作日志是唯一事实源，快照是加速加载的投影。快照可以重建，日志不能丢；两者的保留期不同，日志截断只能截到最近一份快照之前。</p>
 
-<h3 id="sdp-18-3-5-scale-扩展与兜底">18.3.5 Scale：扩展与兜底</h3>
+<h3 id="sdp-18-3-5-扩展与兜底">18.3.5 扩展与兜底</h3>
 
 <table>
   <thead>
@@ -487,11 +321,11 @@
   </thead>
   <tbody>
       <tr><td>连接</td><td>网关分区、连接上限</td><td>在线上升</td></tr>
-      <tr><td>房间</td><td>按 doc_id 分片 Actor</td><td>文档并发</td></tr>
+      <tr><td>房间</td><td>按 <code>doc_id</code> 分片 Actor</td><td>文档并发</td></tr>
       <tr><td>操作</td><td>批量、压缩</td><td>操作洪峰</td></tr>
       <tr><td>存储</td><td>快照压缩、日志截断</td><td>历史增长</td></tr>
       <tr><td>presence</td><td>节流、采样</td><td>光标洪峰</td></tr>
-      <tr><td>降级</td><td>关闭 presence/评论</td><td>故障</td></tr>
+      <tr><td>降级</td><td>关闭 presence 或评论</td><td>故障</td></tr>
   </tbody>
 </table>
 <p>扩展的边界是单文档 Actor：跨文档可以无限分片，单文档只能串行。扩容时先把连接与广播分区，再优化变换，最后才动存储。</p>
@@ -501,18 +335,18 @@
 <pre><code>客户端 A/B
   → WebSocket 网关（连接、鉴权、心跳）
   → 文档房间 Actor（单文档串行）
-      ├→ 操作变换/CRDT 合并
-      ├→ revision 定序 + 广播
+      ├→ 操作变换或 CRDT 合并
+      ├→ revision 定序加广播
       ├→ 操作日志
       └→ 周期性快照
   → Redis（房间、presence、Pub/Sub）
-  → 对象存储/DB（快照、历史、权限）</code></pre>
+  → 对象存储或数据库（快照、历史、权限）</code></pre>
 
 <h3 id="sdp-18-3-7-websocket-在协同编辑中的应用">18.3.7 WebSocket 在协同编辑中的应用</h3>
 
-<p>WebSocket 提供全双工与低延迟，握手后保持长连接，靠心跳保活，断线重连后补发消息。消息协议包括 <code>join/leave</code>、<code>op</code>、<code>ack</code>、<code>sync</code>、<code>presence</code>，可用 JSON 或二进制并压缩。网关本身无状态，房间广播通过 Redis Pub/Sub 或 MQ 水平扩展。轮询延迟高，SSE 只能单向，双向协作必须用 WebSocket。</p>
+<p>WebSocket 提供全双工与低延迟，握手后保持长连接，靠心跳保活，断线重连后补发消息。消息协议包括加入、离开、操作、确认、同步、光标，可用 JSON 或二进制并压缩。网关本身无状态，房间广播通过 Redis Pub/Sub 或 MQ 水平扩展。轮询延迟高，SSE 只能单向，双向协作必须用 WebSocket。</p>
 
-<h3 id="sdp-18-3-8-协同编辑定义与核心问题">18.3.8 协同编辑定义与核心问题</h3>
+<h3 id="sdp-18-3-8-协同编辑的核心问题">18.3.8 协同编辑的核心问题</h3>
 
 <p>多用户同时编辑同一文档，要求最终一致、低延迟、可离线。核心问题是并发操作在不同副本上以不同顺序应用会导致内容发散，因此系统必须提供一个所有副本都遵守的确定性合并规则。</p>
 
@@ -525,8 +359,8 @@
   <tbody>
       <tr><td>悲观锁</td><td>同一时间只允许一人编辑</td><td>简单</td><td>体验差、锁管理复杂</td></tr>
       <tr><td>乐观锁</td><td>版本号检测冲突</td><td>实现简单</td><td>冲突需人工合并</td></tr>
-      <tr><td>OT</td><td>服务端变换并发操作</td><td>成熟（Google Docs）</td><td>实现复杂、需中心服务器</td></tr>
-      <tr><td>CRDT</td><td>数据结构可交换/幂等</td><td>去中心、离线友好</td><td>元数据大、内存成本高</td></tr>
+      <tr><td>OT</td><td>服务端变换并发操作</td><td>成熟</td><td>实现复杂、需中心服务器</td></tr>
+      <tr><td>CRDT</td><td>数据结构可交换、幂等</td><td>去中心、离线友好</td><td>元数据大、内存成本高</td></tr>
   </tbody>
 </table>
 
@@ -536,33 +370,31 @@
 
 <h3 id="sdp-18-3-11-ot-原理与-transform">18.3.11 OT 原理与 Transform</h3>
 
-<p>例：文档为 <code>AB</code>，A 在位置 0 插入 <code>X</code>，B 在位置 1 插入 <code>Y</code>。若 B 的操作后到，需要把 B 的位置调整为 2 再应用，最终得到 <code>XAYB</code>。并发同位置插入时，用客户端 ID 等规则确定性定序。服务端维护 revision，客户端发送 <code>base_revision + op</code>，服务端变换后广播，客户端再把本地未确认操作 rebase 到新 revision 上。</p>
+<p>例：文档为 <code>AB</code>，A 在位置 0 插入 <code>X</code>，B 在位置 1 插入 <code>Y</code>。若 B 的操作后到，需要把 B 的位置调整为 2 再应用，最终得到 <code>XAYB</code>。并发同位置插入时，用客户端 ID 等规则确定性定序。服务端维护 revision，客户端发送 <code>base_revision</code> 加 op，服务端变换后广播，客户端再把本地未确认操作 rebase 到新 revision 上。</p>
 
-<h3 id="sdp-18-3-12-ot-收敛条件-tp1-tp2">18.3.12 OT 收敛条件 TP1/TP2</h3>
+<h3 id="sdp-18-3-12-ot-收敛条件-tp1-与-tp2">18.3.12 OT 收敛条件 TP1 与 TP2</h3>
 
-<p>TP1 要求变换后应用等价：</p>
-<pre><code>apply(apply(S, A), B') = apply(apply(S, B), A')</code></pre>
-<p>TP2 要求多条并发操作以不同顺序变换后结果一致。操作类型越多，转换函数的组合越容易出错，因此工程上要限制操作类型数量并做随机并发测试。</p>
+<p>TP1 要求变换后应用等价：<code>apply(apply(S, A), B') = apply(apply(S, B), A')</code>。TP2 要求多条并发操作以不同顺序变换后结果一致。操作类型越多，转换函数的组合越容易出错，因此工程上要限制操作类型数量并做随机并发测试。</p>
 
 <h3 id="sdp-18-3-13-revision-与-rebase">18.3.13 revision 与 rebase</h3>
 
-<p>服务端为每个文档维护单调递增的 <code>revision</code>。客户端发送 <code>base_revision</code>，服务端把操作变换到当前 revision 后应用；客户端收到广播后，把本地未确认操作相对新操作 rebase。乱序或缺失用 <code>sync</code> 拉取区间补齐。revision 只能递增，回退会让所有客户端的基准失效。</p>
+<p>服务端为每个文档维护单调递增的 revision。客户端发送 <code>base_revision</code>，服务端把操作变换到当前 revision 后应用；客户端收到广播后，把本地未确认操作相对新操作 rebase。乱序或缺失用同步消息拉取区间补齐。revision 只能递增，回退会让所有客户端的基准失效。</p>
 
 <h3 id="sdp-18-3-14-crdt-原理">18.3.14 CRDT 原理</h3>
 
 <p>CRDT 为每个字符或元素分配全局唯一且可比较的标识，通常用逻辑时间戳或树位置。并发操作满足交换律、结合律与幂等性，无需中心协调即可收敛，Yjs、Automerge 都采用这一路线。代价是元数据与内存开销更大，并且要处理墓碑清理。序列 CRDT 给每个字符唯一 ID 并按因果顺序合并，天然支持离线。</p>
 
-<h3 id="sdp-18-3-15-ot-vs-crdt-选型">18.3.15 OT vs CRDT 选型</h3>
+<h3 id="sdp-18-3-15-ot-与-crdt-选型">18.3.15 OT 与 CRDT 选型</h3>
 
 <p>中心化、文档大、强调意图保持时选 OT；离线优先、去中心或 P2P 时选 CRDT 或混合方案。OT 实现复杂、依赖中心、有网络往返，但意图保持较好；CRDT 离线友好、可 P2P，但元数据与内存成本高。混合方案用中心定序加 CRDT 数据结构，复杂度最高，只在产品确实同时需要强意图与离线时才值得。</p>
 
 <h3 id="sdp-18-3-16-离线编辑与重连合并">18.3.16 离线编辑与重连合并</h3>
 
-<p>OT 客户端缓存本地未确认操作，重连后按服务端 revision rebase；CRDT 则直接合并，无需中心定序。离线期间的操作要保留 <code>op_id</code>，防止重复应用。重连时先 <code>sync</code> 缺失操作，再重放本地队列，顺序不能反。</p>
+<p>OT 客户端缓存本地未确认操作，重连后按服务端 revision rebase；CRDT 则直接合并，无需中心定序。离线期间的操作要保留 <code>op_id</code>，防止重复应用。重连时先拉取缺失操作，再重放本地队列，顺序不能反。</p>
 
 <h3 id="sdp-18-3-17-快照-日志与版本历史">18.3.17 快照、日志与版本历史</h3>
 
-<p>存储采用快照加操作日志，定期压缩，版本历史与回滚从日志重放。每个文档一个 room/actor，维护 revision、操作日志与快照，操作按 revision 串行变换，定期压缩日志生成新快照。快照间隔按操作数或时间取，日志可以截断到最近快照之后，版本历史窗口按合规要求保留。</p>
+<p>存储采用快照加操作日志，定期压缩，版本历史与回滚从日志重放。每个文档一个房间 Actor，维护 revision、操作日志与快照，操作按 revision 串行变换，定期压缩日志生成新快照。快照间隔按操作数或时间取，日志可以截断到最近快照之后，版本历史窗口按合规要求保留。</p>
 
 <h3 id="sdp-18-3-18-presence-与光标">18.3.18 Presence 与光标</h3>
 
@@ -570,67 +402,40 @@
 
 <h3 id="sdp-18-3-19-权限-审计与安全">18.3.19 权限、审计与安全</h3>
 
-<p>文档级 ACL 区分读、写、评论与分享。分享链接带有效期、密码与水印；富文本内容做白名单清洗防 XSS；审计记录谁在何时改了哪段以及回滚记录。权限必须在 join 与每个 op 两处校验，只在 join 校验会留下越权编辑窗口。</p>
+<p>文档级 ACL 区分读、写、评论与分享。分享链接带有效期、密码与水印；富文本内容做白名单清洗防 XSS；审计记录谁在何时改了哪段以及回滚记录。权限必须在加入房间与每个操作两处校验，只在加入时校验会留下越权编辑窗口。</p>
 
 <h3 id="sdp-18-3-20-事件-原因码与可观测">18.3.20 事件、原因码与可观测</h3>
 
-<p><strong>统一事件 Envelope</strong>：</p>
-<pre><code>trace_id, doc_id, user_id, room_id, op_id,
-base_revision, revision, op_type, size,
-latency_ms, reason_code, degraded</code></pre>
-<p><strong>核心事件</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">事件示例</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>连接</td><td><code>room.joined</code>、<code>room.left</code>、<code>ws.reconnected</code></td></tr>
-      <tr><td>操作</td><td><code>op.received</code>、<code>op.transformed</code>、<code>op.applied</code>、<code>op.rejected</code></td></tr>
-      <tr><td>存储</td><td><code>snapshot.created</code>、<code>log.compacted</code>、<code>history.restored</code></td></tr>
-      <tr><td>体验</td><td><code>presence.updated</code>、<code>cursor.drift</code>、<code>conflict.shown</code></td></tr>
-  </tbody>
-</table>
-<p><strong>原因码</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">前缀</th><th scope="col">示例</th><th scope="col">含义</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>AUTH_*</code></td><td><code>AUTH_DENIED</code>、<code>AUTH_LINK_EXPIRED</code></td><td>权限问题</td></tr>
-      <tr><td><code>OP_*</code></td><td><code>OP_INVALID_RANGE</code>、<code>OP_TOO_LARGE</code></td><td>操作非法</td></tr>
-      <tr><td><code>REV_*</code></td><td><code>REV_CONFLICT</code>、<code>REV_GAP</code></td><td>revision 冲突/缺口</td></tr>
-      <tr><td><code>RATE_*</code></td><td><code>RATE_LIMITED</code></td><td>频率限制</td></tr>
-      <tr><td><code>SYS_*</code></td><td><code>SYS_SNAPSHOT_FAILED</code></td><td>系统异常</td></tr>
-  </tbody>
-</table>
+<p>统一事件 Envelope 带 <code>trace_id</code>、<code>doc_id</code>、<code>user_id</code>、<code>room_id</code>、<code>op_id</code>、<code>base_revision</code>、<code>revision</code>、<code>op_type</code>、<code>size</code>、<code>latency_ms</code>、<code>reason_code</code>、<code>degraded</code>。</p>
+<p>核心事件按阶段分：连接有 <code>room.joined</code>、<code>room.left</code>、<code>ws.reconnected</code>；操作有 <code>op.received</code>、<code>op.transformed</code>、<code>op.applied</code>、<code>op.rejected</code>；存储有 <code>snapshot.created</code>、<code>log.compacted</code>、<code>history.restored</code>；体验有 <code>presence.updated</code>、<code>cursor.drift</code>、<code>conflict.shown</code>。</p>
+<p>原因码按前缀分组：<code>AUTH_*</code> 权限问题，<code>OP_*</code> 操作非法，<code>REV_*</code> revision 冲突或缺口，<code>RATE_*</code> 频率限制，<code>SYS_*</code> 系统异常。</p>
 
 <h3 id="sdp-18-3-21-容量估算">18.3.21 容量估算</h3>
 
-<p><strong>假设</strong>：日活 50 万、同时在线 5 万、同时编辑 1.5 万、日操作 2 亿、峰值系数 10。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
   </thead>
   <tbody>
-      <tr><td>平均操作 QPS</td><td>2 亿 ÷ 86400</td><td>≈ 2315</td></tr>
-      <tr><td>峰值操作 QPS</td><td>2315 × 10</td><td>≈ 2.3 万</td></tr>
-      <tr><td>操作带宽</td><td>2.3 万 × 100B</td><td>≈ 2.3MB/s</td></tr>
-      <tr><td>日日志量</td><td>2 亿 × 100B</td><td>≈ 20GB</td></tr>
-      <tr><td>快照量</td><td>100 万文档 × 1MB</td><td>≈ 1TB</td></tr>
+      <tr><td>平均操作 QPS</td><td>2 亿 ÷ 86400</td><td>约 2315</td></tr>
+      <tr><td>峰值操作 QPS</td><td>2315 × 10</td><td>约 2.3 万</td></tr>
+      <tr><td>操作带宽</td><td>2.3 万 × 100B</td><td>约 2.3MB 每秒</td></tr>
+      <tr><td>日日志量</td><td>2 亿 × 100B</td><td>约 20GB</td></tr>
+      <tr><td>快照量</td><td>100 万文档 × 1MB</td><td>约 1TB</td></tr>
       <tr><td>活跃房间</td><td>5000</td><td>单房间 Actor</td></tr>
       <tr><td>网关连接</td><td>5 万</td><td>10 节点 × 5000</td></tr>
-      <tr><td>presence</td><td>1.5 万 × 1 次/2s</td><td>≈ 7500/s</td></tr>
+      <tr><td>presence</td><td>1.5 万 × 1 次每 2 秒</td><td>约 7500 每秒</td></tr>
   </tbody>
 </table>
-<p>瓶颈在长连接与单文档串行；日志与快照成本可控，但必须定期压缩。操作带宽只有 2.3MB/s，说明协同编辑的瓶颈在连接数与定序，不在带宽。</p>
+<p>瓶颈在长连接与单文档串行；日志与快照成本可控，但必须定期压缩。操作带宽只有 2.3MB 每秒，说明协同编辑的瓶颈在连接数与定序，不在带宽。</p>
 
-<h2 id="sdp-18-4-工程落地与规则护栏">18.4 工程落地与规则护栏</h2>
+<h2 id="sdp-18-4-最后落成的写法-让每个操作都有唯一位置">18.4 最后落成的写法：让每个操作都有唯一位置</h2>
 
 <h3 id="sdp-18-4-1-端到端链路">18.4.1 端到端链路</h3>
 
 <pre><code>客户端本地应用操作
   → WebSocket（op + base_revision）
-  → 房间 Actor（鉴权、校验、变换/合并）
+  → 房间 Actor（鉴权、校验、变换或合并）
   → 分配新 revision + 写日志
   → 广播 ack + op
   → 客户端 rebase 未确认操作
@@ -638,11 +443,11 @@ latency_ms, reason_code, degraded</code></pre>
 
 <h3 id="sdp-18-4-2-连接与协议护栏">18.4.2 连接与协议护栏</h3>
 
-<p>握手指令必须鉴权，<code>join</code> 校验文档权限。心跳超时后断开，重连带 <code>since_revision</code>。消息大小与频率都要限制；协议版本要兼容，未知消息忽略而不是报错。网关保持无状态，粘滞只用于房间亲和，不承担定序。</p>
+<p>握手指令必须鉴权，加入房间校验文档权限。心跳超时后断开，重连携带 <code>since_revision</code>。消息大小与频率都要限制；协议版本要兼容，未知消息忽略而不是报错。网关保持无状态，粘滞只用于房间亲和，不承担定序。</p>
 
 <h3 id="sdp-18-4-3-操作与定序护栏">18.4.3 操作与定序护栏</h3>
 
-<p>每个操作带 <code>op_id</code> 去重，并校验位置范围与操作类型。单文档串行变换，跨文档并行；revision 单调递增，缺口用 <code>sync</code> 补。客户端不能自行分配 revision，也不能跳过 <code>base_revision</code> 直接提交。</p>
+<p>每个操作带 <code>op_id</code> 去重，并校验位置范围与操作类型。单文档串行变换，跨文档并行；revision 单调递增，缺口用同步消息补。客户端不能自行分配 revision，也不能跳过 <code>base_revision</code> 直接提交。</p>
 
 <h3 id="sdp-18-4-4-快照与存储护栏">18.4.4 快照与存储护栏</h3>
 
@@ -650,21 +455,21 @@ latency_ms, reason_code, degraded</code></pre>
 
 <h3 id="sdp-18-4-5-离线与重连护栏">18.4.5 离线与重连护栏</h3>
 
-<p>本地未确认操作队列要持久化。重连先 <code>sync</code> 缺失操作，再重放本地队列；<code>op_id</code> 幂等防止重复字符。冲突无法自动合并时提示用户，而不是静默丢弃一侧。离线队列不持久化，等于把用户离线期间的工作交给运气。</p>
+<p>本地未确认操作队列要持久化。重连先拉取缺失操作，再重放本地队列；<code>op_id</code> 幂等防止重复字符。冲突无法自动合并时提示用户，而不是静默丢弃一侧。离线队列不持久化，等于把用户离线期间的工作交给运气。</p>
 
 <h3 id="sdp-18-4-6-presence-与权限护栏">18.4.6 Presence 与权限护栏</h3>
 
-<p>presence 节流、独立通道、不入日志；光标位置随文本变换更新。ACL 在 join 与每个 op 校验，分享链接可撤销、可限时。presence 可以丢，权限不能漏。</p>
+<p>presence 节流、独立通道、不入日志；光标位置随文本变换更新。ACL 在加入与每个操作校验，分享链接可撤销、可限时。presence 可以丢，权限不能漏。</p>
 
 <h3 id="sdp-18-4-7-降级与熔断">18.4.7 降级与熔断</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">依赖/环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
   </thead>
   <tbody>
       <tr><td>WebSocket</td><td>过载</td><td>限流</td><td>拒绝新连接，保现有</td></tr>
-      <tr><td>房间 Actor</td><td>故障</td><td>接管</td><td>快照 + 日志恢复</td></tr>
+      <tr><td>房间 Actor</td><td>故障</td><td>接管</td><td>快照加日志恢复</td></tr>
       <tr><td>Redis</td><td>不可用</td><td>降级</td><td>单机房间，暂停新房间</td></tr>
       <tr><td>快照</td><td>失败</td><td>重试</td><td>保留日志，稍后重试</td></tr>
       <tr><td>presence</td><td>拥塞</td><td>采样</td><td>降低刷新频率</td></tr>
@@ -675,81 +480,40 @@ latency_ms, reason_code, degraded</code></pre>
 
 <h3 id="sdp-18-4-8-观测与压测">18.4.8 观测与压测</h3>
 
-<p><strong>观测</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>连接</td><td>在线、重连率、心跳超时</td></tr>
-      <tr><td>操作</td><td>QPS、ack P99、拒绝率</td></tr>
-      <tr><td>一致性</td><td>revision 缺口、收敛失败</td></tr>
-      <tr><td>存储</td><td>日志增长、快照时长</td></tr>
-      <tr><td>体验</td><td>光标延迟、冲突提示</td></tr>
-  </tbody>
-</table>
-<p><strong>压测</strong>：</p>
-<ul>
-<li>单文档 50 人同时编辑。</li>
-<li>2.3 万 op/s 洪峰。</li>
-<li>大规模断线重连。</li>
-<li>快照与日志压缩。</li>
-<li>房间 Actor 故障接管。</li>
-</ul>
-<p>压测必须包含随机并发操作与最终文本逐字比对，只压吞吐不验收敛，等于没测协同的核心。</p>
+<p>观测分五组：连接看在线、重连率、心跳超时；操作看 QPS、ack P99、拒绝率；一致性看 revision 缺口、收敛失败；存储看日志增长、快照时长；体验看光标延迟、冲突提示。</p>
+<p>压测覆盖单文档 50 人同时编辑、2.3 万 op/s 洪峰、大规模断线重连、快照与日志压缩、房间 Actor 故障接管。压测必须包含随机并发操作与最终文本逐字比对，只压吞吐不验收敛，等于没测协同的核心。</p>
 
-<h3 id="sdp-18-4-9-上线检查">18.4.9 上线检查</h3>
+<h3 id="sdp-18-4-9-上线检查-十个问题">18.4.9 上线检查：十个问题</h3>
 
 <ol>
-<li>操作是否带 <code>op_id</code> 与 <code>base_revision</code>？</li>
-<li>单文档是否串行定序？</li>
-<li>是否正确实现变换或 CRDT 合并？</li>
-<li>客户端是否正确 rebase 未确认操作？</li>
-<li>断线重连是否先 sync 再重放？</li>
-<li>快照是否定期生成并可恢复？</li>
-<li>日志是否可截断且保留版本窗口？</li>
-<li>presence 是否节流且不入日志？</li>
-<li>权限是否在 join 与 op 双重校验？</li>
-<li>是否压测过 50 人同文档与重连风暴？</li>
+<li>操作带 <code>op_id</code> 与 <code>base_revision</code> 吗？</li>
+<li>单文档串行定序吗？</li>
+<li>正确实现变换或 CRDT 合并了吗？</li>
+<li>客户端正确 rebase 未确认操作吗？</li>
+<li>断线重连先同步再重放吗？</li>
+<li>快照定期生成并可恢复吗？</li>
+<li>日志可截断且保留版本窗口吗？</li>
+<li>presence 节流且不入日志吗？</li>
+<li>权限在加入与操作两处校验吗？</li>
+<li>压测过 50 人同文档与重连风暴吗？</li>
 </ol>
 
-<h2 id="sdp-18-5-典型案例与端到端验证">18.5 典型案例与端到端验证</h2>
+<h2 id="sdp-18-5-放回线上走一遍">18.5 放回线上走一遍</h2>
 
 <h3 id="sdp-18-5-1-案例-两人同时编辑一段文字">18.5.1 案例：两人同时编辑一段文字</h3>
 
-<ol>
-<li>文档 <code>AB</code>，revision 10。</li>
-<li>A 在位置 0 插入 <code>X</code>，提交 <code>base_revision=10</code>。</li>
-<li>B 在位置 1 插入 <code>Y</code>，也提交 <code>base_revision=10</code>。</li>
-<li>服务端先应用 A，revision 11，广播。</li>
-<li>B 的操作到达，变换位置 1 → 2，应用后得到 <code>XAYB</code>，revision 12。</li>
-<li>B 客户端收到 A 的操作后 rebase 本地未确认操作。</li>
-<li>双方最终一致。</li>
-</ol>
+<p>文档 <code>AB</code>，revision 10。A 在位置 0 插入 <code>X</code>，提交 <code>base_revision=10</code>；B 在位置 1 插入 <code>Y</code>，也提交 <code>base_revision=10</code>。服务端先应用 A，revision 11，广播；B 的操作到达，变换位置 1 到 2，应用后得到 <code>XAYB</code>，revision 12。B 客户端收到 A 的操作后 rebase 本地未确认操作，双方最终一致。</p>
 <p>不做变换直接按原位置应用会得到 <code>XYAB</code>；客户端 ID 定序不稳定会得到不同结果；重复提交无幂等会产生重复字符。</p>
-<p><strong>这套设计验证了什么</strong>：</p>
+<p>这套设计验证了四条假设，其中三条被证伪：</p>
 <table>
   <thead>
-    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
+    <tr><th scope="col">假设</th><th scope="col">结果</th></tr>
   </thead>
   <tbody>
-      <tr><td>单文档串行定序 + 一条确定性规则，就足以让所有副本收敛</td><td>拿 50 人同文档压测与并发操作随机测试，逐对比较最终文本（§18.4.8 / §18.6.3）</td><td>证实：峰值 2.3 万 op/s、同时编辑者约 1.5 万、同时编辑文档 5000 的规模下，ack P99 &lt; 100ms、收敛失败 = 0；瓶颈落在长连接与单文档串行（§18.3.21）</td></tr>
-      <tr><td>冲突与离线都能事后补救：同位置插入按到达顺序应用，重连丢掉本地队列重放即可</td><td>两人在位置 0 同时插入，再把同一条操作重发三次，比对两端文本与字符数</td><td>证伪：同位置并发插入必须用客户端 ID 或操作 ID 确定性排序；重发无 <code>op_id</code> 幂等会产生重复字符；离线队列不持久化会丢操作（§18.5.2 / §18.5.3 / §18.4.3 / §18.4.5）</td></tr>
-      <tr><td>CRDT 是 OT 的无脑替代，随时可以切换</td><td>同一份文档的并发与离线合并分别在 OT 与 CRDT 各算一遍，比对收敛结果与元数据开销</td><td>证伪：OT 靠中心定序与 revision，意图保持好；CRDT 靠唯一 ID 与因果顺序，离线友好但元数据与内存开销更大。选型是文档级决策（§18.3.14 / §18.3.15 / §18.5.4）</td></tr>
-      <tr><td>日志和快照二选一，靠存储扛住历史就行</td><td>用纯日志与「快照 + 增量日志」打开一份 1MB、百万条操作的文档，对比加载耗时与快照落后</td><td>证伪：纯日志重放慢，快照落后 &lt; 5min 的 SLO 靠定期压缩达成；纯快照丢中间版本。必须快照 + 增量日志，间隔取 1000 操作或 5 分钟（§18.3.17 / §18.5.5）</td></tr>
-  </tbody>
-</table>
-<p>四条假设里三条被证伪。只写「跑通了」的案例证明不了任何东西，能推翻自己结论的案例才是可迁移的工程经验。</p>
-<p><strong>变体 A–D 的定位</strong>：把上表被证伪的假设放进四类真实并发场景复现一次。</p>
-<table>
-  <thead>
-    <tr><th scope="col">变体</th><th scope="col">失效的假设</th><th scope="col">本篇的应对</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>A 同位置并发插入</td><td>同位置插入按到达顺序应用</td><td>用客户端 ID / 操作 ID 确定性排序，先者在前、后者位置后移（§18.3.11 / §18.5.2）</td></tr>
-      <tr><td>B 离线编辑后重连</td><td>重连丢掉本地队列重放即可</td><td>重连带 <code>since_revision</code> → 服务端补缺失操作 → 客户端 rebase → 提交本地队列并按 <code>op_id</code> 去重；本地队列先持久化（§18.4.5 / §18.5.3）</td></tr>
-      <tr><td>C CRDT 离线合并</td><td>CRDT 是 OT 的无脑替代</td><td>按「中心化 / 意图优先 → OT，离线优先 → CRDT」分流，或走混合；墓碑清理控制内存（§18.3.15 / §18.5.4）</td></tr>
-      <tr><td>D 文档规模与快照</td><td>日志和快照二选一</td><td>快照 + 增量日志并存，间隔 1000 操作或 5 分钟，日志截断并保留版本窗口（§18.3.17 / §18.4.4 / §18.5.5）</td></tr>
+      <tr><td>单文档串行定序加一条确定性规则，就足以让所有副本收敛</td><td>证实：峰值 2.3 万 op/s、同时编辑者约 1.5 万、同时编辑文档 5000 的规模下，ack P99 小于 100ms、收敛失败为 0</td></tr>
+      <tr><td>冲突与离线都能事后补救</td><td>证伪：同位置并发插入必须确定性排序；重发无 <code>op_id</code> 幂等会产生重复字符；离线队列不持久化会丢操作</td></tr>
+      <tr><td>CRDT 是 OT 的无脑替代</td><td>证伪：OT 靠中心定序与 revision，意图保持好；CRDT 离线友好但元数据与内存开销更大，选型是文档级决策</td></tr>
+      <tr><td>日志和快照二选一</td><td>证伪：纯日志重放慢，纯快照丢中间版本；必须快照加增量日志，间隔取 1000 操作或 5 分钟</td></tr>
   </tbody>
 </table>
 
@@ -777,22 +541,22 @@ latency_ms, reason_code, degraded</code></pre>
   </thead>
   <tbody>
       <tr><td>网关故障</td><td>连接断开</td><td>重连其他节点</td></tr>
-      <tr><td>房间 Actor 宕机</td><td>文档不可编辑</td><td>快照 + 日志接管</td></tr>
+      <tr><td>房间 Actor 宕机</td><td>文档不可编辑</td><td>快照加日志接管</td></tr>
       <tr><td>Redis 故障</td><td>房间状态丢失</td><td>单机恢复，暂停新房间</td></tr>
       <tr><td>快照失败</td><td>恢复变慢</td><td>保留日志重试</td></tr>
       <tr><td>操作洪峰</td><td>延迟上升</td><td>限流、批量</td></tr>
-      <tr><td>日志损坏</td><td>历史丢失</td><td>多副本 + 校验</td></tr>
+      <tr><td>日志损坏</td><td>历史丢失</td><td>多副本加校验</td></tr>
   </tbody>
 </table>
 
-<h3 id="sdp-18-5-7-扩容-10-倍-哪里先坏">18.5.7 扩容 10 倍，哪里先坏？</h3>
+<h3 id="sdp-18-5-7-扩容十倍-哪里先坏">18.5.7 扩容十倍，哪里先坏</h3>
 
 <table>
   <thead>
     <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
   </thead>
   <tbody>
-      <tr><td>1</td><td>长连接网关</td><td>连接数/内存</td><td>分区、扩容</td></tr>
+      <tr><td>1</td><td>长连接网关</td><td>连接数、内存</td><td>分区、扩容</td></tr>
       <tr><td>2</td><td>单文档 Actor</td><td>延迟</td><td>优化变换、批量</td></tr>
       <tr><td>3</td><td>广播</td><td>带宽</td><td>压缩、增量</td></tr>
       <tr><td>4</td><td>日志存储</td><td>写入放大</td><td>批量、压缩</td></tr>
@@ -800,7 +564,7 @@ latency_ms, reason_code, degraded</code></pre>
       <tr><td>6</td><td>presence</td><td>高频广播</td><td>节流、采样</td></tr>
   </tbody>
 </table>
-<p>先坏的是连接与单文档 Actor，不是存储。扩容 10 倍时，跨文档可以靠分片线性扩展，单文档仍只能串行，因此单文档的变换效率决定天花板。</p>
+<p>先坏的是连接与单文档 Actor，不是存储。扩容十倍时，跨文档可以靠分片线性扩展，单文档仍只能串行，因此单文档的变换效率决定天花板。</p>
 
 <h3 id="sdp-18-5-8-取舍复盘">18.5.8 取舍复盘</h3>
 
@@ -810,15 +574,15 @@ latency_ms, reason_code, degraded</code></pre>
   </thead>
   <tbody>
       <tr><td>OT 中心定序</td><td>依赖中心</td><td>意图保持好</td><td>离线优先可用 CRDT</td></tr>
-      <tr><td>CRDT</td><td>元数据大</td><td>离线/P2P</td><td>大文档可混合</td></tr>
+      <tr><td>CRDT</td><td>元数据大</td><td>离线、P2P</td><td>大文档可混合</td></tr>
       <tr><td>本地乐观</td><td>可能回滚</td><td>低延迟</td><td>强一致可等待</td></tr>
-      <tr><td>快照 + 日志</td><td>存储成本</td><td>快速加载与回放</td><td>短文档可纯日志</td></tr>
+      <tr><td>快照加日志</td><td>存储成本</td><td>快速加载与回放</td><td>短文档可纯日志</td></tr>
       <tr><td>presence 节流</td><td>光标略滞后</td><td>降带宽</td><td>小团队可提高频率</td></tr>
       <tr><td>文档级 ACL</td><td>粒度粗</td><td>简单</td><td>需段落权限再细化</td></tr>
   </tbody>
 </table>
 
-<h2 id="sdp-18-6-闭环演进与风险治理">18.6 闭环演进与风险治理</h2>
+<h2 id="sdp-18-6-复盘-哪些账当时没算">18.6 复盘：哪些账当时没算</h2>
 
 <h3 id="sdp-18-6-1-演进路线">18.6.1 演进路线</h3>
 
@@ -828,49 +592,26 @@ latency_ms, reason_code, degraded</code></pre>
   </thead>
   <tbody>
       <tr><td>L0</td><td>轮询保存</td><td>起步</td><td>版本号</td></tr>
-      <tr><td>L1</td><td>WebSocket 同步</td><td>实时需求</td><td>房间、op</td></tr>
-      <tr><td>L2</td><td>OT/CRDT</td><td>并发冲突</td><td>变换/合并</td></tr>
-      <tr><td>L3</td><td>离线与重连</td><td>移动场景</td><td>队列、sync</td></tr>
+      <tr><td>L1</td><td>WebSocket 同步</td><td>实时需求</td><td>房间、操作</td></tr>
+      <tr><td>L2</td><td>OT 或 CRDT</td><td>并发冲突</td><td>变换或合并</td></tr>
+      <tr><td>L3</td><td>离线与重连</td><td>移动场景</td><td>队列、同步</td></tr>
       <tr><td>L4</td><td>快照与历史</td><td>规模</td><td>压缩、回滚</td></tr>
-      <tr><td>L5</td><td>多端/权限/审计</td><td>企业</td><td>ACL、合规</td></tr>
+      <tr><td>L5</td><td>多端、权限、审计</td><td>企业</td><td>ACL、合规</td></tr>
   </tbody>
 </table>
 <p>L0 到 L1 的分界是实时需求，L1 到 L2 的分界是并发冲突，L2 之后才需要为离线、历史和合规付费。没有并发冲突就上 OT，是把复杂度用在不存在的问题上。</p>
 
 <h3 id="sdp-18-6-2-指标体系">18.6.2 指标体系</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">层级</th><th scope="col">指标</th><th scope="col">用途</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>连接</td><td>在线、重连率</td><td>判断接入</td></tr>
-      <tr><td>操作</td><td>QPS、ack P99</td><td>判断体验</td></tr>
-      <tr><td>一致性</td><td>收敛失败、缺口</td><td>判断正确</td></tr>
-      <tr><td>存储</td><td>日志、快照</td><td>判断成本</td></tr>
-      <tr><td>体验</td><td>光标延迟、冲突率</td><td>判断可用</td></tr>
-  </tbody>
-</table>
+<p>连接看在线、重连率；操作看 QPS、ack P99；一致性看收敛失败、缺口；存储看日志、快照；体验看光标延迟、冲突率。</p>
 
 <h3 id="sdp-18-6-3-评测与演练">18.6.3 评测与演练</h3>
 
-<ul>
-<li>并发操作随机测试，验证收敛。</li>
-<li>断线/离线重连演练。</li>
-<li>快照恢复与日志重放。</li>
-<li>50 人同文档压测。</li>
-<li>每周复盘冲突与丢字案例。</li>
-</ul>
-<p>评测的核心指标是收敛失败数，不是平均延迟。随机测试要覆盖同位置插入、删除与插入交叉、重发、乱序到达四类组合。</p>
+<p>并发操作随机测试，验证收敛；断线或离线重连演练；快照恢复与日志重放；50 人同文档压测；每周复盘冲突与丢字案例。评测的核心指标是收敛失败数，不是平均延迟。随机测试要覆盖同位置插入、删除与插入交叉、重发、乱序到达四类组合。</p>
 
 <h3 id="sdp-18-6-4-成本优化">18.6.4 成本优化</h3>
 
-<ul>
-<li>操作压缩与批量。</li>
-<li>快照压缩、日志截断。</li>
-<li>presence 节流。</li>
-<li>冷文档归档，按需加载。</li>
-</ul>
+<p>操作压缩与批量；快照压缩、日志截断；presence 节流；冷文档归档，按需加载。</p>
 
 <h3 id="sdp-18-6-5-方案对比">18.6.5 方案对比</h3>
 
@@ -882,82 +623,30 @@ latency_ms, reason_code, degraded</code></pre>
       <tr><td>悲观锁</td><td>单人编辑</td><td>低频协作</td></tr>
       <tr><td>乐观锁</td><td>版本冲突提示</td><td>简单表单</td></tr>
       <tr><td>OT</td><td>中心变换</td><td>文档大、意图优先</td></tr>
-      <tr><td>CRDT</td><td>可交换数据结构</td><td>离线/P2P</td></tr>
-      <tr><td>混合</td><td>中心 + CRDT</td><td>复杂产品</td></tr>
+      <tr><td>CRDT</td><td>可交换数据结构</td><td>离线、P2P</td></tr>
+      <tr><td>混合</td><td>中心加 CRDT</td><td>复杂产品</td></tr>
   </tbody>
 </table>
 
 <h3 id="sdp-18-6-6-常见误区">18.6.6 常见误区</h3>
 
-<p><strong>三类风险，三种不同的地方兜</strong>：</p>
-<table>
-  <thead>
-    <tr><th scope="col">风险类型</th><th scope="col">典型例子</th><th scope="col">兜在哪</th><th scope="col">发现机制</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>会出事故的风险（两端看到不同文档、丢字、越权编辑）</td><td>不做变换直接按原位置应用导致发散；重发同一条操作产生重复字符；只在 join 鉴权导致越权编辑；离线队列不持久化丢操作</td><td>§18.4 护栏（<code>op_id</code> 幂等 + 单文档串行定序 + revision 单调递增 + ACL 在 join 与每个 op 双重校验）+ §18.4.7 降级与熔断</td><td>事前拦截（改代码 + 开关）</td></tr>
-      <tr><td>会算错钱的风险（容量、存储与连接账算错）</td><td>日操作 2 亿 × 100B ≈ 20GB/日 按条数估、快照 100 万文档 × 1MB ≈ 1TB 漏算、5 万在线连接摊到 10 节点 × 5000 漏算、presence 高频入日志会额外撑爆存储</td><td>§18.3.21 容量估算 + §18.6.2 指标体系 + §18.6.4 成本优化</td><td>事后发现（对账时才发现差了一点）</td></tr>
-      <tr><td>会答错题的风险（把跑通了当成设计对了）</td><td>直接按原位置应用、无 revision、不做 op 去重、只在 join 鉴权、presence 入日志、不测并发随机</td><td>下面这张误区表</td><td>认知纠偏</td></tr>
-  </tbody>
-</table>
-<p>三类风险的发现机制不同，混用会出事：只做对账不做护栏，每次发散都在拿用户信任付账；只做护栏不做对账，存储账单永远差一个压缩比；只读误区表不做前两者，线上照样把 presence 写进操作日志。</p>
-<table>
-  <thead>
-    <tr><th scope="col">误区</th><th scope="col">问题</th><th scope="col">正确做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>直接按原位置应用</td><td>内容发散</td><td>变换/合并</td></tr>
-      <tr><td>无 revision</td><td>无法定序</td><td>单调 revision</td></tr>
-      <tr><td>不做 op 去重</td><td>重复字符</td><td><code>op_id</code> 幂等</td></tr>
-      <tr><td>客户端不定序</td><td>结果不一致</td><td>确定性规则</td></tr>
-      <tr><td>只存日志不做快照</td><td>加载慢</td><td>定期快照</td></tr>
-      <tr><td>presence 入日志</td><td>膨胀</td><td>独立通道</td></tr>
-      <tr><td>离线队列不持久化</td><td>丢操作</td><td>本地持久化</td></tr>
-      <tr><td>只在 join 鉴权</td><td>越权编辑</td><td>每 op 校验</td></tr>
-      <tr><td>忽略光标变换</td><td>选区漂移</td><td>位置变换</td></tr>
-      <tr><td>不测并发随机</td><td>隐藏 bug</td><td>随机测试</td></tr>
-  </tbody>
-</table>
+<p>三类风险要在三个地方兜。会出事故的风险，例如不做变换直接按原位置应用导致发散、重发同一条操作产生重复字符、只在加入时鉴权导致越权编辑、离线队列不持久化丢操作，要兜在护栏与降级矩阵里，靠事前拦截。会算错钱的风险，例如日操作 2 亿乘 100B 按条数估、快照 100 万文档乘 1MB 漏算、5 万在线连接摊到 10 节点乘 5000 漏算、presence 高频入日志撑爆存储，要兜在容量估算与指标体系里，靠事后发现。会答错题的风险，例如直接按原位置应用、无 revision、不做 op 去重、只在加入时鉴权、presence 入日志、不测并发随机，要靠认知纠偏。</p>
+<p>这一题最常见的误区有十条：直接按原位置应用；无 revision；不做 op 去重；客户端不定序；只存日志不做快照；presence 入日志；离线队列不持久化；只在加入时鉴权；忽略光标变换；不测并发随机。</p>
 
-<h3 id="sdp-18-6-7-高频追问">18.6.7 高频追问</h3>
+<h3 id="sdp-18-6-7-几个绕不过去的问题">18.6.7 几个绕不过去的问题</h3>
 
-<ul>
-<li><strong>OT 与 CRDT 怎么选？</strong> 中心化、文档大、意图优先用 OT；离线/P2P 用 CRDT 或混合。</li>
-<li><strong>并发插入如何不打架？</strong> 变换位置 + 客户端 ID 确定性定序。</li>
-<li><strong>`base_revision` 做什么？</strong> 标识操作基于哪个版本，服务端据此变换。</li>
-<li><strong>rebase 是什么？</strong> 客户端把未确认操作相对新操作重新变换。</li>
-<li><strong>TP1/TP2 是什么？</strong> OT 收敛的两个变换性质。</li>
-<li><strong>离线编辑如何合并？</strong> OT 缓存队列重连 rebase；CRDT 直接合并。</li>
-<li><strong>CRDT 的代价？</strong> 元数据大、墓碑清理、内存成本。</li>
-<li><strong>如何避免越改越乱？</strong> 统一操作模型 + 定序/收敛 + 快照日志 + 冲突可视化。</li>
-<li><strong>快照间隔怎么定？</strong> 按操作数或时间，权衡加载与存储。</li>
-<li><strong>presence 为什么单独通道？</strong> 高频、可丢、不入日志。</li>
-<li><strong>如何防止重复字符？</strong> <code>op_id</code> 去重 + 幂等应用。</li>
-<li><strong>如何评估协同编辑？</strong> 收敛测试、ack P99、重连成功率、冲突率。</li>
-</ul>
+<p>OT 与 CRDT 怎么选？中心化、文档大、意图优先用 OT；离线或 P2P 用 CRDT 或混合。并发插入如何不打架？变换位置加客户端 ID 确定性定序。<code>base_revision</code> 做什么？标识操作基于哪个版本，服务端据此变换。rebase 是什么？客户端把未确认操作相对新操作重新变换。TP1 与 TP2 是什么？OT 收敛的两个变换性质。离线编辑如何合并？OT 缓存队列重连 rebase，CRDT 直接合并。CRDT 的代价？元数据大、墓碑清理、内存成本。如何避免越改越乱？统一操作模型、定序或收敛、快照日志、冲突可视化。快照间隔怎么定？按操作数或时间，权衡加载与存储。presence 为什么单独通道？高频、可丢、不入日志。如何防止重复字符？<code>op_id</code> 去重加幂等应用。如何评估协同编辑？收敛测试、ack P99、重连成功率、冲突率。</p>
 
-<h3 id="sdp-18-6-8-一页纸速记">18.6.8 一页纸速记</h3>
+<h3 id="sdp-18-6-8-把这一篇压成一页">18.6.8 把这一篇压成一页</h3>
 
-<p><strong>协同主线</strong></p>
-<ul>
-<li>协同编辑 = 长连接 + 操作模型 + 收敛规则 + 快照日志。</li>
-<li>WebSocket 双向；轮询慢、SSE 单向。</li>
-<li>并发问题本质：不同顺序应用导致发散。</li>
-</ul>
-<p><strong>OT 与 CRDT</strong></p>
-<ul>
-<li>OT：中心 revision，<code>base_revision + op</code>，变换 + rebase，TP1/TP2。</li>
-<li>CRDT：唯一 ID、交换/结合/幂等，离线友好，元数据大。</li>
-<li>选型：中心/意图 → OT；离线/P2P → CRDT。</li>
-</ul>
-<p><strong>会话与存储</strong></p>
-<ul>
-<li><code>op_id</code> 去重，单文档串行，跨文档并行。</li>
-<li>离线：本地队列 + sync + rebase。</li>
-<li>存储：快照 + 操作日志 + 定期压缩。</li>
-<li>presence 独立通道、节流、不入日志。</li>
-</ul>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-18-1-核心定义与业务定位">18.1 核心定义与业务定位</a><a class="reading-toc-link level-2" href="#sdp-18-2-核心解读与关键矛盾">18.2 核心解读与关键矛盾</a><a class="reading-toc-link level-2" href="#sdp-18-3-总体架构与方法论">18.3 总体架构与方法论</a><a class="reading-toc-link level-2" href="#sdp-18-4-工程落地与规则护栏">18.4 工程落地与规则护栏</a><a class="reading-toc-link level-2" href="#sdp-18-5-典型案例与端到端验证">18.5 典型案例与端到端验证</a><a class="reading-toc-link level-2" href="#sdp-18-6-闭环演进与风险治理">18.6 闭环演进与风险治理</a></nav></details></aside>
+<p>协同主线：协同编辑等于长连接加操作模型加收敛规则加快照日志；WebSocket 双向，轮询慢、SSE 单向；并发问题的本质是不同顺序应用导致发散。</p>
+<p>OT 与 CRDT：OT 用中心 revision、<code>base_revision</code> 加操作、变换加 rebase、TP1 与 TP2；CRDT 用唯一 ID、交换结合幂等，离线友好但元数据大；选型是中心与意图优先用 OT，离线与 P2P 用 CRDT。</p>
+<p>会话与存储：<code>op_id</code> 去重，单文档串行，跨文档并行；离线是本地队列加同步加 rebase；存储是快照加操作日志加定期压缩；presence 独立通道、节流、不入日志。</p>
+<blockquote>
+  <p><strong>总结</strong>：协同编辑真正难的不是把输入传过去，而是让同一批并发操作在所有副本上得到同一个结果，并且这个结果仍然符合每个人的意图。OT 与 CRDT 不是谁更先进，而是「要不要中心、能不能离线、冲突语义有多复杂」这三个问题的不同答案。</p>
+</blockquote>
+<p>如果让你重做这套协同，你会先补操作变换，还是先把离线队列持久化？你遇到过最难受的一次丢字是什么形态？欢迎留言，我挑几个典型的补进收敛测试。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-18-1-事故现场-同一个文档-两个版本">18.1 事故现场：同一个文档，两个版本</a><a class="reading-toc-link level-2" href="#sdp-18-2-第一版为什么不行-把覆盖当成了合并">18.2 第一版为什么不行：把覆盖当成了合并</a><a class="reading-toc-link level-2" href="#sdp-18-3-演进-一次只解一个瓶颈">18.3 演进：一次只解一个瓶颈</a><a class="reading-toc-link level-2" href="#sdp-18-4-最后落成的写法-让每个操作都有唯一位置">18.4 最后落成的写法：让每个操作都有唯一位置</a><a class="reading-toc-link level-2" href="#sdp-18-5-放回线上走一遍">18.5 放回线上走一遍</a><a class="reading-toc-link level-2" href="#sdp-18-6-复盘-哪些账当时没算">18.6 复盘：哪些账当时没算</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-17-twitter-search/"><small>← 上一篇</small><span>用倒排索引在推特里搜</span></a></div><div><a href="/2026/12/30/system-design-practice-19-chat-system/"><small>下一篇 →</small><span>聊天系统的序列号与长连接</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
