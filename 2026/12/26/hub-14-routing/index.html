@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 14 · 路由策略 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；这一篇逐字段拆开它们的模型、取值、写入规则、接口与权限，也标出那些控制面并不替你做主的地方。">
+  <meta name="description" content="路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；字段、取值与写入规则决定了哪些问题控制面能答、哪些必须去数据看。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 14 · 路由策略">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/hub-14-routing/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；这一篇逐字段拆开它们的模型、取值、写入规则、接口与权限，也标出那些控制面并不替你做主的地方。">
+  <meta property="og:description" content="路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；字段、取值与写入规则决定了哪些问题控制面能答、哪些必须去数据看。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
@@ -209,45 +209,9 @@
 <p>两位平台管理员在同一分钟里新建了一条路由，编码都填了 <code>chat-default</code>。两边的表单都提示成功，列表里出现两行同名同编码的记录。一周后，一位运营在变更申请里引用这条路由，审批人看到两个一模一样的名字，只能凭创建时间猜。另一条路由更安静：创建人把 <code>target_type</code> 填成了 <code>credential</code>——文档里确实出现过这个取值——控制面照单全收，数据面按自己的理解处理，直到一次调用落到错误的后端，才有人回头翻这条记录。</p>
 <p>这两件事都不是操作失误。路由策略域的三张表，控制面只负责把它们存下来、序列化进配置快照、交给数据面；它不解析 <code>match_conditions</code>，不校验 <code>target_type</code>，也不在数据库上给 <code>code</code> 加唯一约束。控制台显示的是规则作者填进去的值，不是执行结果。</p>
 <blockquote>
-  <p>路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；这一篇逐字段拆开它们的模型、取值、写入规则、接口与权限，也标出那些控制面并不替你做主的地方。</p>
+  <p>路由策略域管的是三张表：一次调用落到哪些后端、上游异常时怎么退、一部分流量怎么切给新模型。控制面把这三张表写清楚并下发，执行发生在数据面；字段、取值与写入规则决定了哪些问题控制面能答、哪些必须去数据看。</p>
 </blockquote>
 <hr>
-
-<h2 id="hub-0-目录">0. 目录</h2>
-
-<table>
-  <thead>
-    <tr><th scope="col">序号</th><th scope="col">章节</th><th scope="col">核心内容</th><th scope="col">篇幅</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>这个域在链路上管哪一段</td><td>域的边界、控制面与数据面的分工、谁来改这三张表</td><td>3 节</td></tr>
-      <tr><td>2</td><td>数据模型：三张表，各自记什么</td><td><code>routes</code>、<code>fallback_policies</code>、<code>gray_releases</code> 的字段与约束</td><td>3 节</td></tr>
-      <tr><td>3</td><td>字段与取值：枚举、默认值与自由值</td><td>唯一有枚举约束的字段、只有默认值的自由字符串、JSON 列放什么</td><td>3 节</td></tr>
-      <tr><td>4</td><td>写入侧规则：唯一性、校验与状态流转</td><td>唯一性检查的缺口、灰度状态没有状态机、事务与租户边界</td><td>3 节</td></tr>
-      <tr><td>5</td><td>对外接口：端点与变更管控落点</td><td>端点清单、分页与搜索的约定、变更管控关卡落点</td><td>3 节</td></tr>
-      <tr><td>6</td><td>权限：权限点码与角色覆盖</td><td>六个权限点、内置角色的覆盖方式、超管旁路</td><td>2 节</td></tr>
-      <tr><td>7</td><td>控制台：这个域长什么样</td><td>三个页面的字段构成、表单特殊字段、行内动作与字典</td><td>2 节</td></tr>
-      <tr><td>8</td><td>跨域耦合：外键、配置快照与版本号</td><td>出向与入向的外键、配置快照里的位置与版本号</td><td>2 节</td></tr>
-      <tr><td>9</td><td>边界：刻意不管什么、已知限制与反直觉之处</td><td>刻意不管的部分、已知限制、几处读代码容易搞反的事实</td><td>3 节</td></tr>
-      <tr><td>10</td><td>总结</td><td>这一域换来了什么、代价与适用边界</td><td>2 节</td></tr>
-  </tbody>
-</table>
-
-<h3 id="hub-0-1-章节导航">0.1 章节导航</h3>
-
-<div class="mermaid">
-flowchart TD
-  C0["0 目录"] --> C1["1 链路上管哪一段"]
-  C1 --> C2["2 三张表记什么"]
-  C2 --> C3["3 字段取值与默认值"]
-  C3 --> C4["4 写入侧规则"]
-  C4 --> C5["5 端点与变更管控"]
-  C5 --> C6["6 权限点与角色"]
-  C6 --> C7["7 控制台页面"]
-  C7 --> C8["8 跨域耦合"]
-  C8 --> C9["9 边界与限制"]
-  C9 --> C10["10 总结"]
-</div>
 
 <h2 id="hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</h2>
 
@@ -544,7 +508,7 @@ flowchart LR
 </table>
 <p>这些不是实现缺失的疏漏，而是灰度能力尚未接到数据面契约上——控制面这一侧先立好了表、接口与权限，执行侧还没接。控制台的灰度发布页面上「随时暂停或回滚」这句话，在当前代码下描述的是一种数据面之外的、纯记录性的操作。</p>
 
-<h2 id="hub-10-总结">10. 总结</h2>
+<h2 id="hub-10-落地反思">10. 落地反思</h2>
 
 <h3 id="hub-10-1-这一域换来了什么">10.1 这一域换来了什么</h3>
 
@@ -555,7 +519,7 @@ flowchart LR
 
 <p>代价集中在「控制面不替你做主」这件事上。<code>match_conditions</code>、<code>target_type</code>、<code>weights</code>、<code>dimension</code> 都是自由 JSON 或自由字符串，控制面只存不解析，写错了不会当场报错，要等数据面的真实调用暴露；<code>code</code> 的唯一性只到服务层，并发创建可能留下同编码的两行；状态类字段除了 <code>strategy</code> 都没有枚举约束，拼写错误只能靠前端下拉兜住；灰度发布整表不进快照，改比例、改状态都只是控制台上的记录，不影响线上流量。</p>
 <p>这套模型适合「策略低频调整、执行交给独立数据面、改动需要留痕」的场景。如果团队只有一条固定链路、没有灰度与降级需求，三张表与一套变更管控带来的配置成本会高于收益；如果要求控制面实时知道每条链路的执行结果，这套「声明与执行分离」的结构也答不上来。判断要不要用这套模型，有一个直接的问题：改一条路由之后，你能不能在调用明细里验证它真的按新配置走了，而不是只看控制台的启用状态。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-一次调用落哪-失败怎么退-一部分流量先走新">1.1 域的边界：一次调用落哪、失败怎么退、一部分流量先走新</a><a class="reading-toc-link level-3" href="#hub-1-2-控制面写配置-数据面做执行">1.2 控制面写配置，数据面做执行</a><a class="reading-toc-link level-3" href="#hub-1-3-谁会来改这三张表">1.3 谁会来改这三张表</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-三张表-各自记什么">2. 数据模型：三张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-routes-路由规则">2.1 routes 路由规则</a><a class="reading-toc-link level-3" href="#hub-2-2-fallback-policies-重试降级与熔断策略">2.2 fallback_policies 重试降级与熔断策略</a><a class="reading-toc-link level-3" href="#hub-2-3-gray-releases-灰度发布">2.3 gray_releases 灰度发布</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-strategy-是本域唯一有后端枚举的字段">3.1 strategy 是本域唯一有后端枚举的字段</a><a class="reading-toc-link level-3" href="#hub-3-2-文档与代码不一致的几处">3.2 文档与代码不一致的几处</a><a class="reading-toc-link level-3" href="#hub-3-3-json-列里放的是什么">3.3 JSON 列里放的是什么</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-唯一性检查-两个服务有-一个没有">4.1 唯一性检查：两个服务有，一个没有</a><a class="reading-toc-link level-3" href="#hub-4-2-灰度状态没有状态机">4.2 灰度状态没有状态机</a><a class="reading-toc-link level-3" href="#hub-4-3-事务边界-软删与租户过滤">4.3 事务边界、软删与租户过滤</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-三个页面与各自的字段">7.1 三个页面与各自的字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-总结">10. 总结</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-一次调用落哪-失败怎么退-一部分流量先走新">1.1 域的边界：一次调用落哪、失败怎么退、一部分流量先走新</a><a class="reading-toc-link level-3" href="#hub-1-2-控制面写配置-数据面做执行">1.2 控制面写配置，数据面做执行</a><a class="reading-toc-link level-3" href="#hub-1-3-谁会来改这三张表">1.3 谁会来改这三张表</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-三张表-各自记什么">2. 数据模型：三张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-routes-路由规则">2.1 routes 路由规则</a><a class="reading-toc-link level-3" href="#hub-2-2-fallback-policies-重试降级与熔断策略">2.2 fallback_policies 重试降级与熔断策略</a><a class="reading-toc-link level-3" href="#hub-2-3-gray-releases-灰度发布">2.3 gray_releases 灰度发布</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-strategy-是本域唯一有后端枚举的字段">3.1 strategy 是本域唯一有后端枚举的字段</a><a class="reading-toc-link level-3" href="#hub-3-2-文档与代码不一致的几处">3.2 文档与代码不一致的几处</a><a class="reading-toc-link level-3" href="#hub-3-3-json-列里放的是什么">3.3 JSON 列里放的是什么</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-唯一性检查-两个服务有-一个没有">4.1 唯一性检查：两个服务有，一个没有</a><a class="reading-toc-link level-3" href="#hub-4-2-灰度状态没有状态机">4.2 灰度状态没有状态机</a><a class="reading-toc-link level-3" href="#hub-4-3-事务边界-软删与租户过滤">4.3 事务边界、软删与租户过滤</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-三个页面与各自的字段">7.1 三个页面与各自的字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-落地反思">10. 落地反思</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/hub-13-catalog/"><small>← 上一篇</small><span>模型资源</span></a></div><div><a href="/2026/12/26/hub-15-traffic/"><small>下一篇 →</small><span>流量管控</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>
