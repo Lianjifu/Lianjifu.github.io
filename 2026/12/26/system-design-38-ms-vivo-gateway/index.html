@@ -207,21 +207,18 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <blockquote>
-  <p>没有统一网关的时候，鉴权、限流、监控、协议转换这些横切能力散在各业务自己的代码里；等到要补一个统一入口，团队是 Java 栈、时间窗口有限，选型就收敛到一条路——在别人的骨架上长出自己的体系。</p>
-  <p>这一篇讲 vivo 的微服务网关为什么建在 Zuul2 上：流式请求体怎样把一次请求拆成两遍 Filter 链，配置怎么下发到节点，路由与负载均衡为什么推倒重写，以及这条路在什么条件下不该走。</p>
-  <p>网关这套能力的通用形态——职责边界、控制面与数据面、路由模型、鉴权限流、协议转换、灰度与回滚——见微服务系统第 36 篇；这一篇只讲 vivo 怎么在别人的骨架上把它搭出来。</p>
-  <p>第十一节把这套能力逐项放到 AI 网关里回看：控制面那一半原样成立，数据面那一半要从流式请求体和按 QPS 的限流里退出来。</p>
+  <p>vivo 的中间件团队要补一个统一入口时，手里有三个约束：此前没有统一的微服务 API 网关，横切能力散在各业务自己的接入层；团队基本是 Java 栈；技术预研的时间窗口有限。三个约束叠在一起，选型空间被压得很窄。</p>
+  <p>最后的选择是在 Zuul2 的骨架上长出自己的体系。这篇讲这个选择换来了什么、付出了什么：流式请求体怎样把一次请求拆成两遍 Filter 链，配置怎么下发到节点，路由与负载均衡为什么推倒重写，以及这条路在什么条件下不该走。通用原理见微服务系统第 36 篇，放到 AI 网关里哪些复用、哪些重做放在最后一节。</p>
 </blockquote>
 
-<h2 id="sd-38-1-一-起点-没有统一网关-团队是-java-栈-时间紧">一、起点：没有统一网关，团队是 Java 栈，时间紧</h2>
+<h2 id="sd-38-1-一-三个约束叠在一起-选型空间被压得很窄">一、三个约束叠在一起，选型空间被压得很窄</h2>
 
-<p>三个约束叠在一起，把选型空间压得很窄。</p>
-<p>中间件团队此前没有统一的微服务 API 网关，这是历史原因造成的。网关该管的事——鉴权、限流、监控、协议转换——分散在各个业务自己的接入层里，口径不一致、重复实现、没法统一升级。团队要做的不是一个新组件，而是一个功能齐全、可用性高的业务网关，把这些横切能力收进一个入口。</p>
+<p>网关该管的事——鉴权、限流、监控、协议转换——原本分散在各个业务自己的接入层里，口径不一致、重复实现、没法统一升级。团队要做的不是一个新组件，而是一个功能齐全、可用性高的业务网关，把这些横切能力收进一个入口。</p>
 <p>团队成员基本是 Java 技术栈，所以不打算深入研究非 Java 语言的网关。这不是偏好问题：网关要对接的注册中心（ZooKeeper）、配置中心、监控上报、限流熔断系统，在公司里都有现成的 Java 客户端。换一门语言，等于把这些对接重写一遍，还要长期养两套。</p>
 <p>第三个约束是时间。技术预研的窗口有限，而网关的验收标准是「能接业务」，不是「架构漂亮」。</p>
 <p>语言栈把候选集限定在 Java 网关里，时间则把「从零自研」这条最自由的路挤了出去。选型具体怎么收敛，要先看四类开源网关和三种线程模型。</p>
 
-<h2 id="sd-38-2-二-四类开源网关与三种线程模型">二、四类开源网关与三种线程模型</h2>
+<h2 id="sd-38-2-二-先筛语言-再筛线程模型-最后才轮到自研还是定制">二、先筛语言，再筛线程模型，最后才轮到自研还是定制</h2>
 
 <p>按语言分，开源网关大致四类。</p>
 <table>
@@ -251,7 +248,7 @@
 <p>选型时主要看三个维度：功能丰富度、性能、稳定性。对比之后结论是先定 Netty 路线，也就是第三种线程模型。理由是它把「性能」和「稳定性」里最难自己做的部分——HTTP 协议解析、连接管理、收发两端的模型——解决得很干净，剩下的力气可以全部花在功能上。</p>
 <p>但「基于 Netty 自研」和「用 Netty 写的现成网关」是两件事。时间这一条约束在这里生效，于是有了第三个选择。</p>
 
-<h2 id="sd-38-3-三-选-zuul2-定制-代价是继承上游的约束">三、选 Zuul2 定制，代价是继承上游的约束</h2>
+<h2 id="sd-38-3-三-选-zuul2-定制-继承骨架-也继承它的设计假设">三、选 Zuul2 定制：继承骨架，也继承它的设计假设</h2>
 
 <p>自研与定制是一对方案，各自换来了什么、付出了什么，要摆在一起看。</p>
 <table>
@@ -278,9 +275,9 @@
 <figure class="sd-figure"><img src="/images/system-design/ms-vivo-ext-points.svg" alt="定制只落在中间那一层：Zuul2 骨架不动，路由、负载均衡、动态配置与 Filter 四个扩展点被替换或新增，管理后台、SDK、配置推拉是自建部分" loading="lazy"><figcaption>定制只落在中间那一层：Zuul2 骨架不动，路由、负载均衡、动态配置与 Filter 四个扩展点被替换或新增，管理后台、SDK、配置推拉是自建部分</figcaption></figure>
 <p>四个扩展点里，最先撞上骨架假设的是 Filter：Zuul2 默认不聚合请求体。</p>
 
-<h2 id="sd-38-4-四-流式请求体-请求走两遍前置链">四、流式请求体：请求走两遍前置链</h2>
+<h2 id="sd-38-4-四-流式请求体把一次请求拆成两遍-filter-链">四、流式请求体把一次请求拆成两遍 Filter 链</h2>
 
-<p><strong>Zuul2 默认不缓存请求体：它可能先把收到的请求头发给后端，请求体收到一部分就转发一部分，而不是组装完整再发。</strong> 这个流式行为效率很高，前提是 Filter 的逻辑只依赖请求头。</p>
+<p>Zuul2 默认不缓存请求体：它可能先把收到的请求头发给后端，请求体收到一部分就转发一部分，而不是组装完整再发。这个流式行为效率很高，前提是 Filter 的逻辑只依赖请求头。</p>
 <p>映射到 Netty 上，这件事的表现是 pipeline 里只有 <code>HttpServerCodec</code>（<code>HttpRequestDecoder</code> 与 <code>HttpResponseEncoder</code> 的组合器），没有 <code>HttpObjectAggregator</code>：</p>
 <pre><code class="language-java">protected void addHttp1Handlers(ChannelPipeline pipeline) {
     pipeline.addLast(HTTP_CODEC_HANDLER_NAME, createHttpServerCodec());
@@ -289,7 +286,7 @@
 }</code></pre>
 <p><code>HttpObjectAggregator</code> 的作用是把 <code>HttpMessage</code> 和 <code>HttpContent</code> 组装成一个完整的 <code>FullHttpRequest</code> 或 <code>FullHttpResponse</code>；不用它，就得自己处理 chunked 分块传输。Zuul2 的做法是通过判断是否 <code>LastHttpContent</code> 来确认接收完成。</p>
 <p>数据流转因此是分段的：<code>HttpServerCodec</code> 把网络二进制流解析成 <code>HttpRequest</code> 和 <code>HttpContent</code>；<code>ClientRequestReceiver</code> 把它们转成 Zuul 自己的 <code>HttpRequestMessageImpl</code>，请求体以 <code>HttpContent</code> 的形式逐个到达；<code>ZuulFilterChainHandler</code> 执行 Filter 链并向后端发起网络请求；响应回来先过 Outbound Filter，再由 <code>ClientResponseWriter</code> 把 <code>HttpResponseMessageImpl</code> 转回 Netty 的 <code>HttpResponse</code>，最终编码成 <code>ByteBuf</code> 输出。</p>
-<p>因为不组装完整对象，请求头和请求体是分别被 Filter 拦截的：<strong>请求会走两遍前置 Filter 链，响应会走两遍后置 Filter 链。</strong></p>
+<p>因为不组装完整对象，请求头和请求体是分别被 Filter 拦截的：请求会走两遍前置 Filter 链，响应会走两遍后置 Filter 链。</p>
 <figure class="sd-figure"><img src="/images/system-design/ms-vivo-two-chains.svg" alt="不聚合请求体的代价：请求头先到、先过一遍前置链，请求体分块到达后再过一遍；响应头与响应体同样各走一遍后置链" loading="lazy"><figcaption>不聚合请求体的代价：请求头先到、先过一遍前置链，请求体分块到达后再过一遍；响应头与响应体同样各走一遍后置链</figcaption></figure>
 <p>图上两条责任链的位置要分清：Netty 的 ChannelPipeline 负责编解码与连接管理，可以动态增减 Handler；Filter 链负责业务拦截，顺序是 Inbound Filters → Endpoint Filter（默认是 <code>ProxyEndPoint</code>，内部封装 Netty Client）→ Outbound Filters，三类 Filter 之间靠 <code>nextStage</code> 属性衔接。Filter 本身还能动态加载：<code>GroovyFilterFileManagerPoller</code> 定时扫描指定目录，比对文件更新时间戳，有变化就重新编译放进内存。</p>
 <aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
@@ -297,11 +294,11 @@
 </aside>
 <p>判断标准就一条：需要读 body 的 Filter 占比越高，流式省下来的内存与延迟越被缓冲成本吃掉。Filter 全部只依赖请求头时，这套模型很划算——内存占用与请求体大小无关，转发延迟不随 body 增长。</p>
 
-<h2 id="sd-38-5-五-功能全景-网关要补齐的十一项能力">五、功能全景：网关要补齐的十一项能力</h2>
+<h2 id="sd-38-5-五-骨架只交付转发-其余十一项要自己补齐">五、骨架只交付转发，其余十一项要自己补齐</h2>
 
-<p>Zuul2 交付的是一个能转发请求的骨架，业务网关要补齐的是围绕它的整套体系。网关该管哪五件事、不该管哪三件事，划界的判据见微服务系统第 36 篇；这一节列的是 vivo 落到具体实现上的十一项。</p>
+<p>Zuul2 交付的是一个能转发请求的骨架，业务网关要补齐的是围绕它的整套体系。网关该管哪五件事、不该管哪三件事，划界的判据见微服务系统第 36 篇；vivo 落到具体实现上的是十一项。</p>
 <figure class="sd-figure"><img src="/images/system-design/ms-vivo-capabilities.svg" alt="网关能力的四个分组：流量入口（注册发现、路由）、转发与治理（API 映射、负载均衡、三级配置、限流熔断）、协议与安全（协议转换、验签与登录态）、运行与隔离（监控告警、无损发布、集群分组隔离）" loading="lazy"><figcaption>网关能力的四个分组：流量入口（注册发现、路由）、转发与治理（API 映射、负载均衡、三级配置、限流熔断）、协议与安全（协议转换、验签与登录态）、运行与隔离（监控告警、无损发布、集群分组隔离）</figcaption></figure>
-<p>图上四组里，只有「转发」这一件事是骨架自带的，其余都要自己建。</p>
+<p>图上四组里只有「转发」是骨架自带的，其余都要自己建。</p>
 <p><strong>注册发现有三条路</strong>。集成网关 SDK 的服务，SDK 监听 <code>ContextRefreshedEvent</code> 事件主动把信息登记到 ZooKeeper，网关服务和管理后台订阅节点信息；SDK 里加了 ShutdownHook，服务下线时删除 zk 上的节点，通知网关与管理后台。管理后台还支持手工添加、删除机器节点，手工设置节点上线、下线。为防 zk 故障，管理后台提供 HTTP 接口用于注册、取消注册作为兜底。</p>
 <p><strong>API 管理</strong>同样两条路：SDK 自动扫描上报，或在管理后台手工配置。SDK 支持 SpringMVC、SpringBoot 的 Web 接口自动扫描，以及 Dubbo 新老版本的 Service 接口扫描——旧版 Dubbo 用自定义 <code>BeanPostProcessor</code> 提取 <code>ServiceBean</code>，新版 Dubbo 用自定义 <code>ApplicationListener</code> 监听 <code>ServiceBeanExportedEvent</code>，HTTP 接口则提取 <code>Controller</code> 与 <code>RestController</code> 的 <code>RequestMapping</code> 注解，都放进线程池异步上报。</p>
 <p><strong>三级动态配置</strong>是这套网关的一个特点：配置项分全局配置、应用级别治理配置、API 接口级别治理配置三层，「自洽」的意思是不依赖第三方配置中心也能实时调整配置项。网关同时也与公司级配置中心对接。</p>
@@ -309,11 +306,11 @@
 <p><strong>监控</strong>分两类：对接通用监控上报请求访问信息（API 接口的 QPS、响应码、响应时间），对接基础监控采集网关节点自身的 CPU、IO、内存、网络连接。一次请求在网关内部走了几段、每段耗时多少，要靠链路追踪还原，见分布式系统第 32 篇。</p>
 <p><strong>限流熔断</strong>不自己造：网关与限流熔断系统对接，在限流熔断系统里做 API 接口级别的熔断与限流配置，业务系统不用再对接一遍限流熔断组件；限流熔断系统封装了 Netflix Hystrix 与 Alibaba Sentinel。限流、熔断、降级各自的机制与代价见架构设计基础第 08 篇。</p>
 <p><strong>协议转换</strong>覆盖三种：HTTP → HTTP 走 Zuul2 的 <code>ProxyEndPoint</code>，由 Netty Client 发起请求；HTTP → Dubbo 用 Dubbo 的泛化调用实现，可以走 <code>$invokeAsync</code>；HTTP → Tars 基于 tars-java、参照 TarsGateway 改造，方式与 Dubbo 泛化调用类似。泛化调用把重试与幂等的责任推给了调用方，幂等怎么设计见分布式系统第 28 篇。</p>
-<p><strong>集群分组隔离</strong>是可用性上的选择：接入网关的业务按分组归类，不同分组部署独立的网关集群，避免一个业务的流量把网关打垮、连累其它业务。隔离的通用结构见架构设计基础第 09 篇。它的好处在多环境场景里最明显：金融业务在生产环境有一个灰度点检环境，要配合迁移搭一套独立环境，不需要独立的前端、管理后台和网关集群，只建一个新的网关分组 finance-gray，部署一套只拉取该分组配置数据的网关集群即可——管理后台可以同时配置多个网关分组的数据。代价是机器按分组切碎、利用率下降，分组数增加后运维套数线性上涨，分组划错了还要迁移配置。</p>
+<p><strong>集群分组隔离</strong>是可用性上的选择：接入网关的业务按分组归类，不同分组部署独立的网关集群，避免一个业务的流量把网关打垮、连累其它业务。分组隔离的通用结构在架构设计基础第 09 篇展开。它的好处在多环境场景里最明显：金融业务在生产环境有一个灰度点检环境，要配合迁移搭一套独立环境，不需要独立的前端、管理后台和网关集群，只建一个新的网关分组 finance-gray，部署一套只拉取该分组配置数据的网关集群即可——管理后台可以同时配置多个网关分组的数据。代价是机器按分组切碎、利用率下降，分组数增加后运维套数线性上涨，分组划错了还要迁移配置。</p>
 <p>网关节点自身的无损发布不再重复造轮子，直接用 CICD 系统的 HTTP 无损发布能力，由 Nginx 动态摘除、上线节点。</p>
-<p>十一项能力里，注册发现、路由、负载均衡、无损发布都要靠配置下发才能动起来。配置怎么到节点，是下一个问题。</p>
+<p>注册发现、路由、负载均衡、无损发布都要靠配置下发才能动起来。配置怎么到节点，是下一个问题。</p>
 
-<h2 id="sd-38-6-六-配置下发-为什么放弃注册中心订阅">六、配置下发：为什么放弃注册中心订阅</h2>
+<h2 id="sd-38-6-六-配置下发放弃注册中心订阅-因为-zk-不能灰度">六、配置下发放弃注册中心订阅，因为 zk 不能灰度</h2>
 
 <p>动态下发配置有两条路可选。配置下发的三种通用模式——推、拉、推加拉的兜底——以及兜底拉必须带节点身份这一条，见微服务系统第 36 篇；这里要回答的是 vivo 为什么在这两条里选了后一条。</p>
 <table>
@@ -345,23 +342,37 @@
 </ul>
 <p>配置到达节点之后，决定请求落到哪台机器的是路由。</p>
 
-<h2 id="sd-38-7-七-路由-就近-灰度与-servicename">七、路由：就近、灰度与 serviceName</h2>
+<h2 id="sd-38-7-七-路由先定服务再匹配-api-就近与灰度各一层">七、路由先定服务再匹配 API，就近与灰度各一层</h2>
 
 <p>请求的处理顺序是：先确定后端服务，再在该服务里匹配 API，然后筛选机器、路由、负载均衡，选中一台转发。</p>
 <figure class="sd-figure"><img src="/images/system-design/ms-vivo-route-select.svg" alt="一次请求的筛选链：先提取 serviceName，再在选定的服务里做 API 匹配，然后依次经过 OnlineRouter、就近路由、灰度路由筛选机器列表，再由负载均衡选出一台并转发" loading="lazy"><figcaption>一次请求的筛选链：先提取 serviceName，再在选定的服务里做 API 匹配，然后依次经过 OnlineRouter、就近路由、灰度路由筛选机器列表，再由负载均衡选出一台并转发</figcaption></figure>
-<p><strong>serviceName 的来源有三种</strong>。path 前缀提取；请求 Header 或请求参数里显式传；管理后台的 <code>gateway_origin_mapping</code> 表建立 path 前缀或域名前缀到 serviceName 的映射，推送到网关后自动提取。之所以要求能定位到服务，是因为不同后端服务可能有相同路径的 API；带上 serviceName 之后，API 匹配只需要在那个服务的 API 列表里做——相等匹配、正则匹配，RESTful 场景要支持 <code>/*</code> 通配。</p>
-<p><strong>就近路由按机房</strong>。请求打到网关的 X 机房，就该转发给 X 机房的后端节点。网关读取自身的 loc 属性值（每个后端节点在 SDK 上报或手工录入时都会带上 loc），再看全局与应用级别的开关：开关打开，就在筛选服务列表时过滤出相同 loc 的机器，负载均衡只在这些机器里挑；如果没有相同 loc 的机器，就降级到其它 loc 的机器里挑。</p>
-<p><strong>灰度路由按标签</strong>，类似 Dubbo 的标签路由。管理后台配置灰度路由时建立 grayName 到机器列表的映射关系，增量推送到网关；请求方在 Header 里带上标签（比如 <code>gray=canary_gray</code>），网关按 grayName 取出对应的机器列表，再做负载均衡。</p>
+
+<h3 id="sd-38-7-1-servicename-与-api-匹配">7.1 serviceName 与 API 匹配</h3>
+
+<p>serviceName 的来源有三种。path 前缀提取；请求 Header 或请求参数里显式传；管理后台的 <code>gateway_origin_mapping</code> 表建立 path 前缀或域名前缀到 serviceName 的映射，推送到网关后自动提取。之所以要求能定位到服务，是因为不同后端服务可能有相同路径的 API；带上 serviceName 之后，API 匹配只需要在那个服务的 API 列表里做——相等匹配、正则匹配，RESTful 场景要支持 <code>/*</code> 通配。</p>
 <p>「先服务、后 API」是一个效率选择：把匹配范围缩到一个服务里，匹配次数少、规则简单。它的代价是调用方必须能指出服务名，<code>gateway_origin_mapping</code> 映射表是对这个代价的补偿——客户端不用改代码，Nginx 侧按 path 前缀或域名就能定位。</p>
+
+<h3 id="sd-38-7-2-就近路由与灰度路由">7.2 就近路由与灰度路由</h3>
+
+<p>就近路由按机房。请求打到网关的 X 机房，就该转发给 X 机房的后端节点。网关读取自身的 loc 属性值（每个后端节点在 SDK 上报或手工录入时都会带上 loc），再看全局与应用级别的开关：开关打开，就在筛选服务列表时过滤出相同 loc 的机器，负载均衡只在这些机器里挑；如果没有相同 loc 的机器，就降级到其它 loc 的机器里挑。</p>
+<p>灰度路由按标签，类似 Dubbo 的标签路由。管理后台配置灰度路由时建立 grayName 到机器列表的映射关系，增量推送到网关；请求方在 Header 里带上标签（比如 <code>gray=canary_gray</code>），网关按 grayName 取出对应的机器列表，再做负载均衡。</p>
 <p>三处失效都要提前想好：</p>
 <ul>
 <li><strong>就近路由的降级是静默的</strong>。同 loc 没有机器时跨机房转发，延迟和跨机房带宽成本都上去了，监控上却看不出异常。「就近命中率」必须是一个指标，否则某个机房的实例被摘光会长期靠降级撑着。</li>
 <li><strong>灰度标签由请求方传</strong>。灰度能不能生效取决于调用方带不带 Header，所以它只能约束愿意配合的调用方，不能当安全隔离用。标签名拼错时表现是「找不到机器」，找不到时该回落还是该报错，要事先定义。</li>
 <li><strong>开关是全局加应用两级</strong>。全局开关打开会让所有应用都走就近路由，应用级开关用来收窄范围；默认值和回滚路径要在上线前约定。</li>
 </ul>
-<p>筛完服务、匹配完 API，剩下的是机器列表——这一层被重写了。</p>
 
-<h2 id="sd-38-8-八-机器列表怎么筛-负载均衡-心跳与-online">八、机器列表怎么筛：负载均衡、心跳与 online</h2>
+<h3 id="sd-38-7-3-微服务集-把匹配顺序反过来">7.3 微服务集：把匹配顺序反过来</h3>
+
+<p>接入过程中出现了一个尴尬的问题：某些业务方自己搭了一套 Spring Cloud Gateway，里面的服务没有清晰的 path 前缀，也没有独立的域名拆分——虽然是微服务体系，但大家共用一个域名，接口前缀混在一起。</p>
+<p>按原有流程，这些业务需要在 Nginx 的 location 里显式传 serviceName，改动量很大，业务方不愿意。根本原因是两套网关的请求匹配逻辑不一致：本网关先匹配服务应用、再匹配 API，效率高；Spring Cloud Gateway 是先做 API 匹配，命中了才知道是哪个后端服务。</p>
+<p>解法是再建一层映射：「微服务集」→ 微服务应用列表，由管理后台推送。一个网关分组下有很多应用服务，可以拆成子集合，微服务集就是其中的一个子集合。请求 Header 里传 <code>scTag</code> 标记是哪个微服务集，网关提取 scTag 对应的所有后端服务应用列表，依次在每个应用里做 API 匹配，命中就转发到该应用的后端节点。</p>
+<figure class="sd-figure"><img src="/images/system-design/ms-vivo-sctag.svg" alt="微服务集把匹配顺序反过来：请求带 scTag，先取出该集合下的应用列表，再逐个应用做 API 匹配，命中第一个就转发" loading="lazy"><figcaption>微服务集把匹配顺序反过来：请求带 scTag，先取出该集合下的应用列表，再逐个应用做 API 匹配，命中第一个就转发</figcaption></figure>
+<p>图上这条路径和 7.1 那条是反的：匹配次数从 1 次变成最多 N 次（N 是集合里的应用数）。path 匹配是 CPU 密集的（正则、通配），所以微服务集里的应用数要有上限；同一个 path 如果在多个应用里都存在，先被匹配到的应用赢——这不是 bug，但必须写进约定，否则路由结果取决于应用列表的顺序。不想改客户端请求的话，就在业务域名的 Nginx 上补一个 scTag 请求头。</p>
+<p>引入第三条路径之后，网关里同时存在三种匹配模式（显式 serviceName、映射表、scTag），排障时第一步是确认这个请求走的是哪条。它是兼容性补丁，不是目标形态：作用是让不愿意改 Nginx 的业务先接进来，等 path 前缀理清了就该收敛回映射表。</p>
+
+<h2 id="sd-38-8-八-机器列表要按请求筛-ribbon-的定期更新不够用">八、机器列表要按请求筛，Ribbon 的定期更新不够用</h2>
 
 <h3 id="sd-38-8-1-负载均衡为什么不用-ribbon">8.1 负载均衡为什么不用 Ribbon</h3>
 
@@ -393,18 +404,9 @@
 <p><code>OnlineRouter</code> 的实现里有一个细节：先判断列表里是否存在下线机器，存在才复制一份再过滤，否则直接返回原列表。这是在省掉每次请求都做一次列表复制——请求路径上的筛选是高频操作，分配开销要压到最低。</p>
 <p>online 是配置推送下来的，所以「摘流量」这个动作依赖第六节那条下发链路：推送失败时靠增量拉兜底，从摘流量到全部节点生效之间有一个窗口。发布流程要等这个窗口过去——核对各节点的配置版本、确认该节点 QPS 归零——再停进程，否则那 15 秒的损失照样发生。</p>
 
-<h2 id="sd-38-9-九-微服务集-把自建网关的业务接进来">九、微服务集：把自建网关的业务接进来</h2>
+<h2 id="sd-38-9-九-运行期验证与适用边界">九、运行期验证与适用边界</h2>
 
-<p>接入过程中出现了一个尴尬的问题：某些业务方自己搭了一套 Spring Cloud Gateway，里面的服务没有清晰的 path 前缀，也没有独立的域名拆分——虽然是微服务体系，但大家共用一个域名，接口前缀混在一起。</p>
-<p>按原有流程，这些业务需要在 Nginx 的 location 里显式传 serviceName，改动量很大，业务方不愿意。根本原因是两套网关的请求匹配逻辑不一致：本网关先匹配服务应用、再匹配 API，效率高；Spring Cloud Gateway 是先做 API 匹配，命中了才知道是哪个后端服务。</p>
-<p>解法是再建一层映射：「微服务集」→ 微服务应用列表，由管理后台推送。一个网关分组下有很多应用服务，可以拆成子集合，微服务集就是其中的一个子集合。请求 Header 里传 <code>scTag</code> 标记是哪个微服务集，网关提取 scTag 对应的所有后端服务应用列表，依次在每个应用里做 API 匹配，命中就转发到该应用的后端节点。</p>
-<figure class="sd-figure"><img src="/images/system-design/ms-vivo-sctag.svg" alt="微服务集把匹配顺序反过来：请求带 scTag，先取出该集合下的应用列表，再逐个应用做 API 匹配，命中第一个就转发" loading="lazy"><figcaption>微服务集把匹配顺序反过来：请求带 scTag，先取出该集合下的应用列表，再逐个应用做 API 匹配，命中第一个就转发</figcaption></figure>
-<p>图上这条路径和第七节那条是反的：匹配次数从 1 次变成最多 N 次（N 是集合里的应用数）。path 匹配是 CPU 密集的（正则、通配），所以微服务集里的应用数要有上限；同一个 path 如果在多个应用里都存在，先被匹配到的应用赢——这不是 bug，但必须写进约定，否则路由结果取决于应用列表的顺序。不想改客户端请求的话，就在业务域名的 Nginx 上补一个 scTag 请求头。</p>
-<p>引入第三条路径之后，网关里同时存在三种匹配模式（显式 serviceName、映射表、scTag），排障时第一步是确认这个请求走的是哪条。它是兼容性补丁，不是目标形态：作用是让不愿意改 Nginx 的业务先接进来，等 path 前缀理清了就该收敛回映射表。</p>
-
-<h2 id="sd-38-10-十-怎么验证-以及什么时候不该这么做">十、怎么验证，以及什么时候不该这么做</h2>
-
-<h3 id="sd-38-10-1-运行期验证">10.1 运行期验证</h3>
+<h3 id="sd-38-9-1-运行期验证">9.1 运行期验证</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/ms-vivo-verify.svg" alt="配置变更的验证回路：单节点灰度、观测错误率与 P99、无异常再全量下发、增量拉兜底对账，对账不一致就回到灰度重来" loading="lazy"><figcaption>配置变更的验证回路：单节点灰度、观测错误率与 P99、无异常再全量下发、增量拉兜底对账，对账不一致就回到灰度重来</figcaption></figure>
 <p>灰度配置是这套体系自带的验证手段：先推一台，观察这台节点的指标，确认没问题再推全量。围绕它可以定出五个可验收的动作。</p>
@@ -422,7 +424,7 @@
 </table>
 <p>其中三条最容易做错。心跳剔除要分成两个用例：心跳 URL 不响应的节点应该被剔除；一直返回 5xx 但有流量的节点不会被剔除，这是设计使然，要确认熔断能兜住。无损发布要看的是错误数，而不是「发布成功」的日志。转发开销要按 body 大小分档测，因为流式模型下 body 大小对网关开销的影响与对后端完全不同。</p>
 
-<h3 id="sd-38-10-2-适用边界">10.2 适用边界</h3>
+<h3 id="sd-38-9-2-适用边界">9.2 适用边界</h3>
 
 <p>基于开源网关定制划算的条件是四个同时成立：团队语言栈与框架一致；需求落在框架的设计假设之内（Filter 以依赖请求头为主）；公司基础设施有同语言的现成客户端；有人力长期维护这份定制。</p>
 <p>反过来，有四种情况不该走这条路：</p>
@@ -433,11 +435,10 @@
 <li><strong>没有人力长期跟随上游</strong>。定制越深越接近自研，这种情况下不如一开始就自研——至少每一处都是自己的。</li>
 </ul>
 
-<h2 id="sd-38-11-十一-放到-ai-时代-哪些能复用-哪些要重做">十一、放到 AI 时代：哪些能复用，哪些要重做</h2>
+<h2 id="sd-38-10-十-放到-ai-时代-控制面复用-数据面重做">十、放到 AI 时代：控制面复用，数据面重做</h2>
 
-<p><strong>这套网关里能原样搬到 AI 网关的是控制面那一半——配置下发、灰度、集群分组隔离、监控接入；必须重做的是数据面那一半——请求体的处理、限流的单位、机器筛选的对象、心跳的代价。</strong> 分界线还是第六节那条：在不在请求路径上、依赖不依赖请求内容。</p>
+<p>这套网关里能原样搬到 AI 网关的是控制面那一半——配置下发、灰度、集群分组隔离、监控接入；必须重做的是数据面那一半——请求体的处理、限流的单位、机器筛选的对象、心跳的代价。分界线还是第六节那条：在不在请求路径上、依赖不依赖请求内容。</p>
 <figure class="sd-figure"><img src="/images/system-design/ms-ai-gw-reuse.svg" alt="AI 网关的请求路径上，配置、灰度、隔离与监控原样复用，请求体聚合、按 token 限流与模型路由要重做；响应侧必须流式，审查与输出同时进行" loading="lazy"><figcaption>AI 网关的请求路径上，配置、灰度、隔离与监控原样复用，请求体聚合、按 token 限流与模型路由要重做；响应侧必须流式，审查与输出同时进行</figcaption></figure>
-<p>逐项回看这张表，后两列是判断，不是清单。</p>
 <table>
   <thead>
     <tr><th scope="col">能力</th><th scope="col">这套网关里的做法</th><th scope="col">搬到 AI 网关</th><th scope="col">代价与失效形态</th></tr>
@@ -457,17 +458,15 @@
 <aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
 <p><strong>响应一旦开始写就没法撤回，这条在 AI 网关里从提示升级为安全边界。</strong> 传统网关的响应 Filter 在转发前就能决定放行或改写；AI 网关的输出审查只能逐块做，发现违规只能截断连接，而用户已经看到了前半段。防线要往前挪到输入侧与工具授权，见 AI 时代的架构设计第 55 篇。</p>
 </aside>
-<p>第十节那张验证表搬过来要改三处。配置灰度看的指标从错误率与 P99 换成 TTFT、token 消耗与拒答率；无损发布看的是在途流式连接数归零，不是 QPS 归零，窗口从秒级变成分钟级；转发开销仍然要分档，维度从请求体大小换成 prompt 长度。配置一致性对账与心跳剔除两个用例原样成立。降级链怎么排见 AI 时代的架构设计第 54 篇，推理侧的调度与批处理见 AI 时代的分布式系统第 57 篇。</p>
+<p>第九节那张验证表搬过来要改三处。配置灰度看的指标从错误率与 P99 换成 TTFT、token 消耗与拒答率；无损发布看的是在途流式连接数归零，不是 QPS 归零，窗口从秒级变成分钟级；转发开销仍然要分档，维度从请求体大小换成 prompt 长度。配置一致性对账与心跳剔除两个用例原样成立。降级链怎么排见 AI 时代的架构设计第 54 篇，推理侧的调度与批处理见 AI 时代的分布式系统第 57 篇。</p>
 <p>结论是适用边界：如果团队已经有一套这样的网关，AI 网关的第一版应该复用它的控制面——配置下发、灰度、分组隔离、监控接入——数据面另起。推理转发不要塞进现有的 Filter 链：要读请求体、响应要流式、限流单位不同，这三条都落在骨架的假设之外。</p>
 
-<h2 id="sd-38-12-小结">小结</h2>
+<h2 id="sd-38-11-小结">小结</h2>
 
 <p>vivo 这套网关的形状，是由三个约束逼出来的：没有统一网关、团队是 Java 栈、时间窗口有限。语言栈把候选限定在 Java 网关里，三种线程模型把性能与稳定性的答案指向 Netty，时间则把「自研」换成了「在 Zuul2 的骨架上定制」。这笔交易换来的是上线速度，付出的是继承上游的设计假设与依赖栈——流式请求体、nextStage 的 Filter 链、archaius 的配置模型，都不是可以绕开的选项。</p>
 <p>骨架带来的最硬的约束是流式：不聚合请求体，于是请求走两遍前置链、响应走两遍后置链。它在 Filter 只依赖请求头时很划算，一旦验签、参数校验这类要读 body 的需求占多数，缓冲成本就会把收益吃掉。这是评估任何一个「高性能网关」时都该先问的问题。</p>
-<p>围绕骨架长出来的体系里，最值得抄的是配置下发那条链路：推模式解决实时性，启动全量拉解决冷启动，定时增量拉解决推丢，灰度配置把变更风险限制在一台节点上；代价是管理后台要维护「每个节点该看到哪一版配置」，并且必须为配置不一致准备监控。路由、负载均衡与心跳检测则是因为要按请求动态筛选而重写的——Ribbon 定期更新的服务列表满足不了这个要求。</p>
-<p>判断这类方案是否适合自己，看两件事：需求是否落在框架的设计假设之内，以及有没有人长期维护这份定制。两者有一个不成立，定制就会变成一个没人敢动的 fork。</p>
-<p>放到 AI 时代，这套网关能直接交出去的是控制面：配置下发、灰度、集群分组隔离、监控接入，四项都不依赖请求内容。数据面要从流式请求体和按 QPS 的限流里退出来——AI 网关的 Filter 几乎都要读请求体，响应必须流式，限流的单位是 token 与并发。先想清这一条，再决定要不要把推理转发放进已有的网关。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-38-1-一-起点-没有统一网关-团队是-java-栈-时间紧">一、起点：没有统一网关，团队是 Java 栈，时间紧</a><a class="reading-toc-link level-2" href="#sd-38-2-二-四类开源网关与三种线程模型">二、四类开源网关与三种线程模型</a><a class="reading-toc-link level-2" href="#sd-38-3-三-选-zuul2-定制-代价是继承上游的约束">三、选 Zuul2 定制，代价是继承上游的约束</a><a class="reading-toc-link level-2" href="#sd-38-4-四-流式请求体-请求走两遍前置链">四、流式请求体：请求走两遍前置链</a><a class="reading-toc-link level-2" href="#sd-38-5-五-功能全景-网关要补齐的十一项能力">五、功能全景：网关要补齐的十一项能力</a><a class="reading-toc-link level-2" href="#sd-38-6-六-配置下发-为什么放弃注册中心订阅">六、配置下发：为什么放弃注册中心订阅</a><a class="reading-toc-link level-2" href="#sd-38-7-七-路由-就近-灰度与-servicename">七、路由：就近、灰度与 serviceName</a><a class="reading-toc-link level-2" href="#sd-38-8-八-机器列表怎么筛-负载均衡-心跳与-online">八、机器列表怎么筛：负载均衡、心跳与 online</a><a class="reading-toc-link level-3" href="#sd-38-8-1-负载均衡为什么不用-ribbon">8.1 负载均衡为什么不用 Ribbon</a><a class="reading-toc-link level-3" href="#sd-38-8-2-心跳检测只查没被请求的节点">8.2 心跳检测只查没被请求的节点</a><a class="reading-toc-link level-3" href="#sd-38-8-3-online-字段与那-15-秒">8.3 online 字段与那 15 秒</a><a class="reading-toc-link level-2" href="#sd-38-9-九-微服务集-把自建网关的业务接进来">九、微服务集：把自建网关的业务接进来</a><a class="reading-toc-link level-2" href="#sd-38-10-十-怎么验证-以及什么时候不该这么做">十、怎么验证，以及什么时候不该这么做</a><a class="reading-toc-link level-3" href="#sd-38-10-1-运行期验证">10.1 运行期验证</a><a class="reading-toc-link level-3" href="#sd-38-10-2-适用边界">10.2 适用边界</a><a class="reading-toc-link level-2" href="#sd-38-11-十一-放到-ai-时代-哪些能复用-哪些要重做">十一、放到 AI 时代：哪些能复用，哪些要重做</a><a class="reading-toc-link level-2" href="#sd-38-12-小结">小结</a></nav></details></aside>
+<p>围绕骨架长出来的体系里，最值得抄的是配置下发那条链路：推模式解决实时性，启动全量拉解决冷启动，定时增量拉解决推丢，灰度配置把变更风险限制在一台节点上；代价是管理后台要维护「每个节点该看到哪一版配置」，并且必须为配置不一致准备监控。判断这类方案是否适合自己，看两件事：需求是否落在框架的设计假设之内，以及有没有人长期维护这份定制。如果你们也要在开源骨架上做网关，第一个要确认的假设是请求体：你们的主要 Filter 里，需要读 body 的占几成？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-38-1-一-三个约束叠在一起-选型空间被压得很窄">一、三个约束叠在一起，选型空间被压得很窄</a><a class="reading-toc-link level-2" href="#sd-38-2-二-先筛语言-再筛线程模型-最后才轮到自研还是定制">二、先筛语言，再筛线程模型，最后才轮到自研还是定制</a><a class="reading-toc-link level-2" href="#sd-38-3-三-选-zuul2-定制-继承骨架-也继承它的设计假设">三、选 Zuul2 定制：继承骨架，也继承它的设计假设</a><a class="reading-toc-link level-2" href="#sd-38-4-四-流式请求体把一次请求拆成两遍-filter-链">四、流式请求体把一次请求拆成两遍 Filter 链</a><a class="reading-toc-link level-2" href="#sd-38-5-五-骨架只交付转发-其余十一项要自己补齐">五、骨架只交付转发，其余十一项要自己补齐</a><a class="reading-toc-link level-2" href="#sd-38-6-六-配置下发放弃注册中心订阅-因为-zk-不能灰度">六、配置下发放弃注册中心订阅，因为 zk 不能灰度</a><a class="reading-toc-link level-2" href="#sd-38-7-七-路由先定服务再匹配-api-就近与灰度各一层">七、路由先定服务再匹配 API，就近与灰度各一层</a><a class="reading-toc-link level-3" href="#sd-38-7-1-servicename-与-api-匹配">7.1 serviceName 与 API 匹配</a><a class="reading-toc-link level-3" href="#sd-38-7-2-就近路由与灰度路由">7.2 就近路由与灰度路由</a><a class="reading-toc-link level-3" href="#sd-38-7-3-微服务集-把匹配顺序反过来">7.3 微服务集：把匹配顺序反过来</a><a class="reading-toc-link level-2" href="#sd-38-8-八-机器列表要按请求筛-ribbon-的定期更新不够用">八、机器列表要按请求筛，Ribbon 的定期更新不够用</a><a class="reading-toc-link level-3" href="#sd-38-8-1-负载均衡为什么不用-ribbon">8.1 负载均衡为什么不用 Ribbon</a><a class="reading-toc-link level-3" href="#sd-38-8-2-心跳检测只查没被请求的节点">8.2 心跳检测只查没被请求的节点</a><a class="reading-toc-link level-3" href="#sd-38-8-3-online-字段与那-15-秒">8.3 online 字段与那 15 秒</a><a class="reading-toc-link level-2" href="#sd-38-9-九-运行期验证与适用边界">九、运行期验证与适用边界</a><a class="reading-toc-link level-3" href="#sd-38-9-1-运行期验证">9.1 运行期验证</a><a class="reading-toc-link level-3" href="#sd-38-9-2-适用边界">9.2 适用边界</a><a class="reading-toc-link level-2" href="#sd-38-10-十-放到-ai-时代-控制面复用-数据面重做">十、放到 AI 时代：控制面复用，数据面重做</a><a class="reading-toc-link level-2" href="#sd-38-11-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/system-design-37-ms-meituan-gateway/"><small>← 上一篇</small><span>美团 API 网关设计</span></a></div><div><a href="/2026/12/26/system-design-39-ms-message-gateway/"><small>下一篇 →</small><span>消息网关设计原理</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>

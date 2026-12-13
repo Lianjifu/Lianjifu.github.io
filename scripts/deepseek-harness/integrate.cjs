@@ -669,7 +669,7 @@ ${cards}
 /* ---------- 6. 搜索索引 ---------- */
 {
   let s = read('search.xml');
-  const anchor = '  <entry>\n    <title>OpenClaw 是什么——概览与心智模型</title>';
+  const anchor = '  <entry>\n    <title>网关而非模型——定位、骨架与三原则</title>';
   let added = 0;
   built.forEach((c) => {
     const desc = descOf(c);
@@ -712,7 +712,7 @@ ${cards}
 /* ---------- 7. 订阅文件 ---------- */
 {
   let s = read('atom.xml');
-  const anchor = '<entry><title>OpenClaw 是什么——概览与心智模型</title>';
+  const anchor = '<entry><title>网关而非模型——定位、骨架与三原则</title>';
   let added = 0;
   built.forEach((c) => {
     const desc = descOf(c);
