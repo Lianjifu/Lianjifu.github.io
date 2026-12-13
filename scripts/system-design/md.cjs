@@ -1,5 +1,5 @@
 'use strict';
-/* Markdown → HTML（「软件系统设计笔记」专题）。
+/* Markdown → HTML（「软件系统设计手记」专题）。
  *
  * 源稿是干净的 Markdown：段落、表格、代码块、引用、列表、粗体、行内代码、
  * 图片与 Markdown 链接，外加三种自造块：

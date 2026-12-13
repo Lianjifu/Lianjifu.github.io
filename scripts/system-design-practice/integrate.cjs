@@ -424,11 +424,11 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
       if (end < 0) throw new Error('归档页找不到本专题段的结尾');
       s = s.slice(0, start) + section + s.slice(end + '        </section>\n'.length);
     } else {
-      /* 插在「软件系统设计笔记」那一段之后 */
+      /* 插在「软件系统设计手记」那一段之后 */
       const prevStart = s.indexOf(
         '        <section\n          class="archive-series-section archive-series-section--system-design"'
       );
-      if (prevStart < 0) throw new Error('归档页找不到软件系统设计笔记那一段');
+      if (prevStart < 0) throw new Error('归档页找不到软件系统设计手记那一段');
       const prevEnd = s.indexOf('        </section>\n', prevStart);
       if (prevEnd < 0) throw new Error('归档页找不到那一段的结尾');
       const at = prevEnd + '        </section>\n'.length;

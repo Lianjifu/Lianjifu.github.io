@@ -1,5 +1,5 @@
 'use strict';
-/* 「软件系统设计笔记」源稿体检：构建之前先把源稿本身查一遍。
+/* 「软件系统设计手记」源稿体检：构建之前先把源稿本身查一遍。
  *
  * 用法：
  *   node scripts/system-design/lint-source.cjs          全部源稿

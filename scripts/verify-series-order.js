@@ -107,7 +107,7 @@ async (page) => {
     ['/2026/06/13/observable-ops-01-01-product-overview/', '智能系统运维产品设计手记'],
     ['/2026/12/02/partner-01-product-positioning/', '企智搭 · 数字伙伴产品设计手记'],
     ['/2026/12/10/platform-01-module-map/', '企智搭 · 智能中台产品设计手记'],
-    ['/2026/12/23/system-design-01-what-is-architecture/', '软件系统设计笔记'],
+    ['/2026/12/23/system-design-01-what-is-architecture/', '软件系统设计手记'],
     ['/2026/12/27/system-design-practice-01-methodology-playbook/', '系统设计实战手记'],
     ['/2026/12/10/deepseek-harness-01-cordis-kernel/', 'DeepSeek Harness 源码手记'],
     ['/2026/12/23/hub-01-product-positioning/', '企智搭 · 管理中枢产品设计手记'],

@@ -96,7 +96,7 @@ function run(ctx) {
     const anchor = '  <entry>\n    ' + TITLE + 'OpenClaw 是什么——概览与心智模型' + TITLE_END;
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('search.xml 找不到锚点');
-    /* 模板：软件系统设计笔记的第一条 */
+    /* 模板：软件系统设计手记的第一条 */
     const tAt = s.indexOf('/2026/12/23/system-design-01-what-is-architecture/');
     if (tAt < 0) throw new Error('search.xml 里找不到模板条目');
     const tStart = s.lastIndexOf('  <entry>', tAt);

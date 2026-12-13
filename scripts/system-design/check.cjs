@@ -1,5 +1,5 @@
 'use strict';
-/* 「软件系统设计笔记」专题的结构体检。
+/* 「软件系统设计手记」专题的结构体检。
  *
  * 用法：node scripts/system-design/check.cjs
  *
@@ -131,6 +131,6 @@ if (problems.length) {
 }
 
 console.log(
-  '软件系统设计笔记：' + series.CHAPTERS.length + ' 篇，目录锚点 ' + tocCount +
+  '软件系统设计手记：' + series.CHAPTERS.length + ' 篇，目录锚点 ' + tocCount +
     '，站内链接 ' + linkCount + '，图 ' + imgCount + '，交叉引用 ' + refCount + '，全部通过'
 );

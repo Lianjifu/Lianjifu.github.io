@@ -1,5 +1,5 @@
 'use strict';
-/* 把「软件系统设计笔记」专题接进全站。
+/* 把「软件系统设计手记」专题接进全站。
  *
  * 用法：node scripts/system-design/integrate.cjs
  *
@@ -23,7 +23,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-source');
 
 const HERO = {
-  eyebrow: '软件系统设计笔记',
+  eyebrow: '软件系统设计手记',
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
   desc:
@@ -470,7 +470,7 @@ ${cards}
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /  <entry>\n(?:(?!  <\/entry>)[\s\S])*?  <\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
-    if (!block.includes('<category>软件系统设计笔记</category>')) return block;
+    if (!block.includes('<category>软件系统设计手记</category>')) return block;
     const m = block.match(/<url>([^<]*)<\/url>/);
     return m && !liveUrls.has(m[1]) ? '' : block;
   });
@@ -511,7 +511,7 @@ ${cards}
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /<entry>(?:(?!<\/entry>)[\s\S])*?<\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
-    if (!block.includes('<category term="软件系统设计笔记"/>')) return block;
+    if (!block.includes('<category term="软件系统设计手记"/>')) return block;
     const m = block.match(/<link href="http:\/\/lianjifu\.cn([^"]*)"/);
     return m && !liveUrls.has(m[1]) ? '' : block;
   });

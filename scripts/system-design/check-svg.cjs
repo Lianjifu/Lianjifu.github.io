@@ -1,5 +1,5 @@
 'use strict';
-/* 「软件系统设计笔记」插图体检：手写 SVG 最容易出的三类问题。
+/* 「软件系统设计手记」插图体检：手写 SVG 最容易出的三类问题。
  *
  * 用法：
  *   node scripts/system-design/check-svg.cjs                  全部插图

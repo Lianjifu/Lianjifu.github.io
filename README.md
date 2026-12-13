@@ -69,7 +69,7 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
 | AI 智能体系统设计手记 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
-| 软件系统设计笔记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
+| 软件系统设计手记 | 64 | 七组并列：架构设计基础、架构系统案例、分布式系统与微服务系统四组讲概念与度量、八个真实系统的演进复盘、分布式与微服务的设计取舍；领域驱动设计补上「拆在哪」；AI 时代两组把同一套框架搬到推理与 Agent 上 | [分组目录](https://lianjifu.cn/categories/system-design/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
@@ -114,7 +114,7 @@
 
 源文和生成配置在独立的 Hexo 源仓库维护。修改文章或模板时，先在源仓库完成写作和生成，再把静态输出与本仓库已有页面定制进行核对。
 
-近七辑专题（AI 智能体系统设计手记、企智搭三个专题、软件系统设计笔记、系统设计实战手记、DeepSeek Harness 源码手记）的源稿与生成器在本仓库内：源稿冻结在 `docs/<专题>-source/`，生成脚本在 `scripts/<专题>/`，改完跑一次生成脚本与 integrate 即可。
+近七辑专题（AI 智能体系统设计手记、企智搭三个专题、软件系统设计手记、系统设计实战手记、DeepSeek Harness 源码手记）的源稿与生成器在本仓库内：源稿冻结在 `docs/<专题>-source/`，生成脚本在 `scripts/<专题>/`，改完跑一次生成脚本与 integrate 即可。
 
 ~~~text
 Hexo 源仓库 Markdown / 模板
@@ -149,7 +149,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 │   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
-│   ├── 12/23–12/29/              # 软件系统设计笔记（64 篇）
+│   ├── 12/23–12/29/              # 软件系统设计手记（64 篇）
 │   └── 12/27–12/31/              # 系统设计实战手记（25 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
@@ -180,7 +180,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/hub-platform-series.md](./docs/hub-platform-series.md) | 企智搭 · 管理中枢产品设计手记二十二篇系列的业务段与模块段划分、术语口径与生成流水线 |
 | [docs/hub-platform-source-notes/README.md](./docs/hub-platform-source-notes/README.md) | 管理中枢专题的事实底稿：架构事实、「文档与代码不一致」清单与四个业务域的细节；写新篇目前先查这里 |
-| [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计笔记六十四篇的分组结构、编号换算与生成流水线 |
+| [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计手记六十四篇的分组结构、编号换算与生成流水线 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
 | [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记二十三篇的篇目结构、交互台与生成流水线 |
 | [docs/deepseek-harness-roadmap.md](./docs/deepseek-harness-roadmap.md) | 同一专题的路线图：四辑的递进与每篇读完能回答什么 |
