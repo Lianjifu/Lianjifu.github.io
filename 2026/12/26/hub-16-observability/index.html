@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 16 · 观测与成本 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="观测与成本域管三张账本表：`request_logs` 记一次调用，`usage_records` 记 token 口径的用量，`cost_records` 记钱口径的成本；数据面把用量批量回传到 `POST /internal/usage`，控制面在一个事务里完成去重、落账、算金额与扣额度，控制台再用四个只读指标接口把调用量、延迟、成功率与成本聚合出来。">
+  <meta name="description" content="观测与成本域只做三件事：把一次调用记成一行、把用量摊成 token 账、把 token 乘单价算成钱。它不执行拦截、不生成告警、不改写历史；判断发生在数据面，控制面只负责把发生过的事记准、算清、能被查。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 16 · 观测与成本">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/hub-16-observability/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="观测与成本域管三张账本表：`request_logs` 记一次调用，`usage_records` 记 token 口径的用量，`cost_records` 记钱口径的成本；数据面把用量批量回传到 `POST /internal/usage`，控制面在一个事务里完成去重、落账、算金额与扣额度，控制台再用四个只读指标接口把调用量、延迟、成功率与成本聚合出来。">
+  <meta property="og:description" content="观测与成本域只做三件事：把一次调用记成一行、把用量摊成 token 账、把 token 乘单价算成钱。它不执行拦截、不生成告警、不改写历史；判断发生在数据面，控制面只负责把发生过的事记准、算清、能被查。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
@@ -206,8 +206,10 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
+<p>月底对账，财务把三份数字摆在一起：平台成本报表的总额、按成员汇总的合计、厂商账单。总额与厂商账单差了三百多，按成员合计又比总额多出两百。运营去查成本记录，发现刚上线的一个模型一条成本行都没有；值班的人翻延迟看板，P95 显示 180ms，业务方却在群里说首字要等两三秒。</p>
+<p>三个数字都对，三处口径各说各话。总额与成员合计取自两张表，模型没登记时成本按零价静默跳过，延迟分位只取了最快的那 5000 条样本。账本不是算错了，是每一段都只回答自己那一段的问题，合起来没有人对「这次调用成没成、用了多少、该算谁头上」负责。</p>
 <blockquote>
-  <p>观测与成本域管三张账本表：<code>request_logs</code> 记一次调用，<code>usage_records</code> 记 token 口径的用量，<code>cost_records</code> 记钱口径的成本；数据面把用量批量回传到 <code>POST /internal/usage</code>，控制面在一个事务里完成去重、落账、算金额与扣额度，控制台再用四个只读指标接口把调用量、延迟、成功率与成本聚合出来。</p>
+  <p>观测与成本域只做三件事：把一次调用记成一行、把用量摊成 token 账、把 token 乘单价算成钱。它不执行拦截、不生成告警、不改写历史；判断发生在数据面，控制面只负责把发生过的事记准、算清、能被查。</p>
 </blockquote>
 <hr>
 
@@ -227,6 +229,7 @@
       <tr><td>7</td><td>控制台：这个域长什么样</td><td>四个页面、三只读资源、指标页与成本门控</td><td>2 节</td></tr>
       <tr><td>8</td><td>跨域耦合：外键、配置快照与版本号</td><td>出向入向的外键、本域与配置版本号的关系</td><td>2 节</td></tr>
       <tr><td>9</td><td>边界：刻意不管什么、已知限制与反直觉之处</td><td>不做的事、已知限制、代码里说不通的地方</td><td>3 节</td></tr>
+      <tr><td>10</td><td>总结</td><td>这一域换来了什么、代价与适用边界</td><td>2 节</td></tr>
   </tbody>
 </table>
 
@@ -243,6 +246,7 @@ flowchart TD
   C6 --> C7["7 控制台页面"]
   C7 --> C8["8 跨域耦合"]
   C8 --> C9["9 边界与限制"]
+  C9 --> C10["10 总结"]
   W["数据面 POST /internal/usage"] --> C4
   R["控制台 GET /observability/*"] --> C5
 </div>
@@ -251,59 +255,20 @@ flowchart TD
 
 <h3 id="hub-1-1-域的边界-只读的账本-写入只有一条路">1.1 域的边界：只读的账本，写入只有一条路</h3>
 
-<p>观测与成本域的路由前缀是 <code>/observability</code>，体量是三张表、七个对外端点、四个权限点。它在链路上占的是「调用发生之后」这一段：上游的每一次模型调用走完，账才被记下来。</p>
-<p>这个域对外<strong>一个写端点都没有</strong>，七个端点全是 GET。数据往里进只有一条路：数据面把一批调用回传到 <code>POST /internal/usage</code>，控制面的用量入库服务再把它摊成三张表上的行。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方向</th><th scope="col">路径</th><th scope="col">谁发起</th><th scope="col">鉴权方式</th><th scope="col">写什么或读什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写入</td><td><code>POST /internal/usage</code></td><td>数据面</td><td>内部令牌 <code>X-Gateway-Token</code></td><td>三张账本表的行，外加额度扣减与密钥的最后使用信息</td></tr>
-      <tr><td>读取</td><td><code>GET /api/v1/observability/*</code></td><td>控制台用户</td><td>成员 JWT 加权限点</td><td>三个列表接口与四个指标接口</td></tr>
-  </tbody>
-</table>
-<p>两套鉴权互不通用。数据面拿不到读取接口的权限，控制台成员也拿不到写入接口的权限——内部路由在代码里与业务路由物理隔离，不出现在对外 OpenAPI 文档中。</p>
-<p>域里要回答的问题有三个，粒度各不相同：</p>
-<table>
-  <thead>
-    <tr><th scope="col">问题</th><th scope="col">靠哪张表回答</th><th scope="col">回答它的时间窗口</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>这次调用是什么、成没成功、慢不慢</td><td><code>request_logs</code></td><td>一次调用</td></tr>
-      <tr><td>这段时间用了多少 token</td><td><code>usage_records</code></td><td>一天或一小时</td></tr>
-      <tr><td>这段时间花了多少钱</td><td><code>cost_records</code></td><td>一天</td></tr>
-  </tbody>
-</table>
-<p>一次调用落一行明细，用量与成本在查询侧聚合——这个分工决定了后面每张表的粒度，也决定了指标接口为什么都要做一遍聚合而不是直接读现成的汇总。</p>
+<p>观测与成本域的路由前缀是 <code>/observability</code>，体量是三张表、七个对外端点、四个权限点。它在链路上占的是「调用发生之后」这一段：上游的每一次模型调用走完，账才被记下来。这个域对外一个写端点都没有，七个端点全是 GET。数据往里进只有一条路：数据面把一批调用回传到 <code>POST /internal/usage</code>，控制面的用量入库服务再把它摊成三张表上的行。</p>
+<p>写入与读取走两套互不通用的鉴权。数据面拿内部令牌 <code>X-Gateway-Token</code> 调写入接口，控制台用户拿成员 JWT 加权限点调读取接口。数据面拿不到读取接口的权限，控制台成员也拿不到写入接口的权限；内部路由在代码里与业务路由物理隔离，不出现在对外 OpenAPI 文档中。</p>
+<p>域里要回答的问题有三个，粒度各不相同。调用明细回答「这次调用是什么、成没成功、慢不慢」，一行对应一次调用；用量记录回答「这段时间用了多少 token」，一行带 <code>stat_date</code> 与 <code>stat_hour</code>；成本记录回答「这段时间花了多少钱」，一行是一天的钱。一次调用落一行明细，用量与成本在查询侧聚合——这个分工决定了后面每张表的粒度，也决定了指标接口为什么都要做一遍聚合，而不是直接读现成的汇总。</p>
+<p>这三个问题的时间窗口不一样，决定了它们不能合成一张表。调用明细要保留到单次请求的粒度，才能回答「这次为什么失败」；用量记录要能按天与小时聚合，才能回答「这段时间涨在哪」；成本记录要能按天出账，才能回答「这段时间该收多少钱」。一张宽表能同时存下这些字段，却会在查询时把三种粒度混在一起，最后谁也答不准。</p>
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
-<p>本域<strong>读</strong>的三类数据里，有两类来自别的域：</p>
-<table>
-  <thead>
-    <tr><th scope="col">取数对象</th><th scope="col">来自哪个域</th><th scope="col">什么时候读</th><th scope="col">用来做什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>models</code> 的两档单价与币种</td><td><a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a></td><td>入库时按 <code>model_id</code> 取一次</td><td>算金额、填币种</td></tr>
-      <tr><td><code>members</code> 的活跃成员数</td><td><a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a></td><td>概览页取数时</td><td>统计活跃成员</td></tr>
-      <tr><td>本域三张表自己的行</td><td>本域</td><td>查询侧</td><td>四个指标接口的聚合</td></tr>
-  </tbody>
-</table>
-<p>本域<strong>写</strong>到别的域的有两处，都由用量入库服务顺手完成，不走那些域的接口：</p>
-<table>
-  <thead>
-    <tr><th scope="col">写到哪</th><th scope="col">哪个域</th><th scope="col">写什么</th><th scope="col">什么条件下不发生</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>quotas.used_value</code></td><td><a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a></td><td>按 <code>quota_type</code> 累加 token 数、请求数或金额</td><td><code>organization_id</code> 为空时整段跳过</td></tr>
-      <tr><td><code>api_keys.last_used_at</code> / <code>last_used_ip</code></td><td><a href="/2026/12/27/hub-21-platform-settings/">模块 10 · 平台设置</a></td><td>业务发生时间与调用来源 IP</td><td><code>api_key_id</code> 为空或密钥不存在时跳过</td></tr>
-  </tbody>
-</table>
-<p>反向的耦合只有一处：<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>出账时把 <code>cost_records</code> 的 <code>billing_status</code> 从 <code>unbilled</code> 改成 <code>billed</code>，并回填 <code>invoice_id</code>。那是本域的数据被别的域改写，改写逻辑在那个域里。</p>
+<p>本域读的三类数据里，有两类来自别的域。算金额时按 <code>model_id</code> 从 <a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a> 取一次两档单价与币种；概览页统计活跃成员时读 <a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a> 的成员表。其余聚合都落在本域三张表上。</p>
+<p>本域写到别的域的有两处，都由用量入库服务顺手完成，不走那些域的接口。一处是按 <code>quota_type</code> 累加 <code>quotas.used_value</code>，归属到 <a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>；<code>organization_id</code> 为空时整段跳过。另一处是更新 <code>api_keys</code> 的最后使用时间与来源 IP，归属到 <a href="/2026/12/27/hub-21-platform-settings/">模块 10 · 平台设置</a>；<code>api_key_id</code> 为空或密钥不存在时跳过。</p>
+<p>反向的耦合只有一处：组织与账户域出账时把 <code>cost_records.billing_status</code> 从 <code>unbilled</code> 改成 <code>billed</code>，并回填 <code>invoice_id</code>。那是本域的数据被别的域改写，改写逻辑在那个域里，本域只负责把成本算准。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
 
-<p>数据面回传一批用量条目之后，这批条目在域里依次走过查重、落两行、算金额、扣额度、更新密钥这几步，最后一次提交：</p>
+<p>数据面回传一批用量条目之后，这批条目在域里依次走过查重、落两行、算金额、扣额度、更新密钥这几步，最后一次提交。</p>
 <div class="mermaid">
 sequenceDiagram
   participant DP as 数据面
@@ -322,7 +287,7 @@ sequenceDiagram
   SVC->>K: 更新最后使用时间与来源 IP
   SVC->>DB: 整批一次提交
 </div>
-<p>这条链上有两处不能想当然。<strong>去重查的是上一批已经落库的 <code>request_id</code></strong>，同一批内部的重复不在它的能力范围内，会一路走到唯一约束上，整批回滚，接口以 500 结束（4.2）。<strong>额度只计数不拦截</strong>：<code>used_value</code> 加到多少算多少，控制面不会因为它超过 <code>limit_value</code> 而拒绝什么，闸门在数据面（4.4）。</p>
+<p>这条链上有两处不能想当然。去重查的是上一批已经落库的 <code>request_id</code>，同一批内部的重复不在它的能力范围内，会一路走到唯一约束上，整批回滚，接口以 500 结束。额度只计数不拦截：<code>used_value</code> 加到多少算多少，控制面不会因为它超过 <code>limit_value</code> 而拒绝什么，闸门在数据面。</p>
 
 <h2 id="hub-2-数据模型-三张账本-各自记什么">2. 数据模型：三张账本，各自记什么</h2>
 
@@ -349,12 +314,12 @@ sequenceDiagram
       <tr><td><code>client_ip</code></td><td>String(64)</td><td>调用来源地址</td></tr>
   </tbody>
 </table>
-<p>索引有两条：<code>ix_request_logs_org_created(organization_id, created_at)</code> 支撑按租户与时间取明细，<code>ix_request_logs_model_created(model_id, created_at)</code> 支撑按模型取明细。</p>
-<p>写入方只有一个：数据面回传经用量入库服务落行。表里没有缓存 token 数这一列，只有一个 <code>is_cached</code> 布尔位；想知道缓存命中了多少 token，得去 <code>usage_records.cached_tokens</code> 看，而那一列的记账方式另有讲究（9.3）。</p>
+<p>索引有两条：<code>ix_request_logs_org_created(organization_id, created_at)</code> 支撑按租户与时间取明细，<code>ix_request_logs_model_created(model_id, created_at)</code> 支撑按模型取明细。写入方只有一个：数据面回传经用量入库服务落行。</p>
+<p>表里没有缓存 token 数这一列，只有一个 <code>is_cached</code> 布尔位。想知道缓存命中了多少 token，得去 <code>usage_records.cached_tokens</code> 看，而那一列的记账方式另有讲究：它记的是整条调用的 token 数，不是命中的那一部分。</p>
 
 <h3 id="hub-2-2-usage-records-按天与小时">2.2 `usage_records`：按天与小时</h3>
 
-<p>用量记录是 token 口径的账。每条被接受的调用在这里留一行，行内带 <code>stat_date</code> 与 <code>stat_hour</code> 两个时间。</p>
+<p>用量记录是 token 口径的账，每条被接受的调用在这里留一行，行内带 <code>stat_date</code> 与 <code>stat_hour</code> 两个时间。</p>
 <table>
   <thead>
     <tr><th scope="col">字段</th><th scope="col">类型</th><th scope="col">说明</th></tr>
@@ -395,29 +360,18 @@ sequenceDiagram
   </tbody>
 </table>
 <p>索引有一条复合索引 <code>ix_cost_records_org_date(organization_id, stat_date)</code>，外加 <code>invoice_id</code> 的单列索引；没有按模型或按账务状态再分一路。</p>
-<p>写入方有两个：用量入库服务在金额大于 0 时落行；组织与账户域出账时改 <code>billing_status</code> 与 <code>invoice_id</code>。</p>
-<p><code>usage_record_id</code> 恒为 <code>NULL</code> 是一处结构性的断链：成本记录与用量记录之间没有外键连起来。想知道某一行成本由哪一行用量算出来的，只能靠 <code>stat_date</code> 加 <code>model_id</code> 去猜。</p>
+<p>写入方有两个：用量入库服务在金额大于 0 时落行；组织与账户域出账时改 <code>billing_status</code> 与 <code>invoice_id</code>。<code>usage_record_id</code> 恒为 <code>NULL</code> 是一处结构性的断链：成本记录与用量记录之间没有外键连起来。想知道某一行成本由哪一行用量算出来的，只能靠 <code>stat_date</code> 加 <code>model_id</code> 去猜。</p>
 
 <h3 id="hub-2-4-三张表之间的关系">2.4 三张表之间的关系</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">关系</th><th scope="col">成立吗</th><th scope="col">依据</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>明细 → 用量</td><td>成立</td><td>同一个 <code>request_id</code> 的一次调用同时落两行，时间戳相同</td></tr>
-      <tr><td>用量 → 成本</td><td>不成立</td><td><code>cost_records.usage_record_id</code> 恒为 <code>NULL</code></td></tr>
-      <tr><td>成本 → 发票</td><td>成立</td><td><code>invoice_id</code> 指向发票</td></tr>
-      <tr><td>三表金额相等</td><td>不必然</td><td>成本记录只在金额大于 0 时写入，用量记录每条都写</td></tr>
-  </tbody>
-</table>
-<p>「三层同源」这个说法要打个折扣：明细与用量是逐条对齐的，用量与成本之间隔了一层没有外键的对应关系，成本与发票之间反而是干净的。</p>
+<p>明细与用量是逐条对齐的：同一个 <code>request_id</code> 的一次调用同时落两行，时间戳相同。用量与成本之间隔了一层没有外键的对应关系，<code>cost_records.usage_record_id</code> 恒为 <code>NULL</code>，只能靠日期与模型去猜。成本与发票之间反而是干净的，<code>invoice_id</code> 直接指向发票。</p>
+<p>「三层同源」这个说法要打个折扣。明细与用量同源，用量与成本只是同一次计算的两个副本，成本与发票才是真正的外键关系。三表金额也不必然相等：成本记录只在金额大于 0 时写入，用量记录每条都写，两边的行数本来就不一样。</p>
 
 <h2 id="hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</h2>
 
 <h3 id="hub-3-1-被写死的取值-三个字面量-两档账务状态">3.1 被写死的取值：三个字面量，两档账务状态</h3>
 
-<p>本域三张表<strong>没有任何一列受后端枚举校验</strong>——不像<a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a>域的 <code>virtual_models.status</code> 有 <code>VirtualModelStatus</code> 兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。</p>
+<p>本域三张表没有任何一列受后端枚举校验——不像 <a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a> 域的 <code>virtual_models.status</code> 有 <code>VirtualModelStatus</code> 兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。</p>
 <table>
   <thead>
     <tr><th scope="col">字段</th><th scope="col">代码里出现的取值</th><th scope="col">谁写</th><th scope="col">有没有别的取值可能</th></tr>
@@ -425,82 +379,36 @@ sequenceDiagram
   <tbody>
       <tr><td><code>cost_records.cost_type</code></td><td><code>"token"</code></td><td>用量入库服务</td><td>字段注释里提过的 <code>extra_fee</code>、<code>storage</code> 没有任何写入路径</td></tr>
       <tr><td><code>cost_records.unit</code></td><td><code>"token"</code></td><td>用量入库服务</td><td>同上，恒为 token</td></tr>
-      <tr><td><code>cost_records.billing_status</code></td><td><code>"unbilled"</code> → <code>"billed"</code></td><td>入库写前者，<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>出账写后者</td><td><code>"settled"</code> 在注释与前端字典里都有，没有写入路径</td></tr>
+      <tr><td><code>cost_records.billing_status</code></td><td><code>"unbilled"</code> → <code>"billed"</code></td><td>入库写前者，<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a> 出账写后者</td><td><code>"settled"</code> 在注释与前端字典里都有，没有写入路径</td></tr>
       <tr><td><code>request_logs.is_cached</code></td><td>布尔</td><td>数据面回传</td><td>—</td></tr>
   </tbody>
 </table>
 <p><code>billing_status</code> 的两个值分属两个域：本域只负责写 <code>unbilled</code>，改成 <code>billed</code> 是组织与账户域出账时的动作。前端字典里给 <code>settled</code> 备了「已结算」的样式，界面上永远不会出现。</p>
+<p>这类「字典里有、代码不写」的值最容易在对接时造成误解。前端按字典渲染，接口按实际值返回，双方都能自洽；只有把两边放在一起看，才会发现某个状态永远不会出现。</p>
 
 <h3 id="hub-3-2-自由字符串-存下来-但没人解释">3.2 自由字符串：存下来，但没人解释</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">谁写</th><th scope="col">值域由谁定</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>request_logs.upstream_model</code></td><td>数据面</td><td>上游的真实模型名，控制面不校验也不解释</td></tr>
-      <tr><td><code>request_logs.upstream_endpoint</code></td><td>数据面</td><td>上游地址</td></tr>
-      <tr><td><code>request_logs.error_type</code></td><td>数据面</td><td>失败原因的分类，代码里没有取值表</td></tr>
-      <tr><td><code>request_logs.error_message</code></td><td>数据面</td><td>原始错误文本</td></tr>
-      <tr><td><code>request_logs.trace_id</code></td><td>数据面</td><td>链路标识</td></tr>
-      <tr><td><code>request_logs.client_ip</code></td><td>数据面</td><td>调用来源地址</td></tr>
-      <tr><td><code>usage_records.currency</code> / <code>cost_records.currency</code></td><td>模型目录</td><td>取自 <code>models.currency</code>，那本身是自由字符串</td></tr>
-  </tbody>
-</table>
-<p>这批字段的共同点是解释权不在本域。<code>upstream_model</code> 写 <code>gpt-4o</code> 还是写 <code>GPT-4O-mini</code>，控制台原样显示，不做归一；<code>error_type</code> 写什么，前端的错误类型列就显示什么。</p>
-<p><code>currency</code> 是个特例：它默认 <code>CNY</code>，但入库时取的是模型目录里的值。指标接口返回的 <code>currency</code> 字段则被硬编码成 <code>"CNY"</code>，与库里这一列并不校对（5.2）。</p>
+<p>有一批字段的值域不在本域手里。<code>upstream_model</code> 与 <code>upstream_endpoint</code> 由数据面写，上游真实模型名叫什么、地址写什么，控制面不校验也不解释。<code>error_type</code> 与 <code>error_message</code> 同样是数据面写的自由文本，代码里没有取值表，前端原样显示。<code>trace_id</code> 与 <code>client_ip</code> 也是原样收下。<code>usage_records.currency</code> 与 <code>cost_records.currency</code> 取自模型目录的 <code>models.currency</code>，而那一列本身也是自由字符串。</p>
+<p>这批字段的共同点是解释权不在本域。<code>upstream_model</code> 写 <code>gpt-4o</code> 还是写 <code>GPT-4O-mini</code>，控制台不做归一；<code>error_type</code> 写什么，前端的错误类型列就显示什么。<code>currency</code> 是个特例：它默认 <code>CNY</code>，但入库时取的是模型目录里的值。指标接口返回的 <code>currency</code> 字段则被硬编码成 <code>"CNY"</code>，与库里这一列并不校对。</p>
 
 <h3 id="hub-3-3-有默认值的字段">3.3 有默认值的字段</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">表</th><th scope="col">字段</th><th scope="col">默认值</th><th scope="col">备注</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>request_logs</code></td><td><code>latency_ms</code></td><td><code>0</code></td><td>非空</td></tr>
-      <tr><td><code>request_logs</code></td><td><code>prompt_tokens</code> / <code>completion_tokens</code> / <code>total_tokens</code></td><td><code>0</code></td><td>非空</td></tr>
-      <tr><td><code>request_logs</code></td><td><code>is_cached</code></td><td><code>False</code></td><td>非空</td></tr>
-      <tr><td><code>request_logs</code></td><td><code>ttft_ms</code></td><td>无默认，可空</td><td>没有首字延迟的调用留空</td></tr>
-      <tr><td><code>usage_records</code></td><td><code>request_count</code></td><td><code>0</code></td><td>入库时恒写 1，默认值用不上</td></tr>
-      <tr><td><code>usage_records</code></td><td>四个 token 列与 <code>billed_amount</code></td><td><code>0</code> / <code>0.0</code></td><td><code>cached_tokens</code>、<code>billed_amount</code> 同</td></tr>
-      <tr><td><code>usage_records</code></td><td><code>currency</code></td><td><code>"CNY"</code></td><td>入库时被模型目录的值覆盖</td></tr>
-      <tr><td><code>usage_records</code></td><td><code>stat_date</code></td><td>无默认，非空</td><td>取业务发生时间</td></tr>
-      <tr><td><code>cost_records</code></td><td><code>quantity</code> / <code>unit_price</code> / <code>amount</code></td><td><code>0.0</code></td><td>非空</td></tr>
-      <tr><td><code>cost_records</code></td><td><code>cost_type</code> / <code>unit</code> / <code>currency</code></td><td><code>"token"</code> / <code>"token"</code> / <code>"CNY"</code></td><td>入库时显式赋值</td></tr>
-      <tr><td><code>cost_records</code></td><td><code>billing_status</code></td><td><code>"unbilled"</code></td><td>非空</td></tr>
-      <tr><td><code>cost_records</code></td><td><code>usage_record_id</code> / <code>invoice_id</code></td><td>无默认，可空</td><td>前者恒空，后者出账时回填</td></tr>
-  </tbody>
-</table>
-<p>这些默认值在这条写入路径上几乎用不上——入库服务把每个字段都显式赋了值。它们的实际意义是这张表的契约：任何绕过入库服务直接写这三张表的代码，缺字段时会落到零而不是空。</p>
-<p>入参那一侧还有一层范围约束。数据面回传的条目在 schema 上就被卡住：<code>status_code</code> 取 0 到 599，<code>latency_ms</code> 与三个 token 数都不能为负，负数会被直接拒绝（4.1）。</p>
+<p>三张表的默认值在这条写入路径上几乎用不上，因为入库服务把每个字段都显式赋了值。它们的实际意义是表的契约：任何绕过入库服务直接写这三张表的代码，缺字段时会落到零而不是空。</p>
+<p>调用明细这一侧，<code>latency_ms</code>、三个 token 数与 <code>is_cached</code> 都有默认值，分别是 <code>0</code>、<code>0</code> 与 <code>False</code>，且都非空；<code>ttft_ms</code> 没有默认值、可空，没有首字延迟的调用留空。用量记录这一侧，<code>request_count</code> 默认 <code>0</code> 但入库时恒写 1，四个 token 列与 <code>billed_amount</code> 默认 <code>0</code> 或 <code>0.0</code>，<code>currency</code> 默认 <code>"CNY"</code> 但入库时被模型目录的值覆盖，<code>stat_date</code> 无默认且非空。成本记录这一侧，<code>quantity</code>、<code>unit_price</code> 与 <code>amount</code> 默认 <code>0.0</code>，<code>cost_type</code>、<code>unit</code> 与 <code>currency</code> 默认 <code>"token"</code>、<code>"token"</code>、<code>"CNY"</code>，<code>billing_status</code> 默认 <code>"unbilled"</code>；<code>usage_record_id</code> 与 <code>invoice_id</code> 无默认，前者恒空，后者出账时回填。</p>
+<p>入参那一侧还有一层范围约束。数据面回传的条目在 schema 上就被卡住：<code>status_code</code> 取 0 到 599，<code>latency_ms</code>、<code>ttft_ms</code> 与三个 token 数都不能为负，负数会被直接拒绝。负的 token 与负的延迟会让额度扣减被反向抵消，等于绕过配额，所以这一层不是可选的。</p>
 
 <h2 id="hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</h2>
 
 <h3 id="hub-4-1-批次入口与事务边界">4.1 批次入口与事务边界</h3>
 
 <p>写入的入口是内部接口 <code>POST /internal/usage</code>，请求体是一个条目数组，鉴权走内部令牌 <code>X-Gateway-Token</code>。它与业务路由物理隔离，不出现在对外 OpenAPI 文档里。</p>
-<p>每个条目的字段与 <code>request_logs</code>、<code>usage_records</code> 上那些可空的列一一对应，另有一个 <code>occurred_at</code>——它不落成独立的一列，而是决定明细行与用量行的 <code>created_at</code>、<code>stat_date</code> 与 <code>stat_hour</code>（4.3）。条目上的校验只有范围与长度两档：</p>
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">约束</th><th scope="col">撞上之后</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>request_id</code></td><td>最长 64 字符，非空</td><td>请求被拒，批次不落库</td></tr>
-      <tr><td><code>status_code</code></td><td>0 到 599</td><td>请求被拒</td></tr>
-      <tr><td><code>latency_ms</code></td><td>不小于 0</td><td>请求被拒</td></tr>
-      <tr><td><code>ttft_ms</code></td><td>不小于 0，可空</td><td>请求被拒</td></tr>
-      <tr><td><code>prompt_tokens</code> / <code>completion_tokens</code> / <code>total_tokens</code></td><td>不小于 0</td><td>请求被拒</td></tr>
-  </tbody>
-</table>
-<p>负的 token 与负的延迟会被拒掉，因为负数会让额度扣减被反向抵消，等于绕过配额。除此之外没有别的内容校验：<code>model_id</code> 指向一个不存在的模型不会被拒，<code>upstream_endpoint</code> 写什么都会被收下。</p>
-<p>事务边界落在批次末尾：逐条 flush，逐条不提交，批次里所有条目处理完才 <code>commit</code> 一次。批次里任何一条出问题，整批回滚，不会留下「一半入账、一半没入账」的状态。</p>
-<p>这是控制面里少见的重路径——一次写入要动三张表、一次查重、若干额度行。批次越大，这段事务越长。</p>
+<p>每个条目的字段与 <code>request_logs</code>、<code>usage_records</code> 上那些可空的列一一对应，另有一个 <code>occurred_at</code>——它不落成独立的一列，而是决定明细行与用量行的 <code>created_at</code>、<code>stat_date</code> 与 <code>stat_hour</code>。条目上的校验只有范围与长度两档：<code>request_id</code> 最长 64 字符且非空；<code>status_code</code> 在 0 到 599 之间；<code>latency_ms</code> 与三个 token 数不小于 0；<code>ttft_ms</code> 不小于 0 且可空。撞上任何一条，请求被拒，批次不落库。</p>
+<p>除此之外没有别的内容校验。<code>model_id</code> 指向一个不存在的模型不会被拒，<code>upstream_endpoint</code> 写什么都会被收下。事务边界落在批次末尾：逐条 flush，逐条不提交，批次里所有条目处理完才 <code>commit</code> 一次。批次里任何一条出问题，整批回滚，不会留下「一半入账、一半没入账」的状态。这是控制面里少见的重路径——一次写入要动三张表、一次查重、若干额度行。批次越大，这段事务越长。</p>
+<p>批次大小因此是一个隐含的运维参数。数据面一次回传多少条，决定了这段事务持有多久、失败时丢多少条。批次越大，吞吐越高，单次失败的影响面也越大；批次越小，事务短，但回传频率与开销上去。平台没有在控制面暴露这个参数，它由数据面的部署配置决定。</p>
 
 <h3 id="hub-4-2-按-request-id-去重">4.2 按 `request_id` 去重</h3>
 
-<p>去重分两段做。</p>
-<p><strong>先查一次。</strong> 服务把批次里所有 <code>request_id</code> 收成数组，去 <code>request_logs</code> 里查已存在的，装成一个集合。批次为空时跳过这步。</p>
-<p><strong>再逐条判定。</strong> 条目的 <code>request_id</code> 命中集合就算重复，计数加一，跳过——不写任何表，也不扣额度。没命中就进入后面的步骤。</p>
+<p>去重分两段做。服务先把批次里所有 <code>request_id</code> 收成数组，去 <code>request_logs</code> 里查已存在的，装成一个集合；批次为空时跳过这步。然后逐条判定：条目的 <code>request_id</code> 命中集合就算重复，计数加一，跳过，不写任何表，也不扣额度；没命中就进入后面的步骤。</p>
 <div class="mermaid">
 flowchart TD
   A["批次里的条目"] --> B{"request_id 在已存在集合里?"}
@@ -510,56 +418,29 @@ flowchart TD
   E --> F["金额大于 0 时写 cost_records"]
   F --> G["扣额度并更新密钥"]
 </div>
-<p>去重有一个缺口：<strong>那个已存在集合在循环过程中从不更新。</strong> 同一批次里出现两条相同的 <code>request_id</code> 时，两条都会走进写入路径，第二次落 <code>request_logs</code> 时撞上 <code>request_id</code> 的唯一约束，整批事务回滚，接口以 500 结束。</p>
-<p>跨批次重复不会出事——前一批已经落库的 <code>request_id</code> 在下一批查重时会被查到。问题只出在同一批内部，而且这一批的重复条目不会被计入重复计数：表面上是一次成功的写入，底下是一次全量回滚。</p>
+<p>去重有一个缺口：那个已存在集合在循环过程中从不更新。同一批次里出现两条相同的 <code>request_id</code> 时，两条都会走进写入路径，第二次落 <code>request_logs</code> 时撞上 <code>request_id</code> 的唯一约束，整批事务回滚，接口以 500 结束。跨批次重复不会出事——前一批已经落库的 <code>request_id</code> 在下一批查重时会被查到。问题只出在同一批内部，而且这一批的重复条目不会被计入重复计数：表面上是一次成功的写入，底下是一次全量回滚。</p>
 
 <h3 id="hub-4-3-落明细与用量">4.3 落明细与用量</h3>
 
 <p>每条被接受的条目写两行。</p>
-<p><strong>调用明细行</strong>写入前面列出的全部字段，其中 <code>created_at</code> 直接取业务发生时间。数据面没带 <code>occurred_at</code> 时，服务端用当前 UTC 时间补上。两个 payload 字段不在写入范围内，永远是空。</p>
-<p><strong>用量记录行</strong>的字段来自这条调用：<code>request_count</code> 记 1，三个 token 数取自条目，<code>cached_tokens</code> 取 <code>is_cached</code> 为真时的 <code>total_tokens</code>，<code>billed_amount</code> 记下一步算出的金额，<code>currency</code> 取自模型目录，<code>stat_date</code> 取业务发生时间的日期，<code>stat_hour</code> 取小时。</p>
-<p>两次调用落两行，不做预聚合。代价是表的行数等于调用次数——一次调用一天能写几十万行。</p>
+<p>调用明细行写入前面列出的全部字段，其中 <code>created_at</code> 直接取业务发生时间。数据面没带 <code>occurred_at</code> 时，服务端用当前 UTC 时间补上。两个 payload 字段不在写入范围内，永远是空。</p>
+<p>用量记录行的字段来自这条调用：<code>request_count</code> 记 1，三个 token 数取自条目，<code>cached_tokens</code> 取 <code>is_cached</code> 为真时的 <code>total_tokens</code>，<code>billed_amount</code> 记下一步算出的金额，<code>currency</code> 取自模型目录，<code>stat_date</code> 取业务发生时间的日期，<code>stat_hour</code> 取小时。两次调用落两行，不做预聚合。代价是表的行数等于调用次数——一次调用一天能写几十万行。</p>
 
 <h3 id="hub-4-4-算金额-扣额度-触碰密钥">4.4 算金额、扣额度、触碰密钥</h3>
 
-<p><strong>单价从模型目录取。</strong> 服务按 <code>model_id</code> 取一次 <code>models</code> 行，拿三个值：<code>input_price_per_1k</code>、<code>output_price_per_1k</code> 与 <code>currency</code>。同一批里相同模型的单价只取一次。取价不区分公共目录与租户目录，按 <code>model_id</code> 取到什么就是什么。</p>
-<p><strong>金额按 token 分量分别乘单价再相加：</strong></p>
+<p>单价从模型目录取。服务按 <code>model_id</code> 取一次 <code>models</code> 行，拿三个值：<code>input_price_per_1k</code>、<code>output_price_per_1k</code> 与 <code>currency</code>。同一批里相同模型的单价只取一次。取价不区分公共目录与租户目录，按 <code>model_id</code> 取到什么就是什么。</p>
+<p>金额按 token 分量分别乘单价再相加：</p>
 <pre><code class="language-text">amount = round((prompt_tokens / 1000) * input_price_per_1k
               + (completion_tokens / 1000) * output_price_per_1k, 6)</code></pre>
-<p>两个单价都是「每 1k token」的单位，除以 1000 就是每 token 价。金额保留 6 位小数。</p>
-<p>成本记录上还有一列 <code>unit_price</code>，算法与金额不同：</p>
+<p>两个单价都是「每 1k token」的单位，除以 1000 就是每 token 价。金额保留 6 位小数。成本记录上还有一列 <code>unit_price</code>，算法与金额不同：</p>
 <pre><code class="language-text">unit_price = round((input_price_per_1k * prompt_tokens
                     + output_price_per_1k * completion_tokens) / total_tokens, 8)</code></pre>
-<p>它把两档单价的「每 1k token」口径原样带了下来，除的是 token 数不是 1000，所以量纲仍是每千 token，保留 8 位小数。用上面的实测数字算出来是 0.01333333，而 <code>quantity</code> 是 1500 个 token——两者相乘是 20，正好是 <code>amount</code> 的 1000 倍（9.3）。</p>
-<p><strong>模型找不到时按零价静默计。</strong> 查不到模型，服务不报错，把价格当成 <code>(0.0, 0.0, "CNY")</code> 继续往下走。于是这条调用照常落明细与用量记录，金额算出来是 0，<strong>成本记录不写</strong>——成本记录只在金额大于 0 时才落。查成本表看不到它，查明细表能看到它。</p>
-<p><strong>额度候选集由三个分支组成：</strong>组织级额度（<code>target_type</code> 为 <code>organization</code> 且 <code>target_id</code> 等于本条调用的组织）、成员级额度（<code>target_type</code> 为 <code>member</code> 且 <code>target_id</code> 等于本条调用的成员）、密钥级额度（<code>target_type</code> 为 <code>api_key</code> 且 <code>target_id</code> 等于本条调用的密钥）。后两个分支要求对应的 ID 非空才会参与。</p>
-<p><strong>命中条件</strong>除了候选集，还要求额度本身 <code>organization_id</code> 等于本条调用的组织、<code>status</code> 为 <code>active</code>、未被软删。<code>organization_id</code> 为空时直接返回，这条调用不扣任何额度。</p>
-<p><strong>命中后先做重置判断：</strong>读额度行的 <code>reset_at</code>，如果它不为空且已经早于当前时间，就把 <code>used_value</code> 归零，并把 <code>reset_at</code> 推到下一个重置点。</p>
-<table>
-  <thead>
-    <tr><th scope="col"><code>reset_cycle</code></th><th scope="col">下一次重置时间</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>daily</code></td><td>当前时间加 1 天</td></tr>
-      <tr><td><code>monthly</code></td><td>当前时间加 30 天</td></tr>
-      <tr><td>其他任何取值</td><td><code>None</code>，不再重置</td></tr>
-  </tbody>
-</table>
-<p><code>monthly</code> 是加 30 天，不是按自然月对齐，二月与三月的边界上重置点会逐月漂移。重置判断读回来的 <code>reset_at</code> 在 SQLite 下是 naive 的 UTC 墙钟时间，比较前要用 <code>core/time.py</code> 的 <code>as_utc()</code> 补上时区，否则和 aware 的当前时间比较会抛 <code>TypeError</code>。</p>
-<p><strong>扣减多少取决于额度的 <code>quota_type</code>：</strong></p>
-<table>
-  <thead>
-    <tr><th scope="col"><code>quota_type</code></th><th scope="col">扣减量</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>tokens</code></td><td>加上本条的 <code>total_tokens</code></td></tr>
-      <tr><td><code>requests</code></td><td>加 1</td></tr>
-      <tr><td><code>amount</code></td><td>加上本条算出的金额</td></tr>
-      <tr><td>其他取值</td><td>不扣减，静默跳过</td></tr>
-  </tbody>
-</table>
-<p><strong>密钥更新</strong>写两个字段：<code>last_used_at</code> 取业务发生时间，<code>last_used_ip</code> 取本条调用的 <code>client_ip</code>，且只在 <code>client_ip</code> 非空时覆盖原值。这一步不校验密钥的状态与有效期——已吊销的密钥只要还在回传，最后使用时间就照样被刷新。</p>
-<p>两个要紧的地方。<strong><code>used_value</code> 不与 <code>limit_value</code> 比较</strong>，扣减就是加法，超出上限也只是 <code>used_value</code> 大于 <code>limit_value</code>。<strong><code>overage_policy</code> 从未被读取</strong>，它在模型定义、校验 schema、种子数据和前端字典里都有，没有一个分支去读它，也没有 notify、throttle 或 reject 的实现。控制面在这条链路上只做计数，闸门在数据面。</p>
+<p>它把两档单价的「每 1k token」口径原样带了下来，除的是 token 数不是 1000，所以量纲仍是每千 token，保留 8 位小数。用上面的实测数字算出来是 0.01333333，而 <code>quantity</code> 是 1500 个 token——两者相乘是 20，正好是 <code>amount</code> 的 1000 倍。</p>
+<p>模型找不到时按零价静默计。查不到模型，服务不报错，把价格当成 <code>(0.0, 0.0, "CNY")</code> 继续往下走。于是这条调用照常落明细与用量记录，金额算出来是 0，成本记录不写——成本记录只在金额大于 0 时才落。查成本表看不到它，查明细表能看到它。</p>
+<p>额度候选集由三个分支组成：组织级额度（<code>target_type</code> 为 <code>organization</code> 且 <code>target_id</code> 等于本条调用的组织）、成员级额度（<code>target_type</code> 为 <code>member</code> 且 <code>target_id</code> 等于本条调用的成员）、密钥级额度（<code>target_type</code> 为 <code>api_key</code> 且 <code>target_id</code> 等于本条调用的密钥）。后两个分支要求对应的 ID 非空才会参与。命中条件除了候选集，还要求额度本身 <code>organization_id</code> 等于本条调用的组织、<code>status</code> 为 <code>active</code>、未被软删；<code>organization_id</code> 为空时直接返回，这条调用不扣任何额度。</p>
+<p>命中后先做重置判断：读额度行的 <code>reset_at</code>，如果它不为空且已经早于当前时间，就把 <code>used_value</code> 归零，并把 <code>reset_at</code> 推到下一个重置点。<code>reset_cycle</code> 为 <code>daily</code> 时加 1 天，为 <code>monthly</code> 时加 30 天，其他任何取值都返回空，不再重置。<code>monthly</code> 是加 30 天，不是按自然月对齐，二月与三月的边界上重置点会逐月漂移。重置判断读回来的 <code>reset_at</code> 在 SQLite 下是 naive 的 UTC 墙钟时间，比较前要用 <code>core/time.py</code> 的 <code>as_utc()</code> 补上时区，否则和 aware 的当前时间比较会抛 <code>TypeError</code>。</p>
+<p>扣减多少取决于额度的 <code>quota_type</code>：<code>tokens</code> 加上本条的 <code>total_tokens</code>，<code>requests</code> 加 1，<code>amount</code> 加上本条算出的金额；其他取值不扣减，静默跳过。密钥更新写两个字段：<code>last_used_at</code> 取业务发生时间，<code>last_used_ip</code> 取本条调用的 <code>client_ip</code>，且只在 <code>client_ip</code> 非空时覆盖原值。这一步不校验密钥的状态与有效期——已吊销的密钥只要还在回传，最后使用时间就照样被刷新。</p>
+<p>两个要紧的地方。<code>used_value</code> 不与 <code>limit_value</code> 比较，扣减就是加法，超出上限也只是 <code>used_value</code> 大于 <code>limit_value</code>。<code>overage_policy</code> 从未被读取，它在模型定义、校验 schema、种子数据和前端字典里都有，没有一个分支去读它，也没有 notify、throttle 或 reject 的实现。控制面在这条链路上只做计数，闸门在数据面。</p>
 <p>实测数字可以对照着看：单价取 0.01 与 0.02，输入 1000 token、输出 500 token 时，成本记录的金额是 0.02；同一批调用在 token 维度的额度上，<code>used_value</code> 变成 1500。</p>
 
 <h2 id="hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</h2>
@@ -580,58 +461,32 @@ flowchart TD
       <tr><td>GET</td><td><code>/api/v1/observability/metrics/cost</code></td><td><code>observability:cost:read</code></td><td><code>days</code></td><td>总金额、总量、按模型与按成员的拆分</td></tr>
   </tbody>
 </table>
-<p>四个指标接口的 <code>days</code> 取值范围是 1 到 90，默认 1，换算成一个起始时间点 <code>since</code>——起点是「现在往前推 <code>days - 1</code> 天」。<code>days=1</code> 时起点就是此刻，窗口里理论上没有已经发生的调用。三个列表接口没有 <code>days</code>，走通用的分页参数：</p>
-<table>
-  <thead>
-    <tr><th scope="col">参数</th><th scope="col">默认</th><th scope="col">取值范围</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>page</code></td><td>1</td><td>—</td><td>页码</td></tr>
-      <tr><td><code>page_size</code></td><td>20</td><td>1 到 200</td><td>每页条数</td></tr>
-      <tr><td><code>keyword</code></td><td>空</td><td>—</td><td>关键字</td></tr>
-      <tr><td><code>sort</code></td><td>见下</td><td><code>字段:asc</code> 或 <code>字段:desc</code></td><td>排序</td></tr>
-  </tbody>
-</table>
-<p><strong>用量与成本两个列表的 <code>keyword</code> 实际不生效。</strong> 它们走通用仓储的搜索，而这两个服务声明的搜索字段是空集，关键词被直接跳过；调用明细的端点自己实现搜索，只覆盖 <code>request_id</code> 与 <code>upstream_model</code> 两列，两者都是模糊匹配——服务上声明的第三列 <code>error_type</code> 搜不到。排序方面，调用明细把 <code>created_at</code> 降序写死在端点里，不接受 <code>sort</code> 参数；用量与成本两个列表接受 <code>sort</code>，但排序字段必须真实存在于表上，否则接口直接返回校验错误。</p>
+<p>四个指标接口的 <code>days</code> 取值范围是 1 到 90，默认 1，换算成一个起始时间点 <code>since</code>——起点是「现在往前推 <code>days - 1</code> 天」。<code>days=1</code> 时起点就是此刻，窗口里理论上没有已经发生的调用。三个列表接口没有 <code>days</code>，走通用的分页参数：<code>page</code> 默认 1，<code>page_size</code> 默认 20、范围 1 到 200，<code>keyword</code> 默认空，<code>sort</code> 接受 <code>字段:asc</code> 或 <code>字段:desc</code>。</p>
+<p>用量与成本两个列表的 <code>keyword</code> 实际不生效。它们走通用仓储的搜索，而这两个服务声明的搜索字段是空集，关键词被直接跳过；调用明细的端点自己实现搜索，只覆盖 <code>request_id</code> 与 <code>upstream_model</code> 两列，两者都是模糊匹配——服务上声明的第三列 <code>error_type</code> 搜不到。排序方面，调用明细把 <code>created_at</code> 降序写死在端点里，不接受 <code>sort</code> 参数；用量与成本两个列表接受 <code>sort</code>，但排序字段必须真实存在于表上，否则接口直接返回校验错误。</p>
 <p>调用明细的六个过滤参数——<code>model_id</code>、<code>provider_id</code>、<code>member_id</code>、<code>status_code</code>、<code>since</code>、<code>until</code>——只在接口上存在。控制台那一页没有对应的筛选控件，页面上能用的过滤只有搜索框与分页。</p>
 
 <h3 id="hub-5-2-指标接口的聚合口径">5.2 指标接口的聚合口径</h3>
 
 <p>四个指标接口共享一套作用域：只看 <code>organization_id</code> 等于当前租户、且 <code>is_deleted</code> 为假的行。返回的都是聚合结果，不是分页列表。</p>
-<p><strong><code>calls</code>：调用量与 token 构成。</strong> 一次查四样东西：明细行数、<code>prompt_tokens</code> 之和、<code>completion_tokens</code> 之和、<code>total_tokens</code> 之和。缓存 token 单独查一次，来自 <code>usage_records</code> 里 <code>cached_tokens</code> 的和，过滤条件是 <code>stat_date &gt;= since.date()</code>——这个过滤按天粒度，不是按时间戳。同一接口里，token 总量来自明细表按时间戳切，缓存 token 来自用量表按天切。返回里还带一条日序列：按 <code>date(created_at)</code> 分组，<code>metric</code> 为 <code>calls</code> 时取每组的请求数，否则取每组的 token 数，输出 <code>[{date, value}]</code> 的形状。日序列的天数由 <code>since</code> 反推，取 <code>max((now - since).days + 1, 1)</code>，与请求的 <code>days</code> 对得上。<strong>缺失的日期不补零</strong>，某一天没有调用，那一天就不出现在序列里。这条差异在有调用与无调用交替的时段最明显：折线会跳段，而不是落到 0。</p>
-<p><strong><code>latency</code>：延迟分位与首字延迟。</strong> 取样本的方式是这一段里最容易被忽略的地方：</p>
+<p><code>calls</code> 一次查四样东西：明细行数、<code>prompt_tokens</code> 之和、<code>completion_tokens</code> 之和、<code>total_tokens</code> 之和。缓存 token 单独查一次，来自 <code>usage_records</code> 里 <code>cached_tokens</code> 的和，过滤条件是 <code>stat_date &gt;= since.date()</code>——这个过滤按天粒度，不是按时间戳。同一接口里，token 总量来自明细表按时间戳切，缓存 token 来自用量表按天切。返回里还带一条日序列：按 <code>date(created_at)</code> 分组，<code>metric</code> 为 <code>calls</code> 时取每组的请求数，否则取每组的 token 数，输出 <code>[{date, value}]</code> 的形状。日序列的天数由 <code>since</code> 反推，取 <code>max((now - since).days + 1, 1)</code>，与请求的 <code>days</code> 对得上。缺失的日期不补零，某一天没有调用，那一天就不出现在序列里——折线会跳段，而不是落到 0。</p>
+<p><code>latency</code> 取样本的方式是这一段里最容易被忽略的地方：</p>
 <pre><code class="language-python">select(latency_ms, ttft_ms).order_by(latency_ms).limit(LATENCY_SAMPLE_LIMIT)</code></pre>
-<p><code>LATENCY_SAMPLE_LIMIT</code> 是 5000。排序键是 <code>latency_ms</code> 升序，<code>limit</code> 取前 5000 条——<strong>取的是延迟最小的 5000 条</strong>，不是随机的 5000 条，也不是最近的 5000 条。</p>
-<p>排序之后，剩下的事交给 <code>app/core/stats.py</code> 里的 <code>percentile</code>：</p>
+<p><code>LATENCY_SAMPLE_LIMIT</code> 是 5000。排序键是 <code>latency_ms</code> 升序，<code>limit</code> 取前 5000 条——取的是延迟最小的 5000 条，不是随机的 5000 条，也不是最近的 5000 条。排序之后，剩下的事交给 <code>app/core/stats.py</code> 里的 <code>percentile</code>：</p>
 <pre><code class="language-python">def percentile(sorted_values: list[int | float], ratio: float) -&gt; float:
     if not sorted_values:
         return 0.0
     index = min(int(round((len(sorted_values) - 1) * ratio)), len(sorted_values) - 1)
     return float(sorted_values[index])</code></pre>
-<p>入参要求已经升序；取的是最近秩，四舍五入到相邻名次，不做插值。空列表返回 <code>0.0</code>。</p>
-<p>分位数算在这 5000 条的最小值上，分母是 5000 而不是全量。后果是 P95 与 P99 系统性偏低：真正的慢请求排在后面，从来没进过样本。返回里还有 <code>avg_ms</code>、<code>p50_ms</code> 与 <code>avg_ttft_ms</code>，没有 TTFT 样本时后者是 <code>None</code>。</p>
-<p><strong><code>success_rate</code>：成功数与失败数。</strong> 查两列：明细行数，以及 <code>status_code &lt; 400</code> 的行数。失败数是两者相减，成功率是 <code>round(succeeded / total, 4)</code>，总行数为 0 时返回 <code>0.0</code>。</p>
-<p><strong><code>cost</code>：金额、量与两套拆分。</strong> 聚合分散在三张表上：</p>
-<table>
-  <thead>
-    <tr><th scope="col">返回项</th><th scope="col">取自哪张表</th><th scope="col">怎么算</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>total_amount</code></td><td><code>cost_records</code></td><td><code>sum(amount)</code>，过滤 <code>stat_date &gt;= since.date()</code></td></tr>
-      <tr><td><code>quantity</code></td><td><code>cost_records</code></td><td><code>sum(quantity)</code>，同样的过滤</td></tr>
-      <tr><td><code>by_model</code></td><td><code>cost_records</code></td><td>按 <code>model_id</code> 分组求金额</td></tr>
-      <tr><td><code>by_member</code></td><td><code>usage_records</code></td><td>按 <code>member_id</code> 分组求 <code>sum(billed_amount)</code></td></tr>
-      <tr><td><code>currency</code></td><td>硬编码</td><td>固定 <code>"CNY"</code></td></tr>
-  </tbody>
-</table>
-<p><strong>总金额与按成员金额来自两张表。</strong> 总金额是成本记录的金额之和，按成员金额是用量记录的 <code>billed_amount</code> 之和，两者由两次独立求和得到，不是同一批行的两种视图。成本记录只在金额大于 0 时写入，用量记录每条都写，所以按成员的拆分里会出现金额为 0 的成员，而总金额里没有与之对应的行。<code>currency</code> 被硬编码成 <code>"CNY"</code>，即使用量记录里的 <code>currency</code> 取自模型目录，两者也不做校对。</p>
+<p>入参要求已经升序；取的是最近秩，四舍五入到相邻名次，不做插值；空列表返回 <code>0.0</code>。分位数算在这 5000 条的最小值上，分母是 5000 而不是全量。后果是 P95 与 P99 系统性偏低：真正的慢请求排在后面，从来没进过样本。返回里还有 <code>avg_ms</code>、<code>p50_ms</code> 与 <code>avg_ttft_ms</code>，没有 TTFT 样本时后者是 <code>None</code>。</p>
+<p>这个偏差对值班的影响是具体的：看板上的 P95 会比用户体感好，值班的人容易把「监控没红」当成「没有问题」。样本量越大，被截掉的尾部越长，偏差越明显。要判断真实延迟，得回调用明细按时间排序看尾部，而不是只看分位图。</p>
+<p><code>success_rate</code> 查两列：明细行数，以及 <code>status_code &lt; 400</code> 的行数。失败数是两者相减，成功率是 <code>round(succeeded / total, 4)</code>，总行数为 0 时返回 <code>0.0</code>。</p>
+<p><code>cost</code> 的聚合分散在三张表上。<code>total_amount</code> 与 <code>quantity</code> 取自 <code>cost_records</code>，分别是 <code>sum(amount)</code> 与 <code>sum(quantity)</code>，过滤 <code>stat_date &gt;= since.date()</code>；<code>by_model</code> 在 <code>cost_records</code> 上按 <code>model_id</code> 分组求金额；<code>by_member</code> 在 <code>usage_records</code> 上按 <code>member_id</code> 分组求 <code>sum(billed_amount)</code>；<code>currency</code> 被硬编码成 <code>"CNY"</code>。</p>
+<p>总金额与按成员金额来自两张表。总金额是成本记录的金额之和，按成员金额是用量记录的 <code>billed_amount</code> 之和，两者由两次独立求和得到，不是同一批行的两种视图。成本记录只在金额大于 0 时写入，用量记录每条都写，所以按成员的拆分里会出现金额为 0 的成员，而总金额里没有与之对应的行。<code>currency</code> 被硬编码成 <code>"CNY"</code>，即使用量记录里的 <code>currency</code> 取自模型目录，两者也不做校对。</p>
 
 <h3 id="hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</h3>
 
-<p>本域<strong>没有任何变更管控落点</strong>，原因是它没有写端点。变更管控的关卡卡在更新与删除上，本域七个端点全是 GET，管控资源清单里的 <code>route</code>、<code>quota</code>、<code>credential</code>、<code>apikey</code> 四类也没有一类住在观测与成本域。</p>
-<p>审计留痕同样落不到这里。审计中间件只对 <code>POST</code>、<code>PUT</code>、<code>PATCH</code>、<code>DELETE</code> 且状态码小于 400 的请求写一行 <code>audit_logs</code>，本域的读请求一个都不满足条件。</p>
-<p>真正写三张账本的 <code>POST /internal/usage</code> 也不在审计范围内——中间件只处理路径以 <code>/api/v1</code> 开头的请求，内部接口的路径是 <code>/internal/usage</code>。所以每一次用量入库，在审计日志里找不到对应的一行。</p>
-<p>这留下一个排查上的空洞：账本上多了一行还是少了一行，审计日志帮不上忙，只能回查数据面那一侧的回传记录。</p>
+<p>本域没有任何变更管控落点，原因是它没有写端点。变更管控的关卡卡在更新与删除上，本域七个端点全是 GET，管控资源清单里的 <code>route</code>、<code>quota</code>、<code>credential</code>、<code>apikey</code> 四类也没有一类住在观测与成本域。</p>
+<p>审计留痕同样落不到这里。审计中间件只对 <code>POST</code>、<code>PUT</code>、<code>PATCH</code>、<code>DELETE</code> 且状态码小于 400 的请求写一行 <code>audit_logs</code>，本域的读请求一个都不满足条件。真正写三张账本的 <code>POST /internal/usage</code> 也不在审计范围内——中间件只处理路径以 <code>/api/v1</code> 开头的请求，内部接口的路径是 <code>/internal/usage</code>。所以每一次用量入库，在审计日志里找不到对应的一行。这留下一个排查上的空洞：账本上多了一行还是少了一行，审计日志帮不上忙，只能回查数据面那一侧的回传记录。</p>
 
 <h2 id="hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</h2>
 
@@ -650,131 +505,43 @@ flowchart TD
   </tbody>
 </table>
 <p>四个码都是读权限，没有一个写权限——这个域本来就没有写端点。</p>
-<p>有一处错位：<strong><code>metrics/cost</code> 端点要的权限是 <code>observability:cost:read</code>，不是 <code>observability:metrics:read</code>。</strong> 三个指标接口用同一个权限点，成本指标单独换了一个。读接口清单时容易按组想，以为四个指标接口同属一组。</p>
-<p>对应的前端行为是：指标页的成本卡片与两张成本图，只在持有 <code>observability:cost:read</code> 时渲染。一个只有 <code>observability:metrics:read</code> 的角色能看到调用量、延迟与成功率，但成本区块整块不出现。</p>
-<p>这个错位是自洽的——成本与调用量是两种敏感度不同的信息，分开授权能只给运营看运行状况而不给看钱。</p>
+<p>有一处错位：<code>metrics/cost</code> 端点要的权限是 <code>observability:cost:read</code>，不是 <code>observability:metrics:read</code>。三个指标接口用同一个权限点，成本指标单独换了一个。读接口清单时容易按组想，以为四个指标接口同属一组。对应的前端行为是：指标页的成本卡片与两张成本图，只在持有 <code>observability:cost:read</code> 时渲染。一个只有 <code>observability:metrics:read</code> 的角色能看到调用量、延迟与成功率，但成本区块整块不出现。这个错位是自洽的——成本与调用量是两种敏感度不同的信息，分开授权能只给运营看运行状况而不给看钱。</p>
 
 <h3 id="hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</h3>
 
-<p>内置角色对本域的覆盖方式不同。</p>
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">权限范围</th><th scope="col">对本域的权限</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>platform_admin</code></td><td>全部 68 条</td><td>全部四个</td></tr>
-      <tr><td><code>org_admin</code></td><td>除 <code>org:organization:write</code> 外的全部</td><td>全部四个</td></tr>
-      <tr><td><code>operator</code></td><td><code>overview:</code>、<code>catalog:</code>、<code>routing:</code>、<code>traffic:</code>、<code>observability:</code> 五个前缀展开</td><td>全部四个</td></tr>
-      <tr><td><code>auditor</code></td><td><code>security:</code>、<code>audit:</code>、<code>observability:</code> 展开，再剔除所有 <code>*:write</code> 以及 <code>audit:change:approve</code>、<code>audit:change:apply</code></td><td>全部四个</td></tr>
-      <tr><td><code>member</code></td><td><code>overview:read</code>、<code>system:apikey:read</code>、<code>support:notification:read</code> 三条</td><td>无</td></tr>
-  </tbody>
-</table>
-<p><code>operator</code> 的权限来自五个前缀的展开，因此本域的四个码它都带；<code>auditor</code> 展开三个前缀再剔除写权限，剩下的仍然包含本域四个码。本域的四个码全部落在 <code>observability:</code> 前缀下，所以凡是覆盖这个前缀的角色都拿到完整的四个。</p>
-<p><code>member</code> 角色看不到本域的任何数据。这与成本归因链的起点一致：普通成员在账本上没有位置，成本是从密钥与成员往上归因的。</p>
-<p><strong>超管有两层旁路，但跨租户只覆盖两个端点。</strong> 成员记录带 <code>is_super_admin</code> 标记的，绕过所有权限点校验；三个列表接口也把它传给了仓储的 <code>cross_tenant=True</code>，不追加 <code>organization_id</code> 过滤条件。但三个列表里只有两个真的放开了租户隔离：</p>
-<table>
-  <thead>
-    <tr><th scope="col">端点</th><th scope="col">超管能否看到别家租户</th><th scope="col">原因</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>/observability/usage-records</code></td><td>能</td><td>走通用仓储的 <code>list</code>，<code>scope()</code> 认 <code>cross_tenant</code></td></tr>
-      <tr><td><code>/observability/cost-records</code></td><td>能</td><td>同上</td></tr>
-      <tr><td><code>/observability/request-logs</code></td><td><strong>不能</strong></td><td>端点走自己写的 <code>list_filtered</code>，查询条件里硬写了 <code>organization_id == 当前租户</code>，不看 <code>cross_tenant</code></td></tr>
-      <tr><td>四个 <code>metrics/*</code> 端点</td><td><strong>不能</strong></td><td>指标服务只拿当前租户的 id 构造，作用域里恒有 <code>organization_id</code> 等值条件</td></tr>
-  </tbody>
-</table>
-<p>于是超管在本域能跨租户读到用量与成本记录，却读不到别家租户的调用明细——而调用明细里才有状态码、延迟与错误信息。想让超管看别家租户的调用，只能逐条查那家租户自己的账号。</p>
-<p>普通成员与普通角色无论带什么筛选参数，都读不到别的租户的数据。</p>
+<p>内置角色对本域的覆盖方式不同。<code>platform_admin</code> 持有全部 68 条权限，本域四个都带；<code>org_admin</code> 是除 <code>org:organization:write</code> 外的全部，本域四个也都带；<code>operator</code> 由 <code>overview:</code>、<code>catalog:</code>、<code>routing:</code>、<code>traffic:</code>、<code>observability:</code> 五个前缀展开，本域四个都带；<code>auditor</code> 由 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 展开，再剔除所有 <code>*:write</code> 以及 <code>audit:change:approve</code>、<code>audit:change:apply</code>，剩下的仍然包含本域四个码；<code>member</code> 只有 <code>overview:read</code>、<code>system:apikey:read</code>、<code>support:notification:read</code> 三条，看不到本域的任何数据。</p>
+<p>普通成员在账本上没有位置，这与成本归因链的起点一致：成本是从密钥与成员往上归因的。凡是覆盖 <code>observability:</code> 前缀的角色，都能拿到完整的四个码；本域没有把读权限拆到更细的必要。</p>
+<p>超管有两层旁路，但跨租户只覆盖两个端点。成员记录带 <code>is_super_admin</code> 标记的，绕过所有权限点校验；三个列表接口也把它传给了仓储的 <code>cross_tenant=True</code>，不追加 <code>organization_id</code> 过滤条件。但三个列表里只有两个真的放开了租户隔离：<code>/observability/usage-records</code> 与 <code>/observability/cost-records</code> 走通用仓储的 <code>list</code>，<code>scope()</code> 认 <code>cross_tenant</code>；<code>/observability/request-logs</code> 走自己写的 <code>list_filtered</code>，查询条件里硬写了 <code>organization_id == 当前租户</code>，不看 <code>cross_tenant</code>；四个 <code>metrics/*</code> 端点只拿当前租户的 id 构造作用域，同样不放开。</p>
+<p>于是超管在本域能跨租户读到用量与成本记录，却读不到别家租户的调用明细——而调用明细里才有状态码、延迟与错误信息。想让超管看别家租户的调用，只能逐条查那家租户自己的账号。普通成员与普通角色无论带什么筛选参数，都读不到别的租户的数据。</p>
 
 <h2 id="hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</h2>
 
 <h3 id="hub-7-1-页面与字段">7.1 页面与字段</h3>
 
-<p>控制台侧边栏里本域有四个菜单项，挂在「观测与成本」这一组下：</p>
-<table>
-  <thead>
-    <tr><th scope="col">菜单</th><th scope="col">路径</th><th scope="col">页面</th><th scope="col">权限点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>调用明细</td><td><code>/observability/request-logs</code></td><td>只读资源表</td><td><code>observability:logs:read</code></td></tr>
-      <tr><td>用量记录</td><td><code>/observability/usage-records</code></td><td>只读资源表</td><td><code>observability:usage:read</code></td></tr>
-      <tr><td>成本记录</td><td><code>/observability/cost-records</code></td><td>只读资源表</td><td><code>observability:cost:read</code></td></tr>
-      <tr><td>调用指标</td><td><code>/observability/metrics</code></td><td>指标看板</td><td><code>observability:metrics:read</code></td></tr>
-  </tbody>
-</table>
-<p>前三个页面共用 <code>ResourceTable.vue</code>，由资源描述符驱动渲染，描述符路径与后端端点一一对应。三个描述符全部把 <code>creatable</code>、<code>editable</code>、<code>deletable</code> 置为 <code>false</code>——表格里的行只能看，改不了也删不了。看板上的数字是查询结果，不是可维护的业务对象。</p>
-<p><code>ResourceTable</code> 默认带一个搜索框，三个页面都开着。但只有调用明细的搜索有效果，用量与成本两个列表把关键词传过去也不会筛掉任何行（5.1）。</p>
-<p>各页显示的列：</p>
-<table>
-  <thead>
-    <tr><th scope="col">页面</th><th scope="col">列</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>调用明细</td><td>调用时间、请求 ID、链路 ID、上游模型、状态码、耗时、首字延迟、总 Token、缓存命中、错误类型、客户端 IP</td></tr>
-      <tr><td>用量记录</td><td>统计日期、统计小时、模型 ID、成员 ID、请求数、输入 Token、输出 Token、总 Token、缓存 Token、计费金额、币种</td></tr>
-      <tr><td>成本记录</td><td>统计日期、成本类型、模型 ID、数量、单位、单价、金额、币种、出账状态、所属发票 ID、创建时间</td></tr>
-  </tbody>
-</table>
-<p>指标看板并行拉取四个指标接口，然后按六个角度画图：</p>
-<table>
-  <thead>
-    <tr><th scope="col">图</th><th scope="col">数据来源</th><th scope="col">形状</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>调用趋势</td><td><code>metrics/calls</code> 的日序列</td><td>折线</td></tr>
-      <tr><td>Token 构成</td><td><code>metrics/calls</code> 的输入、输出、缓存三段</td><td>饼图</td></tr>
-      <tr><td>延迟分布</td><td><code>metrics/latency</code> 的平均值、P50、P95、P99 与平均首字延迟</td><td>柱状图</td></tr>
-      <tr><td>成功率</td><td><code>metrics/success-rate</code></td><td>饼图</td></tr>
-      <tr><td>模型成本构成</td><td><code>metrics/cost</code> 的 <code>by_model</code>，取前 10</td><td>饼图</td></tr>
-      <tr><td>成员成本排行</td><td><code>metrics/cost</code> 的 <code>by_member</code>，取前 10</td><td>横向条形图</td></tr>
-  </tbody>
-</table>
-<p>调用趋势图的横轴是日序列里实际有的日期，缺失的日期不占位，折线在无调用日会直接跳过。</p>
+<p>控制台侧边栏里本域有四个菜单项，挂在「观测与成本」这一组下：调用明细 <code>/observability/request-logs</code>、用量记录 <code>/observability/usage-records</code>、成本记录 <code>/observability/cost-records</code>、调用指标 <code>/observability/metrics</code>。前三个页面共用 <code>ResourceTable.vue</code>，由资源描述符驱动渲染，描述符路径与后端端点一一对应。三个描述符全部把 <code>creatable</code>、<code>editable</code>、<code>deletable</code> 置为 <code>false</code>——表格里的行只能看，改不了也删不了。看板上的数字是查询结果，不是可维护的业务对象。</p>
+<p><code>ResourceTable</code> 默认带一个搜索框，三个页面都开着。但只有调用明细的搜索有效果，用量与成本两个列表把关键词传过去也不会筛掉任何行。</p>
+<p>调用明细页显示调用时间、请求 ID、链路 ID、上游模型、状态码、耗时、首字延迟、总 Token、缓存命中、错误类型与客户端 IP。用量记录页显示统计日期、统计小时、模型 ID、成员 ID、请求数、输入 Token、输出 Token、总 Token、缓存 Token、计费金额与币种。成本记录页显示统计日期、成本类型、模型 ID、数量、单位、单价、金额、币种、出账状态、所属发票 ID 与创建时间。</p>
+<p>指标看板并行拉取四个指标接口，然后按六个角度画图。调用趋势取自 <code>metrics/calls</code> 的日序列，画成折线；Token 构成取 <code>metrics/calls</code> 的输入、输出、缓存三段，画成饼图；延迟分布取 <code>metrics/latency</code> 的平均值、P50、P95、P99 与平均首字延迟，画成柱状图；成功率取 <code>metrics/success-rate</code>，画成饼图；模型成本构成取 <code>metrics/cost</code> 的 <code>by_model</code> 前 10，画成饼图；成员成本排行取 <code>metrics/cost</code> 的 <code>by_member</code> 前 10，画成横向条形图。调用趋势图的横轴是日序列里实际有的日期，缺失的日期不占位，折线在无调用日会直接跳过。</p>
 
 <h3 id="hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</h3>
 
-<p>本域<strong>没有任何表单，也没有任何行内动作</strong>——三个列表页的创建、编辑、删除入口全部关闭，页面上不会出现「新建」「编辑」「删除」按钮。可交互的地方只有两处：</p>
-<table>
-  <thead>
-    <tr><th scope="col">位置</th><th scope="col">控件</th><th scope="col">行为</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>指标页页头</td><td>时间范围下拉</td><td>四个选项：近 1 天、近 7 天、近 30 天、近 90 天；切换后重新拉四个接口</td></tr>
-      <tr><td>指标页页头</td><td>刷新按钮</td><td>重新拉取，不改时间范围</td></tr>
-  </tbody>
-</table>
-<p>成本区块受 <code>hasPermission('observability:cost:read')</code> 控制，权限不足时整块不渲染，而不是渲染成空图。这样处理让权限边界在视觉上与数据边界一致：看不到成本的角色连成本区块的位置都找不到，不会以为这个平台没有成本数据。代价是同一个页面在不同角色下长得不一样，截图与文档对不上。</p>
-<p>另外一个细节：成本接口在权限不足时前端<strong>根本不发请求</strong>，直接以空值代替。所以网络面板里看不到这个接口的 403，只看到它没出现。</p>
+<p>本域没有任何表单，也没有任何行内动作——三个列表页的创建、编辑、删除入口全部关闭，页面上不会出现「新建」「编辑」「删除」按钮。可交互的地方只有两处：指标页页头的时间范围下拉，四个选项是近 1 天、近 7 天、近 30 天、近 90 天，切换后重新拉四个接口；以及页头的刷新按钮，重新拉取但不改时间范围。</p>
+<p>成本区块受 <code>hasPermission('observability:cost:read')</code> 控制，权限不足时整块不渲染，而不是渲染成空图。这样处理让权限边界在视觉上与数据边界一致：看不到成本的角色连成本区块的位置都找不到，不会以为这个平台没有成本数据。代价是同一个页面在不同角色下长得不一样，截图与文档对不上。另一个细节是，成本接口在权限不足时前端根本不发请求，直接以空值代替，所以网络面板里看不到这个接口的 403，只看到它没出现。</p>
 
 <h2 id="hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</h2>
 
 <h3 id="hub-8-1-出向与入向的外键">8.1 出向与入向的外键</h3>
 
-<p>本域三张表上的外键全部指向本域之外，方向是单向的：</p>
-<table>
-  <thead>
-    <tr><th scope="col">外键字段</th><th scope="col">指向</th><th scope="col">目标域</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>request_logs.api_key_id</code></td><td><code>api_keys.id</code></td><td>平台设置</td><td>都可空</td></tr>
-      <tr><td><code>request_logs.member_id</code></td><td><code>members.id</code></td><td>组织与账户</td><td>都可空</td></tr>
-      <tr><td><code>request_logs.provider_id</code></td><td><code>providers.id</code></td><td>模型资源</td><td>都可空</td></tr>
-      <tr><td><code>request_logs.model_id</code></td><td><code>models.id</code></td><td>模型资源</td><td>都可空</td></tr>
-      <tr><td><code>request_logs.route_id</code></td><td><code>routes.id</code></td><td>路由策略</td><td>都可空</td></tr>
-      <tr><td><code>request_logs.virtual_model_id</code></td><td><code>virtual_models.id</code></td><td>模型资源</td><td>都可空</td></tr>
-      <tr><td><code>usage_records.api_key_id</code> / <code>member_id</code> / <code>provider_id</code> / <code>model_id</code> / <code>route_id</code></td><td>同上五个</td><td>跨四个域</td><td>都可空</td></tr>
-      <tr><td><code>cost_records.model_id</code></td><td><code>models.id</code></td><td>模型资源</td><td>可空</td></tr>
-      <tr><td><code>cost_records.invoice_id</code></td><td><code>invoices.id</code></td><td>组织与账户</td><td>可空，出账时回填</td></tr>
-  </tbody>
-</table>
-<p><strong>入向的外键一个都没有。</strong> 代码库里没有第二张表以外键指向 <code>request_logs</code>、<code>usage_records</code> 或 <code>cost_records</code>——唯一指向本域的 <code>cost_records.usage_record_id</code> 是本域内部的，而且恒为 <code>NULL</code>。别的域要用本域的数据，走的是读接口或直接读表，不是外键。</p>
-<p>反过来，本域<strong>读</strong>的外部表里有一张值得单独提：<code>models</code> 的两档单价与币种是成本计算的唯一依据，取价发生在入库那一刻（4.4）。模型目录里改了单价，不影响已经落库的历史金额——入库时单价被快照进了 <code>unit_price</code> 与 <code>amount</code>。另外本域还读 <code>members</code> 数活跃成员，那一列只供概览域的总览页用。</p>
-<p>入向的连接还有一条不靠外键的路：数据面回传的 <code>api_key_id</code>、<code>member_id</code> 这些归属信息，<strong>不做存在性校验</strong>就直接写进外键列。密钥不存在时，只影响最后那一步更新密钥的动作（服务发现密钥不存在就直接返回），明细与用量两行照常落库。</p>
+<p>本域三张表上的外键全部指向本域之外，方向是单向的。<code>request_logs</code> 的 <code>api_key_id</code> 指向平台设置域的 <code>api_keys</code>，<code>member_id</code> 指向组织与账户域的 <code>members</code>，<code>provider_id</code>、<code>model_id</code> 与 <code>virtual_model_id</code> 指向模型资源域，<code>route_id</code> 指向路由策略域；这些列都可空。<code>usage_records</code> 上的 <code>api_key_id</code>、<code>member_id</code>、<code>provider_id</code>、<code>model_id</code>、<code>route_id</code> 同样指向那五个对象，也都可空。<code>cost_records.model_id</code> 指向模型资源域的 <code>models</code>，可空；<code>cost_records.invoice_id</code> 指向组织与账户域的 <code>invoices</code>，可空，出账时回填。</p>
+<p>入向的外键一个都没有。代码库里没有第二张表以外键指向 <code>request_logs</code>、<code>usage_records</code> 或 <code>cost_records</code>——唯一指向本域的 <code>cost_records.usage_record_id</code> 是本域内部的，而且恒为 <code>NULL</code>。别的域要用本域的数据，走的是读接口或直接读表，不是外键。</p>
+<p>没有入向外键，意味着别的域读本域数据时不能靠 join，只能走接口或直接读表。接口有权限点与分页，读表没有；一旦有域直接读表，本域的表结构就变成了跨域契约，改字段要先去确认谁在读。这也是为什么账本表的结构比策略表更稳定——不是设计上更谨慎，是下游太多了。</p>
+<p>反过来，本域读的外部表里有一张值得单独提：<code>models</code> 的两档单价与币种是成本计算的唯一依据，取价发生在入库那一刻。模型目录里改了单价，不影响已经落库的历史金额——入库时单价被快照进了 <code>unit_price</code> 与 <code>amount</code>。另外本域还读 <code>members</code> 数活跃成员，那一列只供概览域的总览页用。</p>
+<p>入向的连接还有一条不靠外键的路：数据面回传的 <code>api_key_id</code>、<code>member_id</code> 这些归属信息，不做存在性校验就直接写进外键列。密钥不存在时，只影响最后那一步更新密钥的动作，明细与用量两行照常落库。</p>
 
 <h3 id="hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</h3>
 
-<p>本域的三张表<strong>不在配置快照里</strong>。数据面通过 <code>GET /internal/gateway-config</code> 拉的快照包含十段：虚拟模型、路由规则、降级策略、限流规则、缓存策略、算力额度、护栏规则、厂商、模型目录、厂商凭证。三张账本一张都不在其中——账本的方向与快照相反，快照是控制面往下发，账本是数据面往上回。</p>
-<p>配置版本号 <code>config_version</code> 取六张参与下发表的 <code>max(updated_at)</code>，这六张表是路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略。本域三张表都不在其中，所以<strong>用量入库本身不会推进配置版本号</strong>。</p>
+<p>本域的三张表不在配置快照里。数据面通过 <code>GET /internal/gateway-config</code> 拉的快照包含十段：虚拟模型、路由规则、降级策略、限流规则、缓存策略、算力额度、护栏规则、厂商、模型目录、厂商凭证。三张账本一张都不在其中——账本的方向与快照相反，快照是控制面往下发，账本是数据面往上回。</p>
+<p>配置版本号 <code>config_version</code> 取六张参与下发表的 <code>max(updated_at)</code>，这六张表是路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略。本域三张表都不在其中，所以用量入库本身不会推进配置版本号。</p>
 <p>但有一条间接通路：入库时扣减额度要改 <code>quotas.used_value</code>，而算力额度是六张表之一。这行一改，它的 <code>updated_at</code> 就被刷新，<code>max(updated_at)</code> 随之变大，配置版本号跟着前进。</p>
 <div class="mermaid">
 flowchart LR
@@ -845,7 +612,19 @@ flowchart LR
   </tbody>
 </table>
 <p>这十处的成因分两类。字段先落地、写入路径后来加的那几处——<code>usage_record_id</code> 与两个报文字段就是永远不补的那一类；另几处是写入路径与读接口各写各的，账务状态少一档、页面副标题写了「已结算」都属于后者：写的那侧永远不产生这个值，读的那侧却已经把它列进了说明文字。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-只读的账本-写入只有一条路">1.1 域的边界：只读的账本，写入只有一条路</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-三张账本-各自记什么">2. 数据模型：三张账本，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-request-logs-一次调用一行">2.1 `request_logs`：一次调用一行</a><a class="reading-toc-link level-3" href="#hub-2-2-usage-records-按天与小时">2.2 `usage_records`：按天与小时</a><a class="reading-toc-link level-3" href="#hub-2-3-cost-records-按量与单价">2.3 `cost_records`：按量与单价</a><a class="reading-toc-link level-3" href="#hub-2-4-三张表之间的关系">2.4 三张表之间的关系</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-被写死的取值-三个字面量-两档账务状态">3.1 被写死的取值：三个字面量，两档账务状态</a><a class="reading-toc-link level-3" href="#hub-3-2-自由字符串-存下来-但没人解释">3.2 自由字符串：存下来，但没人解释</a><a class="reading-toc-link level-3" href="#hub-3-3-有默认值的字段">3.3 有默认值的字段</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-批次入口与事务边界">4.1 批次入口与事务边界</a><a class="reading-toc-link level-3" href="#hub-4-2-按-request-id-去重">4.2 按 `request_id` 去重</a><a class="reading-toc-link level-3" href="#hub-4-3-落明细与用量">4.3 落明细与用量</a><a class="reading-toc-link level-3" href="#hub-4-4-算金额-扣额度-触碰密钥">4.4 算金额、扣额度、触碰密钥</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-指标接口的聚合口径">5.2 指标接口的聚合口径</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-页面与字段">7.1 页面与字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a></nav></details></aside>
+
+<h2 id="hub-10-总结">10. 总结</h2>
+
+<h3 id="hub-10-1-这一域换来了什么">10.1 这一域换来了什么</h3>
+
+<p>这一域的价值在于「可回查」三个字。报表上的每一个数，都能沿着一行明细、一行用量、一行成本往回走：这次调用用了哪个模型、走了哪条路由、有没有命中缓存，明细里有；这段时间每个成员用了多少 token，用量记录里有；这笔钱按什么单价算出来，成本记录的 <code>unit_price</code> 与 <code>quantity</code> 里有。数字不是从某张汇总表里抄来的，是从单次调用一路聚合出来的。</p>
+<p>四个只读端点把这种可回查性交给了控制台与外部系统，同时把写入口收在内部接口上。谁能读、读哪些列、能不能看到成本，由四个权限点分开控制；谁能写、写进来之后怎么去重、怎么算钱，只有数据面那一条通道。读与写各走各的鉴权，账本因此不会被控制台的操作改出一个新数字。</p>
+
+<h3 id="hub-10-2-代价与适用边界">10.2 代价与适用边界</h3>
+
+<p>代价是这套账本只能记，不能改。七个端点全是 GET，金额算错了没有回改入口，计价口径变了旧数据不会重算；批次里一条脏数据会让整批回滚，同一批里重复的 <code>request_id</code> 直接以 500 结束；延迟分位只取最快的 5000 条，P95 与 P99 系统性偏低；总额与成员合计来自两张表，对不上时没有第三处可以裁定；用量入库走内部接口，不在审计日志的覆盖范围。</p>
+<p>它适合「调用量已经大到需要逐笔归因、并且有一个能产生用量回传的数据面」的场景。调用量很小、成本只进团队自己的报表时，三张账本加一套入库事务比一条定时汇总脚本更重；没有数据面回传、或者回传里带不出组织标识时，账本能记但额度不会动，这套模型只完成了一半。判断这套账本够不够用，有一个直接的问题：财务拿任意一条成本记录来问「这笔钱是怎么算出来的」，能不能只用目录单价与用量记录答上来。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-只读的账本-写入只有一条路">1.1 域的边界：只读的账本，写入只有一条路</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-三张账本-各自记什么">2. 数据模型：三张账本，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-request-logs-一次调用一行">2.1 `request_logs`：一次调用一行</a><a class="reading-toc-link level-3" href="#hub-2-2-usage-records-按天与小时">2.2 `usage_records`：按天与小时</a><a class="reading-toc-link level-3" href="#hub-2-3-cost-records-按量与单价">2.3 `cost_records`：按量与单价</a><a class="reading-toc-link level-3" href="#hub-2-4-三张表之间的关系">2.4 三张表之间的关系</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-被写死的取值-三个字面量-两档账务状态">3.1 被写死的取值：三个字面量，两档账务状态</a><a class="reading-toc-link level-3" href="#hub-3-2-自由字符串-存下来-但没人解释">3.2 自由字符串：存下来，但没人解释</a><a class="reading-toc-link level-3" href="#hub-3-3-有默认值的字段">3.3 有默认值的字段</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-批次入口与事务边界">4.1 批次入口与事务边界</a><a class="reading-toc-link level-3" href="#hub-4-2-按-request-id-去重">4.2 按 `request_id` 去重</a><a class="reading-toc-link level-3" href="#hub-4-3-落明细与用量">4.3 落明细与用量</a><a class="reading-toc-link level-3" href="#hub-4-4-算金额-扣额度-触碰密钥">4.4 算金额、扣额度、触碰密钥</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-指标接口的聚合口径">5.2 指标接口的聚合口径</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-页面与字段">7.1 页面与字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-总结">10. 总结</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/26/hub-15-traffic/"><small>← 上一篇</small><span>流量管控</span></a></div><div><a href="/2026/12/27/hub-17-overview-and-alerts/"><small>下一篇 →</small><span>概览与告警</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 13 · 模型资源 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="模型资源域 `/catalog` 里有四张表：`providers` 记接哪一家上游，`provider_credentials` 记拿哪把钥匙去连，`models` 记连上之后有什么模型、每千 token 卖多少钱，`virtual_models` 记业务方按哪个名字来调。本篇把这四张表的字段约束、写入校验、端点与权限点逐层拆开，也标出几处照文档实现会做不出来的地方。">
+  <meta name="description" content="模型资源域把「调哪个模型」从业务代码里的一个字符串，变成四张可维护的表。它保证的是声明自洽，不保证声明与上游一致，也不保证改完立刻下发；读这一域，先分清哪一层是控制面的事实、哪一层要等数据面确认。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 13 · 模型资源">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/26/hub-13-catalog/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="模型资源域 `/catalog` 里有四张表：`providers` 记接哪一家上游，`provider_credentials` 记拿哪把钥匙去连，`models` 记连上之后有什么模型、每千 token 卖多少钱，`virtual_models` 记业务方按哪个名字来调。本篇把这四张表的字段约束、写入校验、端点与权限点逐层拆开，也标出几处照文档实现会做不出来的地方。">
+  <meta property="og:description" content="模型资源域把「调哪个模型」从业务代码里的一个字符串，变成四张可维护的表。它保证的是声明自洽，不保证声明与上游一致，也不保证改完立刻下发；读这一域，先分清哪一层是控制面的事实、哪一层要等数据面确认。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-26T10:00:00.000Z">
@@ -206,8 +206,10 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
+<p>新模型上线第三天，账单先出了异常：同一个上游，用量翻了一倍，成本记录里的金额却几乎没动。值班的人先查网关日志，调用都成功了；再查计价链路，发现新模型的 <code>input_price_per_1k</code> 与 <code>output_price_per_1k</code> 都是默认的 <code>0.0</code>——目录里建了行，单价没填。第二天，运营把单价补上，账单仍然没变，因为 <code>models</code> 不在配置版本号的六张表里，数据面要等下一次别的策略改动才会重新拉取。</p>
+<p>这两件事都不是代码错误，是模型资源域的边界在真实操作里显形：目录决定计价，但目录不决定下发；凭证决定鉴权，但「验证」只验解密；虚拟模型决定对外名字，却不直接持有厂商与模型。四个对象各自能建、能改、能删，合起来却有好几处「改完看起来生效了、实际没有」的缝。</p>
 <blockquote>
-  <p>模型资源域 <code>/catalog</code> 里有四张表：<code>providers</code> 记接哪一家上游，<code>provider_credentials</code> 记拿哪把钥匙去连，<code>models</code> 记连上之后有什么模型、每千 token 卖多少钱，<code>virtual_models</code> 记业务方按哪个名字来调。本篇把这四张表的字段约束、写入校验、端点与权限点逐层拆开，也标出几处照文档实现会做不出来的地方。</p>
+  <p>模型资源域把「调哪个模型」从业务代码里的一个字符串，变成四张可维护的表。它保证的是声明自洽，不保证声明与上游一致，也不保证改完立刻下发；读这一域，先分清哪一层是控制面的事实、哪一层要等数据面确认。</p>
 </blockquote>
 <hr>
 
@@ -227,6 +229,7 @@
       <tr><td>7</td><td>控制台：这个域长什么样</td><td>四个页面、表单里的特殊字段、两个行内动作</td><td>2 节</td></tr>
       <tr><td>8</td><td>跨域耦合：外键、配置快照与版本号</td><td>出向与入向的外键、配置快照装了什么、版本号算在谁头上</td><td>2 节</td></tr>
       <tr><td>9</td><td>边界：刻意不管什么、已知限制与反直觉之处</td><td>移出清单、九条已知限制、几处反直觉的代码行为</td><td>3 节</td></tr>
+      <tr><td>10</td><td>总结：这一域换来了什么、代价在哪</td><td>声明自洽的价值、四处缝与适用边界</td><td>2 节</td></tr>
   </tbody>
 </table>
 
@@ -243,53 +246,22 @@ flowchart TD
   C6 --> C7["7 控制台页面"]
   C7 --> C8["8 跨域耦合"]
   C8 --> C9["9 边界与限制"]
+  C9 --> C10["10 总结"]
 </div>
 
 <h2 id="hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</h2>
 
 <h3 id="hub-1-1-域的边界-把-调哪个模型-固定成可维护的数据">1.1 域的边界：把「调哪个模型」固定成可维护的数据</h3>
 
-<p>一次模型调用要穿过四个对象：连的是哪一家上游、用哪把密钥去连、上游有哪个模型、这次调用对外叫什么名字。这四个对象各自对应一张表，四张表都在 <code>/catalog</code> 这个前缀下：</p>
-<table>
-  <thead>
-    <tr><th scope="col">表</th><th scope="col">回答的问题</th><th scope="col">写它的人</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers</code></td><td>连的是哪一家上游、走什么协议</td><td>平台管理员，接一家新厂商时建一行</td></tr>
-      <tr><td><code>provider_credentials</code></td><td>用哪把钥匙、连到哪个地址</td><td>平台管理员，密钥到期或轮换时改</td></tr>
-      <tr><td><code>models</code></td><td>这家上游有哪些模型、每千 token 多少钱</td><td>平台管理员，上游上新模型或调价时改</td></tr>
-      <tr><td><code>virtual_models</code></td><td>业务方按哪个名字来调、背后绑哪套策略</td><td>平台管理员与运营，发布前反复调</td></tr>
-  </tbody>
-</table>
-<p>这四张表回答的是一个范围有限的问题：<strong>调用方能请求哪些名字，这些名字背后配了什么策略，每个名字按什么价记账</strong>。这个域回答不了的三个问题是：</p>
-<table>
-  <thead>
-    <tr><th scope="col">答不了的问题</th><th scope="col">去哪问</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>这家上游此刻通不通</td><td>数据面在真实调用时验证，控制面不探活</td></tr>
-      <tr><td>这次调用落到哪条链路、失败怎么兜</td><td><a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a></td></tr>
-      <tr><td>这次调用花了多少、账单怎么出</td><td><a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a></td></tr>
-  </tbody>
-</table>
-<p>把这三件事分出去是有代价的：控制台上看到「厂商凭证已验证」不能推出「这家厂商现在可用」，看到「模型目录里单价是 3 元」也不能推出「这个月账单会按 3 元算」。这两条推论都不成立，原因分别在 4.4 与 3.3。</p>
+<p>一次模型调用要穿过四个对象：连的是哪一家上游、用哪把密钥去连、上游有哪个模型、这次调用对外叫什么名字。四个对象各对应一张表，都在 <code>/catalog</code> 前缀下。<code>providers</code> 记厂商与协议，<code>provider_credentials</code> 记密钥与接入地址，<code>models</code> 记上游模型与两档单价，<code>virtual_models</code> 记业务方按哪个名字来调、背后绑哪套策略。前三张由平台管理员在建厂商、轮换密钥、上游上新或调价时改；虚拟模型由平台管理员与运营在发布前反复调。</p>
+<p>这四张表回答的是一个范围有限的问题：调用方能请求哪些名字，这些名字背后配了什么策略，每个名字按什么价记账。这个域回答不了三件事。上游此刻通不通，由数据面在真实调用时验证，控制面不探活；一次调用落到哪条链路、失败怎么兜，在 <a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>；这次调用花了多少、账单怎么出，在 <a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>。</p>
+<p>把这三件事分出去是有代价的：控制台上看到「厂商凭证已验证」不能推出「这家厂商现在可用」，看到「模型目录里单价是 3 元」也不能推出「这个月账单会按 3 元算」。这两条推论都不成立，原因分别在 4.4 与 3.3、8.2。</p>
 
 <h3 id="hub-1-2-取数方向与写出去的方向">1.2 取数方向与写出去的方向</h3>
 
-<p>本域几乎不读别的域的业务表。跨域的数据流只有两种形态：</p>
-<table>
-  <thead>
-    <tr><th scope="col">方向</th><th scope="col">谁发起</th><th scope="col">落到哪</th><th scope="col">什么情况下不发生</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>入向引用</td><td>路由策略域的 <code>gray_releases</code></td><td><code>gray_releases.target_model_id</code> 指向 <code>models.id</code></td><td>灰度发布不建时没有这条引用</td></tr>
-      <tr><td>入向引用</td><td>流量管控域的 <code>rate_limit_rules</code></td><td><code>rate_limit_rules.route_id</code> 指向 <code>routes.id</code></td><td>本域不参与，路由域与流量域之间的事</td></tr>
-      <tr><td>出向下发</td><td>数据面拉配置快照</td><td><code>GET /internal/gateway-config</code> 读本域四张表，组装成下发包</td><td>网关不拉配置时</td></tr>
-      <tr><td>出向留痕</td><td>任何成功的写操作</td><td><code>audit_logs</code> 增一行</td><td>请求状态码大于等于 400 时不写行</td></tr>
-  </tbody>
-</table>
-<p>本域往别处写的东西只有两处，都不由本域的代码直接执行：一处是审计中间件在请求成功后落一行 <code>audit_logs</code>；另一处是数据面通过内部接口拉配置快照时，把厂商凭证解密成明文带走。审计与配置下发的机制在 <a href="/2026/12/25/hub-12-overall-architecture/">模块 01 · 总体架构</a> 与 <a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a> 里展开，这里只标出它们对本域的影响。</p>
-<p>反过来，本域写出去的东西被挡住时，改动不会落到 <code>change_requests</code> 上。凭证的更新被变更管控拦下后，拦截点在 API 层，落到变更与审计域去的是一份申请单，而不是一条被改过的凭证。</p>
+<p>本域几乎不读别的域的业务表。跨域的数据流只有两种形态。入向是路由策略域的 <code>gray_releases.target_model_id</code> 指向 <code>models.id</code>，让灰度发布能指定一个新模型作为切流目标。出向是数据面拉取配置快照时，本域四张表被按组织组装进下发包。</p>
+<p>本域往别处写的东西只有两处，都不由本域的代码直接执行。一处是审计中间件在请求成功后落一行 <code>audit_logs</code>，请求状态码大于等于 400 时不落行；另一处是数据面拉快照时，把厂商凭证解密成明文带走。审计与配置下发的机制在 <a href="/2026/12/25/hub-12-overall-architecture/">模块 01 · 总体架构</a> 与 <a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a> 里展开，这里只标出它们对本域的影响。</p>
+<p>反过来，本域写出去的东西被挡住时，改动不会落到 <code>change_requests</code> 上。凭证的更新被变更管控拦下后，拦截点在 API 层，落到变更与审计域的是一份申请单，而不是一条被改过的凭证。</p>
 
 <h3 id="hub-1-3-一次典型操作-接一家厂商到发布一个对外服务名">1.3 一次典型操作：接一家厂商到发布一个对外服务名</h3>
 
@@ -317,7 +289,7 @@ sequenceDiagram
   D->>C: GET /internal/gateway-config
   C-->>D: providers / models / credentials 含明文 secret / virtual_models
 </div>
-<p>这条链上有两处值得记住的空洞。<strong>从建凭证到发布虚拟模型，中间没有任何一步验证过这家上游接不接受这把密钥</strong>：点一次「验证」只验解密能不能解开（4.4）。<strong>从改模型单价到数据面用上新单价，中间隔着一次配置版本推进</strong>：改 <code>models</code> 不会推进 <code>config_version</code>（8.2）。</p>
+<p>这条链上有两处值得记住的空洞。从建凭证到发布虚拟模型，中间没有任何一步验证过这家上游接不接受这把密钥：点一次「验证」只验解密能不能解开（4.4）。从改模型单价到数据面用上新单价，中间隔着一次配置版本推进：改 <code>models</code> 不会推进 <code>config_version</code>（8.2）。</p>
 
 <h2 id="hub-2-数据模型-几张表-各自记什么">2. 数据模型：几张表，各自记什么</h2>
 
@@ -343,9 +315,8 @@ sequenceDiagram
       <tr><td><code>is_deleted</code></td><td>Boolean</td><td>软删标记</td><td>删除只置位</td></tr>
   </tbody>
 </table>
-<p>这张表用的是 <code>PublicScopedRepository</code>，查询条件是「组织等于本组织，或组织为空」。效果是平台公共厂商对所有租户可见，其余租户自建的厂商只在自己组织内可见。</p>
-<p>两处需要注意的落差：<code>organization_id</code> 允许为空、<code>is_public</code> 这个字段存在，但<strong>没有任何接口能把厂商设为公共</strong>——<code>ProviderCreate</code> 与 <code>ProviderUpdate</code> 两个入参都没有 <code>is_public</code>，而创建时仓储总是填上操作者所在组织。所以「平台公共厂商」这个状态只能由种子数据产生，接口造不出来。</p>
-<p><code>code</code> 上有数据库级唯一约束，同时 <code>code</code> 与 <code>provider_type</code> 都被创建与更新的入参排除在外。厂商的身份在创建那一刻就定死了：<code>code</code> 换不了，厂商类型也换不了。</p>
+<p>这张表用 <code>PublicScopedRepository</code>，查询条件是「组织等于本组织，或组织为空」。效果是平台公共厂商对所有租户可见，其余租户自建的厂商只在自己组织内可见。</p>
+<p>两处落差需要注意。<code>organization_id</code> 允许为空、<code>is_public</code> 这个字段存在，但没有任何接口能把厂商设为公共：<code>ProviderCreate</code> 与 <code>ProviderUpdate</code> 两个入参都没有 <code>is_public</code>，创建时仓储总是填上操作者所在组织。所以「平台公共厂商」这个状态只能由种子数据产生，接口造不出来。<code>code</code> 上有数据库级唯一约束，同时 <code>code</code> 与 <code>provider_type</code> 都被创建与更新的入参排除在外。厂商的身份在创建那一刻就定死了：<code>code</code> 换不了，厂商类型也换不了。</p>
 
 <h3 id="hub-2-2-provider-credentials-钥匙库">2.2 provider_credentials：钥匙库</h3>
 
@@ -367,9 +338,8 @@ sequenceDiagram
       <tr><td><code>last_verified_at</code></td><td>DateTime(tz)?</td><td>可空</td><td>校验动作写它</td></tr>
   </tbody>
 </table>
-<p>这张表同时握着两件事：<strong>怎么连上去</strong>（<code>credential_type</code>、<code>endpoint_url</code>）与 <strong>连上去能拿多少</strong>（<code>weight</code>、<code>priority</code>）。后两个字段在本仓库找不到读者，它们只是被序列化进配置快照交给数据面。</p>
-<p><code>secret_cipher</code> 是这张表存在的原因。明文密钥只在请求进来的那一刻存在，落库之前就被加密；更新接口里的 <code>secret</code> 也不会写回任何明文列。</p>
-<p>同一厂商下可以挂多把同名同类型的钥匙，控制台与接口都不拦。列表页看到两条一模一样的凭证名时，无法判断哪一把是当前在用的。</p>
+<p>这张表同时握着两件事：怎么连上去（<code>credential_type</code>、<code>endpoint_url</code>），以及连上去能拿多少（<code>weight</code>、<code>priority</code>）。后两个字段在本仓库找不到读者，它们只是被序列化进配置快照交给数据面。</p>
+<p><code>secret_cipher</code> 是这张表存在的原因。明文密钥只在请求进来的那一刻存在，落库之前就被加密；更新接口里的 <code>secret</code> 也不会写回任何明文列。同一厂商下可以挂多把同名同类型的钥匙，控制台与接口都不拦；列表页看到两条一模一样的凭证名时，无法判断哪一把是当前在用的。</p>
 
 <h3 id="hub-2-3-models-上游模型目录与计价依据">2.3 models：上游模型目录与计价依据</h3>
 
@@ -392,9 +362,8 @@ sequenceDiagram
       <tr><td><code>description</code></td><td>Text?</td><td>可空</td><td></td></tr>
   </tbody>
 </table>
-<p>这四个计价字段是整个平台算钱的唯一依据：两档单价加一个币种。<strong>两档单价的默认值都是 <code>0.0</code></strong>。新建一条模型记录而不填单价，它会带着零价进目录。计价链路上模型找不到时按零价算并且不报错（<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>），后果是账单一路正常出账，数字全是 0 —— 排查这种账单要先回到本域看单价。</p>
-<p><code>capabilities</code> 是本域唯一一处「声明与提示打架」的列：ORM 与 schema 都声明为字典，种子数据写的是 <code>{"chat": true, ...}</code>，前端表单提示却是数组写法。按提示填一个数组会被后端拒。</p>
-<p><code>context_length</code> 与 <code>max_output_tokens</code> 都可空，空值表示没有登记。控制台不会因为模型实际上下文比登记值小而报错，两边对不上的时候要靠人核对厂商文档。这两个字段只作登记，不参与任何判断。</p>
+<p>这四个计价字段是整个平台算钱的唯一依据：两档单价加一个币种。两档单价的默认值都是 <code>0.0</code>，新建一条模型记录而不填单价，它会带着零价进目录。计价链路上模型找不到时按零价算并且不报错（<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>），后果是账单一路正常出账，数字全是 0；排查这种账单要先回到本域看单价。</p>
+<p><code>capabilities</code> 是本域唯一一处「声明与提示打架」的列：ORM 与 schema 都声明为字典，种子数据写的是 <code>{"chat": true, ...}</code>，前端表单提示却是数组写法，按提示填一个数组会被后端拒。<code>context_length</code> 与 <code>max_output_tokens</code> 都可空，空值表示没有登记；控制台不会因为模型实际上下文比登记值小而报错，两边对不上时要靠人核对厂商文档。这两个字段只作登记，不参与任何判断。</p>
 
 <h3 id="hub-2-4-virtual-models-对外服务契约">2.4 virtual_models：对外服务契约</h3>
 
@@ -416,108 +385,42 @@ sequenceDiagram
       <tr><td><code>quota_id</code></td><td>String(36)?</td><td><code>quotas.id</code></td><td>同上</td></tr>
   </tbody>
 </table>
-<p>这张表是本域唯一对外承诺东西的地方：业务方拿到的服务名在这里，改换代时只改绑在它上面的路由，调用方不用动。</p>
-<p>它<strong>没有厂商外键</strong>，也没有模型外键。厂商与模型的关系要绕一圈才看得到：<code>virtual_models.default_route_id</code> 指向 <code>routes</code>，由路由规则的目标列表再指到模型（<a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>）。想从一条虚拟模型查出它背后哪家厂商的哪个模型，得先过路由这一跳。</p>
-<p>五个跨域外键全部可空，所以一条什么都不绑的虚拟模型照样能建出来，能挂在 <code>draft</code> 状态上等人来配。发布动作只对 <code>default_route_id</code> 有要求。</p>
-<p><code>status</code> 的取值是本域唯一一个受后端枚举约束的字段：<code>VirtualModelStatus</code> 取 <code>draft</code> / <code>published</code> / <code>disabled</code>，而且这个枚举<strong>只用在 <code>VirtualModelUpdate.status</code> 的入参校验上</strong>，模型的创建入参与其它三张表的状态列都不受它约束。</p>
+<p>这张表是本域唯一对外承诺东西的地方：业务方拿到的服务名在这里，模型换代时只改绑在它上面的路由，调用方不用动。它没有厂商外键，也没有模型外键；厂商与模型的关系要绕一圈才看得到：<code>virtual_models.default_route_id</code> 指向 <code>routes</code>，由路由规则的目标列表再指到模型（<a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>）。想从一条虚拟模型查出它背后哪家厂商的哪个模型，得先过路由这一跳。</p>
+<p>五个跨域外键全部可空，所以一条什么都不绑的虚拟模型照样能建出来，能挂在 <code>draft</code> 状态上等人来配；发布动作只对 <code>default_route_id</code> 有要求。<code>status</code> 的取值是本域唯一一个受后端枚举约束的字段：<code>VirtualModelStatus</code> 取 <code>draft</code> / <code>published</code> / <code>disabled</code>，而且这个枚举只用在 <code>VirtualModelUpdate.status</code> 的入参校验上，模型的创建入参与其它三张表的状态列都不受它约束。</p>
 
 <h2 id="hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</h2>
 
 <h3 id="hub-3-1-四个-status-列-后端只认三个字">3.1 四个 status 列，后端只认三个字</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">代码默认值</th><th scope="col">后端是否有枚举约束</th><th scope="col">前端下拉给的取值</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers.status</code></td><td><code>active</code></td><td>无</td><td>active / inactive / disabled / pending / archived</td></tr>
-      <tr><td><code>provider_credentials.status</code></td><td><code>active</code></td><td>无</td><td>同上</td></tr>
-      <tr><td><code>models.status</code></td><td><code>active</code></td><td>无</td><td>同上</td></tr>
-      <tr><td><code>virtual_models.status</code></td><td><code>draft</code></td><td>有，仅 <code>VirtualModelStatus</code></td><td>同上，另受枚举约束</td></tr>
-  </tbody>
-</table>
-<p>前端那五个取值是下拉框里的选项，后端并不知道这份清单的存在。往 <code>models.status</code> 写一个 <code>archived</code>，接口照收不误。写进 <code>virtual_models.status</code> 的值会被枚举挡一道，<code>draft</code>、<code>published</code>、<code>disabled</code> 之外的值会被拒。</p>
+<p>四张表各有一个 <code>status</code> 列，默认值和约束却不一样。<code>providers.status</code>、<code>provider_credentials.status</code> 与 <code>models.status</code> 的默认值都是 <code>active</code>，后端没有枚举约束；前端下拉给了 active、inactive、disabled、pending、archived 五个选项，后端并不知道这份清单的存在，往 <code>models.status</code> 写一个 <code>archived</code>，接口照收不误。只有 <code>virtual_models.status</code> 默认 <code>draft</code>，并且受 <code>VirtualModelStatus</code> 约束，<code>draft</code>、<code>published</code>、<code>disabled</code> 之外的值会被拒。</p>
 <p><code>provider_credentials.status</code> 没有 <code>expired</code> 这个取值，尽管字段里有 <code>expires_at</code>。凭证过期了，<code>status</code> 还是 <code>active</code>，没有任何代码把这两件事联系起来。</p>
 
 <h3 id="hub-3-2-四个自由字符串-后端只负责存">3.2 四个自由字符串：后端只负责存</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">默认值</th><th scope="col">有没有取值表</th><th scope="col">谁来解释</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers.protocol</code></td><td><code>openai-compatible</code></td><td>没有；前端给 openai-compatible / anthropic / custom</td><td>数据面按协议分发</td></tr>
-      <tr><td><code>providers.provider_type</code></td><td>无</td><td>没有；前端是自由文本框</td><td>报表与人工识别</td></tr>
-      <tr><td><code>provider_credentials.credential_type</code></td><td><code>api_key</code></td><td>没有</td><td>数据面</td></tr>
-      <tr><td><code>models.currency</code></td><td><code>CNY</code></td><td>没有</td><td>计价链路的默认币种</td></tr>
-  </tbody>
-</table>
-<p>这四个字段的共同点不是「宽松」，而是<strong>解释权不在本域</strong>。厂商类型写 <code>qwen</code> 还是写 <code>qwen-2</code>，控制面存下来的结果没有区别；协议写 <code>anthropic</code> 还是 <code>anthropic-native</code>，控制面也不校验，只把它下发下去。</p>
-<p><code>protocol</code> 的默认值 <code>openai-compatible</code> 是唯一有约定意味的一个取值——它意味着默认按 OpenAI 兼容格式与上游对话。改成别的值需要数据面那边有对应的适配代码，本域不管。</p>
+<p><code>providers.protocol</code> 默认 <code>openai-compatible</code>，<code>providers.provider_type</code> 没有默认值，<code>provider_credentials.credential_type</code> 默认 <code>api_key</code>，<code>models.currency</code> 默认 <code>CNY</code>。这四个字段都没有取值表：协议的前端选项是 openai-compatible、anthropic、custom，厂商类型是一个自由文本框，凭证类型与币种也没有枚举约束。</p>
+<p>它们的共同点不是「宽松」，而是解释权不在本域。厂商类型写 <code>qwen</code> 还是写 <code>qwen-2</code>，控制面存下来的结果没有区别；协议写 <code>anthropic</code> 还是 <code>anthropic-native</code>，控制面也不校验，只把它下发下去。<code>protocol</code> 的默认值 <code>openai-compatible</code> 是唯一有约定意味的一个取值：它意味着默认按 OpenAI 兼容格式与上游对话，改成别的值需要数据面那边有对应的适配代码，本域不管。</p>
 
 <h3 id="hub-3-3-json-列与计价数值">3.3 JSON 列与计价数值</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">列</th><th scope="col">声明类型</th><th scope="col">种子数据形态</th><th scope="col">结构是否校验</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>models.capabilities</code></td><td><code>dict | None</code></td><td><code>{"chat": true, ...}</code></td><td>不校验，塞什么存什么</td></tr>
-      <tr><td><code>models.tags</code></td><td><code>list | None</code></td><td>标签数组</td><td>不校验</td></tr>
-      <tr><td><code>virtual_models.tags</code></td><td><code>list | None</code></td><td>标签数组</td><td>不校验</td></tr>
-  </tbody>
-</table>
-<p>JSON 列一律不做结构校验，也不解释。<code>capabilities</code> 里放 <code>{"chat": true}</code> 还是放 <code>{"mode": "chat"}</code>，控制面读不出来。真正读这些列的是下游：数据面按自己的约定取 <code>capabilities</code> 判断模型支持哪些调用方式，控制台按 <code>tags</code> 渲染标签。</p>
+<p><code>models.capabilities</code>、<code>models.tags</code> 与 <code>virtual_models.tags</code> 都是 JSON 列，一律不做结构校验，也不解释。<code>capabilities</code> 里放 <code>{"chat": true}</code> 还是放 <code>{"mode": "chat"}</code>，控制面读不出来；真正读这些列的是下游，数据面按自己的约定取 <code>capabilities</code> 判断模型支持哪些调用方式，控制台按 <code>tags</code> 渲染标签。</p>
 <p>计价这一侧是四个字段的组合：两档单价、一档币种。单价是 <code>Float</code> 类型，默认 <code>0.0</code>。两个长度上限字段的类型是 <code>Integer?</code>，留空时不带限制含义。</p>
 
 <h2 id="hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</h2>
 
 <h3 id="hub-4-1-唯一性有三种强度">4.1 唯一性有三种强度</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col">唯一性落在哪</th><th scope="col">撞上时的错误</th><th scope="col">并发下的表现</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers.code</code></td><td>数据库唯一约束 + 服务层预检查</td><td><code>ConflictError("厂商编码已存在")</code></td><td>数据库挡住重复插入</td></tr>
-      <tr><td><code>virtual_models.code</code></td><td>只有服务层预检查</td><td><code>ConflictError("虚拟模型编码已存在")</code></td><td>两个并发请求可能都通过预检查</td></tr>
-      <tr><td><code>models</code> 的 (<code>provider_id</code>, <code>model_code</code>)</td><td>只有服务层预检查</td><td><code>ConflictError("该厂商下已存在同名模型")</code></td><td>同上，数据库不兜底</td></tr>
-      <tr><td><code>provider_credentials</code></td><td>没有</td><td>无</td><td>同名同类型可以重复添加</td></tr>
-  </tbody>
-</table>
-<p>虚拟模型与模型目录的检查都是一次 <code>select</code> 加一次判断。厂商那一档之所以稳，是因为 <code>providers.code</code> 上确实有数据库级的唯一约束。</p>
+<p>本域四类资源的唯一性强度不一样。<code>providers.code</code> 最稳，数据库唯一约束加服务层预检查，撞上时抛 <code>ConflictError("厂商编码已存在")</code>，并发写入由数据库挡住。<code>virtual_models.code</code> 只有服务层预检查，撞上时抛 <code>ConflictError("虚拟模型编码已存在")</code>，两个并发请求可能都通过预检查。<code>models</code> 的 (<code>provider_id</code>, <code>model_code</code>) 也只有服务层预检查，撞上时抛 <code>ConflictError("该厂商下已存在同名模型")</code>，数据库不兜底。这两处的检查都是一次 <code>select</code> 加一次判断。<code>provider_credentials</code> 没有唯一性检查，同名同类型可以重复添加。</p>
 <p>上游的架构方案里写着 <code>models</code> 表有 <code>(provider_id, model_code)</code> 唯一约束，代码里没有这个约束，只有服务层的预检查。照文档理解会以为数据库会挡住并发写入，实际不会。</p>
 
 <h3 id="hub-4-2-加密与脱敏">4.2 加密与脱敏</h3>
 
-<p>凭证的创建与更新走同一套处理：先确认厂商存在，不存在则抛 <code>BusinessError("模型厂商不存在")</code>；然后把明文加密写入 <code>secret_cipher</code>，把脱敏串写入 <code>key_prefix</code>。</p>
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">实现</th><th scope="col">细节</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>加密</td><td>Fernet 对称加密</td><td>主密钥由 <code>SHA-256(SECRET_KEY)</code> 转 urlsafe-b64 得出</td></tr>
-      <tr><td>解密失败</td><td>抛 <code>ValueError("密文无法解密，可能主密钥已变更")</code></td><td>主密钥换掉之后，旧密文全部作废</td></tr>
-      <tr><td>脱敏</td><td><code>mask(plaintext, keep=4)</code></td><td><strong>保留末尾 4 位</strong>，前面补 <code>*</code>；长度不超过 4 位时整串打码</td></tr>
-  </tbody>
-</table>
-<p>更新时 <code>secret</code> 传空表示不动密文，密文与脱敏串保持原值；传了非空值才重新加密并重算脱敏串。<code>secret</code> 从不写回任何明文列，也没有一个接口能把密文读回明文。</p>
+<p>凭证的创建与更新走同一套处理：先确认厂商存在，不存在则抛 <code>BusinessError("模型厂商不存在")</code>；然后把明文加密写入 <code>secret_cipher</code>，把脱敏串写入 <code>key_prefix</code>。加密用 Fernet 对称加密，主密钥由 <code>SHA-256(SECRET_KEY)</code> 转 urlsafe-b64 得出；解密失败时抛 <code>ValueError("密文无法解密，可能主密钥已变更")</code>，主密钥换掉之后，旧密文全部作废。</p>
+<p>脱敏用 <code>mask(plaintext, keep=4)</code>，保留末尾 4 位，前面补 <code>*</code>；长度不超过 4 位时整串打码。更新时 <code>secret</code> 传空表示不动密文，密文与脱敏串保持原值；传了非空值才重新加密并重算脱敏串。<code>secret</code> 从不写回任何明文列，也没有一个接口能把密文读回明文。</p>
 <p>脱敏串保留的是末尾 4 位。上游文档写的是「展示后 6 位」，代码是 <code>keep=4</code>。长度不超过 4 位的密钥会被整串打成 <code>*</code>，两把这样的密钥在列表里长得一模一样。</p>
 
 <h3 id="hub-4-3-状态怎么流转">4.3 状态怎么流转</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col">状态列</th><th scope="col">谁推进</th><th scope="col">有没有状态机</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers</code></td><td><code>status</code>，默认 <code>active</code></td><td>任何人直接写</td><td>没有</td></tr>
-      <tr><td><code>provider_credentials</code></td><td><code>status</code>，默认 <code>active</code></td><td>任何人直接写</td><td>没有</td></tr>
-      <tr><td><code>models</code></td><td><code>status</code>，默认 <code>active</code></td><td>任何人直接写</td><td>没有</td></tr>
-      <tr><td><code>virtual_models</code></td><td><code>status</code>，默认 <code>draft</code></td><td>发布动作，或直接更新</td><td>没有</td></tr>
-  </tbody>
-</table>
-<p>前三张表的状态列就是普通字段，改成什么就是什么。虚拟模型有两个入口可以改变它的状态：</p>
+<p><code>providers</code>、<code>provider_credentials</code> 与 <code>models</code> 的状态列就是普通字段，任何人直接写，没有状态机。<code>virtual_models</code> 稍微特殊，它有两个入口可以改变状态。</p>
 <div class="mermaid">
 flowchart TD
   A["PUT /catalog/virtual-models/{id}"] --> B{"status 写成 published?"}
@@ -529,28 +432,14 @@ flowchart TD
   H -->|否| I["BusinessError 虚拟模型必须绑定默认路由后才能发布"]
   H -->|是| J["status 置 published 并写 published_at"]
 </div>
-<p>发布动作做两件事：检查有没有绑默认路由，然后置状态与时间戳。它<strong>不检查当前状态</strong>，所以对一条 <code>disabled</code> 的虚拟模型调用发布接口，同样会把它置成 <code>published</code>。对一条已经 <code>published</code> 的再发布一次，也不会报错，<code>published_at</code> 会被刷新。</p>
-<p>走更新接口写 <code>status</code> 是另一条路，绕开了默认路由的检查，也不写 <code>published_at</code>。这条路的细节放到 9.3。</p>
-<p>删除一律是软删：<code>is_deleted</code> 置位，数据还在库里，查询自动过滤。凭证的删除又特殊一层——变更管控只挡更新不挡删除（5.3）。</p>
+<p>发布动作做两件事：检查有没有绑默认路由，然后置状态与时间戳。它不检查当前状态，所以对一条 <code>disabled</code> 的虚拟模型调用发布接口，同样会把它置成 <code>published</code>；对一条已经 <code>published</code> 的再发布一次，也不会报错，<code>published_at</code> 会被刷新。走更新接口写 <code>status</code> 是另一条路，绕开了默认路由的检查，也不写 <code>published_at</code>，细节放到 9.3。</p>
+<p>删除一律是软删：<code>is_deleted</code> 置位，数据还在库里，查询自动过滤。凭证的删除又特殊一层：变更管控只挡更新不挡删除（5.3）。</p>
 
 <h3 id="hub-4-4-校验做了什么-没做什么">4.4 校验做了什么，没做什么</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">写入动作</th><th scope="col">代码里的校验</th><th scope="col">没校验的东西</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>建厂商</td><td>预检查 <code>code</code> 是否重复</td><td><code>base_url</code> 是否可达、<code>protocol</code> 是否被支持、<code>provider_type</code> 是否合理</td></tr>
-      <tr><td>建凭证</td><td>确认厂商存在，否则 <code>BusinessError("模型厂商不存在")</code></td><td>密钥是否非空之外的任何事、上游是否接受这把钥匙、同一厂商下是否已有同名凭证</td></tr>
-      <tr><td>改凭证</td><td><code>secret</code> 为空则保持原密文</td><td>新旧密钥是否重复、是否已过期</td></tr>
-      <tr><td>建模型</td><td>预检查 (<code>provider_id</code>, <code>model_code</code>) 是否重复</td><td>单价是否填了、<code>capabilities</code> 结构是否合法、上下文长度是否符合厂商规格</td></tr>
-      <tr><td>改模型</td><td>入参不含 <code>provider_id</code> 与 <code>model_code</code></td><td>单价改动是否需要审批</td></tr>
-      <tr><td>建虚拟模型</td><td>预检查 <code>code</code> 是否重复</td><td>是否绑了路由、是否绑了护栏与额度</td></tr>
-      <tr><td>改虚拟模型</td><td>入参不含 <code>code</code></td><td><code>status</code> 写成 <code>published</code> 时不查默认路由</td></tr>
-  </tbody>
-</table>
-<p>最容易被误解的一条是凭证校验。<code>POST /api/v1/catalog/provider-credentials/{id}/verify</code> 只做解密校验：解密成功就把 <code>last_verified_at</code> 写成当前时刻，返回 <code>{"verified": bool, "key_prefix": ..., "checked_at": ...}</code>；解密失败转成 <code>BusinessError</code>。</p>
-<p>它不向上游厂商发任何请求。代码里的说明写得很直接：上游连通性由数据面在真实调用时验证，控制面只做凭证自身校验。控制台上点一次「验证」，验的是这把密钥能不能被解开，不是这家厂商此刻通不通。</p>
+<p>本域的校验集中在存在性与唯一性，不校验上游事实。建厂商时只预检查 <code>code</code> 是否重复，不检查 <code>base_url</code> 是否可达、<code>protocol</code> 是否被支持、<code>provider_type</code> 是否合理。建凭证时确认厂商存在，不检查密钥是否非空之外的任何事、上游是否接受这把钥匙、同一厂商下是否已有同名凭证。改凭证时 <code>secret</code> 为空则保持原密文，不检查新旧密钥是否重复、是否已过期。</p>
+<p>建模型时预检查 (<code>provider_id</code>, <code>model_code</code>) 是否重复，不检查单价是否填了、<code>capabilities</code> 结构是否合法、上下文长度是否符合厂商规格。改模型的入参不含 <code>provider_id</code> 与 <code>model_code</code>，也不检查单价改动是否需要审批。建虚拟模型时预检查 <code>code</code> 是否重复，不检查是否绑了路由、是否绑了护栏与额度；改虚拟模型的入参不含 <code>code</code>，<code>status</code> 写成 <code>published</code> 时不查默认路由。</p>
+<p>最容易被误解的一条是凭证校验。<code>POST /api/v1/catalog/provider-credentials/{id}/verify</code> 只做解密校验：解密成功就把 <code>last_verified_at</code> 写成当前时刻，返回 <code>{"verified": bool, "key_prefix": ..., "checked_at": ...}</code>；解密失败转成 <code>BusinessError</code>。它不向上游厂商发任何请求。代码里的说明写得很直接：上游连通性由数据面在真实调用时验证，控制面只做凭证自身校验。控制台上点一次「验证」，验的是这把密钥能不能被解开，不是这家厂商此刻通不通。</p>
 
 <h2 id="hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</h2>
 
@@ -569,43 +458,19 @@ flowchart TD
       <tr><td>POST</td><td><code>/api/v1/catalog/virtual-models/{id}/publish</code></td><td>—</td><td><code>catalog:virtual:publish</code></td></tr>
   </tbody>
 </table>
-<p>四个 CRUD 资源组由通用路由生成器产出，每个资源固定五个动作：列表、详情、创建、更新、删除。校验凭证与发布虚拟模型这两个域特有动作手写端点，各挂一个专门的权限点。</p>
-<p>写操作成功之后，审计中间件给这次请求留一行 <code>audit_logs</code>。这条留痕覆盖本域的全部六组端点，包括凭证的删除。</p>
+<p>四个 CRUD 资源组由通用路由生成器产出，每个资源固定五个动作：列表、详情、创建、更新、删除。校验凭证与发布虚拟模型这两个域特有动作手写端点，各挂一个专门的权限点。写操作成功之后，审计中间件给这次请求留一行 <code>audit_logs</code>，覆盖本域的全部六组端点，包括凭证的删除。</p>
 
 <h3 id="hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</h3>
 
 <p>分页参数在本域四个资源上完全一致：<code>page</code> 默认 1，<code>page_size</code> 默认 20（取值 1 到 200），<code>keyword</code> 做多字段模糊匹配，<code>sort</code> 的格式是 <code>字段:asc|desc</code>。</p>
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col"><code>keyword</code> 匹配的字段</th><th scope="col">排序字段不存在时</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>厂商</td><td><code>name</code> / <code>code</code> / <code>provider_type</code></td><td><code>ValidationError("不支持的排序字段：…")</code></td></tr>
-      <tr><td>厂商凭证</td><td><code>name</code></td><td>同上</td></tr>
-      <tr><td>模型目录</td><td><code>model_code</code> / <code>display_name</code></td><td>同上</td></tr>
-      <tr><td>虚拟模型</td><td><code>code</code> / <code>display_name</code></td><td>同上</td></tr>
-  </tbody>
-</table>
-<p><code>keyword</code> 在多个字段之间是「或」的关系：厂商列表里搜 <code>openai</code> 会同时命中名称、编码与厂商类型含这个词的行。<code>sort</code> 指定的字段必须在模型上真实存在，否则直接抛校验错误，不会静默忽略。</p>
-<p>租户过滤上有一处分叉：厂商用 <code>PublicScopedRepository</code>，条件是「组织等于本组织，或组织为空」；厂商凭证、模型目录与虚拟模型按本组织严格过滤。公共厂商对所有租户可见，其余三张表里的行不出本组织。</p>
+<p><code>keyword</code> 匹配的字段各不相同：厂商匹配 <code>name</code>、<code>code</code> 与 <code>provider_type</code>，厂商凭证匹配 <code>name</code>，模型目录匹配 <code>model_code</code> 与 <code>display_name</code>，虚拟模型匹配 <code>code</code> 与 <code>display_name</code>。多个字段之间是「或」的关系，厂商列表里搜 <code>openai</code> 会同时命中名称、编码与厂商类型含这个词的行。<code>sort</code> 指定的字段必须在模型上真实存在，否则直接抛 <code>ValidationError("不支持的排序字段：…")</code>，不会静默忽略。</p>
+<p>租户过滤上有一处分叉：厂商走公共作用域仓储，条件是「本组织或组织为空」；厂商凭证、模型目录与虚拟模型按本组织严格过滤。公共厂商对所有租户可见，其余三张表里的行不出本组织。</p>
 
 <h3 id="hub-5-3-变更管控卡在哪个资源上">5.3 变更管控卡在哪个资源上</h3>
 
-<p>变更管控的资源清单由配置项 <code>change_approval_resources</code> 决定，默认是 <code>["route", "quota", "credential", "apikey"]</code>。本域只有一类资源在清单里：</p>
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col">创建</th><th scope="col">更新</th><th scope="col">删除</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>厂商凭证</td><td>放行</td><td><strong>被拦</strong>，要求走变更申请</td><td>放行（吊销要立刻生效）</td></tr>
-      <tr><td>厂商</td><td>放行</td><td>放行</td><td>放行</td></tr>
-      <tr><td>模型目录</td><td>放行</td><td>放行</td><td>放行</td></tr>
-      <tr><td>虚拟模型</td><td>放行</td><td>放行</td><td>放行</td></tr>
-  </tbody>
-</table>
+<p>变更管控的资源清单由配置项 <code>change_approval_resources</code> 决定，默认是 <code>["route", "quota", "credential", "apikey"]</code>。本域只有一类资源在清单里：厂商凭证。</p>
+<p>厂商凭证的创建放行，更新被拦，要求走变更申请；删除放行，因为吊销要立刻生效。厂商、模型目录与虚拟模型三个资源不受管控：改厂商的接入地址、改模型的单价、改虚拟模型的绑定，这些改动直接生效，落一条审计行。创建永远不受管控，这一条不只对本域成立，但本域受影响的资源多——新厂商、新凭证、新模型、新虚拟模型都是建完即生效。</p>
 <p>凭证的更新被拦之后，接口返回拒绝，具体流程见 <a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a> 与 <a href="/2026/12/25/hub-11-change-control-and-audit/">业务 11 · 变更管控与审计追溯</a>。</p>
-<p>厂商、模型目录、虚拟模型三个资源不受管控。改厂商的接入地址、改模型的单价、改虚拟模型的绑定，这些改动直接生效，落一条审计行。</p>
-<p><strong>创建永远不受管控</strong>。这一条不只对本域成立，但本域受影响的资源多：新厂商、新凭证、新模型、新虚拟模型都是建完即生效。</p>
 
 <h2 id="hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</h2>
 
@@ -632,54 +497,20 @@ flowchart TD
 
 <h3 id="hub-6-2-五个内置角色各拿到多少">6.2 五个内置角色各拿到多少</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">权限范围</th><th scope="col">本域的权限点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>平台超管 <code>platform_admin</code></td><td>全部 68 条</td><td>10 条</td></tr>
-      <tr><td>组织管理员 <code>org_admin</code></td><td>除 <code>org:organization:write</code> 外的全部</td><td>10 条</td></tr>
-      <tr><td>运营 <code>operator</code></td><td><code>overview:</code> / <code>catalog:</code> / <code>routing:</code> / <code>traffic:</code> / <code>observability:</code> 前缀展开</td><td>10 条</td></tr>
-      <tr><td>审计员 <code>auditor</code></td><td><code>security:</code> / <code>audit:</code> / <code>observability:</code> 展开，剔除全部 <code>:write</code></td><td>0 条</td></tr>
-      <tr><td>普通成员 <code>member</code></td><td><code>overview:read</code>、<code>system:apikey:read</code>、<code>support:notification:read</code></td><td>0 条</td></tr>
-  </tbody>
-</table>
-<p>本域的十个码全部落在 <code>catalog:</code> 前缀下，所以覆盖这个前缀的三个角色（超管、组织管理员、运营）都拿到完整的十个，审计员与普通成员一个都拿不到。审计员读不到审计日志以外的东西——他们能读日志，但读不到厂商与模型目录；日志里记着「谁改了 <code>models</code> 的一条记录」，他们却查不到那条记录现在长什么样。</p>
-<p>超管成员（<code>members.is_super_admin</code>）绕过所有权限点校验，同时绕过租户过滤。平台管理员与组织管理员的差别在别的域（<code>org:organization:write</code>），本域看不出来。</p>
+<p>本域的十个码全部落在 <code>catalog:</code> 前缀下，所以覆盖这个前缀的三个角色都拿到完整的十个。平台超管 <code>platform_admin</code> 有全部 68 条，本域 10 条；组织管理员 <code>org_admin</code> 除 <code>org:organization:write</code> 外的全部，本域 10 条；运营 <code>operator</code> 按 <code>overview:</code>、<code>catalog:</code>、<code>routing:</code>、<code>traffic:</code>、<code>observability:</code> 五个前缀展开，本域 10 条。审计员 <code>auditor</code> 按 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 展开并剔除全部 <code>:write</code>，本域 0 条；普通成员 <code>member</code> 只有 <code>overview:read</code>、<code>system:apikey:read</code> 与 <code>support:notification:read</code>，本域 0 条。</p>
+<p>审计员读不到审计日志以外的东西——他们能读日志，但读不到厂商与模型目录；日志里记着「谁改了 <code>models</code> 的一条记录」，他们却查不到那条记录现在长什么样。超管成员（<code>members.is_super_admin</code>）绕过所有权限点校验，同时绕过租户过滤。平台管理员与组织管理员的差别在别的域（<code>org:organization:write</code>），本域看不出来。</p>
 
 <h2 id="hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</h2>
 
 <h3 id="hub-7-1-四个页面">7.1 四个页面</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">菜单标题</th><th scope="col">路由</th><th scope="col">管理内容</th><th scope="col">页面副标题</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>模型厂商</td><td><code>/catalog/providers</code></td><td>厂商编码、名称、类型、协议、接入地址、API 版本、状态、描述</td><td>维护接入的模型厂商与协议、接入地址</td></tr>
-      <tr><td>厂商凭证</td><td><code>/catalog/credentials</code></td><td>凭证名称、密钥明文、类型、接入地址、权重、优先级、过期时间、状态</td><td>上游厂商的调用密钥，密文存储、列表只显示前缀；该资源受变更管控，修改需走变更申请</td></tr>
-      <tr><td>模型目录</td><td><code>/catalog/models</code></td><td>模型编码、显示名、能力标签、上下文长度、最大输出长度、输入输出单价每千 token、币种、标签、状态</td><td>上游模型的目录与计价单价，计价按 token 线性计算</td></tr>
-      <tr><td>虚拟模型</td><td><code>/catalog/virtual-models</code></td><td>默认路由、降级策略、护栏规则、限流规则、额度 ID 的绑定</td><td>对业务方暴露的服务入口，模型换代时只改路由不改调用方</td></tr>
-  </tbody>
-</table>
-<p>这四页挂在「模型资源」菜单组下，图标是 <code>Cpu</code>。菜单路径与接口路径有一处不一致：菜单写 <code>/catalog/credentials</code>，接口是 <code>/api/v1/catalog/provider-credentials</code>。这个不一致只影响收藏与手输地址，页面自身跳转会走到正确的地方。</p>
+<p>四页挂在「模型资源」菜单组下，图标是 <code>Cpu</code>。模型厂商页在 <code>/catalog/providers</code>，管理厂商编码、名称、类型、协议、接入地址、API 版本、状态与描述；厂商凭证页在 <code>/catalog/credentials</code>，管理凭证名称、密钥明文、类型、接入地址、权重、优先级、过期时间与状态；模型目录页在 <code>/catalog/models</code>，管理模型编码、显示名、能力标签、上下文长度、最大输出长度、输入输出单价每千 token、币种、标签与状态；虚拟模型页在 <code>/catalog/virtual-models</code>，管理默认路由、降级策略、护栏规则、限流规则与额度 ID 的绑定。</p>
+<p>菜单路径与接口路径有一处不一致：菜单写 <code>/catalog/credentials</code>，接口是 <code>/api/v1/catalog/provider-credentials</code>。这个不一致只影响收藏与手输地址，页面自身跳转会走到正确的地方。</p>
 
 <h3 id="hub-7-2-表单里的特殊字段与两个行内动作">7.2 表单里的特殊字段与两个行内动作</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">字段或动作</th><th scope="col">位置</th><th scope="col">规则</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>secret</code></td><td>厂商凭证表单</td><td>密码框，只在创建时可填且必填；列表页只显示 <code>key_prefix</code></td></tr>
-      <tr><td><code>code</code> / <code>provider_type</code></td><td>厂商表单</td><td>创建与更新都不接受，只能在创建时定下</td></tr>
-      <tr><td><code>is_public</code></td><td>厂商表单</td><td>表单里没有，接口也不接受</td></tr>
-      <tr><td>验证</td><td>厂商凭证行内动作</td><td>调 <code>/verify</code>，回填校验时间与脱敏串</td></tr>
-      <tr><td>发布</td><td>虚拟模型行内动作</td><td>二次确认「发布后该虚拟模型将对外提供服务，确认发布吗？」，再调 <code>/publish</code></td></tr>
-  </tbody>
-</table>
-<p><code>secret</code> 上的 <code>createOnly</code> 标记决定了它只在新建时出现；已建好的凭证没有地方能重新填一遍密钥，只能走更新接口。</p>
-<p>发布前的确认框只有那一句提示。它不检查当前状态，也不提示这条虚拟模型还没绑默认路由。点了确认之后，若真的没绑路由，接口会回一条 <code>BusinessError("虚拟模型必须绑定默认路由后才能发布")</code>。</p>
+<p><code>secret</code> 在厂商凭证表单里是一个密码框，只在创建时可填且必填，列表页只显示 <code>key_prefix</code>。表单上的 <code>createOnly</code> 标记决定了它只在新建时出现；已建好的凭证没有地方能重新填一遍密钥，只能走更新接口。厂商表单里的 <code>code</code> 与 <code>provider_type</code> 创建与更新都不接受，只能在创建时定下；<code>is_public</code> 表单里没有，接口也不接受。</p>
+<p>行内动作有两个。厂商凭证的「验证」调 <code>/verify</code>，回填校验时间与脱敏串。虚拟模型的「发布」先弹一句二次确认：「发布后该虚拟模型将对外提供服务，确认发布吗？」，再调 <code>/publish</code>。这个确认框不检查当前状态，也不提示这条虚拟模型还没绑默认路由；点了确认之后，若真的没绑路由，接口会回一条 <code>BusinessError("虚拟模型必须绑定默认路由后才能发布")</code>。</p>
 
 <h2 id="hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</h2>
 
@@ -700,37 +531,12 @@ flowchart TD
       <tr><td><code>gray_releases.target_model_id</code></td><td><code>models.id</code></td><td>入向</td><td>路由策略</td></tr>
   </tbody>
 </table>
-<p>入向的那一条是唯一一条从别的域指向本域的外键。灰度发布要指定一个新模型作为切流目标，所以它得能引用 <code>models.id</code>。</p>
-<p>出向的五条全挂在 <code>virtual_models</code> 上，而且都可空。<strong>这五条外键是本域与另外三个域的接线点</strong>：模型换代时改的是 <code>default_route_id</code>，护栏与额度策略跟着变的是另外两条，调用方始终只认那个服务名。策略本身的语义分别在 <a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>、<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a> 与 <a href="/2026/12/27/hub-18-security/">模块 07 · 安全合规</a> 里。</p>
+<p>入向的那一条是唯一一条从别的域指向本域的外键。灰度发布要指定一个新模型作为切流目标，所以它得能引用 <code>models.id</code>。出向的五条全挂在 <code>virtual_models</code> 上，而且都可空。这五条外键是本域与另外三个域的接线点：模型换代时改的是 <code>default_route_id</code>，护栏与额度策略跟着变的是另外两条，调用方始终只认那个服务名。策略本身的语义分别在 <a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>、<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a> 与 <a href="/2026/12/27/hub-18-security/">模块 07 · 安全合规</a> 里。</p>
 
 <h3 id="hub-8-2-配置快照装了什么-版本号算在谁头上">8.2 配置快照装了什么，版本号算在谁头上</h3>
 
-<p>数据面通过 <code>GET /internal/gateway-config</code> 拉配置快照，按组织打包。落到本域的有四段：</p>
-<table>
-  <thead>
-    <tr><th scope="col">下发段</th><th scope="col">内容</th><th scope="col">备注</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>providers</code></td><td>厂商行</td><td>接入地址与协议</td></tr>
-      <tr><td><code>models</code></td><td>模型目录行</td><td>含两档单价</td></tr>
-      <tr><td><code>credentials</code></td><td>厂商凭证</td><td><strong>解密后的明文密钥</strong>；解密失败时给空串并带 <code>secret_error</code></td></tr>
-      <tr><td><code>virtual_models</code></td><td>虚拟模型行</td><td>含五个跨域外键的 id</td></tr>
-  </tbody>
-</table>
-<p><code>credentials</code> 段下发的是明文，这是数据面拿钥匙调上游的前提。密文只存在控制面的库里，出库那一刻解密。</p>
-<p>配置版本号 <code>config_version</code> 不是自增计数器，而是六张表的最后更新时间取最大值算出来的。这六张表是：路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略。</p>
-<table>
-  <thead>
-    <tr><th scope="col">本域的改动</th><th scope="col">会不会推进 <code>config_version</code></th></tr>
-  </thead>
-  <tbody>
-      <tr><td>改 <code>virtual_models</code> 的绑定</td><td>会</td></tr>
-      <tr><td>改 <code>providers.base_url</code></td><td>不会</td></tr>
-      <tr><td>改 <code>provider_credentials</code> 的密钥</td><td>不会</td></tr>
-      <tr><td>改 <code>models</code> 的单价</td><td>不会</td></tr>
-  </tbody>
-</table>
-<p>本域四张表里只有 <code>virtual_models</code> 在那六张之中。<strong>改厂商接入地址、轮换密钥、改模型单价，都不会让数据面重新拉配置</strong>。数据面要等到那六张表里任意一张被改，才会把新的厂商地址、新的密钥、新的单价一起带回去。</p>
+<p>数据面通过 <code>GET /internal/gateway-config</code> 拉配置快照，按组织打包。落到本域的有四段：<code>providers</code> 段是厂商行，带接入地址与协议；<code>models</code> 段是模型目录行，含两档单价；<code>credentials</code> 段是厂商凭证，下发的是解密后的明文密钥，解密失败时给空串并带 <code>secret_error</code>；<code>virtual_models</code> 段是虚拟模型行，含五个跨域外键的 id。<code>credentials</code> 段下发明文，是数据面拿钥匙调上游的前提；密文只存在控制面的库里，出库那一刻解密。</p>
+<p>配置版本号 <code>config_version</code> 不是自增计数器，而是六张表的最后更新时间取最大值算出来的。这六张表是：路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略。本域四张表里只有 <code>virtual_models</code> 在那六张之中。改虚拟模型的绑定会推进版本号；改 <code>providers.base_url</code>、改 <code>provider_credentials</code> 的密钥、改 <code>models</code> 的单价，都不会让数据面重新拉配置。数据面要等到那六张表里任意一张被改，才会把新的厂商地址、新的密钥、新的单价一起带回去。</p>
 <p>模型换代为什么通常能生效：换代要改的是绑在虚拟模型上的路由规则，路由规则在那六张表里。靠改模型目录里的字段来让数据面换配置，这条路走不通。</p>
 
 <h2 id="hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</h2>
@@ -752,6 +558,8 @@ flowchart TD
       <tr><td>厂商能力的准入评审</td><td>人的判断</td><td>目录里可以有协议不兼容、规格对不上的模型</td></tr>
   </tbody>
 </table>
+<p>这些移出项里，前两条最容易被误读成能力缺失。上游连通性探测放在数据面，是因为真实调用才是唯一的验证；密钥轮转放在厂商侧，是因为不同厂商的轮转节奏与接口都不一样，控制面只记录到期时间，不替人做轮转。</p>
+<p>代价是控制台给不出「厂商可用」与「密钥已轮转」这两个确认，值班的人要接受「验证通过」只代表解密成功。</p>
 
 <h3 id="hub-9-2-已知限制">9.2 已知限制</h3>
 
@@ -771,6 +579,8 @@ flowchart TD
       <tr><td>凭证权重与优先级没有消费方</td><td><code>weight</code> 与 <code>priority</code> 会随快照下发，控制面没有消费方</td><td>同厂商多把钥匙之间分不出优先级</td></tr>
   </tbody>
 </table>
+<p>这些限制可以按后果分成两类。前三条与「能不能建出重复行」有关：模型与虚拟模型的唯一性只靠服务层预检查，并发下可能留下两条同名记录；凭证连预检查都没有，同名同类型可以随便加。</p>
+<p>后六条与「改完有没有用」有关：公共厂商造不出来、过期凭证不自动失效、停用的虚拟模型可以被重新发布、短密钥在列表里不可分辨、本域四张表不在版本号计算范围里、凭证权重没有消费方。前一类靠写操作后的核对，后一类只能靠读代码与真实调用验证。</p>
 
 <h3 id="hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</h3>
 
@@ -789,7 +599,19 @@ flowchart TD
   </tbody>
 </table>
 <p>对照上游文档写代码时以代码为准。这张表里的每一行，都对应一处照文档实现会做不出来的地方：文档里的唯一约束、<code>is_public</code> 的用法、<code>key_prefix</code> 的位数、<code>protocol</code> 的取值集合、模型能力的数组语义，都与代码不同。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-把-调哪个模型-固定成可维护的数据">1.1 域的边界：把「调哪个模型」固定成可维护的数据</a><a class="reading-toc-link level-3" href="#hub-1-2-取数方向与写出去的方向">1.2 取数方向与写出去的方向</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作-接一家厂商到发布一个对外服务名">1.3 一次典型操作：接一家厂商到发布一个对外服务名</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-几张表-各自记什么">2. 数据模型：几张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-providers-厂商登记处">2.1 providers：厂商登记处</a><a class="reading-toc-link level-3" href="#hub-2-2-provider-credentials-钥匙库">2.2 provider_credentials：钥匙库</a><a class="reading-toc-link level-3" href="#hub-2-3-models-上游模型目录与计价依据">2.3 models：上游模型目录与计价依据</a><a class="reading-toc-link level-3" href="#hub-2-4-virtual-models-对外服务契约">2.4 virtual_models：对外服务契约</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-四个-status-列-后端只认三个字">3.1 四个 status 列，后端只认三个字</a><a class="reading-toc-link level-3" href="#hub-3-2-四个自由字符串-后端只负责存">3.2 四个自由字符串：后端只负责存</a><a class="reading-toc-link level-3" href="#hub-3-3-json-列与计价数值">3.3 JSON 列与计价数值</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-唯一性有三种强度">4.1 唯一性有三种强度</a><a class="reading-toc-link level-3" href="#hub-4-2-加密与脱敏">4.2 加密与脱敏</a><a class="reading-toc-link level-3" href="#hub-4-3-状态怎么流转">4.3 状态怎么流转</a><a class="reading-toc-link level-3" href="#hub-4-4-校验做了什么-没做什么">4.4 校验做了什么，没做什么</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控卡在哪个资源上">5.3 变更管控卡在哪个资源上</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的十个权限点">6.1 本域的十个权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-五个内置角色各拿到多少">6.2 五个内置角色各拿到多少</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-四个页面">7.1 四个页面</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与两个行内动作">7.2 表单里的特殊字段与两个行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照装了什么-版本号算在谁头上">8.2 配置快照装了什么，版本号算在谁头上</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a></nav></details></aside>
+
+<h2 id="hub-10-总结">10. 总结</h2>
+
+<h3 id="hub-10-1-这一域换来了什么">10.1 这一域换来了什么</h3>
+
+<p>模型资源域交付的是一组可以逐行核对的登记：厂商、凭证、模型与对外服务名各有一张表。厂商与凭证收在一处，模型目录给出唯一的计价依据，虚拟模型把上游变化挡在调用方之外。这三个抽象各自成立时，模型换代、密钥轮换、上游调价都不必改业务代码；调用方只认一个服务名，平台侧改哪一层都不会穿透到调用方。</p>
+<p>它换来的还有一条清楚的排障顺序。账单不对，先看模型目录的单价有没有填；调用鉴权失败，先看凭证的密文能不能解密；模型换了但调用方没感觉，先看虚拟模型的默认路由有没有改；改完配置没生效，先看改动落在哪张表、那张表在不在版本号的六张里。这条顺序比「去代码里搜模型名」快得多。</p>
+
+<h3 id="hub-10-2-代价与适用边界">10.2 代价与适用边界</h3>
+
+<p>这一域的代价集中在「声明自洽」与「上游事实」之间。控制面能保证四张表之间引用完整、编码不重复、密文可解，不能保证上游接受这把密钥、模型规格与目录一致、改完立刻下发。上游连通性、密钥轮转、能力规格、阶梯价与协议适配都交给数据面、厂商侧或人的判断；这些交接点就是 9.1 与 9.2 那两张表。</p>
+<p>它适合上游不止一家、模型不止一个、调用方需要一个稳定服务名的场景。只有一个厂商、一个模型、一个调用方时，四张表带来的配置成本高于收益，直接把模型名写进业务代码更省事。判断要不要建这一域，有一个简单的问题：下一次模型换代时，你是改业务代码里的一个字符串，还是改一条虚拟模型的路由绑定；答案决定了这四张表有没有存在的必要。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界-把-调哪个模型-固定成可维护的数据">1.1 域的边界：把「调哪个模型」固定成可维护的数据</a><a class="reading-toc-link level-3" href="#hub-1-2-取数方向与写出去的方向">1.2 取数方向与写出去的方向</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作-接一家厂商到发布一个对外服务名">1.3 一次典型操作：接一家厂商到发布一个对外服务名</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-几张表-各自记什么">2. 数据模型：几张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-providers-厂商登记处">2.1 providers：厂商登记处</a><a class="reading-toc-link level-3" href="#hub-2-2-provider-credentials-钥匙库">2.2 provider_credentials：钥匙库</a><a class="reading-toc-link level-3" href="#hub-2-3-models-上游模型目录与计价依据">2.3 models：上游模型目录与计价依据</a><a class="reading-toc-link level-3" href="#hub-2-4-virtual-models-对外服务契约">2.4 virtual_models：对外服务契约</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-四个-status-列-后端只认三个字">3.1 四个 status 列，后端只认三个字</a><a class="reading-toc-link level-3" href="#hub-3-2-四个自由字符串-后端只负责存">3.2 四个自由字符串：后端只负责存</a><a class="reading-toc-link level-3" href="#hub-3-3-json-列与计价数值">3.3 JSON 列与计价数值</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-唯一性有三种强度">4.1 唯一性有三种强度</a><a class="reading-toc-link level-3" href="#hub-4-2-加密与脱敏">4.2 加密与脱敏</a><a class="reading-toc-link level-3" href="#hub-4-3-状态怎么流转">4.3 状态怎么流转</a><a class="reading-toc-link level-3" href="#hub-4-4-校验做了什么-没做什么">4.4 校验做了什么，没做什么</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控卡在哪个资源上">5.3 变更管控卡在哪个资源上</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的十个权限点">6.1 本域的十个权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-五个内置角色各拿到多少">6.2 五个内置角色各拿到多少</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-四个页面">7.1 四个页面</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与两个行内动作">7.2 表单里的特殊字段与两个行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照装了什么-版本号算在谁头上">8.2 配置快照装了什么，版本号算在谁头上</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-总结">10. 总结</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/25/hub-12-overall-architecture/"><small>← 上一篇</small><span>总体架构</span></a></div><div><a href="/2026/12/26/hub-14-routing/"><small>下一篇 →</small><span>路由策略</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>

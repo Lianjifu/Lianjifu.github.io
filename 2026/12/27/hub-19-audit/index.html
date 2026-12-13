@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 19 · 变更与审计 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="变更与审计域只有两张表。`audit_logs` 记下每个写操作由谁发起、落在哪个资源上；`change_requests` 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链。前者由中间件在响应返回之后落行，后者靠申请单上的前后快照把改动写回目标表。">
+  <meta name="description" content="变更与审计域只有两张表：`change_requests` 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链；`audit_logs` 记下每个成功写操作由谁发起、落在哪个资源上。前者管改动该不该做，后者管已经发生了什么，两者之间没有外键，只能靠申请 ID 与请求路径人工对照。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 19 · 变更与审计">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/27/hub-19-audit/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="变更与审计域只有两张表。`audit_logs` 记下每个写操作由谁发起、落在哪个资源上；`change_requests` 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链。前者由中间件在响应返回之后落行，后者靠申请单上的前后快照把改动写回目标表。">
+  <meta property="og:description" content="变更与审计域只有两张表：`change_requests` 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链；`audit_logs` 记下每个成功写操作由谁发起、落在哪个资源上。前者管改动该不该做，后者管已经发生了什么，两者之间没有外键，只能靠申请 ID 与请求路径人工对照。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-27T10:00:00.000Z">
@@ -206,8 +206,10 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
+<p>凌晨两点，一位管理员把一条路由规则的匹配条件改错了。第二天业务方反馈一批请求全落到贵出三倍的上游，值班的人打开审计日志，只看到一行「某成员在 02:17 修改了路由规则」。改前是什么、改后是什么，日志里没有；这次改动是谁批的，日志里也没有。他转头去变更申请页，发现那张申请单确实存在，但前后快照只填了 <code>match_conditions</code> 一个字段，回滚时其余字段原样不动，等于只退回去一半。</p>
+<p>再往下查，问题更具体：申请单是申请人自己批的，代码不检查申请人与审批人是不是同一个人；执行动作没有记录执行人，只能从审计日志的 <code>actor_id</code> 反查；被关卡拒掉的那次修改根本没有落审计行，因为审计中间件只写状态码小于 400 的请求。三张记录各自成立，合起来却拼不出这次改动从提出到生效的完整路径。</p>
 <blockquote>
-  <p>变更与审计域只有两张表。<code>audit_logs</code> 记下每个写操作由谁发起、落在哪个资源上；<code>change_requests</code> 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链。前者由中间件在响应返回之后落行，后者靠申请单上的前后快照把改动写回目标表。</p>
+  <p>变更与审计域只有两张表：<code>change_requests</code> 承接被关卡拒掉的改法，把登记、审批、执行与回滚串成一条链；<code>audit_logs</code> 记下每个成功写操作由谁发起、落在哪个资源上。前者管改动该不该做，后者管已经发生了什么，两者之间没有外键，只能靠申请 ID 与请求路径人工对照。</p>
 </blockquote>
 <hr>
 
@@ -227,6 +229,7 @@
       <tr><td>7</td><td>控制台：这个域长什么样</td><td>两个页面、行内动作与表单的创建态字段</td><td>3 节</td></tr>
       <tr><td>8</td><td>跨域耦合：外键、配置快照与版本号</td><td>两个外键、多态目标指针、快照版本号的传导</td><td>3 节</td></tr>
       <tr><td>9</td><td>边界：刻意不管什么、已知限制与反直觉之处</td><td>七项不做的事、八条限制、四处不显然的事实</td><td>3 节</td></tr>
+      <tr><td>10</td><td>总结：这一域换来了什么、代价在哪</td><td>两张表能回答与不能回答的问题、单级审批的边界</td><td>2 节</td></tr>
   </tbody>
 </table>
 
@@ -244,6 +247,7 @@ flowchart TD
   R --> K7[7 控制台]
   R --> K8[8 跨域耦合]
   R --> K9[9 边界与限制]
+  R --> K10[10 总结]
   K1 --> K11[1.1 域的边界]
   K1 --> K12[1.2 从哪些域取数]
   K1 --> K13[1.3 一次典型操作]
@@ -278,48 +282,16 @@ flowchart TD
 
 <h3 id="hub-1-1-域的边界">1.1 域的边界</h3>
 
-<p>一次写请求进到控制面，会经过两个与本域有关的位置：业务代码之前有一道关卡，业务代码之后有一行留痕。</p>
-<table>
-  <thead>
-    <tr><th scope="col">机制</th><th scope="col">落在哪段代码</th><th scope="col">能不能关掉</th><th scope="col">产物</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>变更管控关卡</td><td><code>app/api/v1/crud.py</code> 里的 <code>assert_not_under_change_control</code></td><td>能，<code>CHANGE_APPROVAL_RESOURCES</code> 置空即整体关闭</td><td>一条业务错误，不落库</td></tr>
-      <tr><td>变更申请流程</td><td><code>app/api/v1/audit.py</code> 下的一组端点</td><td>不能</td><td>申请单、状态流转、前后快照</td></tr>
-      <tr><td>审计留痕</td><td><code>app/middleware/audit.py</code> 里的 <code>AuditTrailMiddleware</code></td><td>不能</td><td>每个成功写操作一行 <code>audit_logs</code></td></tr>
-  </tbody>
-</table>
-<p>关卡处理的是还没落库的改动，留痕处理的是已经完成的写操作。两者只有一处相连：关卡拒绝的那些请求状态码是 400，审计中间件不写状态码不小于 400 的请求，所以被拒的修改不会在审计日志里留下行。想查「谁试过改这条路由」，得去应用日志里找。</p>
+<p>一次写请求进到控制面，会经过两个与本域有关的位置：业务代码之前有一道关卡，业务代码之后有一行留痕。关卡是 <code>app/api/v1/crud.py</code> 里的 <code>assert_not_under_change_control</code>，它拦的是还没落库的改动；留痕是 <code>app/middleware/audit.py</code> 里的 <code>AuditTrailMiddleware</code>，它在响应返回之后给每个成功的写操作补一行 <code>audit_logs</code>。介于两者之间的是变更申请流程，端点挂在 <code>app/api/v1/audit.py</code> 下，把关卡拒掉的改法变成一张带前后快照的申请单。</p>
+<p>这三样东西各自能关不能关。变更加管关卡能整体关掉，把配置项 <code>CHANGE_APPROVAL_RESOURCES</code> 置空即可；变更申请流程不能关，它是这个域唯一的写入口；审计留痕也不能关，中间件注册在应用启动链上，关掉它等于把整个审计域停掉。关掉关卡之后，受管控资源恢复直接修改，申请单还留在库里，但不会再有人被拦进来。</p>
+<p>关卡与留痕之间只有一处相连：关卡拒绝的请求状态码是 400，审计中间件不写状态码不小于 400 的请求，所以被拒的修改不会在审计日志里留下行。想查「谁试过改这条路由」，得去应用日志里找，审计日志里查不到失败的尝试。</p>
 <p>被拒的改法也不会自动变成申请单。开发者要自己到变更申请页登记一条，填上目标对象与前后快照，再走审批。申请单里的快照有两个用处：执行时按 <code>after_snapshot</code> 覆盖目标行的字段，回滚时按 <code>before_snapshot</code> 写回去。它不是备注，回滚这条路只认这份快照。</p>
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
-<p>本域不持有任何业务配置。两张表里的行都由别处的动作产生。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方向</th><th scope="col">从哪来</th><th scope="col">到哪去</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>入向 · 留痕</td><td>十个业务域所有 <code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code>，成功响应返回后由中间件写一行</td><td>本域的 <code>audit_logs</code></td></tr>
-      <tr><td>入向 · 登记</td><td>使用者在变更申请端点上提交申请</td><td>本域的 <code>change_requests</code></td></tr>
-      <tr><td>出向 · 执行</td><td><code>apply</code> 与 <code>revert</code> 按 <code>change_type</code> 改别的域的表</td><td><code>routes</code> / <code>quotas</code> / <code>api_keys</code> / <code>provider_credentials</code> / <code>plans</code></td></tr>
-      <tr><td>出向 · 引用</td><td><code>applicant_id</code> 与 <code>approver_id</code> 指向成员表</td><td><code>members</code></td></tr>
-  </tbody>
-</table>
-<p>变更申请能自动执行的目标共五个，分属五个模块：</p>
-<table>
-  <thead>
-    <tr><th scope="col"><code>change_type</code></th><th scope="col">目标表</th><th scope="col">归属模块</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>route</code></td><td><code>routes</code></td><td><a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a></td></tr>
-      <tr><td><code>quota</code></td><td><code>quotas</code></td><td><a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a></td></tr>
-      <tr><td><code>apikey</code></td><td><code>api_keys</code></td><td><a href="/2026/12/27/hub-21-platform-settings/">模块 10 · 平台设置</a></td></tr>
-      <tr><td><code>credential</code></td><td><code>provider_credentials</code></td><td><a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a></td></tr>
-      <tr><td><code>plan</code></td><td><code>plans</code></td><td><a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a></td></tr>
-  </tbody>
-</table>
-<p>写目标行的事务边界落在服务层，本域只提供流程与快照，不复制各域的字段规则。快照里能写哪些字段不由本域决定，由目标表的列决定，第 4 章会讲清这条边界具体怎么走。</p>
+<p>本域不持有任何业务配置。两张表里的行都由别处的动作产生：十个业务域的所有 <code>POST</code>、<code>PUT</code>、<code>PATCH</code>、<code>DELETE</code>，在成功响应返回后由中间件往 <code>audit_logs</code> 写一行；使用者在变更申请端点上提交申请，往 <code>change_requests</code> 写一行；执行与回滚按 <code>change_type</code> 改别的域的表，目标是 <code>routes</code>、<code>quotas</code>、<code>api_keys</code>、<code>provider_credentials</code> 与 <code>plans</code>；申请人与审批人两列指向 <code>members</code>。</p>
+<p>变更申请能自动执行的目标共五个，分属五个模块。<code>route</code> 指向 <code>routes</code>，归属<a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>；<code>quota</code> 指向 <code>quotas</code>，归属<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>；<code>apikey</code> 指向 <code>api_keys</code>，归属<a href="/2026/12/27/hub-21-platform-settings/">模块 10 · 平台设置</a>；<code>credential</code> 指向 <code>provider_credentials</code>，归属<a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a>；<code>plan</code> 指向 <code>plans</code>，归属<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>。</p>
+<p>写目标行的事务边界落在服务层，本域只提供流程与快照，不复制各域的字段规则。快照里能写哪些字段不由本域决定，由目标表的列决定；第 4 章会讲清这条边界具体怎么走。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
 
@@ -407,20 +379,8 @@ sequenceDiagram
 
 <h3 id="hub-2-3-两表共用的取用约定">2.3 两表共用的取用约定</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">约定</th><th scope="col"><code>audit_logs</code></th><th scope="col"><code>change_requests</code></th></tr>
-  </thead>
-  <tbody>
-      <tr><td>检索字段</td><td><code>action</code> / <code>resource_type</code> / <code>resource_id</code></td><td><code>title</code> / <code>change_type</code></td></tr>
-      <tr><td>关键字匹配</td><td>三列任意一列命中 <code>ilike %kw%</code> 即可</td><td>两列任意一列命中即可</td></tr>
-      <tr><td>默认排序</td><td><code>created_at</code> 倒序</td><td><code>created_at</code> 倒序</td></tr>
-      <tr><td>分页</td><td><code>page</code> / <code>page_size</code> / <code>keyword</code> / <code>sort</code></td><td>同左</td></tr>
-      <tr><td>软删</td><td>继承 <code>is_deleted</code>，查询时过滤</td><td>同左</td></tr>
-      <tr><td>租户过滤</td><td>按会话里的组织过滤，超管可跨租户</td><td>同左</td></tr>
-  </tbody>
-</table>
-<p>两个列表的检索字段不同，控制台上两个页面的搜索框占位文字也各不相同：审计日志页写「搜索操作 / 资源类型」，变更申请页写「搜索标题 / 变更类型」。想按目标对象 ID 找一条变更申请，搜索框帮不上忙，只能按标题或变更类型筛。</p>
+<p>两个列表的检索字段不同：<code>audit_logs</code> 按 <code>action</code>、<code>resource_type</code>、<code>resource_id</code> 三列任意一列命中 <code>ilike %kw%</code> 即可，<code>change_requests</code> 按 <code>title</code> 与 <code>change_type</code> 两列匹配。两边都默认 <code>created_at</code> 倒序，都接受 <code>page</code>、<code>page_size</code>、<code>keyword</code>、<code>sort</code> 四个参数，都继承 <code>is_deleted</code> 并在查询时过滤，也都按会话里的组织过滤、超管可跨租户。</p>
+<p>控制台上两个页面的搜索框占位文字也跟着不同：审计日志页写「搜索操作 / 资源类型」，变更申请页写「搜索标题 / 变更类型」。想按目标对象 ID 找一条变更申请，搜索框帮不上忙，只能按标题或变更类型筛。</p>
 
 <h2 id="hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</h2>
 
@@ -464,50 +424,13 @@ sequenceDiagram
 
 <h3 id="hub-3-3-中间件推出来的字段">3.3 中间件推出来的字段</h3>
 
-<p><code>AuditTrailMiddleware</code> 写一行审计记录要三个条件同时成立：</p>
-<table>
-  <thead>
-    <tr><th scope="col">条件</th><th scope="col">判定</th><th scope="col">切掉了什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写方法</td><td><code>POST</code> / <code>PUT</code> / <code>PATCH</code> / <code>DELETE</code></td><td>全部读请求</td></tr>
-      <tr><td>成功</td><td>响应状态码小于 400</td><td>状态码 400 及以上的写请求</td></tr>
-      <tr><td>业务路径</td><td>请求路径以 <code>/api/v1</code> 开头</td><td><code>/internal/*</code> 与公开只读路径</td></tr>
-  </tbody>
-</table>
-<p>中间件不读业务数据，所有字段都从请求本身推出来：</p>
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">推导规则</th><th scope="col">运行时取值</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>resource_type</code></td><td>去掉 <code>/api/v1</code> 后按斜杠切分，取第二段</td><td><code>guardrail-rules</code>、<code>quotas</code>、<code>change-requests</code>、<code>api-keys</code> 等</td></tr>
-      <tr><td><code>action</code></td><td><code>resource_type</code> 加动词</td><td><code>guardrail-rules.create</code>、<code>quotas.update</code>、<code>change-requests.create</code></td></tr>
-      <tr><td><code>resource_id</code></td><td>路径第三段长度恰好 36 时才取</td><td>目标对象 ID，否则为空</td></tr>
-      <tr><td><code>actor_type</code></td><td>会话里有成员 ID 写 <code>member</code>，否则 <code>anonymous</code></td><td>二者之一</td></tr>
-      <tr><td><code>actor_id</code></td><td>会话里的成员 ID</td><td>成员 ID 或空</td></tr>
-      <tr><td><code>method</code> / <code>path</code></td><td>直接取自请求</td><td>请求原值</td></tr>
-      <tr><td><code>ip</code> / <code>user_agent</code></td><td>请求的客户端地址与浏览器标识</td><td>请求原值</td></tr>
-      <tr><td><code>request_id</code></td><td>请求 ID 中间件写在请求状态上的值</td><td>与访问日志同一个值</td></tr>
-      <tr><td><code>organization_id</code></td><td>会话里的组织 ID</td><td>未登录的写请求为空</td></tr>
-  </tbody>
-</table>
-<p>动词映射固定成四对三：<code>POST</code> 对应 <code>create</code>，<code>PUT</code> 与 <code>PATCH</code> 对应 <code>update</code>，<code>DELETE</code> 对应 <code>delete</code>。</p>
-<p><code>resource_id</code> 的判定条件是长度硬编码 36，正好是 UUID 字符串的长度。路径第三段不是这个长度时这一列留空，审计行照样存在，只是少了指向具体对象的能力。</p>
+<p><code>AuditTrailMiddleware</code> 写一行审计记录要三个条件同时成立：请求方法是 <code>POST</code>、<code>PUT</code>、<code>PATCH</code> 或 <code>DELETE</code>；响应状态码小于 400；请求路径以 <code>/api/v1</code> 开头。三个条件分别切掉了全部读请求、失败写请求与 <code>/internal/*</code> 及公开只读路径。</p>
+<p>中间件不读业务数据，所有字段都从请求本身推出来。<code>resource_type</code> 是去掉 <code>/api/v1</code> 后按斜杠切分取第二段，<code>action</code> 是 <code>resource_type</code> 加动词，<code>resource_id</code> 只有在路径第三段长度恰好 36 时才取，否则留空。路径 <code>/api/v1/guardrail-rules/...</code> 推出 <code>resource_type</code> 为 <code>guardrail-rules</code>、<code>action</code> 为 <code>guardrail-rules.create</code>；<code>/api/v1/quotas/...</code> 推出 <code>quotas.update</code>；<code>/api/v1/change-requests/...</code> 推出 <code>resource_type</code> 为 <code>change-requests</code>、<code>action</code> 为 <code>change-requests.create</code>；<code>/api/v1/api-keys/...</code> 推出 <code>api-keys</code>。<code>actor_type</code> 在会话里有成员 ID 时写 <code>member</code>，没有时写 <code>anonymous</code>；<code>actor_id</code> 取会话里的成员 ID；<code>method</code>、<code>path</code>、<code>ip</code>、<code>user_agent</code> 直接取请求原值；<code>request_id</code> 取请求 ID 中间件写在请求状态上的值；<code>organization_id</code> 取会话里的组织 ID，未登录的写请求为空。</p>
+<p>动词映射固定成四对三：<code>POST</code> 对应 <code>create</code>，<code>PUT</code> 与 <code>PATCH</code> 对应 <code>update</code>，<code>DELETE</code> 对应 <code>delete</code>。<code>resource_id</code> 的判定条件是长度硬编码 36，正好是 UUID 字符串的长度；路径第三段不是这个长度时这一列留空，审计行照样存在，只是少了指向具体对象的能力。</p>
 
 <h3 id="hub-3-4-恒为空的四列">3.4 恒为空的四列</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">列</th><th scope="col">表里的类型</th><th scope="col">运行时</th><th scope="col">原因</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>before</code></td><td>JSON 可空</td><td>恒为 <code>NULL</code></td><td>中间件不采集变更前的值</td></tr>
-      <tr><td><code>after</code></td><td>JSON 可空</td><td>恒为 <code>NULL</code></td><td>中间件不采集变更后的值</td></tr>
-      <tr><td><code>result</code></td><td>String(16) 非空</td><td>恒为 <code>success</code></td><td>中间件硬编码这个值</td></tr>
-      <tr><td><code>error_message</code></td><td>Text 可空</td><td>恒为 <code>NULL</code></td><td>失败的请求压根不落行</td></tr>
-  </tbody>
-</table>
+<p><code>before</code> 与 <code>after</code> 两列在表里是 JSON，运行时恒为 <code>NULL</code>，因为中间件不采集变更前后的值。<code>result</code> 列非空、默认 <code>success</code>，中间件硬编码这个值，失败请求压根不落行。<code>error_message</code> 也是可空列，运行时恒为 <code>NULL</code>。</p>
 <p>上游 README 写的是「审计日志记录每一次变更的申请人、审批人、前后值与来源」。前三句不成立：申请人与审批人在 <code>change_requests</code> 上，不进审计日志；前后值两列没有采集代码。「来源」只剩来源 IP 与 User-Agent 两列。</p>
 <p><code>result</code> 只有一种取值还有一个副作用：控制台的审计日志页给这一列配了 <code>success</code> 与 <code>failure</code> 两个标签，<code>failure</code> 那个字典项永远不会被用到。</p>
 
@@ -544,18 +467,7 @@ stateDiagram-v2
 </table>
 <p>前四条消息都来自同一个异常类型 <code>BusinessError</code>，业务码 10002、HTTP 400。</p>
 <p>执行阶段另有两条与状态无关的失败路径。<code>change_type</code> 不在可执行集合里、或者 <code>resource_id</code> 为空，抛「该变更类型不支持自动执行，请人工处理」；按 <code>resource_id</code> 找不到目标行，抛 <code>NotFoundError</code>「变更目标不存在」，业务码 10400、HTTP 404。</p>
-<p>三个人在这条链上的分工：</p>
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">落在哪一列</th><th scope="col">来源</th><th scope="col">需要的权限点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>申请人</td><td><code>applicant_id</code></td><td>服务端会话的成员 ID</td><td><code>audit:change:write</code></td></tr>
-      <tr><td>审批人</td><td><code>approver_id</code></td><td>审批或驳回时写入</td><td><code>audit:change:approve</code></td></tr>
-      <tr><td>执行者</td><td>不记录</td><td>—</td><td><code>audit:change:apply</code></td></tr>
-  </tbody>
-</table>
-<p>执行动作没有留下执行人的痕迹。能查到的是 <code>audit_logs</code> 里那条写操作行，它的 <code>actor_type</code> 是发起执行那个 HTTP 请求的人的成员身份，而这个人是谁要从审计日志的 <code>actor_id</code> 列反查。</p>
+<p>三个人在这条链上的分工落在不同列上。申请人是服务端会话里的成员 ID，写进 <code>applicant_id</code>，需要 <code>audit:change:write</code>；审批人在审批或驳回时写进 <code>approver_id</code>，需要 <code>audit:change:approve</code>；执行者不记录，只需要 <code>audit:change:apply</code>。执行动作没有留下执行人的痕迹，能查到的是 <code>audit_logs</code> 里那条写操作行，它的 <code>actor_type</code> 是发起执行那个 HTTP 请求的人的成员身份，这个人是谁要从 <code>actor_id</code> 列反查。</p>
 
 <h3 id="hub-4-3-快照落库">4.3 快照落库</h3>
 
@@ -575,32 +487,10 @@ stateDiagram-v2
 
 <h3 id="hub-4-4-目标行与审计行的写入">4.4 目标行与审计行的写入</h3>
 
-<p>执行与回滚共用一段写入逻辑：</p>
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">做法</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>取目标模型</td><td>由 <code>change_type</code> 在 <code>_TARGETS</code> 里查表</td><td>不在表里就报「不支持自动执行」</td></tr>
-      <tr><td>取目标行</td><td><code>session.get(model, resource_id)</code>，按主键直取</td><td>不叠加组织过滤条件，也不看软删标记</td></tr>
-      <tr><td>写字段</td><td>逐个 <code>setattr</code>，末了 <code>flush()</code></td><td>提交由 <code>apply</code> / <code>revert</code> 各自完成</td></tr>
-      <tr><td>空快照</td><td>直接 <code>return</code>，一个字段都不写</td><td>调用方照常推进状态、记时间戳</td></tr>
-  </tbody>
-</table>
+<p>执行与回滚共用一段写入逻辑。目标模型由 <code>change_type</code> 在 <code>_TARGETS</code> 里查表，不在表里就报「不支持自动执行」；目标行用 <code>session.get(model, resource_id)</code> 按主键直取，不叠加组织过滤条件，也不看软删标记；字段逐个 <code>setattr</code>，末了 <code>flush()</code>，提交由 <code>apply</code> 与 <code>revert</code> 各自完成。空快照直接 <code>return</code>，一个字段都不写，调用方照常推进状态、记时间戳。</p>
 <p>目标行按主键直取是本域与其它域在数据访问上的分界处。仓储层的常规读法会带上 <code>organization_id</code> 过滤与软删过滤，这里两样都没有，所以一个跨租户的 <code>resource_id</code> 也能命中目标行。</p>
 <p>空快照的静默跳过值得单独记：状态会变成 <code>applied</code>，<code>applied_at</code> 会被记上，目标行一个字段都没变。排查「执行了却没生效」时，先看申请单里的 <code>after_snapshot</code> 是不是空对象。</p>
-<p>审计行的写入走另一条路径：</p>
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>会话</td><td>生产路径开独立会话，与业务事务解耦；测试里 <code>get_db</code> 被覆盖时复用请求会话</td></tr>
-      <tr><td>事务</td><td>写完单独 <code>commit</code></td></tr>
-      <tr><td>失败</td><td>捕获异常，只写日志，不阻断业务响应</td></tr>
-  </tbody>
-</table>
-<p>独立会话的含义是业务事务回滚不回滚审计行。但因为失败请求不落行，这句话只对一半：成功的事务无论提交还是回滚，行都在；失败的事务压根没有行。写审计失败只记日志是有意的取舍，审计留痕不能反过来变成业务不可用的原因。</p>
+<p>审计行的写入走另一条路径。生产路径开独立会话，与业务事务解耦，写完单独 <code>commit</code>；失败时捕获异常，只写日志，不阻断业务响应。测试里 <code>get_db</code> 被覆盖时复用请求会话。独立会话的含义是业务事务回滚不回滚审计行，但因为失败请求不落行，这句话只对一半：成功的事务无论提交还是回滚，行都在；失败的事务压根没有行。写审计失败只记日志是有意的取舍，审计留痕不能反过来变成业务不可用的原因。</p>
 <p>两张表都没有业务唯一约束。<code>audit_logs.request_id</code> 只是索引，同一个请求写两行不会报错；<code>change_requests</code> 没有幂等键，同一个人重复点「提交」会生成两条互相独立的申请。</p>
 
 <h2 id="hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</h2>
@@ -628,18 +518,7 @@ stateDiagram-v2
 
 <h3 id="hub-5-2-检索与分页的约定">5.2 检索与分页的约定</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">参数</th><th scope="col">取值</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>page</code></td><td>从 1 起</td><td>页码</td></tr>
-      <tr><td><code>page_size</code></td><td>默认 20，范围 1 到 200</td><td>每页条数</td></tr>
-      <tr><td><code>keyword</code></td><td>字符串</td><td>命中检索字段任意一列</td></tr>
-      <tr><td><code>sort</code></td><td><code>字段:asc</code> 或 <code>字段:desc</code></td><td>排序字段必须是表上真实存在的列，否则报「不支持的排序字段：…」</td></tr>
-  </tbody>
-</table>
-<p>两个列表的默认排序都是 <code>created_at</code> 倒序，最近发生的排在最前面。</p>
+<p>两个列表都从第 1 页起，<code>page_size</code> 默认 20、范围 1 到 200。<code>keyword</code> 命中检索字段任意一列；<code>sort</code> 的格式是 <code>字段:asc</code> 或 <code>字段:desc</code>，排序字段必须是表上真实存在的列，否则报「不支持的排序字段：…」。默认排序都是 <code>created_at</code> 倒序，最近发生的排在最前面。</p>
 
 <h3 id="hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</h3>
 
@@ -652,18 +531,7 @@ stateDiagram-v2
     verb = "修改" if action == "update" else "删除"
     raise BusinessError(f"{spec.summary}受变更管控，{verb}请通过「变更申请 → 审批 → 执行」流程完成")</code></pre>
 <p>三条判断依次是：资源声明了 <code>change_type</code> 才进关卡；<code>change_type</code> 命中配置名单才拦；删除动作再看 <code>govern_delete</code> 是否被豁免。三条都通过就抛业务错误，消息形如「路由规则受变更管控，修改请通过「变更申请 → 审批 → 执行」流程完成」。</p>
-<p>调用点只有三处：</p>
-<table>
-  <thead>
-    <tr><th scope="col">调用点</th><th scope="col">触发方法</th><th scope="col">覆盖范围</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>生成器产出的 PUT handler</td><td><code>PUT</code></td><td>全部走生成器且声明了 <code>change_type</code> 的资源</td></tr>
-      <tr><td>生成器产出的 DELETE handler</td><td><code>DELETE</code></td><td>同上，删除分支受 <code>govern_delete</code> 影响</td></tr>
-      <tr><td>手写的 <code>PUT /api/v1/system/api-keys/{key_id}</code></td><td><code>PUT</code></td><td>开放平台密钥的更新</td></tr>
-  </tbody>
-</table>
-<p>生成器的 create handler 里没有关卡调用，新建一条路由、额度、凭证或密钥始终放行。</p>
+<p>调用点只有三处：生成器产出的 PUT handler、生成器产出的 DELETE handler，以及手写的 <code>PUT /api/v1/system/api-keys/{key_id}</code>。生成器的 create handler 里没有关卡调用，新建一条路由、额度、凭证或密钥始终放行。</p>
 <p>配置项在 <code>app/core/config.py</code>，环境变量名 <code>CHANGE_APPROVAL_RESOURCES</code>，默认值四个类型全开：</p>
 <pre><code class="language-python">change_approval_resources: list[str] = ["route", "quota", "credential", "apikey"]</code></pre>
 <p>置成空数组即整体关闭管控，所有资源恢复直接修改。四类资源在代码里的声明与生效情况：</p>
@@ -720,34 +588,13 @@ stateDiagram-v2
 
 <h3 id="hub-7-1-两个页面">7.1 两个页面</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">页面</th><th scope="col">路由</th><th scope="col">组件</th><th scope="col">渲染方式</th><th scope="col">访问权限</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>审计日志</td><td><code>/audit/logs</code></td><td><code>AuditLogsView</code></td><td><code>ResourceTable</code>，只读表格</td><td><code>audit:log:read</code></td></tr>
-      <tr><td>变更申请</td><td><code>/audit/change-requests</code></td><td><code>ChangeRequestsView</code></td><td><code>CrudPage</code>，带表单与行内动作</td><td><code>audit:change:read</code></td></tr>
-  </tbody>
-</table>
+<p>审计日志页路由是 <code>/audit/logs</code>，组件 <code>AuditLogsView</code>，用 <code>ResourceTable</code> 渲染只读表格，访问权限 <code>audit:log:read</code>。变更申请页路由是 <code>/audit/change-requests</code>，组件 <code>ChangeRequestsView</code>，用 <code>CrudPage</code> 带表单与行内动作，访问权限 <code>audit:change:read</code>。</p>
 <p>审计日志页刻意不走 <code>CrudPage</code>：资源描述符里 <code>creatable</code>、<code>editable</code>、<code>deletable</code> 三个开关全关，页面只渲染表格。审计行由中间件产生，人工补一条没有意义。</p>
-<p>审计日志表的列把中间件能产出的字段都摆了出来：发生时间、操作人类型、操作人 ID、操作、资源类型、资源 ID、方法、请求路径、来源 IP、结果、错误信息、变更前、变更后、请求 ID。其中「变更前」「变更后」「错误信息」三列在运行时永远是空的。</p>
-<p>变更申请页的列是标题、变更类型、资源类型、资源 ID、状态、申请人 ID、审批人 ID、变更原因、变更前快照、变更后快照、创建时间、执行时间、回滚时间。</p>
+<p>审计日志表的列把中间件能产出的字段都摆了出来：发生时间、操作人类型、操作人 ID、操作、资源类型、资源 ID、方法、请求路径、来源 IP、结果、错误信息、变更前、变更后、请求 ID。其中「变更前」「变更后」「错误信息」三列在运行时永远是空的。变更申请页的列是标题、变更类型、资源类型、资源 ID、状态、申请人 ID、审批人 ID、变更原因、变更前快照、变更后快照、创建时间、执行时间、回滚时间。</p>
 
 <h3 id="hub-7-2-行内动作">7.2 行内动作</h3>
 
-<p>变更申请行的四个动作按当前状态显隐，各自带二次确认：</p>
-<table>
-  <thead>
-    <tr><th scope="col">动作</th><th scope="col">可见条件</th><th scope="col">权限点</th><th scope="col">确认方式</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>审批通过</td><td><code>status = pending</code></td><td><code>audit:change:approve</code></td><td>弹输入框填审批意见，500 字上限</td></tr>
-      <tr><td>驳回</td><td><code>status = pending</code></td><td><code>audit:change:approve</code></td><td>弹输入框填驳回原因，500 字上限</td></tr>
-      <tr><td>执行</td><td><code>status = approved</code></td><td><code>audit:change:apply</code></td><td>确认框提示「执行后变更内容将立即写入线上配置并生效」</td></tr>
-      <tr><td>回滚</td><td><code>status = applied</code></td><td><code>audit:change:apply</code></td><td>确认框提示「回滚会按「变更前快照」重写线上配置，影响正在生效的线上配置与业务流量，且不可再次执行」</td></tr>
-  </tbody>
-</table>
-<p>审批意见与驳回意见填在同一个输入框里，提交后被拼进 <code>reason</code> 列。</p>
+<p>变更申请行的四个动作按当前状态显隐，各自带二次确认。审批通过与驳回只在 <code>status = pending</code> 时出现，都要 <code>audit:change:approve</code>，弹输入框填意见，500 字上限；执行只在 <code>status = approved</code> 时出现，回滚只在 <code>status = applied</code> 时出现，两者都要 <code>audit:change:apply</code>。执行的确认框提示「执行后变更内容将立即写入线上配置并生效」，回滚的确认框提示「回滚会按「变更前快照」重写线上配置，影响正在生效的线上配置与业务流量，且不可再次执行」。审批意见与驳回意见填在同一个输入框里，提交后被拼进 <code>reason</code> 列。</p>
 <p>受管控资源的页面有另一种行内动作。路由规则页与算力额度页把新建按钮留着，把编辑与删除按钮去掉，换成一个「变更管控」动作，点击后弹一条统一提示：「该资源受变更管控，修改需通过「变更申请 → 审批 → 执行」流程完成」。开放平台密钥页另有「轮换」与「吊销」两个动作，吊销的确认文案强调这是密钥泄露后的应急止血通道。</p>
 
 <h3 id="hub-7-3-表单约定">7.3 表单约定</h3>
@@ -773,25 +620,13 @@ stateDiagram-v2
 
 <h3 id="hub-8-1-出向与入向的外键">8.1 出向与入向的外键</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">位置</th><th scope="col">字段</th><th scope="col">指向</th><th scope="col">约束强度</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>change_requests</code></td><td><code>applicant_id</code></td><td><code>members.id</code></td><td>数据库外键，非空</td></tr>
-      <tr><td><code>change_requests</code></td><td><code>approver_id</code></td><td><code>members.id</code></td><td>数据库外键，可空</td></tr>
-      <tr><td><code>change_requests</code></td><td><code>resource_id</code></td><td>五个目标表的主键之一</td><td>无外键，靠 <code>change_type</code> 决定指向哪张表</td></tr>
-      <tr><td><code>audit_logs</code></td><td>无</td><td>无</td><td>表里没有任何外键</td></tr>
-  </tbody>
-</table>
-<p><code>resource_id</code> 是一个多态指针。同一列在不同申请单里可能指向 <code>routes</code> 的一行或 <code>quotas</code> 的一行，类型信息只存在于 <code>change_type</code> 那一列。数据库层面没有约束能保证 <code>change_type</code> 与 <code>resource_id</code> 指向的行对得上，写错了要等到 <code>apply</code> 时报「变更目标不存在」才发现。</p>
+<p><code>change_requests</code> 上有两个外键：<code>applicant_id</code> 指向 <code>members.id</code>，非空；<code>approver_id</code> 指向 <code>members.id</code>，可空。<code>resource_id</code> 是一个多态指针，同一列在不同申请单里可能指向 <code>routes</code> 的一行或 <code>quotas</code> 的一行，类型信息只存在于 <code>change_type</code> 那一列，数据库层面没有外键约束。写错了要等到 <code>apply</code> 时报「变更目标不存在」才发现。</p>
 <p><code>audit_logs</code> 里没有外键，<code>actor_id</code> 只是一个字符串列。审计行不参与引用完整性，成员被删掉之后审计行照旧存在。</p>
 
 <h3 id="hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</h3>
 
 <p>两张表都不在数据面的配置快照里。下发配置快照的六张表是 <code>routes</code>、<code>virtual_models</code>、<code>rate_limit_rules</code>、<code>quotas</code>、<code>guardrail_rules</code>、<code>fallback_policies</code>，审计与变更申请不在其中。</p>
-<p>但变更申请的执行会改到其中两张：<code>routes</code> 与 <code>quotas</code>。这两张表参与快照，版本号取六张表 <code>updated_at</code> 的最大值，所以一次变更申请执行完，下一次数据面拉取配置时版本号会变。</p>
-<p>时间差是这么构成的：执行写的是控制面的数据库行，数据面要等下一次拉取才知道。控制面不会主动推给数据面，配置快照是被动拉取的。</p>
+<p>但变更申请的执行会改到其中两张：<code>routes</code> 与 <code>quotas</code>。这两张表参与快照，版本号取六张表 <code>updated_at</code> 的最大值，所以一次变更申请执行完，下一次数据面拉取配置时版本号会变。执行写的是控制面的数据库行，数据面要等下一次拉取才知道；控制面不会主动推，配置快照是被动拉取的。</p>
 <p><code>apikey</code> 与 <code>credential</code> 两类目标不在配置快照的六张表里。<code>credential</code> 的密钥明文会出现在 <code>/internal/gateway-config</code> 的响应里——快照带的是解密后的密钥；改凭证之后数据面要等下一次拉取才拿到新密钥，但 <code>credential</code> 不推进 <code>config_version</code>，不保证触发下一次拉取。<code>apikey</code> 存的是 SHA-256 摘要，明文只在创建与轮换的响应里出现一次，<code>api_keys</code> 不在快照载荷里；执行后控制面行已变，数据面何时看到取决于它下一次拉取。</p>
 
 <h3 id="hub-8-3-两条链之间没有关联">8.3 两条链之间没有关联</h3>
@@ -844,7 +679,19 @@ stateDiagram-v2
 <p>豁免删除有两套实现。开放平台密钥的删除路由是手写的 <code>DELETE /api/v1/system/api-keys/{key_id}</code>，函数体里没有关卡调用；厂商凭证的删除路由由生成器产出，走 <code>govern_delete=False</code> 的判定分支。密钥的 <code>CrudSpec</code> 上也挂着 <code>govern_delete=False</code>，但那个字段在它那条路径上不起作用。同一条业务规则，两处代码用两种方式实现。</p>
 <p>前后端不一致的地方有三处。厂商凭证页留着编辑按钮，后端 <code>PUT</code> 会被关卡拒掉；同一页留着删除按钮，后端的 <code>DELETE</code> 恰好放行，点击会软删该行；密钥页的做法相反，编辑与删除入口都去掉，吊销另开一个带确认的动作。「其他」这个变更类型在前端是正常下拉项，登记时不报错，只有执行那一步才会失败。</p>
 <p>判断一次改动有没有真正落地，要同时看三处：<code>change_requests</code> 的 <code>status</code> 是不是 <code>applied</code>、<code>applied_at</code> 有没有被记上、目标行的字段有没有真的变。中间任何一环缺了，都可能是「状态推进了但没生效」——空快照会走完前两环，缺第三环。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界">1.1 域的边界</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-两张表-各自记什么">2. 数据模型：两张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-audit-logs-写操作发生过的事实">2.1 `audit_logs`：写操作发生过的事实</a><a class="reading-toc-link level-3" href="#hub-2-2-change-requests-一次改动申请">2.2 `change_requests`：一次改动申请</a><a class="reading-toc-link level-3" href="#hub-2-3-两表共用的取用约定">2.3 两表共用的取用约定</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-status-的六个字面量与五个可达状态">3.1 `status` 的六个字面量与五个可达状态</a><a class="reading-toc-link level-3" href="#hub-3-2-change-type-的取值与可执行目标">3.2 `change_type` 的取值与可执行目标</a><a class="reading-toc-link level-3" href="#hub-3-3-中间件推出来的字段">3.3 中间件推出来的字段</a><a class="reading-toc-link level-3" href="#hub-3-4-恒为空的四列">3.4 恒为空的四列</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-状态机">4.1 状态机</a><a class="reading-toc-link level-3" href="#hub-4-2-动作的前置条件与错误文案">4.2 动作的前置条件与错误文案</a><a class="reading-toc-link level-3" href="#hub-4-3-快照落库">4.3 快照落库</a><a class="reading-toc-link level-3" href="#hub-4-4-目标行与审计行的写入">4.4 目标行与审计行的写入</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-九个端点">5.1 九个端点</a><a class="reading-toc-link level-3" href="#hub-5-2-检索与分页的约定">5.2 检索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-两个页面">7.1 两个页面</a><a class="reading-toc-link level-3" href="#hub-7-2-行内动作">7.2 行内动作</a><a class="reading-toc-link level-3" href="#hub-7-3-表单约定">7.3 表单约定</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-3" href="#hub-8-3-两条链之间没有关联">8.3 两条链之间没有关联</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a></nav></details></aside>
+
+<h2 id="hub-10-总结">10. 总结</h2>
+
+<h3 id="hub-10-1-这一域换来了什么">10.1 这一域换来了什么</h3>
+
+<p>这个域交付的是一道事前关卡和一条事后轨迹，两者各自有明确的产物。关卡把四类资源的改与删挡在生效之前，产出一张带目标、状态与前后快照的申请单；轨迹把每个成功的写操作记成一行 <code>audit_logs</code>，产出操作者、路径、方法与来源。申请单能回答「这次改动准备做什么、谁批的、执行了没有」，审计行能回答「谁在什么时候对哪个资源做了什么」。</p>
+<p>它还把「谁能推进到哪一步」拆成了三个权限点：登记、审批、执行。拆开之后，同一个组织可以让一个人提申请、另一个人批、第三个人执行；也可以把三个点压在一个人身上。代码不强制拆分，但记录位置留了出来——申请人是 <code>applicant_id</code>，审批人是 <code>approver_id</code>，执行人没有单独列，只能从审计行的 <code>actor_id</code> 反查。</p>
+
+<h3 id="hub-10-2-代价与适用边界">10.2 代价与适用边界</h3>
+
+<p>代价集中在「记录」与「执行」之间的缝隙。申请单是手填的，平台不校验快照里的值是不是目标行的真实值，填漏了回滚就还原不全；<code>PUT</code> 不校验状态，已执行的申请还能改快照，改完之后再回滚，写回去的内容可能与审批时看到的不一致；执行按主键直取目标行，不叠加组织过滤，跨租户的 <code>resource_id</code> 也能命中；审计只写成功的写操作，失败尝试要到应用日志里找；两张表之间没有关联字段，追溯一次完整改动要人工对照申请 ID。</p>
+<p>这套机制适合「有四类高危资源、改动错了会立刻影响调用、组织里至少有两个能分别审批与执行的人」的场景。只有一个人、日常改动以微调为主、或者改动错了只是不生效的团队，关卡会把每一次微调都拉成四个动作，成本高于它拦下的风险。判断要不要保留这套机制，有一个直接的问题：下一次高危改动发生时，能不能找到一个与申请人不同的人，在改动生效之前说「不」；找不到，剩下的就只是留痕。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界">1.1 域的边界</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-两张表-各自记什么">2. 数据模型：两张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-audit-logs-写操作发生过的事实">2.1 `audit_logs`：写操作发生过的事实</a><a class="reading-toc-link level-3" href="#hub-2-2-change-requests-一次改动申请">2.2 `change_requests`：一次改动申请</a><a class="reading-toc-link level-3" href="#hub-2-3-两表共用的取用约定">2.3 两表共用的取用约定</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-status-的六个字面量与五个可达状态">3.1 `status` 的六个字面量与五个可达状态</a><a class="reading-toc-link level-3" href="#hub-3-2-change-type-的取值与可执行目标">3.2 `change_type` 的取值与可执行目标</a><a class="reading-toc-link level-3" href="#hub-3-3-中间件推出来的字段">3.3 中间件推出来的字段</a><a class="reading-toc-link level-3" href="#hub-3-4-恒为空的四列">3.4 恒为空的四列</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-状态机">4.1 状态机</a><a class="reading-toc-link level-3" href="#hub-4-2-动作的前置条件与错误文案">4.2 动作的前置条件与错误文案</a><a class="reading-toc-link level-3" href="#hub-4-3-快照落库">4.3 快照落库</a><a class="reading-toc-link level-3" href="#hub-4-4-目标行与审计行的写入">4.4 目标行与审计行的写入</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-九个端点">5.1 九个端点</a><a class="reading-toc-link level-3" href="#hub-5-2-检索与分页的约定">5.2 检索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-两个页面">7.1 两个页面</a><a class="reading-toc-link level-3" href="#hub-7-2-行内动作">7.2 行内动作</a><a class="reading-toc-link level-3" href="#hub-7-3-表单约定">7.3 表单约定</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-配置快照里的位置与版本号">8.2 配置快照里的位置与版本号</a><a class="reading-toc-link level-3" href="#hub-8-3-两条链之间没有关联">8.3 两条链之间没有关联</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-总结">10. 总结</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/27/hub-18-security/"><small>← 上一篇</small><span>安全合规</span></a></div><div><a href="/2026/12/27/hub-20-organization-and-account/"><small>下一篇 →</small><span>组织与账户</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>

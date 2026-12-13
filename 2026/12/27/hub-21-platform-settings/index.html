@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 21 · 平台设置 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="平台设置域管四张表：`brand_settings` 记登录页与控制台的外观，`notify_channels` 记通知往哪几个出口投，`alert_rules` 记什么指标多大阈值算异常，`api_keys` 记业务系统拿什么凭据来调通道。前三张是给人看的配置，第四张是给程序用的凭据；本篇逐表拆字段、拆端点、拆权限点，也标出几处「配置填了却没人读」和「两处读的不是同一行」的地方。">
+  <meta name="description" content="平台设置域的四张表都是声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。读这一域，先分清哪些字段有读者、哪些只是存着；有读者的字段决定行为，没读者的字段只决定控制台上显示什么。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 21 · 平台设置">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/27/hub-21-platform-settings/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="平台设置域管四张表：`brand_settings` 记登录页与控制台的外观，`notify_channels` 记通知往哪几个出口投，`alert_rules` 记什么指标多大阈值算异常，`api_keys` 记业务系统拿什么凭据来调通道。前三张是给人看的配置，第四张是给程序用的凭据；本篇逐表拆字段、拆端点、拆权限点，也标出几处「配置填了却没人读」和「两处读的不是同一行」的地方。">
+  <meta property="og:description" content="平台设置域的四张表都是声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。读这一域，先分清哪些字段有读者、哪些只是存着；有读者的字段决定行为，没读者的字段只决定控制台上显示什么。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-27T10:00:00.000Z">
@@ -206,8 +206,10 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
+<p>周一早上，值班的人发现昨晚的一条额度告警没有送到任何外部渠道。查下去，通知渠道的 <code>config</code> 里少了一个 <code>url</code>，保存时没有任何提示，第一次真发通知才报「渠道未配置 URL」。同一周，安全团队抽查开放平台密钥，发现一把密钥的 <code>expires_at</code> 已经过去两个月，状态仍是 <code>active</code>——没有任何任务检查过期时间，密钥也不会自己失效。再往后，运营改了品牌页的 Logo，刷新登录页却没有变化：控制台读的是本组织最新创建的那一行，登录页读的是平台级那一行，两边根本不是同一行。</p>
+<p>三件事落在同一个域的不同表上，根子相同：平台设置域只写声明，执行分散在别处。通知渠道由通知服务读，告警规则由概览域求值，密钥由数据面比对，品牌由浏览器渲染。声明写错不会当场报错，只会等到投递、求值或登录那一刻才显形。</p>
 <blockquote>
-  <p>平台设置域管四张表：<code>brand_settings</code> 记登录页与控制台的外观，<code>notify_channels</code> 记通知往哪几个出口投，<code>alert_rules</code> 记什么指标多大阈值算异常，<code>api_keys</code> 记业务系统拿什么凭据来调通道。前三张是给人看的配置，第四张是给程序用的凭据；本篇逐表拆字段、拆端点、拆权限点，也标出几处「配置填了却没人读」和「两处读的不是同一行」的地方。</p>
+  <p>平台设置域的四张表都是声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。读这一域，先分清哪些字段有读者、哪些只是存着；有读者的字段决定行为，没读者的字段只决定控制台上显示什么。</p>
 </blockquote>
 <hr>
 
@@ -227,6 +229,7 @@
       <tr><td>7</td><td>控制台：这个域长什么样</td><td>四个菜单页、JSON 参数弹窗、密钥页的动作</td><td>2 节</td></tr>
       <tr><td>8</td><td>跨域耦合：外键、配置快照与版本号</td><td>出向入向的外键、本域为何不在快照里</td><td>2 节</td></tr>
       <tr><td>9</td><td>边界：刻意不管什么、已知限制与反直觉之处</td><td>六件不做的事、七条限制、几处反直觉的代码行为</td><td>3 节</td></tr>
+      <tr><td>10</td><td>总结：这一域换来了什么、代价在哪</td><td>四类声明的价值、八列没有读者与适用边界</td><td>2 节</td></tr>
   </tbody>
 </table>
 
@@ -243,6 +246,7 @@ flowchart TD
   C6 --> C7["7 控制台页面"]
   C7 --> C8["8 跨域耦合"]
   C8 --> C9["9 边界与限制"]
+  C9 --> C10["10 总结"]
   C2 --> T1["brand_settings"]
   C2 --> T2["notify_channels"]
   C2 --> T3["alert_rules"]
@@ -253,38 +257,15 @@ flowchart TD
 
 <h3 id="hub-1-1-域的边界">1.1 域的边界</h3>
 
-<p>平台设置域的路由前缀是 <code>/system</code>，底下四张表、十九个业务端点、九个权限点码。这个域不做转发、不算钱、不落用量日志，它只写声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。声明写完之后，执行分散在别的域里。</p>
-<table>
-  <thead>
-    <tr><th scope="col">表</th><th scope="col">装什么</th><th scope="col">谁改</th><th scope="col">改动之后的后果落在哪</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>brand_settings</code></td><td>登录页与控制台的外观</td><td>平台管理员、组织管理员</td><td>未认证访客看到的登录页</td></tr>
-      <tr><td><code>notify_channels</code></td><td>通知与站内消息的外部投递出口</td><td>平台管理员、组织管理员</td><td>通知真正发出去时走的那几条路</td></tr>
-      <tr><td><code>alert_rules</code></td><td>哪个指标、多大阈值算异常</td><td>平台管理员、组织管理员</td><td><a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>求值时产不产生告警</td></tr>
-      <tr><td><code>api_keys</code></td><td>业务系统调用通道的凭据</td><td>平台管理员、接入方</td><td>网关侧放不放行这一次调用</td></tr>
-  </tbody>
-</table>
+<p>平台设置域的路由前缀是 <code>/system</code>，底下四张表、十九个业务端点、九个权限点码。它不做转发、不算钱、不落用量日志，只写声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。声明写完之后，执行分散在别的域里。</p>
+<p><code>brand_settings</code> 装登录页与控制台的外观，改动之后落在未认证访客看到的登录页；<code>notify_channels</code> 装通知与站内消息的外部投递出口，决定通知真正发出去时走哪几条路；<code>alert_rules</code> 装「哪个指标、多大阈值算异常」，<a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>求值时决定产不产生告警；<code>api_keys</code> 装业务系统调用通道的凭据，网关侧决定放不放行这一次调用。</p>
 <p>四张表放在一起的理由不是功能相近，而是维护节奏相近：都由管理员在同一套控制台菜单里改，改动频率都是「按需改一次，长期不动」。权限点因此自然分成四组读写，再加一组轮换。这个域自己不带任何调度器——告警求值的入口 <code>POST /internal/alert-evaluation</code> 由外部调度器敲，控制面不主动定时扫规则。</p>
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
-<p>本域的表被三类外部动作写过，其中两类不在控制台里。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方向</th><th scope="col">从哪来或到哪去</th><th scope="col">写或读什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>入向 · 控制台</td><td>四个菜单页的表单</td><td><code>brand_settings</code> 整条覆盖；<code>notify_channels</code> 与 <code>alert_rules</code> 增删改；<code>api_keys</code> 的创建、轮换、吊销</td></tr>
-      <tr><td>入向 · 数据面回传</td><td><code>POST /internal/usage</code></td><td>命中密钥时改 <code>api_keys.last_used_at</code> 与 <code>last_used_ip</code></td></tr>
-      <tr><td>入向 · 变更执行</td><td>变更申请的执行动作，目标类型 <code>apikey</code></td><td>按快照覆盖 <code>api_keys</code> 的一批字段</td></tr>
-      <tr><td>出向 · 被读</td><td><a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>的求值</td><td>读 <code>alert_rules</code> 的十个字段决定要不要产生告警</td></tr>
-      <tr><td>出向 · 被读</td><td><a href="/2026/12/27/hub-22-operations-support/">模块 11 · 运营支持</a>的通知投递</td><td>读 <code>notify_channels</code> 里 <code>status = "active"</code> 的行</td></tr>
-      <tr><td>出向 · 被引用</td><td>数据面网关与用量入库</td><td>按 <code>api_keys.id</code> 关联密钥，比对摘要</td></tr>
-  </tbody>
-</table>
-<p>用量回传这一条容易被忽略：密钥的「最近使用时间」不是网关写在密钥表上的，而是数据面把每次调用回传上来、控制面在入库时顺手更新这一个字段。回传里不带 <code>api_key_id</code> 的调用不会更新任何一行密钥；带了 ID 但那把密钥已被吊销，回传照样会把 <code>last_used_at</code> 刷新，因为更新时不看状态也不看过期时间。</p>
-<p>出向三条里没有一条是本域主动写的，依赖方向全部指向外。</p>
+<p>本域的表被三类外部动作写过，其中两类不在控制台里。控制台的四张表单是主要入口：品牌整条覆盖，渠道与规则增删改，密钥创建、轮换、吊销。第二条入口是数据面回传：<code>POST /internal/usage</code> 命中密钥时，控制面顺手更新 <code>api_keys.last_used_at</code> 与 <code>last_used_ip</code>。第三条入口是变更执行：目标类型为 <code>apikey</code> 的变更申请，会按快照覆盖密钥的一批字段。</p>
+<p>出向的读取有三条，没有一条是本域主动写的。概览域求值读 <code>alert_rules</code> 的十个字段，决定要不要产生告警；通知投递由<a href="/2026/12/27/hub-22-operations-support/">模块 11 · 运营支持</a>的通知服务读 <code>notify_channels</code> 里 <code>status = "active"</code> 的行；数据面网关与用量入库按 <code>api_keys.id</code> 关联密钥、比对摘要。依赖方向全部指向外。</p>
+<p>用量回传这一条容易被忽略。密钥的「最近使用时间」不是网关直接写在密钥表上的，而是数据面把每次调用回传上来、控制面在入库时更新这一个字段。回传里不带 <code>api_key_id</code> 的调用不会更新任何一行密钥；带了 ID 但那把密钥已被吊销，回传照样会把 <code>last_used_at</code> 刷新，因为更新时不看状态也不看过期时间。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
 
@@ -306,7 +287,7 @@ sequenceDiagram
   NTF->>CH: 取该组织 status=active 的渠道
   NTF-->>NTF: 按渠道类型逐个投递
 </div>
-<p>四个细节值得记住。第一，规则表上的 <code>scope</code>、<code>channel_ids</code>、<code>notify_target</code>、<code>silence_window_minutes</code> 一次都没被求值读过，所以「填了就能生效」在这四个字段上不成立。第二，投递选渠道不看 <code>is_default</code>，只看 <code>status</code>；默认渠道这个字段没有读者。第三，一次事件对每个渠道只投一遍，不是每个收件人投一遍。第四，通知收件人是按权限点 <code>overview:alert:ack</code> 选出来的，选取时不按组织过滤。规则的 <code>organization_id</code> 决定它归谁；不填 <code>scope</code> 并不等于「全组织」，只是那条字段没人读。</p>
+<p>四个细节值得记住。规则表上的 <code>scope</code>、<code>channel_ids</code>、<code>notify_target</code>、<code>silence_window_minutes</code> 一次都没被求值读过，「填了就能生效」在这四个字段上不成立。投递选渠道不看 <code>is_default</code>，只看 <code>status</code>；默认渠道这个字段没有读者。一次事件对每个渠道只投一遍，不是每个收件人投一遍。通知收件人是按权限点 <code>overview:alert:ack</code> 选出来的，选取时不按组织过滤。规则的 <code>organization_id</code> 决定它归谁；不填 <code>scope</code> 并不等于「全组织」，只是那条字段没人读。</p>
 
 <h2 id="hub-2-数据模型-四张表-各自记什么">2. 数据模型：四张表，各自记什么</h2>
 
@@ -372,7 +353,7 @@ sequenceDiagram
       <tr><td><code>description</code></td><td>Text?</td><td>说明</td></tr>
   </tbody>
 </table>
-<p>十二个字段里求值只读十个：<code>enabled</code>、<code>metric</code>、<code>comparator</code>、<code>threshold</code>、<code>duration_seconds</code>、<code>severity</code> 参与判定，<code>name</code> 与 <code>description</code> 被复制进告警实例，<code>id</code> 参与拼指纹，<code>organization_id</code> 决定统计哪一摊数据。剩下四个存着没人读，第 4.3 节展开。规则表住在平台设置域，产生告警的代码住在概览域，表本身只存声明。</p>
+<p>十二个字段里求值只读十个：<code>enabled</code>、<code>metric</code>、<code>comparator</code>、<code>threshold</code>、<code>duration_seconds</code>、<code>severity</code> 参与判定，<code>name</code> 与 <code>description</code> 被复制进告警实例，<code>id</code> 参与拼指纹，<code>organization_id</code> 决定统计哪一摊数据。剩下四个存着没人读，4.3 节展开。规则表住在平台设置域，产生告警的代码住在概览域，表本身只存声明。</p>
 
 <h3 id="hub-2-4-api-keys-开放平台密钥">2.4 `api_keys`：开放平台密钥</h3>
 
@@ -440,80 +421,25 @@ sequenceDiagram
 
 <h3 id="hub-4-1-品牌与界面-单例靠取用规则维持-不靠约束">4.1 品牌与界面：单例靠取用规则维持，不靠约束</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">做法</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>唯一性</td><td>表上无唯一约束</td><td>同一租户下可以存在多行品牌记录</td></tr>
-      <tr><td>候选集</td><td>仓储按组织过滤</td><td>控制台接口的候选是当前组织那几行；公开接口不传组织，租户条件落成「组织 ID 为空」，只看得到平台级那几行</td></tr>
-      <tr><td>取用</td><td>取候选集里 <code>created_at</code> 最新的一行</td><td>组织管理员看到本组织最新那行，超管看到全库最新那行</td></tr>
-      <tr><td>兜底</td><td>一行都没有时新建一行</td><td>第一次打开品牌页就会建出一行</td></tr>
-      <tr><td>写入</td><td>整条 <code>PUT</code>，只写请求体里出现且值非空的字段</td><td>改一个字段不影响其余字段</td></tr>
-  </tbody>
-</table>
+<p>品牌表上没有唯一约束，同一租户下可以存在多行品牌记录。仓储按组织过滤出候选集，控制台接口看到的是当前组织那几行，公开接口不传组织、租户条件落成「组织 ID 为空」，只看得到平台级那几行。取用时挑候选集里 <code>created_at</code> 最新的一行；一行都没有时新建一行，所以第一次打开品牌页就会建出一行。写入是整条 <code>PUT</code>，只写请求体里出现且值非空的字段，改一个字段不影响其余字段。</p>
 <p>「单例」这件事由三处代码共同维持：取用时挑一行、读不到就建一行、写入时改同一行。表上没有任何一列能标识「这就是那一行」，所以同一租户下如果历史上建过两行，控制台改的永远是最近创建的那行，另一行原样留在库里。挑选依据是创建时间，不是更新时间——一条三年前建、半小时前刚改过的品牌记录，在排序上仍排在两周前新建的那条后面。</p>
-<p>清空字段这件事容易踩。更新走的是通用仓储，仓储对 <code>None</code> 值直接跳过——所以把 <code>logo_url</code> 传成 <code>null</code>，字段不会被清成空，旧值留在原处；而传空字符串会被写进去，因为空字符串不是 <code>None</code>。控制台前端把空输入统一转成 <code>null</code> 提交，所以在控制台里清空 Logo，库里的 Logo 还在。</p>
+<p>清空字段这件事容易踩。更新走的是通用仓储，仓储对 <code>None</code> 值直接跳过——把 <code>logo_url</code> 传成 <code>null</code>，字段不会被清成空，旧值留在原处；传空字符串会被写进去，因为空字符串不是 <code>None</code>。控制台前端把空输入统一转成 <code>null</code> 提交，所以在控制台里清空 Logo，库里的 Logo 还在。</p>
 
 <h3 id="hub-4-2-通知渠道-写入侧只查一条">4.2 通知渠道：写入侧只查一条</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">做法</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>唯一性</td><td>无</td><td>可以建出两条同名的渠道</td></tr>
-      <tr><td>创建校验</td><td><code>name</code> 长度 1–128，<code>channel_type</code> 长度 1–32</td><td>除此之外什么都不查</td></tr>
-      <tr><td>类型可改性</td><td>更新入参里没有 <code>channel_type</code></td><td>建完之后类型改不了</td></tr>
-      <tr><td>状态</td><td>更新时按 <code>ResourceStatus</code> 校验</td><td>五个取值之外的值会被拒</td></tr>
-      <tr><td>删除</td><td>走通用 CRUD 的 <code>DELETE</code></td><td>是软删，<code>is_deleted</code> 置位，行还在库里</td></tr>
-  </tbody>
-</table>
+<p>渠道表没有唯一约束，可以建出两条同名的渠道。创建时只校验 <code>name</code> 长度 1–128 与 <code>channel_type</code> 长度 1–32，除此之外什么都不查。更新入参里没有 <code>channel_type</code>，建完之后类型改不了；状态按 <code>ResourceStatus</code> 校验，五个取值之外的值会被拒；删除走通用 CRUD 的 <code>DELETE</code>，是软删，<code>is_deleted</code> 置位，行还在库里。</p>
 <p>「测试」这一处值得单说。<code>POST /system/notify-channels/{id}/test</code> 的完整行为是：渠道不存在返回 404；<code>config</code> 为空返回「渠道尚未配置参数，无法测试」；否则把 <code>last_test_at</code> 写成当前时刻，返回 <code>channel_id</code>、<code>channel_type</code>、<code>tested_at</code> 与一个恒为 <code>true</code> 的 <code>config_valid</code>。它不发任何请求。控制台拿到这个结果会弹一个框显示「配置校验：通过」，所以它证明的是参数填了，证明不了消息能收到。</p>
 <p>投递端真正会失败的是另一批东西：邮件渠道缺 <code>host</code> 报「邮件渠道未配置 SMTP 主机」，缺收件人报「邮件渠道未配置收件人」，Webhook 类渠道缺 <code>url</code> 报「渠道未配置 URL」。这些错误只在投递那一刻出现，保存时一个都不拦。</p>
 
 <h3 id="hub-4-3-告警规则-写入的字段与被读的字段不是同一批">4.3 告警规则：写入的字段与被读的字段不是同一批</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">环节</th><th scope="col">做法</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>唯一性</td><td>无</td><td>可以建出多条同名规则</td></tr>
-      <tr><td>创建校验</td><td><code>name</code> 1–128，<code>metric</code> 1–32，<code>severity</code> 走枚举</td><td>其余字段不校验</td></tr>
-      <tr><td>指标可改性</td><td>更新入参里没有 <code>metric</code></td><td>建完之后指标名改不了</td></tr>
-      <tr><td>数值范围</td><td><code>threshold</code> 与 <code>duration_seconds</code> 无上下界</td><td>窗口配 0 或负数也照存，求值时被抬到 60 秒</td></tr>
-      <tr><td>开关</td><td><code>enabled</code> 只在更新入参里</td><td>新建规则一定启用</td></tr>
-      <tr><td>删除</td><td>通用 CRUD 的 <code>DELETE</code></td><td>软删，求值时按 <code>is_deleted</code> 过滤掉</td></tr>
-  </tbody>
-</table>
-<p>规则表十二个字段，求值逻辑读十个。四个没被读的字段都有完整的定义、入参校验与前端表单：</p>
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">控制台上的说法</th><th scope="col">实际发生的事</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>channel_ids</code></td><td>命中后通知哪几个渠道</td><td>求值不读；投递由通知服务按自己的规则选渠道</td></tr>
-      <tr><td><code>notify_target</code></td><td>命中后通知谁</td><td>求值不读；收件人按权限点 <code>overview:alert:ack</code> 选</td></tr>
-      <tr><td><code>silence_window_minutes</code></td><td>静默多久</td><td>求值不读；静默时长来自确认告警时请求体里的分钟数</td></tr>
-      <tr><td><code>scope</code></td><td>适用范围</td><td>求值不读；规则的组织归属由 <code>organization_id</code> 决定</td></tr>
-  </tbody>
-</table>
+<p>规则表没有唯一约束，可以建出多条同名规则。创建时校验 <code>name</code> 1–128、<code>metric</code> 1–32、<code>severity</code> 走枚举，其余字段不校验；更新入参里没有 <code>metric</code>，建完之后指标名改不了；<code>threshold</code> 与 <code>duration_seconds</code> 没有上下界，窗口配 0 或负数也照存，求值时被抬到 60 秒；<code>enabled</code> 只在更新入参里，新建规则一定启用；删除走通用 CRUD 的 <code>DELETE</code>，软删，求值时按 <code>is_deleted</code> 过滤掉。</p>
+<p>规则表十二个字段，求值逻辑读十个。四个没被读的字段都有完整的定义、入参校验与前端表单：<code>channel_ids</code> 在控制台上写「命中后通知哪几个渠道」，求值不读，投递由通知服务按自己的规则选渠道；<code>notify_target</code> 写「命中后通知谁」，求值不读，收件人按权限点 <code>overview:alert:ack</code> 选；<code>silence_window_minutes</code> 写「静默多久」，求值不读，静默时长来自确认告警时请求体里的分钟数；<code>scope</code> 写「适用范围」，求值不读，规则的组织归属由 <code>organization_id</code> 决定。</p>
 <p>这一组不是设计成「预留」——它们有字段定义、有 Schema 校验、有前端的维护弹窗，只是在求值那段代码里没有出现。填它们不会报错，保存之后也没有任何行为变化。<code>metric</code> 与 <code>comparator</code> 同样接受任意字符串，写错的后果是这条规则永远不命中，也不报错。</p>
 
 <h3 id="hub-4-4-开放平台密钥-明文一次性-状态两态">4.4 开放平台密钥：明文一次性，状态两态</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">动作</th><th scope="col">端点</th><th scope="col">权限点</th><th scope="col">库里的变化</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>创建</td><td><code>POST /system/api-keys</code></td><td><code>system:apikey:write</code></td><td>插入一行，明文随响应返回一次</td></tr>
-      <tr><td>轮换</td><td><code>POST /system/api-keys/{id}/rotate</code></td><td><code>system:apikey:rotate</code></td><td>覆盖 <code>key_prefix</code> 与 <code>key_hash</code>，<code>status</code> 回到 <code>active</code></td></tr>
-      <tr><td>修改</td><td><code>PUT /system/api-keys/{id}</code></td><td><code>system:apikey:write</code></td><td>受变更管控，默认被拒</td></tr>
-      <tr><td>吊销</td><td><code>DELETE /system/api-keys/{id}</code></td><td><code>system:apikey:write</code></td><td><code>status</code> 置 <code>revoked</code>，不受变更管控</td></tr>
-  </tbody>
-</table>
+<p>密钥有四个写动作。创建走 <code>POST /system/api-keys</code>，要 <code>system:apikey:write</code>，插入一行，明文随响应返回一次；轮换走 <code>POST /system/api-keys/{id}/rotate</code>，要 <code>system:apikey:rotate</code>，覆盖 <code>key_prefix</code> 与 <code>key_hash</code>，<code>status</code> 回到 <code>active</code>；修改走 <code>PUT /system/api-keys/{id}</code>，要 <code>system:apikey:write</code>，受变更管控，默认被拒；吊销走 <code>DELETE /system/api-keys/{id}</code>，要 <code>system:apikey:write</code>，<code>status</code> 置 <code>revoked</code>，不受变更管控。</p>
 <p>生成与存储是这样的：</p>
 <pre><code class="language-text">raw_key    = "dh_" + secrets.token_urlsafe(32)
 key_prefix = raw_key[:11]                  前 11 位，含 dh_ 前缀
@@ -521,8 +447,7 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 <p>明文只在创建与轮换的响应里返回一次，响应模型 <code>ApiKeyCreated</code> 比普通读取模型多一个 <code>key</code> 字段。库里没有它，之后也没有任何接口能再取回来。</p>
 <p>轮换是覆盖式的：旧前缀与旧摘要被新值替换，旧明文立刻失效，调用方必须同步换密钥。这条链路上没有「两把密钥同时有效」的过渡期。</p>
 <p>吊销走的是 <code>DELETE</code> 路径，服务层做的是把 <code>status</code> 置成 <code>revoked</code>，不是软删标记置位——这一行的历史仍在库里，也仍能在列表里看到。状态这一列实际只有两个取值：服务层只写 <code>active</code>（创建与轮换时）和 <code>revoked</code>（吊销时）。控制台的状态字典给出四个值（有效、已吊销、已过期、已禁用），后两个不会出现。<code>expires_at</code> 没有任何任务去检查，状态也不会因为过期自动变。</p>
-<p>平台上存着「不能公开的凭据」的地方有两处，做法正好相反：厂商凭证存 Fernet 密文，能解密还原、依赖主密钥；开放平台密钥存 SHA-256 摘要，不能还原、不依赖主密钥。明文出现的位置也不同——厂商密钥创建时返回一次，随后随配置快照解密下发到数据面；开放平台密钥只在创建与轮换时返回一次。</p>
-<p>摘要不可逆在这里不是缺陷。密钥的用途是证明调用方身份，证明方向只需要单向函数；厂商密钥的用途是把调用转出去，转发方向需要可逆。厂商凭证那一侧在<a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a>里展开。</p>
+<p>平台上存着「不能公开的凭据」的地方有两处，做法正好相反：厂商凭证存 Fernet 密文，能解密还原、依赖主密钥；开放平台密钥存 SHA-256 摘要，不能还原、不依赖主密钥。明文出现的位置也不同——厂商密钥创建时返回一次，随后随配置快照解密下发到数据面；开放平台密钥只在创建与轮换时返回一次。摘要不可逆在这里不是缺陷：密钥的用途是证明调用方身份，证明方向只需要单向函数；厂商密钥的用途是把调用转出去，转发方向需要可逆。厂商凭证那一侧在<a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a>里展开。</p>
 
 <h2 id="hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</h2>
 
@@ -562,49 +487,14 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 
 <h3 id="hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</h3>
 
-<p>三个通用资源列表沿用同一套分页参数。</p>
-<table>
-  <thead>
-    <tr><th scope="col">参数</th><th scope="col">默认值</th><th scope="col">说明</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>page</code></td><td>1</td><td>页码，从 1 起</td></tr>
-      <tr><td><code>page_size</code></td><td>20</td><td>每页条数，取值 1 到 200</td></tr>
-      <tr><td><code>keyword</code></td><td>无</td><td>在检索字段上做 <code>ilike %kw%</code> 的多字段 OR</td></tr>
-      <tr><td><code>sort</code></td><td><code>created_at</code> 倒序</td><td>格式 <code>字段:asc</code> 或 <code>字段:desc</code>，排序字段必须真实存在，否则报「不支持的排序字段：…」</td></tr>
-  </tbody>
-</table>
-<p>三个资源的检索字段不一样，所以三个页面的搜索框能搜到的东西也不一样。</p>
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col">检索字段</th><th scope="col">控制台搜索框提示</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>notify_channels</code></td><td><code>name</code></td><td>搜索渠道名称</td></tr>
-      <tr><td><code>alert_rules</code></td><td><code>name</code>、<code>metric</code></td><td>搜索规则名称或指标</td></tr>
-      <tr><td><code>api_keys</code></td><td><code>name</code>、<code>key_prefix</code></td><td>搜索密钥名称或前缀</td></tr>
-  </tbody>
-</table>
-<p>按渠道 ID 或规则 ID 找一条记录，搜索框帮不上忙，只能按名字或类型筛。密钥那一列比较特别：<code>key_prefix</code> 能搜，所以拿到明文前缀 <code>dh_</code> 开头的那一段就能定位到对应的行。</p>
-<p>品牌没有列表端点。<code>GET /system/brand-settings</code> 直接返回一行对象，取用规则见 4.1。</p>
+<p>三个通用资源列表沿用同一套分页参数：<code>page</code> 默认 1，<code>page_size</code> 默认 20、取值 1 到 200，<code>keyword</code> 在检索字段上做 <code>ilike %kw%</code> 的多字段 OR，<code>sort</code> 默认 <code>created_at</code> 倒序，格式为 <code>字段:asc</code> 或 <code>字段:desc</code>，排序字段必须真实存在，否则报「不支持的排序字段：…」。</p>
+<p>三个资源的检索字段不一样，所以三个页面的搜索框能搜到的东西也不一样。渠道只按 <code>name</code> 搜，提示写「搜索渠道名称」；规则按 <code>name</code> 与 <code>metric</code> 搜，提示写「搜索规则名称或指标」；密钥按 <code>name</code> 与 <code>key_prefix</code> 搜，提示写「搜索密钥名称或前缀」。按渠道 ID 或规则 ID 找一条记录，搜索框帮不上忙，只能按名字或类型筛。密钥那一列比较特别：<code>key_prefix</code> 能搜，拿到明文前缀 <code>dh_</code> 开头的那一段就能定位到对应的行。品牌没有列表端点，<code>GET /system/brand-settings</code> 直接返回一行对象，取用规则见 4.1。</p>
 
 <h3 id="hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</h3>
 
-<p>本域只有一个资源在管控名单里：开放平台密钥。它的 <code>PUT</code> 会被关卡拦下，返回一条业务错误，提示走「变更申请 → 审批 → 执行」；<code>DELETE</code>（吊销）与 <code>POST .../rotate</code> 不拦。</p>
-<table>
-  <thead>
-    <tr><th scope="col">资源</th><th scope="col">声明的 <code>change_type</code></th><th scope="col"><code>PUT</code></th><th scope="col"><code>DELETE</code></th></tr>
-  </thead>
-  <tbody>
-      <tr><td>品牌与界面</td><td>无</td><td>放行</td><td>无删除端点</td></tr>
-      <tr><td>通知渠道</td><td>无</td><td>放行</td><td>放行</td></tr>
-      <tr><td>告警规则</td><td>无</td><td>放行</td><td>放行</td></tr>
-      <tr><td>开放平台密钥</td><td><code>apikey</code></td><td>拦截</td><td>放行（吊销）</td></tr>
-  </tbody>
-</table>
+<p>本域只有一个资源在管控名单里：开放平台密钥。它的 <code>PUT</code> 会被关卡拦下，返回一条业务错误，提示走「变更申请 → 审批 → 执行」；<code>DELETE</code>（吊销）与 <code>POST .../rotate</code> 不拦。品牌与界面、通知渠道、告警规则都没有声明的 <code>change_type</code>，<code>PUT</code> 与 <code>DELETE</code> 都放行；品牌没有删除端点。</p>
 <p>关卡的名单由配置项 <code>CHANGE_APPROVAL_RESOURCES</code> 决定，默认四项全开：<code>route</code>、<code>quota</code>、<code>credential</code>、<code>apikey</code>。把它改成空数组，整个管控关卡关闭，本域的密钥 <code>PUT</code> 也就直接放行了。</p>
-<p>同一条业务规则在这里有两处实现。密钥的 <code>CrudSpec</code> 上挂着 <code>govern_delete=False</code>，但密钥的 <code>DELETE</code> 是手写路由，函数体里根本没有关卡调用，这个标志在那条路径上不起作用。</p>
-<p>管控之外还有一条反向的路：变更申请的执行动作可以按快照覆盖 <code>api_keys</code> 的一批字段，目标类型就是 <code>apikey</code>。密钥的改因此可以绕开 <code>PUT</code> 走审批流程完成。这一段的机制，模块 08 一篇讲得最细：<a href="/2026/12/27/hub-19-audit/">变更与审计</a>。</p>
+<p>同一条业务规则在这里有两处实现。密钥的 <code>CrudSpec</code> 上挂着 <code>govern_delete=False</code>，但密钥的 <code>DELETE</code> 是手写路由，函数体里根本没有关卡调用，这个标志在那条路径上不起作用。管控之外还有一条反向的路：变更申请的执行动作可以按快照覆盖 <code>api_keys</code> 的一批字段，目标类型就是 <code>apikey</code>。密钥的改因此可以绕开 <code>PUT</code> 走审批流程完成。这一段的机制，模块 08 一篇讲得最细：<a href="/2026/12/27/hub-19-audit/">变更与审计</a>。</p>
 
 <h2 id="hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</h2>
 
@@ -631,18 +521,7 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 
 <h3 id="hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">本域拿到的权限</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>platform_admin</code> 平台超管</td><td>全部 9 个</td></tr>
-      <tr><td><code>org_admin</code> 组织管理员</td><td>全部 9 个</td></tr>
-      <tr><td><code>operator</code> 运营</td><td>无</td></tr>
-      <tr><td><code>auditor</code> 审计员</td><td>无</td></tr>
-      <tr><td><code>member</code> 普通成员</td><td>只有 <code>system:apikey:read</code></td></tr>
-  </tbody>
-</table>
+<p>五个内置角色在本域的覆盖是：<code>platform_admin</code> 与 <code>org_admin</code> 拿到全部 9 个权限点；<code>operator</code> 与 <code>auditor</code> 一个都没有；<code>member</code> 只有 <code>system:apikey:read</code>。</p>
 <p>运营角色的权限范围是 <code>overview:</code>、<code>catalog:</code>、<code>routing:</code>、<code>traffic:</code>、<code>observability:</code> 五个前缀的展开，里面没有 <code>system:</code>。审计员是 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 三段展开，同样不含 <code>system:</code>。这两个角色在本域连列表都看不到。</p>
 <p>普通成员只拿到 <code>system:apikey:read</code>。这一条码让他们能读到密钥的前缀、名称、授权范围与最近使用记录，读不到 <code>key_hash</code>——读取模型里根本没有这一列，摘要只在库里与网关比对那一侧出现。</p>
 <p>超管有两处旁路。权限校验那层走 <code>is_super_admin</code> 短路，直接放行；数据访问那层放开租户过滤，仓储不追加 <code>organization_id</code> 条件。品牌这一处的后果最明显：超管打开品牌页读到的是全库最新的一行，而不一定是平台级那一行。</p>
@@ -651,18 +530,7 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 
 <h3 id="hub-7-1-页面与字段">7.1 页面与字段</h3>
 
-<p>控制台菜单里有四个页面挂在这个域下。</p>
-<table>
-  <thead>
-    <tr><th scope="col">菜单路径</th><th scope="col">页面</th><th scope="col">形态</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>/system/brand</code></td><td>品牌与界面</td><td>自定义表单页，右边一块实时预览</td></tr>
-      <tr><td><code>/system/channels</code></td><td>通知渠道</td><td>通用 CRUD 页</td></tr>
-      <tr><td><code>/system/alert-rules</code></td><td>告警规则</td><td>通用 CRUD 页</td></tr>
-      <tr><td><code>/system/api-keys</code></td><td>开放平台密钥</td><td>通用 CRUD 页</td></tr>
-  </tbody>
-</table>
+<p>控制台菜单里有四个页面挂在这个域下：<code>/system/brand</code> 是品牌与界面，自定义表单页，右边一块实时预览；<code>/system/channels</code> 是通知渠道，通用 CRUD 页；<code>/system/alert-rules</code> 是告警规则，通用 CRUD 页；<code>/system/api-keys</code> 是开放平台密钥，通用 CRUD 页。</p>
 <p>品牌页是手写的表单：一次 GET 拿到当前配置，改完整条 PUT 回去。它没有新增与删除按钮——编辑即覆盖。表单字段是三个地址（<code>logo_url</code>、<code>favicon_url</code>、<code>login_bg_url</code>）、一个颜色选择器加文本框（<code>primary_color</code>）、一个主题下拉、一个页脚文案输入框，加上 <code>custom_css</code>、<code>custom_js</code> 与 <code>extra</code> 三块文本域。预览卡片实时显示标识、主色条与页脚，页脚下面写着「预览仅用于确认配置内容，实际生效需刷新页面」。</p>
 <p>三个通用 CRUD 页的列各自是：渠道页有渠道名称、渠道类型、配置参数、状态、默认渠道、最近测试、创建时间；规则页有规则名称、监控指标、比较符、阈值、持续时长、告警级别、是否启用、通知渠道、静默窗口、创建时间；密钥页有密钥名称、密钥前缀、授权范围、状态、过期时间、最近使用、最近来源 IP、创建时间。密钥页顶部挂了一条黄色提示条，把三件事说清楚：密钥修改受变更管控，名称与授权范围的调整要走「变更申请 → 审批 → 执行」；轮换与吊销不受该流程限制；吊销是密钥泄露后的应急止血通道。</p>
 
@@ -690,13 +558,13 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
   </tbody>
 </table>
 <p>JSON 字段为什么走弹窗：编辑时后端回填的是对象，直接塞进文本框会显示成 <code>[object Object]</code>。弹窗里统一先把值转成 JSON 文本，提交时再发回去。分工是「新建时随主表单一次填完，编辑时按字段逐个维护」。</p>
-<p>密钥页没有编辑按钮，也没有删除按钮。资源描述符里把 <code>editable</code> 与 <code>deletable</code> 两个开关都关了，理由写在注释里：修改受变更管控，后端会拒绝直接更新，所以名称与授权范围的调整要走变更申请；删除语义在这个域里是吊销，需要明确提示，所以另开一个带确认的动作。</p>
-<p>创建与轮换成功后，响应里的明文由一个弹窗承接。这个弹窗是整条链上唯一能显示明文的地方，错过就只能再轮换一次。</p>
+<p>密钥页没有编辑按钮，也没有删除按钮。资源描述符里把 <code>editable</code> 与 <code>deletable</code> 两个开关都关了，理由写在注释里：修改受变更管控，后端会拒绝直接更新，所以名称与授权范围的调整要走变更申请；删除语义在这个域里是吊销，需要明确提示，所以另开一个带确认的动作。创建与轮换成功后，响应里的明文由一个弹窗承接。这个弹窗是整条链上唯一能显示明文的地方，错过就只能再轮换一次。</p>
 
 <h2 id="hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</h2>
 
 <h3 id="hub-8-1-出向与入向的外键">8.1 出向与入向的外键</h3>
 
+<p>本域四张表里只有 <code>api_keys</code> 有外键。出向三条：<code>api_keys.quota_id</code> 指向 <code>quotas.id</code>，<code>api_keys.rate_limit_rule_id</code> 指向 <code>rate_limit_rules.id</code>，两者都属于<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>，但额度扣减与限流都不按这两列走；<code>api_keys.created_by</code> 指向 <code>members.id</code>，属于<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>。入向三条：<code>request_logs.api_key_id</code> 与 <code>usage_records.api_key_id</code> 指向本域的密钥表，来自<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>的两张账本；<code>alerts.rule_id</code> 指向 <code>alert_rules.id</code>，来自<a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>的告警实例。品牌表、渠道表、规则表都没有任何外键。</p>
 <table>
   <thead>
     <tr><th scope="col">方向</th><th scope="col">字段</th><th scope="col">指向</th><th scope="col">说明</th></tr>
@@ -710,50 +578,22 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
       <tr><td>入向</td><td><code>alerts.rule_id</code></td><td><code>alert_rules.id</code></td><td>模块 06 · 概览与告警的告警实例</td></tr>
   </tbody>
 </table>
-<p>本域四张表里只有 <code>api_keys</code> 有外键：两条出向指向流量管控的额度与限流规则，一条出向指向组织与账户的成员；三条入向都指向本域的表，两条来自<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>的两张账本，一条来自<a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>的告警实例。品牌表、渠道表、规则表都没有任何外键。</p>
 <p><code>api_keys.quota_id</code> 这条外键值得单说：它指向 <code>quotas.id</code>，但额度扣减实际认的是 <code>quotas.target_type = "api_key"</code> 加上 <code>target_id</code> 等于密钥 ID。反向记的额度不需要在密钥这边挂引用，两种写法指向同一件事。库里挂着的这条外键没有消费方。告警实例上的 <code>rule_id</code> 是可空外键，规则被删后实例留在库里，这个字段变成悬空引用。</p>
 
 <h3 id="hub-8-2-本域不在配置快照里">8.2 本域不在配置快照里</h3>
 
 <p>数据面通过 <code>GET /internal/gateway-config</code> 拉配置快照，版本号取六张参与下发表的 <code>max(updated_at)</code>——路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略，详见<a href="/2026/12/25/hub-12-overall-architecture/">模块 01 · 总体架构</a>。</p>
-<p>平台设置的四张表一张都不在这六张里，因此本域的任何改动都不推进 <code>config_version</code>，数据面也不会因为改了品牌或告警规则而重新拉配置。</p>
-<p>这不构成问题，原因是这四张表的使用方都不在数据面上：品牌给浏览器渲染，告警规则由控制面内部的求值服务读，通知渠道由控制面内部的通知服务读，密钥是调用方自己持有的凭据。唯一一条间接的关联是 <code>api_keys.quota_id</code> 与 <code>api_keys.rate_limit_rule_id</code> 指向的两张表都在快照里——改额度或改限流规则会推进版本号，改密钥本身不会。</p>
+<p>平台设置的四张表一张都不在这六张里，因此本域的任何改动都不推进 <code>config_version</code>，数据面也不会因为改了品牌或告警规则而重新拉配置。这不构成问题，原因是这四张表的使用方都不在数据面上：品牌给浏览器渲染，告警规则由控制面内部的求值服务读，通知渠道由控制面内部的通知服务读，密钥是调用方自己持有的凭据。唯一一条间接的关联是 <code>api_keys.quota_id</code> 与 <code>api_keys.rate_limit_rule_id</code> 指向的两张表都在快照里——改额度或改限流规则会推进版本号，改密钥本身不会。</p>
 
 <h2 id="hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</h2>
 
 <h3 id="hub-9-1-刻意不管的部分">9.1 刻意不管的部分</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">不做什么</th><th scope="col">交给谁</th><th scope="col">代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>登录页的品牌版本管理</td><td>无</td><td>品牌改完就是新的，没有回退到旧版本的入口</td></tr>
-      <tr><td>渠道健康巡检与自动切换</td><td>值班人员人工盯</td><td>渠道挂了要人工发现，<code>last_test_at</code> 只是登记时间不是健康结论</td></tr>
-      <tr><td>告警升级与值班排班</td><td>外部值班系统</td><td>通知到了收件人就结束，没有「十分钟没人认就升级」这一层</td></tr>
-      <tr><td>密钥到期提醒</td><td>接入方自己看 <code>expires_at</code></td><td>到期的密钥不会收到任何通知</td></tr>
-      <tr><td>登录方式的扩展</td><td>平台自身的账号体系</td><td>本域不涉及多因子与单点登录，只管界面外观</td></tr>
-      <tr><td>渠道消息模板与富文本</td><td>通知服务的载荷格式</td><td>渠道只负责把载荷原样发出去，文案不在这里配</td></tr>
-  </tbody>
-</table>
-<p>这六项的方向一致：本域只提供「声明」，执行、升级、巡检、提醒都留给别处或留给人。</p>
+<p>本域只提供「声明」，执行、升级、巡检、提醒都留给别处或留给人。它不管登录页的品牌版本管理，品牌改完就是新的，没有回退到旧版本的入口；不管渠道健康巡检与自动切换，渠道挂了要人工发现，<code>last_test_at</code> 只是登记时间不是健康结论；不管告警升级与值班排班，通知到了收件人就结束，没有「十分钟没人认就升级」这一层；不管密钥到期提醒，到期的密钥不会收到任何通知；不管登录方式的扩展，多因子与单点登录不属于这个域，它只管界面外观；不管渠道消息模板与富文本，渠道只负责把载荷原样发出去，文案不在这里配。</p>
 
 <h3 id="hub-9-2-已知限制">9.2 已知限制</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">限制</th><th scope="col">表现</th><th scope="col">影响</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>过期时间不自动生效</td><td><code>expires_at</code> 没有任何任务去检查，状态也不会自动变成过期</td><td>过期密钥在库里仍显示为有效，要靠人工吊销</td></tr>
-      <tr><td>密钥状态取值受限</td><td>服务层只写 <code>active</code> 与 <code>revoked</code>，前端字典里的 <code>expired</code> / <code>disabled</code> 不会出现</td><td>想临时停用一把密钥，只能吊销后重建</td></tr>
-      <tr><td>渠道配置缺项只在投递时暴露</td><td>保存时不校验 <code>url</code>、<code>host</code>、<code>to</code> 这些必填项</td><td>配置填错不会当场发现，第一次真发通知时报错</td></tr>
-      <tr><td>密钥前缀没有唯一约束</td><td><code>key_prefix</code> 只是普通索引，创建时也不查重</td><td>靠 32 字节随机源保证几乎不撞，撞了也不会被拦住</td></tr>
-      <tr><td>密钥最近使用时间记的是业务时间</td><td><code>last_used_at</code> 取数据面回传的业务发生时间，不是服务端当前时间</td><td>排查「最近用过没有」时看到的时间与调用方时钟相关</td></tr>
-      <tr><td>品牌地址不做可达性检查</td><td><code>logo_url</code>、<code>favicon_url</code>、<code>login_bg_url</code> 只存字符串，不验证图片能不能取到</td><td>填错地址时登录页显示空白图标或空白背景</td></tr>
-      <tr><td>清空品牌字段不生效</td><td>仓储跳过 <code>None</code> 值，<code>null</code> 不会覆盖旧值</td><td>控制台清空 Logo 后库里原值还在</td></tr>
-  </tbody>
-</table>
+<p>过期时间不自动生效：<code>expires_at</code> 没有任何任务去检查，状态也不会自动变成过期，过期密钥在库里仍显示为有效，要靠人工吊销。密钥状态取值受限：服务层只写 <code>active</code> 与 <code>revoked</code>，前端字典里的 <code>expired</code> / <code>disabled</code> 不会出现，想临时停用一把密钥，只能吊销后重建。渠道配置缺项只在投递时暴露：保存时不校验 <code>url</code>、<code>host</code>、<code>to</code> 这些必填项，配置填错不会当场发现，第一次真发通知时报错。密钥前缀没有唯一约束：<code>key_prefix</code> 只是普通索引，创建时也不查重，靠 32 字节随机源保证几乎不撞，撞了也不会被拦住。密钥最近使用时间记的是业务时间：<code>last_used_at</code> 取数据面回传的业务发生时间，不是服务端当前时间，排查「最近用过没有」时看到的时间与调用方时钟相关。品牌地址不做可达性检查：<code>logo_url</code>、<code>favicon_url</code>、<code>login_bg_url</code> 只存字符串，不验证图片能不能取到，填错地址时登录页显示空白图标或空白背景。清空品牌字段不生效：仓储跳过 <code>None</code> 值，<code>null</code> 不会覆盖旧值，控制台清空 Logo 后库里原值还在。</p>
 
 <h3 id="hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</h3>
 
@@ -762,7 +602,19 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 <p><strong>读契约与写契约不是一套。</strong> 密钥的三个读接口与两个写接口用的响应模型不一样：列表与详情返回 <code>ApiKeyRead</code>，创建与轮换返回继承自它的 <code>ApiKeyCreated</code>，多一个 <code>key</code> 字段装一次性明文。读模型里没有 <code>key_hash</code>，也没有明文——摘要只在库与网关比对那一侧出现，控制台永远看不到它。</p>
 <p><strong>品牌页和登录页读的不是同一行。</strong> 公开接口的候选集只有平台级那几行——它的仓储按「组织 ID 为空」过滤，所以组织级那几行它一行也看不到；控制台接口的候选集是当前组织的几行，超管才是全库。两边的候选集基本不重叠：种子数据写的是平台级那一行，所以默认部署下登录页有品牌，而任何组织的管理员打开品牌页看到的是另一行（没有就新建一行），改它登录页不会跟着变。超管更极端——它的候选集是全库，<code>PUT</code> 改的是全库里 <code>created_at</code> 最新那一行，这一行属于哪个组织与改的人是哪个组织无关。</p>
 <p><strong>吊销密钥走的是 <code>DELETE</code>。</strong> 路径是删除，动作是置 <code>status = "revoked"</code>，不是软删标记置位。这一行的历史仍在库里，列表里也仍看得见。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界">1.1 域的边界</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-四张表-各自记什么">2. 数据模型：四张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-brand-settings-品牌与界面定制">2.1 `brand_settings`：品牌与界面定制</a><a class="reading-toc-link level-3" href="#hub-2-2-notify-channels-通知与告警渠道">2.2 `notify_channels`：通知与告警渠道</a><a class="reading-toc-link level-3" href="#hub-2-3-alert-rules-异常告警规则">2.3 `alert_rules`：异常告警规则</a><a class="reading-toc-link level-3" href="#hub-2-4-api-keys-开放平台密钥">2.4 `api_keys`：开放平台密钥</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-枚举约束只覆盖两个字段">3.1 枚举约束只覆盖两个字段</a><a class="reading-toc-link level-3" href="#hub-3-2-自由字符串-后端只负责存">3.2 自由字符串：后端只负责存</a><a class="reading-toc-link level-3" href="#hub-3-3-默认值与-json-列">3.3 默认值与 JSON 列</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-品牌与界面-单例靠取用规则维持-不靠约束">4.1 品牌与界面：单例靠取用规则维持，不靠约束</a><a class="reading-toc-link level-3" href="#hub-4-2-通知渠道-写入侧只查一条">4.2 通知渠道：写入侧只查一条</a><a class="reading-toc-link level-3" href="#hub-4-3-告警规则-写入的字段与被读的字段不是同一批">4.3 告警规则：写入的字段与被读的字段不是同一批</a><a class="reading-toc-link level-3" href="#hub-4-4-开放平台密钥-明文一次性-状态两态">4.4 开放平台密钥：明文一次性，状态两态</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-页面与字段">7.1 页面与字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-本域不在配置快照里">8.2 本域不在配置快照里</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a></nav></details></aside>
+
+<h2 id="hub-10-总结">10. 总结</h2>
+
+<h3 id="hub-10-1-这一域换来了什么">10.1 这一域换来了什么</h3>
+
+<p>平台设置域交付的是四类声明，四类声明各自有一个明确的读方。品牌声明给浏览器渲染，渠道声明给通知服务投递，规则声明给概览域求值，密钥声明给数据面比对。声明与执行分开之后，管理员改一次配置就能改变一处行为，不必碰数据面、不必重启服务；反过来，控制台里看不到执行结果，配置写错也不会当场报错。</p>
+<p>这套结构的价值在于把「平台级配置」与「业务数据」隔开。品牌、渠道、规则、密钥都不进配置快照，数据面不会因为改品牌或改告警规则而重新拉配置；它们的使用方都在控制面内部或浏览器一侧，伸缩节奏与流量无关。读这一域时，先看一个字段有没有读方，比看控制台上有几个输入框更准。</p>
+
+<h3 id="hub-10-2-代价与适用边界">10.2 代价与适用边界</h3>
+
+<p>代价集中在「声明与执行之间没有校验」这件事上。渠道的 <code>config</code> 缺项只在投递时暴露，规则 <code>metric</code> 写错只会让规则永远不命中，密钥 <code>expires_at</code> 过期不会自动失效，品牌字段清空会被仓储跳过，登录页与控制台还可能读的不是同一行。这些接缝不会在保存时报错，只会在投递、求值、鉴权或渲染那一刻显形；排查时要按「谁读这个字段」去找，而不是按页面找。</p>
+<p>这套模型适合「配置由管理员低频维护、执行方在控制面内部或数据面」的平台。只有一个团队、一套渠道、一把密钥时，四张表与九个权限点带来的配置成本高于收益，把配置写进部署文件更直接；需要渠道健康巡检、密钥到期提醒、告警升级排班时，这些能力不在本域，得由外部系统或人工补上。判断这四张表是否值得维护，有一个简单的问题：改完一条配置之后，能不能在不问当事人的情况下，从投递记录、告警实例或调用明细里验证它真的生效了。能验证，声明就有对象；验证不了，配置就只是控制台上的一行字。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-0-目录">0. 目录</a><a class="reading-toc-link level-3" href="#hub-0-1-章节导航">0.1 章节导航</a><a class="reading-toc-link level-2" href="#hub-1-这个域在链路上管哪一段">1. 这个域在链路上管哪一段</a><a class="reading-toc-link level-3" href="#hub-1-1-域的边界">1.1 域的边界</a><a class="reading-toc-link level-3" href="#hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</a><a class="reading-toc-link level-3" href="#hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</a><a class="reading-toc-link level-2" href="#hub-2-数据模型-四张表-各自记什么">2. 数据模型：四张表，各自记什么</a><a class="reading-toc-link level-3" href="#hub-2-1-brand-settings-品牌与界面定制">2.1 `brand_settings`：品牌与界面定制</a><a class="reading-toc-link level-3" href="#hub-2-2-notify-channels-通知与告警渠道">2.2 `notify_channels`：通知与告警渠道</a><a class="reading-toc-link level-3" href="#hub-2-3-alert-rules-异常告警规则">2.3 `alert_rules`：异常告警规则</a><a class="reading-toc-link level-3" href="#hub-2-4-api-keys-开放平台密钥">2.4 `api_keys`：开放平台密钥</a><a class="reading-toc-link level-2" href="#hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</a><a class="reading-toc-link level-3" href="#hub-3-1-枚举约束只覆盖两个字段">3.1 枚举约束只覆盖两个字段</a><a class="reading-toc-link level-3" href="#hub-3-2-自由字符串-后端只负责存">3.2 自由字符串：后端只负责存</a><a class="reading-toc-link level-3" href="#hub-3-3-默认值与-json-列">3.3 默认值与 JSON 列</a><a class="reading-toc-link level-2" href="#hub-4-写入侧规则-唯一性-校验与状态流转">4. 写入侧规则：唯一性、校验与状态流转</a><a class="reading-toc-link level-3" href="#hub-4-1-品牌与界面-单例靠取用规则维持-不靠约束">4.1 品牌与界面：单例靠取用规则维持，不靠约束</a><a class="reading-toc-link level-3" href="#hub-4-2-通知渠道-写入侧只查一条">4.2 通知渠道：写入侧只查一条</a><a class="reading-toc-link level-3" href="#hub-4-3-告警规则-写入的字段与被读的字段不是同一批">4.3 告警规则：写入的字段与被读的字段不是同一批</a><a class="reading-toc-link level-3" href="#hub-4-4-开放平台密钥-明文一次性-状态两态">4.4 开放平台密钥：明文一次性，状态两态</a><a class="reading-toc-link level-2" href="#hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</a><a class="reading-toc-link level-3" href="#hub-5-1-端点清单">5.1 端点清单</a><a class="reading-toc-link level-3" href="#hub-5-2-列表-搜索与分页的约定">5.2 列表、搜索与分页的约定</a><a class="reading-toc-link level-3" href="#hub-5-3-变更管控落在哪几处">5.3 变更管控落在哪几处</a><a class="reading-toc-link level-2" href="#hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</a><a class="reading-toc-link level-3" href="#hub-6-1-本域的权限点">6.1 本域的权限点</a><a class="reading-toc-link level-3" href="#hub-6-2-角色覆盖与超管旁路">6.2 角色覆盖与超管旁路</a><a class="reading-toc-link level-2" href="#hub-7-控制台-这个域长什么样">7. 控制台：这个域长什么样</a><a class="reading-toc-link level-3" href="#hub-7-1-页面与字段">7.1 页面与字段</a><a class="reading-toc-link level-3" href="#hub-7-2-表单里的特殊字段与行内动作">7.2 表单里的特殊字段与行内动作</a><a class="reading-toc-link level-2" href="#hub-8-跨域耦合-外键-配置快照与版本号">8. 跨域耦合：外键、配置快照与版本号</a><a class="reading-toc-link level-3" href="#hub-8-1-出向与入向的外键">8.1 出向与入向的外键</a><a class="reading-toc-link level-3" href="#hub-8-2-本域不在配置快照里">8.2 本域不在配置快照里</a><a class="reading-toc-link level-2" href="#hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</a><a class="reading-toc-link level-3" href="#hub-9-1-刻意不管的部分">9.1 刻意不管的部分</a><a class="reading-toc-link level-3" href="#hub-9-2-已知限制">9.2 已知限制</a><a class="reading-toc-link level-3" href="#hub-9-3-代码里那些不显然的事实">9.3 代码里那些不显然的事实</a><a class="reading-toc-link level-2" href="#hub-10-总结">10. 总结</a><a class="reading-toc-link level-3" href="#hub-10-1-这一域换来了什么">10.1 这一域换来了什么</a><a class="reading-toc-link level-3" href="#hub-10-2-代价与适用边界">10.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/27/hub-20-organization-and-account/"><small>← 上一篇</small><span>组织与账户</span></a></div><div><a href="/2026/12/27/hub-22-operations-support/"><small>下一篇 →</small><span>运营支持</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>

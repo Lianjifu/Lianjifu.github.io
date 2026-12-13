@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>业务 03 · 四类使用者与权限边界 | 企智搭 · 管理中枢产品设计手记</title>
-  <meta name="description" content="四类使用者各有自己要回答的问题，也各有够不着的地方。这一篇讲他们分别能看什么、能改什么，以及同一个页面为什么在四个人眼里不是同一个东西。权限点怎么编码、租户怎么隔离，另见 [业务 04 · 租户与权限模型](/2026/12/23/hub-04-tenancy-and-rbac/)。">
+  <meta name="description" content="权限边界不是给页面加几个隐藏按钮，而是让每一个动作都能落到一个具体的人身上。四类使用者的划分，划的正是这条线。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="业务 03 · 四类使用者与权限边界">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/23/hub-03-user-roles/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="四类使用者各有自己要回答的问题，也各有够不着的地方。这一篇讲他们分别能看什么、能改什么，以及同一个页面为什么在四个人眼里不是同一个东西。权限点怎么编码、租户怎么隔离，另见 [业务 04 · 租户与权限模型](/2026/12/23/hub-04-tenancy-and-rbac/)。">
+  <meta property="og:description" content="权限边界不是给页面加几个隐藏按钮，而是让每一个动作都能落到一个具体的人身上。四类使用者的划分，划的正是这条线。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-23T10:00:00.000Z">
@@ -206,74 +206,53 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
+<p>一个十来人的团队刚开始用控制台时，通常只开一个管理员账号。谁要看用量，用这个账号登；谁要改路由，也用这个账号登；哪天要查一条审计记录，还是这个账号。密码放在共享文档里，登录短信转发到群里。半年后，一条路由规则在凌晨被改错，流量打到了错误的模型上。值班的人翻审计日志，只看到「管理员在 02:17 修改了路由」，至于这个管理员是张三、李四还是某个自动化脚本，日志里没有答案。</p>
+<p>这不是审计日志写得不细，是这套账号体系从一开始就没有把「谁」区分开。共享账号把三类动作混在了一起：看数据、改配置、批改动。三类动作的风险不一样，需要的权限也不一样，可它们共用同一个身份。一旦出事，追责只能停在「有人改过」这一层，再往下就断了。</p>
 <blockquote>
-  <p>四类使用者各有自己要回答的问题，也各有够不着的地方。这一篇讲他们分别能看什么、能改什么，以及同一个页面为什么在四个人眼里不是同一个东西。权限点怎么编码、租户怎么隔离，另见 <a href="/2026/12/23/hub-04-tenancy-and-rbac/">业务 04 · 租户与权限模型</a>。</p>
+  <p>权限边界不是给页面加几个隐藏按钮，而是让每一个动作都能落到一个具体的人身上。四类使用者的划分，划的正是这条线。</p>
 </blockquote>
 <hr>
 
-<h2 id="hub-1-平台上有四类使用者">1. 平台上有四类使用者</h2>
+<h2 id="hub-1-一个账号所有人用的后果">1. 一个账号所有人用的后果</h2>
 
-<h3 id="hub-1-1-四个角色各自要回答的问题">1.1 四个角色各自要回答的问题</h3>
+<p>共享账号只是表象，底下缺的是一套能把动作拆开的模型。拆不开，平台上有多少功能都补不上这个洞。</p>
 
-<p>坐进控制台的只有一种身份：成员。开放平台密钥不是使用者，它跑在服务端的进程里，库里只存哈希，没有任何界面能让它点按钮。把密钥这一类排除掉，按「每天要回答什么问题」分，剩下四类使用者；此外还有一类只领一把钥匙的普通成员，权限点只有三条，凑不进前面任何一类，单独列出来。</p>
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">权限码</th><th scope="col">每天要回答的问题</th><th scope="col">覆盖的业务域</th><th scope="col">能做什么</th><th scope="col">数据范围</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>平台超管</td><td><code>platform_admin</code></td><td>哪个租户的通道在出事</td><td>十个域全部</td><td>读写</td><td>跨租户</td></tr>
-      <tr><td>组织管理员</td><td><code>org_admin</code></td><td>本组织的人和账归谁管</td><td>十个域，组织本身除外</td><td>读写</td><td>本组织</td></tr>
-      <tr><td>运营</td><td><code>operator</code></td><td>这条链路为什么慢、为什么错</td><td>概览、模型资源、路由策略、流量管控、观测与成本</td><td>前五域读写</td><td>本组织</td></tr>
-      <tr><td>审计员</td><td><code>auditor</code></td><td>谁在什么时候动了什么</td><td>安全合规、变更与审计、观测与成本</td><td>只读</td><td>本组织</td></tr>
-      <tr><td>普通成员</td><td><code>member</code></td><td>我这把钥匙调了多少、花了多少</td><td>概览、密钥、站内通知三处</td><td>只读</td><td>本组织</td></tr>
-  </tbody>
-</table>
-<p>前四行是这篇标题里的「四类」。普通成员是第五种身份：他的三个点分别落在概览、平台设置、运营支持三个域里，跟前四类都不是一回事。</p>
-<p>一个人可以同时担多个角色。成员与角色之间是多对多的关联表，同一个人身上同时挂着运营与审计员两个角色时，他在控制台里能读的东西是两份清单的并集——安全合规那几页他能看到，模型目录那几页他也能改。</p>
+<h3 id="hub-1-1-三类动作被压成同一个身份">1.1 三类动作被压成同一个身份</h3>
 
-<h3 id="hub-1-2-角色是权限点的集合-不是职位名称">1.2 角色是权限点的集合，不是职位名称</h3>
+<p>看数据、改配置、批改动，这三类动作在风险上差得很远。看数据错了，最多是报表难看；改配置错了，线上调用立刻受影响；批改动错了，一次放行可能把前面所有关卡都绕过去。共享账号把这三类动作压成同一个身份，等于让每个登录的人同时拥有最高风险的那一类权限。</p>
+<p>更麻烦的是，权限一旦压平，事后就无法还原当时的意图。谁在什么时候看了哪个租户的账、谁把一条路由从 A 改到 B、谁批准了这次改动，这些问题在共享账号下都只剩一个答案：管理员。审计日志能记下动作，记不下动作背后的人。</p>
 
-<p>平台上的「角色」是一份权限点清单。68 个权限点按业务域编码，一个动作一个码，码表是唯一事实源：控制面初始化时把它写进 <code>permissions</code> 表，接口按 code 校验，前端菜单按同一批 code 过滤。</p>
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">清单怎么来的</th><th scope="col">展开后有多少个点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>平台超管</td><td>全部 68 条</td><td>68</td></tr>
-      <tr><td>组织管理员</td><td>十个域前缀全展开，剔掉 <code>org:organization:write</code></td><td>67</td></tr>
-      <tr><td>运营</td><td><code>overview:</code> <code>catalog:</code> <code>routing:</code> <code>traffic:</code> <code>observability:</code> 五个前缀</td><td>29</td></tr>
-      <tr><td>审计员</td><td><code>security:</code> <code>audit:</code> <code>observability:</code> 三个前缀，再去掉写权限与审批、执行</td><td>10</td></tr>
-      <tr><td>普通成员</td><td>三条固定</td><td>3</td></tr>
-  </tbody>
-</table>
-<p>这 68 个码的构成本身也有信息：</p>
-<table>
-  <thead>
-    <tr><th scope="col">后缀形态</th><th scope="col">个数</th><th scope="col">例子</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>:read</code></td><td>36</td><td><code>catalog:model:read</code>、<code>observability:logs:read</code></td></tr>
-      <tr><td><code>:write</code></td><td>24</td><td><code>routing:route:write</code>、<code>org:member:write</code></td></tr>
-      <tr><td>动作专用的后缀</td><td>8</td><td><code>overview:alert:ack</code>、<code>catalog:credential:verify</code>、<code>catalog:virtual:publish</code>、<code>audit:change:approve</code>、<code>audit:change:apply</code>、<code>org:member:invite</code>、<code>org:member:import</code>、<code>system:apikey:rotate</code></td></tr>
-  </tbody>
-</table>
-<p>给角色加减权限时，末尾是 <code>:write</code> 的可以按后缀批量处理，那 8 个动作专用的后缀必须逐个点名——按 <code>:write</code> 过滤不会把它们一起带出来。</p>
+<h3 id="hub-1-2-追责没有对象-流程就只剩形式">1.2 追责没有对象，流程就只剩形式</h3>
+
+<p>很多团队意识到问题后，第一反应是加流程：改路由要审批，删密钥要登记。流程加上去了，执行却常常走样，因为流程要求「申请人」和「审批人」是两个具体的人，而账号体系里只有一个「管理员」。申请人填管理员，审批人也填管理员，流程看起来走完了，实际上是自己批自己。</p>
+<p>这不是流程设计得不好，是底下的身份模型撑不起这条流程。变更申请单上有申请人与审批人两栏，前提是系统能区分这两个人；区分不了，两栏就只是两个输入框。</p>
+
+<h3 id="hub-1-3-加一个-超级管理员-解决不了">1.3 加一个「超级管理员」解决不了</h3>
+
+<p>还有一种常见的补法：保留共享账号，另设一个超级管理员，平时不用，出事时再登。这个办法把「谁都能改」变成了「谁都能拿到超级管理员的密码」，风险没有消失，只是换了一个存放位置。</p>
+<p>真正要做的，是把身份、数据范围与操作类型拆成三个独立的维度。身份回答「你是人还是服务」，数据范围回答「你能看到哪个组织的数据」，操作类型回答「这个具体动作你能不能做」。三个维度各自成立，权限边界才立得住。</p>
+
+<h2 id="hub-2-四类使用者">2. 四类使用者</h2>
+
+<p>平台把坐进控制台的身份收窄成一种：成员。开放平台密钥不是使用者，它跑在服务端的进程里，库里只存哈希，没有任何界面能让它点按钮。把密钥排除掉，再按「每天要回答什么问题」分，剩下四类使用者；此外还有一类只领一把钥匙的普通成员，权限点只有三条，凑不进前面任何一类，单独列出来。</p>
+
+<h3 id="hub-2-1-四类人各自要回答的问题">2.1 四类人各自要回答的问题</h3>
+
+<p>平台超管每天问的是「哪个租户的通道在出事」，手里有全部权限点，数据范围跨租户。组织管理员问的是「本组织的人和账归谁管」，权限覆盖十个域，唯独组织本身的创建与注销不在手里。运营问的是「这条链路为什么慢、为什么错」，能读写概览、模型资源、路由策略、流量管控与观测成本五个域。审计员问的是「谁在什么时候动了什么」，只能读安全合规、变更与审计、观测与成本三个域。普通成员问的是「我这把钥匙调了多少、花了多少」，只有概览、密钥与站内通知三处只读权限。</p>
+<p>前四类就是标题里的四类。普通成员是第五种身份，他的三个点分别落在概览、平台设置、运营支持三个域里，跟前四类都不是一回事。一个人可以同时担多个角色，成员与角色之间是多对多的关联表；同一个人同时挂着运营与审计员两个角色时，他在控制台里能读的东西是两份清单的并集，安全合规那几页他能看到，模型目录那几页他也能改。</p>
+<p>五个身份在库里各有一个角色码：<code>platform_admin</code>、<code>org_admin</code>、<code>operator</code>、<code>auditor</code>、<code>member</code>。角色码与中文名是两套索引，接口与种子数据认前一套，界面认后一套。</p>
+
+<h3 id="hub-2-2-角色是权限点的集合-不是职位名称">2.2 角色是权限点的集合，不是职位名称</h3>
+
+<p>平台上的「角色」是一份权限点清单。68 个权限点按业务域编码，一个动作一个码，码表是唯一事实源：控制面初始化时把它写进 <code>permissions</code> 表，接口按 code 校验，前端菜单按同一批 code 过滤。平台超管的清单是全部 68 条；组织管理员是十个域前缀全展开、剔掉 <code>org:organization:write</code> 后的 67 条；运营是 <code>overview:</code>、<code>catalog:</code>、<code>routing:</code>、<code>traffic:</code>、<code>observability:</code> 五个前缀展开的 29 条；审计员是 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 三个前缀、再去掉写权限与审批执行后的 10 条；普通成员只有三条固定权限。</p>
+<p>68 个码的构成本身也有信息。36 个以 <code>:read</code> 结尾，比如 <code>catalog:model:read</code>、<code>observability:logs:read</code>；24 个以 <code>:write</code> 结尾，比如 <code>routing:route:write</code>、<code>org:member:write</code>；剩下 8 个是动作专用后缀，比如 <code>overview:alert:ack</code>、<code>catalog:credential:verify</code>、<code>catalog:virtual:publish</code>、<code>audit:change:approve</code>、<code>audit:change:apply</code>、<code>org:member:invite</code>、<code>org:member:import</code>、<code>system:apikey:rotate</code>。给角色加减权限时，末尾是 <code>:write</code> 的可以按后缀批量处理，那 8 个动作专用的必须逐个点名——按 <code>:write</code> 过滤不会把它们一起带出来。</p>
 <p>角色本身可以另建。<code>roles</code> 表上有 <code>code</code>、<code>name</code>、<code>scope</code>、<code>is_system</code> 四个字段，角色与权限点的关联存在 <code>role_permissions</code> 表里，成员与角色的关联存在 <code>member_roles</code> 表里，两者都带唯一约束。把「运营」复制一份、去掉流量管控那一个域，就得到一个只管模型接入的角色。内置角色的权限是锁死的：给内置角色改权限，接口直接抛「内置角色不允许修改权限」，改法只能是新建一个角色。</p>
 <p><code>scope</code> 字段只有 <code>platform</code> 与 <code>org</code> 两种取值，<code>roles</code> 表上 <code>organization_id</code> 为空的行是平台内置角色，内置角色因此能挂到任何一个租户的成员身上。这个字段写的是角色是不是平台级，与「能点开哪些页面」无关：页面可见性由权限点决定，能不能跨租户由超管身份决定。</p>
 
-<h3 id="hub-1-3-划开四个角色的三条线">1.3 划开四个角色的三条线</h3>
+<h3 id="hub-2-3-划开角色的三条线">2.3 划开角色的三条线</h3>
 
 <p>三类角色之间的差异，靠三条互相独立的线分出来。</p>
-<table>
-  <thead>
-    <tr><th scope="col">线</th><th scope="col">取值</th><th scope="col">决定什么</th><th scope="col">在代码里落在哪</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>身份种类</td><td>成员 / 开放平台密钥</td><td>是人在点界面，还是服务在调通道</td><td>成员走口令登录，密钥只有哈希，明文创建时返回一次</td></tr>
-      <tr><td>数据范围</td><td>跨租户 / 本组织</td><td>读到的数据要不要按组织过滤</td><td>仓储层按 <code>organization_id</code> 注入条件，超管带 <code>cross_tenant=True</code></td></tr>
-      <tr><td>操作类型</td><td>读 / 写 / 8 个动作专用后缀</td><td>一个具体动作能不能做</td><td>接口挂 <code>require_permission</code> 校验，超管绕过</td></tr>
-  </tbody>
-</table>
+<p>第一条是身份种类：是人在点界面，还是服务在调通道。成员走口令登录，密钥只有哈希，明文在创建时返回一次。第二条是数据范围：读到的数据要不要按组织过滤。仓储层按 <code>organization_id</code> 注入条件，超管带 <code>cross_tenant=True</code>，读取跨租户、写入仍归自己所在组织。第三条是操作类型：一个具体动作能不能做。接口挂 <code>require_permission</code> 校验，超管绕过。</p>
 <div class="mermaid">
 flowchart TB
   U[一个人或一个服务] --> K{身份种类}
@@ -288,31 +267,21 @@ flowchart TB
   O -->|写| O2[24 个写权限点]
   O -->|动作专用| O3[确认 / 验证 / 发布 / 审批 / 执行\n邀请 / 导入 / 轮换]
 </div>
-<p>职位名称不进授权。把一个人的 <code>job_title</code> 从「运维工程师」改成「高级运维工程师」，他在控制台里能看到的菜单不会有任何变化。</p>
+<p>职位名称不进授权。把一个人的 <code>job_title</code> 从「运维工程师」改成「高级运维工程师」，他在控制台里能看到的菜单不会有任何变化。权限只认权限点，不认头衔。</p>
 
-<h2 id="hub-2-三个内部角色的一天">2. 三个内部角色的一天</h2>
+<h2 id="hub-3-三个内部角色的一天">3. 三个内部角色的一天</h2>
 
-<p>平台超管、组织管理员、运营、审计员这四个人里，谁也替代不了另外三个。下面这张表按同一天的四个时刻对齐三个内部角色。</p>
-<table>
-  <thead>
-    <tr><th scope="col">时刻</th><th scope="col">平台管理员</th><th scope="col">运营</th><th scope="col">审计员</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>开工</td><td>看全平台汇总，找出哪个租户的调用在掉</td><td>看本组织的告警列表，认领一条</td><td>翻昨天的审计日志，按操作者筛写操作密集的人</td></tr>
-      <tr><td>上午</td><td>给新租户铺模型厂商与模型目录</td><td>改一条限流规则，改完就生效</td><td>把一条可疑改动的前后快照拼出来</td></tr>
-      <tr><td>下午</td><td>巡网关实例的心跳与配置版本</td><td>想改路由规则，被关卡拦在门外</td><td>对着调用明细核对那段时间的错误率</td></tr>
-      <tr><td>傍晚</td><td>核对当天生效的变更执行到哪一步</td><td>给组织管理员发消息：这条得走申请</td><td>写一页结论：该修的、该问的、该追责的</td></tr>
-  </tbody>
-</table>
+<p>平台超管、组织管理员、运营、审计员这四个人里，谁也替代不了另外三个。把同一天的四个时刻排开，差别就出来了。</p>
 
-<h3 id="hub-2-1-平台管理员-跨租户看-判断不等于改数据">2.1 平台管理员：跨租户看，判断不等于改数据</h3>
+<h3 id="hub-3-1-平台管理员-跨租户看-判断不等于改数据">3.1 平台管理员：跨租户看，判断不等于改数据</h3>
 
+<p>开工时，平台管理员看的是全平台汇总，找出哪个租户的调用在掉；上午给新租户铺模型厂商与模型目录；下午巡网关实例的心跳与配置版本；傍晚核对当天生效的变更执行到哪一步。</p>
 <p>超管手上是全部 68 条权限点，接口的权限校验在他这里直接放行。真正约束他的不是权限，是另外两件事。</p>
 <p>一件是数字口径。超管的查询不带组织条件，运营总览上的调用量与成本是全平台汇总；同一个页面在组织管理员眼里是本组织的数。两个数都成立，报给业务方之前得先说清说的是哪一个。</p>
-<p>另一件是写入归属。仓储层把读取与写入分开处理——跨租户只作用在读取范围，新建的数据始终归操作者所在的组织。超管替某个租户建一条路由规则，那条记录挂在这个租户名下，不会因为执行者是超管就变成平台资产；他自己在控制台顺手建的，挂在他自己所属的组织名下。</p>
+<p>另一件是写入归属。仓储层把读取与写入分开处理，跨租户只作用在读取范围，新建的数据始终归操作者所在的组织。超管替某个租户建一条路由规则，那条记录挂在这个租户名下，不会因为执行者是超管就变成平台资产；他自己在控制台顺手建的，挂在他自己所属的组织名下。</p>
 <p>所以超管能造出来的「公共东西」只有一种：组织归属为空的模型厂商与模型目录行。这些行是平台初始化时铺好的，控制台接口没有「设为公共」这个动作，超管在模型资源页看到的公共行是他接手之前就摆在那儿的。</p>
 
-<h3 id="hub-2-2-运营-从一条告警到一次被拦下的改动">2.2 运营：从一条告警到一次被拦下的改动</h3>
+<h3 id="hub-3-2-运营-从一条告警到一次被拦下的改动">3.2 运营：从一条告警到一次被拦下的改动</h3>
 
 <p>运营的一天从告警开始。告警有六个来源，窗口口径并不统一。</p>
 <table>
@@ -329,99 +298,42 @@ flowchart TB
   </tbody>
 </table>
 <p>窗口是「最近 N 秒」的滚动区间，不是对齐的固定桶；<code>duration_seconds</code> 配成 0 或负数也按 60 秒算。成本按天过滤、额度完全不看窗口这两条最容易配错——刚把成本阈值调到很低的人，第一次求值看到的是当天累计金额，规则会立刻响。</p>
-<p>告警看完就轮到动手。运营的权限覆盖模型资源、路由策略、流量管控三个可写的域，这三个域里有两类资源被变更管控挡住。</p>
-<table>
-  <thead>
-    <tr><th scope="col">受管控资源</th><th scope="col">改</th><th scope="col">删</th><th scope="col">运营手上的相关权限点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>路由规则</td><td>拦截</td><td>拦截</td><td><code>routing:route:write</code> 有了，改不动</td></tr>
-      <tr><td>算力额度</td><td>拦截</td><td>拦截</td><td><code>traffic:quota:write</code> 有了，改不动</td></tr>
-      <tr><td>厂商凭证</td><td>拦截</td><td>放行，吊销是应急止血</td><td><code>catalog:credential:write</code></td></tr>
-      <tr><td>开放平台密钥</td><td>拦截</td><td>放行，吊销是应急止血</td><td>没有 <code>system:</code> 域的任何点</td></tr>
-  </tbody>
-</table>
-<p>页面上体现为：路由规则列表页不渲染编辑与删除按钮，行内那个动作叫「变更管控」，点下去给出一句提示，让走「变更申请 → 审批 → 执行」。</p>
+<p>告警看完就轮到动手。运营的权限覆盖模型资源、路由策略、流量管控三个可写的域，这三个域里有两类资源被变更管控挡住：路由规则与算力额度的修改和删除都会被拦，厂商凭证与开放平台密钥的修改被拦、删除放行（吊销是应急止血）。运营手上有 <code>routing:route:write</code> 与 <code>traffic:quota:write</code>，可这两个点有了也改不动，关卡拦的是整条资源的修改动作。页面上体现为：路由规则列表页不渲染编辑与删除按钮，行内那个动作叫「变更管控」，点下去给出一句提示，让走「变更申请 → 审批 → 执行」。</p>
 <p>于是运营的一天会在这里卡住。改不动，下一步是发起变更申请，那需要 <code>audit:change:write</code>——运营的 29 个点里一个 <code>audit:</code> 都没有。运营连申请单都递不上去，这条路要由别人替他走完前两步。</p>
 
-<h3 id="hub-2-3-审计员-读到的是已经发生的改动">2.3 审计员：读到的是已经发生的改动</h3>
+<h3 id="hub-3-3-审计员-读到的是已经发生的改动">3.3 审计员：读到的是已经发生的改动</h3>
 
-<p>审计员手里有两个地方可读：审计日志与变更申请。</p>
-<p>审计日志记的是谁、什么时候、对哪个资源、做了什么，只记成功的写操作，状态码不小于 400 的失败尝试不落这张表。表里的 <code>before</code> 与 <code>after</code> 两列恒为空，<code>result</code> 只写 <code>success</code>。一次改动的前后值不在审计日志里，在变更申请表的前后快照里。</p>
-<table>
-  <thead>
-    <tr><th scope="col">要回答的问题</th><th scope="col">去哪读</th><th scope="col">审计员读得到吗</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>谁在什么时候动了这个资源</td><td>审计日志</td><td>能</td></tr>
-      <tr><td>改前是什么、改后是什么</td><td>变更申请的前后快照</td><td>能</td></tr>
-      <tr><td>这个改动是谁批的</td><td>变更申请的 <code>approver_id</code></td><td>能</td></tr>
-      <tr><td>批完执行了没有</td><td>变更申请的状态</td><td>能</td></tr>
-      <tr><td>要不要执行、要不要回滚</td><td>变更申请</td><td>不能，<code>audit:change:approve</code> 与 <code>audit:change:apply</code> 不在清单里</td></tr>
-  </tbody>
-</table>
-<p>审计员的十个权限点全是读权限。他能拼出一条完整的证据链，也只能在最后一步停手。</p>
+<p>审计员手里有两个地方可读：审计日志与变更申请。开工时翻昨天的审计日志，按操作者筛写操作密集的人；上午把一条可疑改动的前后快照拼出来；下午对着调用明细核对那段时间的错误率；傍晚写一页结论，分该修的、该问的、该追责的。</p>
+<p>审计日志记的是谁、什么时候、对哪个资源、做了什么，只记成功的写操作，状态码不小于 400 的失败尝试不落这张表。表里的 <code>before</code> 与 <code>after</code> 两列恒为空，<code>result</code> 只写 <code>success</code>。一次改动的前后值不在审计日志里，在变更申请表的前后快照里。所以「谁在什么时候动了这个资源」查审计日志，「改前是什么、改后是什么」「这个改动是谁批的」「批完执行了没有」查变更申请；审批人就是变更申请表上的 <code>approver_id</code>。</p>
+<p>审计员的十个权限点全是读权限。他能拼出一条完整的证据链，也只能在最后一步停手：<code>audit:change:approve</code> 与 <code>audit:change:apply</code> 不在清单里，他不知道该不该执行、该怎么回滚。</p>
 <p>还有一处他连页面都进不去：告警列表挂在概览域，要 <code>overview:read</code>。审计员的三个前缀里没有 <code>overview:</code>，侧边栏不给他这一组，路由守卫也会把越界的访问弹回概览首页——那一页同样要 <code>overview:read</code>。审计员想知道线上有没有异常，看的地方是调用明细，不是告警列表。</p>
 
-<h3 id="hub-2-4-三个人各有一块够不着的地方">2.4 三个人各有一块够不着的地方</h3>
+<h3 id="hub-3-4-三个人各有一块够不着的地方">3.4 三个人各有一块够不着的地方</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">够不着的那块</th><th scope="col">找谁</th><th scope="col">交接时靠什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>平台管理员</td><td>这个租户为什么这么配</td><td>租户的运营或组织管理员</td><td>变更申请里的 <code>reason</code> 与前后快照</td></tr>
-      <tr><td>运营</td><td>路由规则与算力额度的实际改动、变更申请、审计日志</td><td>组织管理员</td><td>一条说明，加上一份由别人发起的申请</td></tr>
-      <tr><td>审计员</td><td>审批与执行变更申请</td><td>组织管理员</td><td>一页结论材料</td></tr>
-  </tbody>
-</table>
-<p>平台管理员那一行值得多说一句：他什么点都有，唯独没有业务判断。他能把一条路由规则改掉，却不知道这个租户当初为什么把流量切到那个模型；运营与审计员反过来，看得见改动的后果，动不了改动本身。</p>
+<p>平台管理员够不着的是「这个租户为什么这么配」，得找租户的运营或组织管理员，交接靠变更申请里的 <code>reason</code> 与前后快照。运营够不着的是路由规则与算力额度的实际改动、变更申请与审计日志，得找组织管理员，交接靠一条说明加一份由别人发起的申请。审计员够不着的是审批与执行变更申请，得找组织管理员，交接靠一页结论材料。</p>
+<p>平台管理员那一块值得多说一句：他什么点都有，唯独没有业务判断。他能把一条路由规则改掉，却不知道这个租户当初为什么把流量切到那个模型；运营与审计员反过来，看得见改动的后果，动不了改动本身。</p>
 
-<h2 id="hub-3-业务调用方-大多数人不进来">3. 业务调用方：大多数人不进来</h2>
+<h2 id="hub-4-业务调用方-大多数人不进来">4. 业务调用方：大多数人不进来</h2>
 
-<h3 id="hub-3-1-大多数调用方不进控制台">3.1 大多数调用方不进控制台</h3>
+<h3 id="hub-4-1-大多数调用方不进控制台">4.1 大多数调用方不进控制台</h3>
 
 <p>业务系统的调用发生在服务端。开放平台密钥在库里只存哈希（SHA-256），明文在创建与轮换时各返回一次，此外任何接口都取不回来；列表页认的是明文前 11 位前缀（含 <code>dh_</code>）。</p>
-<p>每次调用落一行调用明细，归属链是三级：先挂到密钥，再挂到创建它的成员，最后挂到组织。链上没有「应用」这一级——中枢里没有应用、没有业务线、没有项目。</p>
-<p>这一条直接决定管理员能回答的成本问题清单。</p>
-<table>
-  <thead>
-    <tr><th scope="col">成本归因问题</th><th scope="col">平台答得了吗</th><th scope="col">从哪答</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>这个组织花了多少</td><td>能</td><td>成本记录汇总</td></tr>
-      <tr><td>这个成员名下花了多少</td><td>能</td><td>用量记录按成员汇总</td></tr>
-      <tr><td>这把密钥花了多少</td><td>能</td><td>调用明细逐行加总</td></tr>
-      <tr><td>这个产品线花了多少</td><td>不能</td><td>平台没有应用这一级，得由业务系统自己带标签</td></tr>
-  </tbody>
-</table>
+<p>每次调用落一行调用明细，归属链是三级：先挂到密钥，再挂到创建它的成员，最后挂到组织。链上没有「应用」这一级——中枢里没有应用、没有业务线、没有项目。这条直接决定管理员能回答的成本问题清单：这个组织花了多少，成本记录汇总能答；这个成员名下花了多少，用量记录按成员汇总能答；这把密钥花了多少，调用明细逐行加总能答；这个产品线花了多少，平台答不了，得由业务系统自己带标签。</p>
 
-<h3 id="hub-3-2-进控制台的那部分人是开发者">3.2 进控制台的那部分人是开发者</h3>
+<h3 id="hub-4-2-进控制台的那部分人是开发者">4.2 进控制台的那部分人是开发者</h3>
 
 <p>少数人会在浏览器里打开控制台，他们拿的是普通成员：三个权限点，一条概览读、一条密钥读、一条站内通知读。</p>
-<p>侧边栏按权限点长出来，这三个点落下来的位置很少。</p>
-<table>
-  <thead>
-    <tr><th scope="col">位置</th><th scope="col">能不能看到</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>概览组的运营总览</td><td>能</td></tr>
-      <tr><td>概览组的异常与告警</td><td>能，只有列表，告警行的确认与静默按钮没有</td></tr>
-      <tr><td>运营支持组的站内通知</td><td>能</td></tr>
-      <tr><td>平台设置组的开放平台密钥</td><td>侧边栏里没有这一组，入口由账号菜单承载，路由照常生成</td></tr>
-      <tr><td>其余所有页签</td><td>不能</td></tr>
-  </tbody>
-</table>
+<p>侧边栏按权限点长出来，这三个点落下来的位置很少：概览组的运营总览能看；异常与告警能看，但只有列表，告警行的确认与静默按钮没有；运营支持组的站内通知能看；平台设置组的开放平台密钥，侧边栏里没有这一组，入口由账号菜单承载，路由照常生成；其余所有页签都不能看。</p>
 <p>平台设置整组在菜单里被标成隐藏，入口挂在账号菜单上，路由照常生成。普通成员在这个域里的权限正好是密钥读，所以这处隐藏对他不是损失。</p>
 
-<h3 id="hub-3-3-开发者在控制台里做不了什么">3.3 开发者在控制台里做不了什么</h3>
+<h3 id="hub-4-3-开发者在控制台里做不了什么">4.3 开发者在控制台里做不了什么</h3>
 
 <p>普通成员能动的对象只有自己的密钥和站内通知。密钥是只读的：新建与修改要 <code>system:apikey:write</code>，轮换要 <code>system:apikey:rotate</code>，两个点都不在清单里。轮换一旦要做，得找有这两个点的人代做，旧密钥在轮换返回时立刻失效，调用方必须同步换新。</p>
 <p>观测与成本域里还有一层：调用指标页的总成本卡片、模型成本构成图、成员成本排行这三块由 <code>observability:cost:read</code> 控制，普通成员看不到，审计员能看到。成本那个接口挂的也是成本读权限，不是指标读权限——同一个域里，看曲线和看金额是两个点。</p>
 
-<h2 id="hub-4-角色之间怎么划界">4. 角色之间怎么划界</h2>
+<h2 id="hub-5-角色之间怎么划界">5. 角色之间怎么划界</h2>
 
-<h3 id="hub-4-1-两条轴-功能域与操作类型">4.1 两条轴：功能域与操作类型</h3>
+<h3 id="hub-5-1-两条轴-功能域与操作类型">5.1 两条轴：功能域与操作类型</h3>
 
 <p>权限点按业务域编码，角色对域的选择与对操作类型的选择互相独立。十个域横排、五个角色竖排，得到一张覆盖矩阵。</p>
 <table>
@@ -443,26 +355,15 @@ flowchart TB
 </table>
 <p>运营那一列是前五个域连成的一段；审计员那一列是后三个域里挑出来的只读片段；普通成员那一列散在三处，每处一个点。矩阵之外还留了第二个维度，同一个域内的读与写可以拆开：运营在观测与成本域读写齐全，在安全合规域一个点都没有。</p>
 
-<h3 id="hub-4-2-五个内置角色各自被削掉了什么">4.2 五个内置角色各自被削掉了什么</h3>
+<h3 id="hub-5-2-五个内置角色各自被削掉了什么">5.2 五个内置角色各自被削掉了什么</h3>
 
 <p>每个内置角色都是一份大清单减去若干项，减法本身就是分工。</p>
-<table>
-  <thead>
-    <tr><th scope="col">角色</th><th scope="col">削掉了什么</th><th scope="col">削掉之后的后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>平台超管</td><td>不削</td><td>他能看能改，但写入仍归自己所在组织，跨租户只作用在读取</td></tr>
-      <tr><td>组织管理员</td><td><code>org:organization:write</code></td><td>组织本身的创建与注销留给平台方，租户不能自己注销自己</td></tr>
-      <tr><td>运营</td><td>后五个域的全部点</td><td>看不到安全合规、变更与审计、组织与账户、平台设置、运营支持</td></tr>
-      <tr><td>审计员</td><td>全部 <code>:write</code>，外加 <code>audit:change:approve</code> 与 <code>audit:change:apply</code></td><td>能看能查，不能改、不能批、不能执行</td></tr>
-      <tr><td>普通成员</td><td>除三条以外的全部</td><td>只能看自己的密钥与站内通知</td></tr>
-  </tbody>
-</table>
-<p>审计员这一行是两层减法：先按 <code>security:</code> <code>audit:</code> <code>observability:</code> 三个前缀展开，再把三个域里的写权限去掉，最后点名去掉审批与执行。审批与执行这两个点不以 <code>:write</code> 结尾，按后缀删不掉，所以内置角色是逐条写死的清单，不是靠规则推出来的。</p>
+<p>平台超管不削，他能看能改，但写入仍归自己所在组织，跨租户只作用在读取。组织管理员削掉 <code>org:organization:write</code>，组织本身的创建与注销留给平台方，租户不能自己注销自己。运营削掉后五个域的全部点，看不到安全合规、变更与审计、组织与账户、平台设置、运营支持。审计员削掉全部 <code>:write</code>，外加 <code>audit:change:approve</code> 与 <code>audit:change:apply</code>，能看能查，不能改、不能批、不能执行。普通成员削掉除三条以外的全部，只能看自己的密钥与站内通知。</p>
+<p>审计员这一行是两层减法：先按 <code>security:</code>、<code>audit:</code>、<code>observability:</code> 三个前缀展开，再把三个域里的写权限去掉，最后点名去掉审批与执行。审批与执行这两个点不以 <code>:write</code> 结尾，按后缀删不掉，所以内置角色是逐条写死的清单，不是靠规则推出来的。</p>
 
-<h3 id="hub-4-3-边界收紧之后留下的三个接缝">4.3 边界收紧之后留下的三个接缝</h3>
+<h3 id="hub-5-3-边界收紧之后留下的三个接缝">5.3 边界收紧之后留下的三个接缝</h3>
 
-<p><strong>接缝一：想改路由的人发不出申请单。</strong> 关卡留的出口只有一条，就是变更申请；发起它要一个专用的权限点，这个点不在运营的清单里，那张申请单他连提交都提交不了。要做出「运营提需求、组织管理员审批」这样的拆分，内置五个角色给不了，得自建一个带变更申请权限的角色。</p>
+<p>第一个接缝：想改路由的人发不出申请单。关卡留的出口只有一条，就是变更申请；发起它要一个专用的权限点，这个点不在运营的清单里，那张申请单他连提交都提交不了。要做出「运营提需求、组织管理员审批」这样的拆分，内置五个角色给不了，得自建一个带变更申请权限的角色。</p>
 <div class="mermaid">
 sequenceDiagram
   participant OP as 运营
@@ -477,12 +378,12 @@ sequenceDiagram
   OA->>API: POST 执行
   API->>GW: 下发新的配置版本
 </div>
-<p><strong>接缝二：申请、审批、执行可以落在同一个人身上。</strong> <code>audit:change:write</code>、<code>audit:change:approve</code>、<code>audit:change:apply</code> 是三个独立的点，组织管理员三个都有，平台超管三个都有。代码只校验状态流转（<code>pending</code> → <code>approved</code> → <code>applied</code>），不校验申请人是不是审批人。想让这两个人不是同一个人，只能自己建角色把点拆开。</p>
-<p><strong>接缝三：看得见日志的人不一定能收尾。</strong> 审计员能读到审计日志里的每一次改动，却既不能审批也不能执行；变更申请在他手上永远停在 <code>approved</code>。这条缝不在概览域，而在变更与审计域本身：读与写的分家，把「查」和「办」切成了两拨人。</p>
+<p>第二个接缝：申请、审批、执行可以落在同一个人身上。<code>audit:change:write</code>、<code>audit:change:approve</code>、<code>audit:change:apply</code> 是三个独立的点，组织管理员三个都有，平台超管三个都有。代码只校验状态流转（<code>pending</code> → <code>approved</code> → <code>applied</code>），不校验申请人是不是审批人。想让这两个人不是同一个人，只能自己建角色把点拆开。</p>
+<p>第三个接缝：看得见日志的人不一定能收尾。审计员能读到审计日志里的每一次改动，却既不能审批也不能执行；变更申请在他手上永远停在 <code>approved</code>。这条缝不在概览域，而在变更与审计域本身：读与写的分家，把「查」和「办」切成了两拨人。</p>
 
-<h2 id="hub-5-同一个页面-不同人看到的东西不一样">5. 同一个页面，不同人看到的东西不一样</h2>
+<h2 id="hub-6-同一个页面-不同人看到的东西不一样">6. 同一个页面，不同人看到的东西不一样</h2>
 
-<h3 id="hub-5-1-侧边栏按权限点长出来">5.1 侧边栏按权限点长出来</h3>
+<h3 id="hub-6-1-侧边栏按权限点长出来">6.1 侧边栏按权限点长出来</h3>
 
 <p>控制台的菜单与路由同源：一份菜单树生成侧边栏，也生成路由表。38 个叶子页签，每个挂一个权限点，谁有那个点，这一项就出现在谁的侧边栏里。平台设置那一组在菜单里标成隐藏，入口由账号菜单承载，路由照常生成，所以侧边栏上实际看得见的是 34 项。</p>
 <table>
@@ -499,7 +400,7 @@ sequenceDiagram
 </table>
 <p>34 与 38 的差就是平台设置那一组。运营看不到平台设置，是因为他的清单里没有 <code>system:</code> 前缀的任何一个点；审计员能看到观测与成本那四项，是因为他的三个前缀里有 <code>observability:</code>。</p>
 
-<h3 id="hub-5-2-页面内部还有第二层差异">5.2 页面内部还有第二层差异</h3>
+<h3 id="hub-6-2-页面内部还有第二层差异">6.2 页面内部还有第二层差异</h3>
 
 <p>菜单是第一层。进到页面里，同一个页面上还有按权限点隐藏的组件与按钮：列表页的新建、编辑、删除三个按钮由「资源自己允不允许」和「这个人有没有写权限点」两个条件同时决定，行内动作则各自带一个权限点。</p>
 <table>
@@ -509,7 +410,7 @@ sequenceDiagram
   <tbody>
       <tr><td>路由规则</td><td>运营</td><td>列表、新建</td><td>编辑与删除按钮，资源定义本身就关掉了这两项，行内只有一个「变更管控」提示</td></tr>
       <tr><td>算力额度</td><td>运营</td><td>列表、新建、查看用量</td><td>编辑与删除按钮</td></tr>
-      <tr><td>厂商凭证</td><td>运营</td><td>列表、编辑、删除</td><td>改的动作到后端会被关卡拦下，删除放行</td></tr>
+      <tr><td>厂商凭证</td><td>运营</td><td>列表、编辑、删除（改要 <code>catalog:credential:write</code>）</td><td>改的动作到后端会被关卡拦下，删除放行</td></tr>
       <tr><td>开放平台密钥</td><td>普通成员</td><td>列表与各列字段</td><td>新建、轮换、吊销三个按钮</td></tr>
       <tr><td>开放平台密钥</td><td>组织管理员</td><td>列表、新建、轮换、吊销</td><td>编辑按钮，这个资源的改动走变更申请</td></tr>
       <tr><td>调用指标</td><td>普通成员</td><td>调用趋势、Token 构成、延迟、成功率</td><td>总成本卡片、模型成本构成、成员成本排行</td></tr>
@@ -519,7 +420,7 @@ sequenceDiagram
 </table>
 <p>最后一行是一处要留意的：网关实例没有单独的写权限点，它的写操作沿用读权限点 <code>traffic:instance:read</code>，而这张表本身是跨租户可见的。拿到运营角色的成员，能改的不只是本组织的实例状态。</p>
 
-<h3 id="hub-5-3-可见性不是数据边界">5.3 可见性不是数据边界</h3>
+<h3 id="hub-6-3-可见性不是数据边界">6.3 可见性不是数据边界</h3>
 
 <p>前面两层差异都属于可见性——页面上少一块、少一个按钮。真正决定数据能不能拿到手的，是接口之后的两道。</p>
 <div class="mermaid">
@@ -531,21 +432,22 @@ flowchart TB
   E --> F[跨租户的数据取不到]
 </div>
 <p>前两步决定看不看得见，第四、五步决定看不看得见也拿不到。前端权限判定那行代码的注释写得很直白：前端只用于界面收敛，后端始终是最终裁决者。绕过菜单直接调接口，后端照样按权限点判定；权限点对了但组织不对，数据依然被过滤掉。</p>
-<p>有四处地方，可见性与数据范围没有严格对齐。</p>
-<table>
-  <thead>
-    <tr><th scope="col">情形</th><th scope="col">表现</th><th scope="col">原因</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>网关实例</td><td>所有租户都能看到全部实例</td><td>这张表被显式设成跨租户可见</td></tr>
-      <tr><td>网关实例的写操作</td><td>沿用读权限点</td><td>没有单独的写权限点</td></tr>
-      <tr><td>公共厂商与模型目录</td><td>所有租户都看得到</td><td>公共行的组织归属为空</td></tr>
-      <tr><td>告警通知的收件人</td><td>可能来自别的组织</td><td>按权限点挑收件人时没有按组织过滤</td></tr>
-  </tbody>
-</table>
-<p>前三处是刻意留的公共面：网关实例是平台级运行状态，厂商与模型目录是所有租户共用的接入面。第四处不是设计，是挑收件人的那一步漏了组织过滤——按 <code>overview:alert:ack</code> 找收件人时，SQL 只过滤权限点与成员状态，不带组织条件。</p>
+<p>有四处地方，可见性与数据范围没有严格对齐。网关实例对所有租户可见，因为这张表被显式设成跨租户可见；网关实例的写操作沿用读权限点，因为没有单独的写权限点；公共厂商与模型目录对所有租户可见，因为公共行的组织归属为空；告警通知的收件人可能来自别的组织，因为按 <code>overview:alert:ack</code> 挑收件人时，SQL 只过滤权限点与成员状态，没带组织条件。</p>
+<p>前三处是刻意留的公共面：网关实例是平台级运行状态，厂商与模型目录是所有租户共用的接入面。第四处不是设计，是挑收件人的那一步漏了组织过滤。</p>
 <p>权限点怎么编码、跨租户访问为什么返回 404 而不是 403、软删与历史追溯怎么留痕，这些机制层面的事留给 <a href="/2026/12/23/hub-04-tenancy-and-rbac/">业务 04 · 租户与权限模型</a>；变更申请与审计日志的完整链路留给 <a href="/2026/12/25/hub-11-change-control-and-audit/">业务 11 · 变更管控与审计追溯</a>。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-1-平台上有四类使用者">1. 平台上有四类使用者</a><a class="reading-toc-link level-3" href="#hub-1-1-四个角色各自要回答的问题">1.1 四个角色各自要回答的问题</a><a class="reading-toc-link level-3" href="#hub-1-2-角色是权限点的集合-不是职位名称">1.2 角色是权限点的集合，不是职位名称</a><a class="reading-toc-link level-3" href="#hub-1-3-划开四个角色的三条线">1.3 划开四个角色的三条线</a><a class="reading-toc-link level-2" href="#hub-2-三个内部角色的一天">2. 三个内部角色的一天</a><a class="reading-toc-link level-3" href="#hub-2-1-平台管理员-跨租户看-判断不等于改数据">2.1 平台管理员：跨租户看，判断不等于改数据</a><a class="reading-toc-link level-3" href="#hub-2-2-运营-从一条告警到一次被拦下的改动">2.2 运营：从一条告警到一次被拦下的改动</a><a class="reading-toc-link level-3" href="#hub-2-3-审计员-读到的是已经发生的改动">2.3 审计员：读到的是已经发生的改动</a><a class="reading-toc-link level-3" href="#hub-2-4-三个人各有一块够不着的地方">2.4 三个人各有一块够不着的地方</a><a class="reading-toc-link level-2" href="#hub-3-业务调用方-大多数人不进来">3. 业务调用方：大多数人不进来</a><a class="reading-toc-link level-3" href="#hub-3-1-大多数调用方不进控制台">3.1 大多数调用方不进控制台</a><a class="reading-toc-link level-3" href="#hub-3-2-进控制台的那部分人是开发者">3.2 进控制台的那部分人是开发者</a><a class="reading-toc-link level-3" href="#hub-3-3-开发者在控制台里做不了什么">3.3 开发者在控制台里做不了什么</a><a class="reading-toc-link level-2" href="#hub-4-角色之间怎么划界">4. 角色之间怎么划界</a><a class="reading-toc-link level-3" href="#hub-4-1-两条轴-功能域与操作类型">4.1 两条轴：功能域与操作类型</a><a class="reading-toc-link level-3" href="#hub-4-2-五个内置角色各自被削掉了什么">4.2 五个内置角色各自被削掉了什么</a><a class="reading-toc-link level-3" href="#hub-4-3-边界收紧之后留下的三个接缝">4.3 边界收紧之后留下的三个接缝</a><a class="reading-toc-link level-2" href="#hub-5-同一个页面-不同人看到的东西不一样">5. 同一个页面，不同人看到的东西不一样</a><a class="reading-toc-link level-3" href="#hub-5-1-侧边栏按权限点长出来">5.1 侧边栏按权限点长出来</a><a class="reading-toc-link level-3" href="#hub-5-2-页面内部还有第二层差异">5.2 页面内部还有第二层差异</a><a class="reading-toc-link level-3" href="#hub-5-3-可见性不是数据边界">5.3 可见性不是数据边界</a></nav></details></aside>
+
+<h2 id="hub-7-总结">7. 总结</h2>
+
+<h3 id="hub-7-1-这套设计换来了什么">7.1 这套设计换来了什么</h3>
+
+<p>四类使用者的划分，换来的是「每个动作都有对象」。平台管理员的对象是整个平台的运行状态，组织管理员的对象是本组织的人与账，运营的对象是本组织的链路，审计员的对象是已经发生的事实，业务调用方的对象是自己那把密钥。五个对象各自对应一份权限清单，清单之外的动作做不了，清单之内的动作留得下痕迹。</p>
+<p>这套设计真正值钱的地方，是它让追责停在一个人身上，而不是停在「管理员」这个统称上。共享账号下查不清的问题——谁看的、谁改的、谁批的——在四类身份下各自有答案。变更申请上的申请人、审批人、执行人三栏也不再是三个输入框，而是三个可以被权限点约束的位置。</p>
+
+<h3 id="hub-7-2-代价与适用边界">7.2 代价与适用边界</h3>
+
+<p>这套划分有代价。内置角色的清单是逐条写死的，加减一个动作就要改代码；运营想发起变更申请，得另建角色；申请人、审批人、执行人可以是同一个人，除非自己把权限点拆开；网关实例的写操作沿用读权限点，组织之间的边界在这张表上并不严格。这些接缝不是疏漏，是当前权限模型的边界。</p>
+<p>它适合「有多个角色需要被区分」的组织。只有一个团队、一个管理员、一把密钥的时候，四类身份带来的收益接近于零，共享账号的便利反而更明显。判断要不要把身份拆开，只需要数一数「谁看的」「谁改的」「谁批的」这三个问题的答案：答案开始出现不同的人，权限边界就有了对象；答案始终是同一个人，这套设施暂时没有用武之地。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#hub-1-一个账号所有人用的后果">1. 一个账号所有人用的后果</a><a class="reading-toc-link level-3" href="#hub-1-1-三类动作被压成同一个身份">1.1 三类动作被压成同一个身份</a><a class="reading-toc-link level-3" href="#hub-1-2-追责没有对象-流程就只剩形式">1.2 追责没有对象，流程就只剩形式</a><a class="reading-toc-link level-3" href="#hub-1-3-加一个-超级管理员-解决不了">1.3 加一个「超级管理员」解决不了</a><a class="reading-toc-link level-2" href="#hub-2-四类使用者">2. 四类使用者</a><a class="reading-toc-link level-3" href="#hub-2-1-四类人各自要回答的问题">2.1 四类人各自要回答的问题</a><a class="reading-toc-link level-3" href="#hub-2-2-角色是权限点的集合-不是职位名称">2.2 角色是权限点的集合，不是职位名称</a><a class="reading-toc-link level-3" href="#hub-2-3-划开角色的三条线">2.3 划开角色的三条线</a><a class="reading-toc-link level-2" href="#hub-3-三个内部角色的一天">3. 三个内部角色的一天</a><a class="reading-toc-link level-3" href="#hub-3-1-平台管理员-跨租户看-判断不等于改数据">3.1 平台管理员：跨租户看，判断不等于改数据</a><a class="reading-toc-link level-3" href="#hub-3-2-运营-从一条告警到一次被拦下的改动">3.2 运营：从一条告警到一次被拦下的改动</a><a class="reading-toc-link level-3" href="#hub-3-3-审计员-读到的是已经发生的改动">3.3 审计员：读到的是已经发生的改动</a><a class="reading-toc-link level-3" href="#hub-3-4-三个人各有一块够不着的地方">3.4 三个人各有一块够不着的地方</a><a class="reading-toc-link level-2" href="#hub-4-业务调用方-大多数人不进来">4. 业务调用方：大多数人不进来</a><a class="reading-toc-link level-3" href="#hub-4-1-大多数调用方不进控制台">4.1 大多数调用方不进控制台</a><a class="reading-toc-link level-3" href="#hub-4-2-进控制台的那部分人是开发者">4.2 进控制台的那部分人是开发者</a><a class="reading-toc-link level-3" href="#hub-4-3-开发者在控制台里做不了什么">4.3 开发者在控制台里做不了什么</a><a class="reading-toc-link level-2" href="#hub-5-角色之间怎么划界">5. 角色之间怎么划界</a><a class="reading-toc-link level-3" href="#hub-5-1-两条轴-功能域与操作类型">5.1 两条轴：功能域与操作类型</a><a class="reading-toc-link level-3" href="#hub-5-2-五个内置角色各自被削掉了什么">5.2 五个内置角色各自被削掉了什么</a><a class="reading-toc-link level-3" href="#hub-5-3-边界收紧之后留下的三个接缝">5.3 边界收紧之后留下的三个接缝</a><a class="reading-toc-link level-2" href="#hub-6-同一个页面-不同人看到的东西不一样">6. 同一个页面，不同人看到的东西不一样</a><a class="reading-toc-link level-3" href="#hub-6-1-侧边栏按权限点长出来">6.1 侧边栏按权限点长出来</a><a class="reading-toc-link level-3" href="#hub-6-2-页面内部还有第二层差异">6.2 页面内部还有第二层差异</a><a class="reading-toc-link level-3" href="#hub-6-3-可见性不是数据边界">6.3 可见性不是数据边界</a><a class="reading-toc-link level-2" href="#hub-7-总结">7. 总结</a><a class="reading-toc-link level-3" href="#hub-7-1-这套设计换来了什么">7.1 这套设计换来了什么</a><a class="reading-toc-link level-3" href="#hub-7-2-代价与适用边界">7.2 代价与适用边界</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/hub-02-uncontrolled-calls/"><small>← 上一篇</small><span>企业直连模型的失控</span></a></div><div><a href="/2026/12/23/hub-04-tenancy-and-rbac/"><small>下一篇 →</small><span>租户与权限模型</span></a></div><a class="article-series-return" href="/categories/hub-platform/">返回企智搭 · 管理中枢产品设计手记 ↗</a></nav>
   </article>

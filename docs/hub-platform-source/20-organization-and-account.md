@@ -1,6 +1,12 @@
 # 模块 09 · 组织与账户
 
-> 组织与账户域管的是控制面里离「人」最近的一段：十张表分成组织结构、人员、授权、商务四组，部门靠物化路径成树，成员靠一次性初始口令入场，角色由权限点拼成，套餐订阅与发票三张表把服务期与账期接到观测与成本域的账本上。
+一家公司把研发部拆成两个部门。管理员在控制台把研发部拖到一个新的上级下面，页面提示保存成功。第二天做权限核对时，他按部门路径查子树，发现原研发部下面的三个小组还挂在旧路径上；再查成员，几个人的部门归属也没有跟着移动。同一周，另一位管理员删掉了一个离职成员，想用同一个用户名重新建号，接口报「用户名已存在」——软删的那一行还占着数据库的唯一约束。
+
+月底财务来对账，发现订阅已经显示到期，额度却还在照常扣；发票停在草稿状态，没有人说得清服务到底停没停。组织管理员想注销本组织，接口回了一句「缺少权限」，可他的角色清单看起来什么都有。
+
+这些都不是操作失误，是组织与账户域在真实操作里露出的接缝：部门树的写入只改被移动的那一行，软删与唯一约束并存，订阅状态与额度扣减各走各的路，内置角色被刻意削掉了一个权限点。十张表各自能建、能改、能删，合起来却有几处「看起来管着、实际不管」的地方。
+
+> 组织与账户域把「人」和「账」收进十张表：组织划边界，部门用物化路径成树，成员与角色分开授权，套餐、订阅与发票把服务期与账期接起来。它的边界不在功能多少，而在哪些动作控制面只登记、哪些动作要等数据面或外部系统确认。
 
 ---
 
@@ -17,6 +23,7 @@
 | 7 | 控制台：这个域长什么样 | 八个页面、表单里的特殊字段与行内动作 | 2 节 |
 | 8 | 跨域耦合：外键、配置快照与版本号 | 出向与入向的外键、租户键缺席的两张关联表 | 2 节 |
 | 9 | 边界：刻意不管什么、已知限制与反直觉之处 | 八项不做的事、十三条限制、几处反直觉的写法 | 3 节 |
+| 10 | 总结：这一域换来了什么、代价在哪 | 人与账的边界、三处接缝与适用规模 | 2 节 |
 
 ### 0.1 章节导航
 
@@ -32,6 +39,7 @@ flowchart TD
   R --> K7[7 控制台]
   R --> K8[8 跨域耦合]
   R --> K9[9 边界与限制]
+  R --> K10[10 总结]
   K4 --> K41[4.1 唯一性]
   K4 --> K42[4.2 部门写入]
   K4 --> K43[4.3 成员写入]
@@ -44,32 +52,21 @@ flowchart TD
 
 ## 1. 这个域在链路上管哪一段
 
+控制面里有五个问题落在本域：登录的人是谁、人挂在哪个租户与哪个部门、他能做哪些动作、这个租户订了什么档位与服务到什么时候、这段时间的钱怎么算。五个问题里，前四个是控制面内部的账，最后一个要把观测与成本域的账本接过来。
+
 ### 1.1 域的边界
 
-控制面里有五个问题落在本域：登录的人是谁、人挂在哪个租户与哪个部门、他能做哪些动作、这个租户订了什么档位与服务到什么时候、这段时间的钱怎么算。
-
-| 本域管的事 | 落在哪几张表 | 不归本域管的事 | 归谁 |
-| --- | --- | --- | --- |
-| 谁在控制台里操作 | `members` | 口令校验、令牌签发与失效 | 认证服务 `app/services/auth.py` |
-| 人属于哪个租户与部门 | `organizations`、`departments` | 部门树的前端渲染与拖拽 | 前端页面 |
-| 每个人能做哪些动作 | `roles`、`permissions` 与两张关联表 | 权限点在页面上怎么显隐 | 前端资源描述符 |
-| 订了什么、服务到什么时候 | `plans`、`subscriptions` | 一次调用花了多少钱 | 观测与成本域（[模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)） |
-| 这段时间的钱怎么算 | `invoices` | 税务合规与电子发票签发 | 财务系统 |
+第一件事是「谁在控制台里操作」，落在 `members`；口令校验、令牌签发与失效不在这里，归认证服务 `app/services/auth.py`。第二件事是「人属于哪个租户与部门」，落在 `organizations` 与 `departments`；部门树在前端怎么渲染、怎么拖拽，归前端页面。第三件事是「每个人能做哪些动作」，落在 `roles`、`permissions` 与两张关联表；权限点在页面上怎么显隐，归前端资源描述符。第四件事是「订了什么、服务到什么时候」，落在 `plans` 与 `subscriptions`；一次调用花了多少钱，归观测与成本域（[模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)）。第五件事是「这段时间的钱怎么算」，落在 `invoices`；税务合规与电子发票签发，归财务系统。
 
 本域不产生用量数据。发票上的每一个数字都来自观测与成本域写下的 `cost_records`，本域只负责把其中的未出账部分汇总成一张发票。控制面其余部分处理的是「配置」，本域处理的是「人」与「账」。
 
-十张表里有三张不带 `organization_id` 列——`organizations` 是租户根表本身，`permissions` 是平台级的权限点码表，`plans` 是平台级的商品目录。仓储层判断要不要注入租户条件，看的就是模型上有没有这一列。
+十张表里有三张不带 `organization_id` 列：`organizations` 是租户根表本身，`permissions` 是平台级的权限点码表，`plans` 是平台级的商品目录。仓储层判断要不要注入租户条件，看的就是模型上有没有这一列。
 
 ### 1.2 它从哪些域取数，往哪些域写
 
-| 方向 | 从哪来 / 往哪去 | 机制 |
-| --- | --- | --- |
-| 入向 · 成本数据 | 观测与成本域的 `cost_records` | 出账时按组织与账期取 `billing_status == "unbilled"` 的记录汇总 |
-| 入向 · 权限点码表 | `app/core/permissions.py` 的种子 | 平台启动时把六十八个权限码写进 `permissions` |
-| 入向 · 巡检触发 | 外部调度器 | 定时调用 `POST /internal/subscription-check`，控制面自己不带调度器 |
-| 出向 · 通知 | 运营支持域的 `notifications`（[模块 11 · 运营支持](/2026/12/27/hub-22-operations-support/)） | 订阅到期与续费提醒各写一条站内通知 |
-| 出向 · 收件人选取 | `members` | 按权限点 `org:billing:write` 反查成员，选出的人不带组织条件 |
-| 出向 · 被引用 | 变更与审计域的 `change_requests`（[模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)） | 申请人、审批人两列指向 `members.id` |
+入向有三条。成本数据来自观测与成本域的 `cost_records`，出账时按组织与账期取 `billing_status == "unbilled"` 的记录汇总；权限点码表来自 `app/core/permissions.py` 的种子，平台启动时把六十八个权限码写进 `permissions`；巡检由外部调度器触发，定时调用 `POST /internal/subscription-check`，控制面自己不带调度器。
+
+出向也有三条。订阅到期与续费提醒各写一条站内通知，落在运营支持域的 `notifications`（[模块 11 · 运营支持](/2026/12/27/hub-22-operations-support/)）；收件人按权限点 `org:billing:write` 反查 `members`，选出的人不带组织条件；变更与审计域的 `change_requests` 用申请人、审批人两列指向 `members.id`（[模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)）。
 
 `plans` 是本域的表，同时是变更申请流程的一个执行目标。`change_type` 取 `plan` 时，审批通过的申请单会直接改写套餐行——申请单的字段规则由变更与审计域定义，落地时被改的是本域的表。
 
@@ -103,6 +100,8 @@ sequenceDiagram
 组织参数不在请求体里，取的是会话上的 `user.organization_id`，所以超管无法替别的租户出账。发票金额里没有套餐价格，订的是套餐、付的是实算成本，两个数对不上是常态。销账是链上唯一一步改账本状态的动作，成本记录的 `billing_status` 从 `unbilled` 变成 `billed`，同一段成本不会被第二张账单再算一次。
 
 ## 2. 数据模型：十张表，各自记什么
+
+十张表分成四组：租户根表、组织结构、人员与授权、商务。组与组之间的边界不按表数划，按「谁写它、谁读它、它跟着谁的生命周期走」划。
 
 ### 2.1 `organizations`：租户根表
 
@@ -149,13 +148,11 @@ sequenceDiagram
 
 ### 2.4 `plans`、`subscriptions`、`invoices`：三张商务表
 
-| 表 | 关键字段 |
-| --- | --- |
-| `plans` | `code` 库级唯一；两个价格默认 `0.0`；`currency` 默认 `"CNY"`；两个额度默认 `0`；`features` JSON 可空；`is_default` 默认 `False`；`sort_order` 默认 `0`；`status` 默认 `"active"` |
-| `subscriptions` | `plan_id` 外键指向 `plans.id`；`status` 默认 `"pending"`；`billing_cycle` 默认 `"monthly"`，另一个取值是 `"yearly"`；`start_at` 与 `end_at` 都非空；`auto_renew` 默认 `True`；`renew_remind_days` 默认 `7` |
-| `invoices` | `subscription_id` 外键指向 `subscriptions.id`；`invoice_no` 库级唯一，由服务层生成；三个金额默认 `0.0`；`currency` 默认 `"CNY"`；`status` 默认 `"draft"`；`period_start` 与 `period_end` 都非空；`issued_at`、`paid_at`、`pdf_url` 三个都可空 |
+`plans` 是平台级商品目录，关键字段有：`code` 库级唯一；两个价格默认 `0.0`；`currency` 默认 `"CNY"`；两个额度默认 `0`；`features` JSON 可空；`is_default` 默认 `False`；`sort_order` 默认 `0`；`status` 默认 `"active"`。
 
-`plans` 是平台级商品目录，没有租户键；`subscriptions` 与 `invoices` 都是租户级的，各带一个 `organization_id`。平台超管看套餐时看到的是全平台的档位，看订阅时看到的还是某一个租户的订阅——同一次会话里两种口径并存。
+`subscriptions` 与 `invoices` 都是租户级的，各带一个 `organization_id`。订阅的 `plan_id` 外键指向 `plans.id`，`billing_cycle` 有 `"monthly"` 与 `"yearly"` 两个取值，`start_at` 与 `end_at` 都非空。发票的 `subscription_id` 指向 `subscriptions.id`，`invoice_no` 库级唯一、由服务层生成，`period_start` 与 `period_end` 都非空，`issued_at`、`paid_at`、`pdf_url` 三个都可空。
+
+平台超管看套餐时看到的是全平台的档位，看订阅时看到的还是某一个租户的订阅——同一次会话里两种口径并存。
 
 ## 3. 字段与取值：枚举、默认值与自由值
 
@@ -174,29 +171,13 @@ sequenceDiagram
 
 ### 3.2 枚举管不到的几列
 
-| 列 | 类型 | 后端校验 | 前端取值 |
-| --- | --- | --- | --- |
-| `departments.status` | `str` 可空 | 无 | 通用状态字典，含 `active` / `inactive` / `disabled` 等 |
-| `roles.status` | `str` 可空 | 无 | 通用状态字典 |
-| `subscriptions.billing_cycle` | `str` | 无 | 「按月」与「按年」两项 |
-| `permissions.module` | `String(32)` | 无 | 种子写入的域前缀 |
-| `plans.currency` / `invoices.currency` | `String(8)` | 无 | 默认 `"CNY"`，表单里是自由输入 |
+`departments.status` 与 `roles.status` 都是可空的普通字符串（`str`），后端没有校验，前端给的是通用状态字典，含 `active` / `inactive` / `disabled` 等。`subscriptions.billing_cycle` 也是字符串，前端只有「按月」与「按年」两项。`permissions.module` 是 `String(32)`，值是种子写入的域前缀，它既是分组的依据，也是前端权限点页面上的「所属模块」列；它没有枚举约束，别名与大小写笔误都不会被拦。`plans.currency` 与 `invoices.currency` 都是 `String(8)`，默认 `"CNY"`，表单里是自由输入。
 
-写一个 `"weekly"` 进 `billing_cycle` 不会报错。续费时只有一处判断它：`months` 缺省时看它是不是等于 `"yearly"`，不是就按 1 个月算，所以一个写成 `"yearly "`（带空格）的计费周期在续费时按月付处理。`permissions.module` 是分组的依据，也是前端权限点页面上的「所属模块」列，它不是枚举，但值域由种子数据决定，别名与大小写笔误都不会被拦。
+写一个 `"weekly"` 进 `billing_cycle` 不会报错。续费时只有一处判断它：`months` 缺省时看它是不是等于 `"yearly"`，不是就按 1 个月算，所以一个写成 `"yearly "`（带空格）的计费周期在续费时按月付处理。
 
 ### 3.3 有默认值的列
 
-走服务层建行时，这些列基本都不在请求体里，默认值是它们的主要来源。
-
-| 表 | 列与默认值 |
-| --- | --- |
-| `organizations` | `status` 默认 `"active"` |
-| `departments` | `level` 默认 `1`，`sort_order` 默认 `0`，`status` 默认 `"active"` |
-| `members` | `status` 默认 `"active"`，`is_super_admin` 默认 `False`，`login_fail_count` 与 `token_version` 默认 `0` |
-| `roles` | `scope` 默认 `"org"`，`is_system` 默认 `False` |
-| `plans` | 两个价格默认 `0.0`，`currency` 默认 `"CNY"`，两个额度默认 `0`，`is_default` 默认 `False`，`sort_order` 默认 `0`，`status` 默认 `"active"` |
-| `subscriptions` | `status` 默认 `"pending"`，`billing_cycle` 默认 `"monthly"`，`auto_renew` 默认 `True`，`renew_remind_days` 默认 `7` |
-| `invoices` | 三个金额默认 `0.0`，`currency` 默认 `"CNY"`，`status` 默认 `"draft"` |
+走服务层建行时，这些列基本都不在请求体里，默认值是它们的主要来源。组织只有 `status` 默认 `"active"`。部门是 `level` 默认 `1`、`sort_order` 默认 `0`、`status` 默认 `"active"`。成员是 `status` 默认 `"active"`、`is_super_admin` 默认 `False`、`login_fail_count` 与 `token_version` 默认 `0`。角色是 `scope` 默认 `"org"`、`is_system` 默认 `False`。套餐的默认值最多：两个价格 `0.0`、`currency` 为 `"CNY"`、两个额度 `0`、`is_default` 为 `False`、`sort_order` 为 `0`、`status` 为 `"active"`。订阅是 `status` 默认 `"pending"`、`billing_cycle` 默认 `"monthly"`、`auto_renew` 默认 `True`、`renew_remind_days` 默认 `7`。发票是三个金额 `0.0`、`currency` 为 `"CNY"`、`status` 默认 `"draft"`。
 
 有两个例外。`invoices.total_amount` 的默认值是 `0.0`，但它由服务层在创建时算出来——`create_entity` 把它覆写成 `round(amount + tax_amount, 2)`。`subscriptions.start_at` 与 `end_at` 没有默认值，两列都非空，创建订阅时必须给全。
 
@@ -271,12 +252,7 @@ for payload in members:
 
 角色的权限和成员的角色都是「全量替换」语义，服务层先删旧关联行，再按传入的 ID 列表逐条新建。
 
-| 动作 | 前置 | 写入 | 失败时 |
-| --- | --- | --- | --- |
-| `RoleService.create_entity` | 角色编码不重复 | 角色行 + `role_permissions` 关联行 | `ConflictError("角色编码已存在")` |
-| `RoleService.set_permissions` | 角色不是内置的 | `role_permissions` 全量替换 | `BusinessError("内置角色不允许修改权限")` |
-| `MemberService.create_entity` | 用户名与邮箱都不重复 | 成员行 + `member_roles` 关联行 | 用户名已存在 / 邮箱已被占用 |
-| `MemberService.update_entity` | 邮箱不重复 | 成员行 + `member_roles` 全量替换 | `ConflictError("邮箱已被占用")` |
+`RoleService.create_entity` 先确认角色编码不重复，再写角色行与 `role_permissions` 关联行，冲突时抛 `ConflictError("角色编码已存在")`。`RoleService.set_permissions` 先检查角色不是内置的，再做 `role_permissions` 全量替换，碰到内置角色抛 `BusinessError("内置角色不允许修改权限")`。`MemberService.create_entity` 先确认用户名与邮箱都不重复，再写成员行与 `member_roles` 关联行；`MemberService.update_entity` 先确认邮箱不重复，再写成员行并全量替换 `member_roles`，冲突时抛 `ConflictError("邮箱已被占用")`。
 
 角色与成员的角色都在同一个事务里提交：角色行和它的关联行要么一起成功，要么一起回滚。传一个不存在的权限 ID 或角色 ID，`_sync_permissions` 与 `_sync_roles` 会先删掉旧关联行，再抛 `NotFoundError`——异常让事务回滚，删除也跟着回滚。
 
@@ -293,12 +269,7 @@ if role.is_system:
 
 ### 4.5 商务写入：订阅巡检、续费与发票三段
 
-订阅巡检由 `POST /internal/subscription-check` 触发 `SubscriptionService.check_renewals`。它先取全部 `status == "active"` 且未软删的订阅，查询不带组织条件，一次覆盖所有租户。对每一条订阅有两条分支。
-
-| 条件 | 动作 | 通知 |
-| --- | --- | --- |
-| `end_at <= now` | `status` 置 `"expired"` | 一条 `category="subscription"`、`level="warning"` 的站内通知 |
-| `days_left <= renew_remind_days` 且未到期 | 不改状态 | 一条 `category="subscription"`、`level="info"` 的续费提醒 |
+订阅巡检由 `POST /internal/subscription-check` 触发 `SubscriptionService.check_renewals`。它先取全部 `status == "active"` 且未软删的订阅，查询不带组织条件，一次覆盖所有租户。对每一条订阅有两条分支：`end_at <= now` 时把 `status` 置 `"expired"`，并发一条 `category="subscription"`、`level="warning"` 的站内通知；`days_left <= renew_remind_days` 且未到期时不改状态，只发一条 `category="subscription"`、`level="info"` 的续费提醒。
 
 `days_left` 是 `(end_at - now).days`，取整后与 `renew_remind_days` 比较。比较之前 `end_at` 要先经 `as_utc()` 补上时区——库里读回来的是 naive 的 UTC 墙钟时间，直接和 aware 的当前时间比会抛 `TypeError`。续费提醒的去重靠一次计数查询：这个组织、`category` 为 `"subscription"`、`source_id` 等于这条订阅的标识、未软删，查到了就跳过。收件人由 `member_ids_with_permission("org:billing:write")` 选出，巡检结束返回 `{"expired": n, "reminded": n}`。
 
@@ -347,16 +318,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 
 七个列表端点的分页参数是同一套：`page` 从 1 起，`page_size` 默认 20、范围 1 到 200，`keyword` 命中检索字段任意一列，`sort` 的格式是 `字段:asc` 或 `字段:desc`，排序字段必须是表上真实存在的列，否则报「不支持的排序字段：…」。
 
-| 资源 | 检索字段 |
-| --- | --- |
-| 组织 | `name` / `code` |
-| 部门 | `name` / `code` |
-| 成员 | `username` / `email` / `display_name` |
-| 角色 | `code` / `name`，但列表不按分页来 |
-| 权限点 | 无，端点不分页 |
-| 套餐 | `code` / `name` |
-| 订阅 | 无，检索字段是空元组，搜索框只提示「订阅暂不支持关键字搜索」 |
-| 发票 | `invoice_no` |
+检索字段按资源分：组织与部门都是 `name` 与 `code`，成员是 `username`、`email` 与 `display_name`，角色是 `code` 与 `name`，套餐是 `code` 与 `name`，发票是 `invoice_no`。权限点端点不分页，也没有检索字段；订阅的检索字段是空元组，搜索框只提示「订阅暂不支持关键字搜索」。
 
 匹配方式是各列 `ilike %kw%` 的或。两个列表不按分页来：`RoleService.list` 覆写了基类实现，先把本组织角色与内置角色全部查出来，再用 Python 的 `in` 过滤关键字，返回的 `total` 是过滤后的条数，分页参数在这里不生效；`list_permissions` 是同一类写法——权限点码表一次返回全部条目，顺序按 `module` 与 `code`。前端为此单独写了权限点页面，不套用通用的分页表格，注释里写明后端返回的是全量数组而不是分页结构，页面自行拉取并做前端过滤。
 
@@ -405,7 +367,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 | `auditor` | 展开 `security:`、`audit:`、`observability:`，再剔除所有 `*:write` | 0 |
 | `member` | 三条写死的码 | 0 |
 
-`org_admin` 展开的十个前缀是 `overview`、`catalog`、`routing`、`traffic`、`observability`、`security`、`audit`、`org`、`system`、`support`，几乎覆盖全平台。差的那一个权限点是 `org:organization:write`：它能读组织、能改部门与成员，但改不了组织本身。
+`org_admin` 展开的十个前缀是 `overview`、`catalog`、`routing`、`traffic`、`observability`、`security`、`audit`、`org`、`system`、`support`，几乎覆盖全平台。差的那一个权限点是 `org:organization:write`：它能读组织、能改部门与成员，但改不了组织本身。开头那位注销不了本组织的管理员，卡的就是这一个点。
 
 权限的解析发生在登录之后：`load_permissions(member_id)` 把 `Permission.code` 与 `MemberRole`、`RolePermission` 连起来查一遍，再 `distinct()` 去重，返回一个权限码集合。解析查询不带组织条件，也不看 `role.is_system`——内置角色与组织自有角色在解析时是同一种东西。
 
@@ -415,18 +377,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 
 ### 7.1 页面与字段
 
-前端在 `frontend/src/resources/org.ts` 里登记了八个资源描述符，每个描述符对应一个页面。
-
-| 页面 | 资源路径 | 描述符 | 表格列数 | 页面级动作 |
-| --- | --- | --- | --- | --- |
-| 组织 | `/org/organizations` | `organizationsResource` | 8 | 无 |
-| 部门 | `/org/departments` | `departmentsResource` | 9 | 无 |
-| 成员 | `/org/members` | `membersResource` | 10 | 邀请成员、批量导入 |
-| 角色 | `/org/roles` | `rolesResource` | 6 | 设置权限 |
-| 权限点 | `/org/permissions` | `permissionsResource` | 4 | 只读 |
-| 套餐 | `/org/plans` | `plansResource` | 11 | 无 |
-| 订阅 | `/org/subscriptions` | `subscriptionsResource` | 8 | 续费 |
-| 发票 | `/org/invoices` | `invoicesResource` | 12 | 按用量出账 |
+前端在 `frontend/src/resources/org.ts` 里登记了八个资源描述符，每个描述符对应一个页面：组织 `/org/organizations`（`organizationsResource`，8 列）、部门 `/org/departments`（`departmentsResource`，9 列）、成员 `/org/members`（`membersResource`，10 列）、角色 `/org/roles`（`rolesResource`，6 列）、权限点 `/org/permissions`（`permissionsResource`，4 列）、套餐 `/org/plans`（`plansResource`，11 列）、订阅 `/org/subscriptions`（`subscriptionsResource`，8 列）、发票 `/org/invoices`（`invoicesResource`，12 列）。页面级动作只有四处：成员页的邀请与批量导入、角色页的设置权限、订阅页的续费、发票页的按用量出账。
 
 描述符只声明「做什么」，弹窗长什么样由页面自己注册回调（`setOrgViewHooks`），描述符不反向依赖视图。八个页面共用一个钩子注册入口，同一时刻只有一个页面在用它——邀请成员、批量导入、重置口令、设置权限、按用量出账这五个弹窗的打开动作都在各自页面的 `setup` 里注册。
 
@@ -434,17 +385,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 
 ### 7.2 表单里的特殊字段与行内动作
 
-| 字段 | 所在表单 | 特殊之处 |
-| --- | --- | --- |
-| `code` | 组织、部门、角色、套餐 | `createOnly`，建完改不了；只有组织那一处提示「全局唯一」 |
-| `username` | 成员 | `createOnly`，提示「全局唯一」 |
-| `password` | 成员 | `createOnly`，密码框，提示「至少 8 位」 |
-| `role_ids` | 成员 | JSON 数组文本框，提示「编辑时留空表示不调整」 |
-| `permission_ids` | 角色 | `createOnly`，提示「更推荐创建后用「设置权限」可视化勾选」 |
-| `parent_id` | 部门 | 留空表示顶级部门，没有部门选择器 |
-| `settings` / `features` | 组织 / 套餐 | JSON 对象文本框 |
-| `status` | 六个资源 | `editOnly`，新建时不能选 |
-| 价税合计 | 发票 | 表单里没有这一项，后端算 |
+表单里有几个字段的行为与普通字段不同。`code` 在组织、部门、角色与套餐四个表单里都是 `createOnly`，建完改不了，只有组织那一处提示「全局唯一」；`username` 与 `password` 也是 `createOnly`，前者提示「全局唯一」，后者是密码框、提示「至少 8 位」。`role_ids` 是 JSON 数组文本框，提示「编辑时留空表示不调整」；`permission_ids` 是 `createOnly`，提示「更推荐创建后用『设置权限』可视化勾选」。`parent_id` 留空表示顶级部门，没有部门选择器；`settings` 与 `features` 是 JSON 对象文本框；`status` 在六个资源里都是 `editOnly`，新建时不能选；价税合计在发票表单里没有这一项，由后端算。
 
 | 动作 | 页面 | 可见条件 | 权限点 |
 | --- | --- | --- | --- |
@@ -536,3 +477,19 @@ data["total_amount"] = round(amount + tax_amount, 2)
 更新路径清不掉字段。仓储层的 `update` 对每个键判断 `value is not None`，传 `null` 等于不传。想要清空一个可空字段，得直接写库。
 
 收件人可能来自别的租户。`member_ids_with_permission` 按权限点与成员状态过滤，没有组织条件，所以一条订阅到期通知可能发给另一个租户里持有 `org:billing:write` 的成员，而通知行上的组织键仍然是订阅所属的那个组织。
+
+## 10. 总结
+
+### 10.1 这一域换来了什么
+
+组织与账户域把控制面里最靠近人的那一段收进了十张表。组织决定数据属于谁，部门决定人在组织内挂在哪，成员与角色决定一个动作能不能做，套餐、订阅与发票决定服务卖到哪一天、这段时间的钱怎么算。四组表各自有写入路径、权限点与状态，改其中一组不必动另外三组。
+
+它换来的是一条可以逐级追问的归属链：一次操作可以追到成员，成员挂在一个部门与一个组织下，动作由角色展开的权限点约束，服务的期限与账期由订阅和发票接住。这条链让「谁能看」「谁能改」「这笔钱算谁的」三个问题各自有落点，而不是停在「管理员」这个统称上。
+
+### 10.2 代价与适用边界
+
+代价集中在三处接缝。部门树只重算被移动的那一行，子树会保留旧路径；批量导入与出账都不是整体事务，中途失败会留下半批数据；用户名、邮箱与角色编码跨租户唯一，两个租户不能各自建同名账号或同名角色。还有几处是刻意的：套餐与组织是平台级可写数据，发票金额在开具后仍可修改，订阅到期不影响额度扣减，已支付状态没有写入路径。
+
+这套模型适合组织边界需要被严肃对待、成员与角色不止一类、服务要按月或按年出账的场景。只有一个人、一个组织、一把密钥的时候，十张表与六十八个权限点带来的配置成本高于收益；订阅不进入财务流程、组织之间不需要互相隔离时，套餐、订阅与发票三张表也可以先不启用。
+
+判断要不要继续用这套模型，有一个直接的问题：把「这个人属于哪个组织」「这个动作谁能做」「这笔钱该记在谁头上」三个答案分别数出来。三个答案都能落到具体一行，这套表就有存在的必要；有一个只能回答「管理员」，缺的那一段就是接下来要补的边界。
