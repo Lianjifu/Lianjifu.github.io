@@ -48,7 +48,6 @@
 导语段（.oc-lead）
 引导思考表（table.guide-card.collapsed，四行：它为什么存在 / 它解决什么问题 /
           它在系统中的位置 / 它如何工作）
-本篇全景（.oc-keypoint + .oc-overview 表 + .oc-cards 路线图）—— 总
 h2 篇.段 段标题（seg-N，3–5 段）
   段标（.oc-part-lead，说明这一段回答什么）
   h3 篇.段.节 小节（sec-N.K）
@@ -100,7 +99,6 @@ h2  篇.段 总结
 | 本篇要点 | `<div class="oc-keypoint">` + `<h3>` |
 | 思考笔记 | `<div class="thinking-note">` + `<h3>`（样式来自 `css/2026.css`） |
 | 引导思考表 | `<table class="guide-card collapsed">`（样式来自 `css/2026.css`） |
-| 卡片组 | `<div class="oc-cards">` + `<div class="oc-card">` |
 | 步骤 | `<div class="oc-step">` + `<p class="oc-step-num">` |
 | 带标题小节 | `<div class="oc-sub">` + `<p class="oc-sub-title">` |
 | 指标行 | `<p class="oc-metric">` |
@@ -227,3 +225,9 @@ node scripts/update-manifest.cjs  # OpenClaw 十篇不再出现在变更列表�
 ```
 
 十篇 OpenClaw 的正文哈希单独核对全部通过。整站 `verify-links.cjs` 与 `verify-articles.cjs` 当前会被并行进行的 Claude Code / DeepSeek Harness 改写挡住（例如首页指向 `claude-code-25-philosophy` 的旧锚点），不属于本次范围。
+
+## 去掉开篇「本篇全景」（2026-12-13）
+
+十篇开篇的「本篇全景」三件套——`.oc-keypoint` 的三段结论、`.oc-overview` 的「本篇回答 / 核心机制 / 关键结构 / 读完能做什么」表、`.oc-cards` 的分段路线图——全部删除。它与上一篇的「引导思考表」都在正文第一段前讲同一件事，两张表内容互相重复，分段路线图又和侧栏目录、段标重复一遍。开篇现在只剩导语段与引导思考表，正文直接从第一段的 h2 开始。
+
+删除后各篇 CSS 类 `oc-overview` / `oc-cards` 在 OpenClaw 页面里不再出现（`css/openclaw.css` 中的对应规则与 `css/agent-design.css` 共用，保留未动）。十篇 `headings` 计数不变（被删的 h3 没有 id），`docs/article-manifest.json` 只重算了这十篇的 `bodyHash` / `bodyLength`。
