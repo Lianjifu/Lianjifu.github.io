@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 6 章：流式处理__DESCRIPTION__quot;在异步世界中，数据流的控制权比数据本身更重要。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在模型回复是流式到达的——用户不想等完整响应才看到输出工具执行可以和 API 流并行跑——减少端到端等待时间它解决什么问题Callback 模式的生产者不等消费者——你还没处理完它又推过来了Promise 只能返回一个值——中间状态没法表达工具顺序执行浪费了 API 流的等">
+  <meta name="description" content="把流式理解成“边收边显示”，只看到了最表面的一层。真正难的是控制流：谁决定什么时候拉下一条，取消怎么从界面传到 HTTP 连接，一个可恢复的错误该不该让调用方看见，工具执行和 API 流怎么共享时间。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 6 章：流式处理">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-06-streaming/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 6 章：流式处理__DESCRIPTION__quot;在异步世界中，数据流的控制权比数据本身更重要。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在模型回复是流式到达的——用户不想等完整响应才看到输出工具执行可以和 API 流并行跑——减少端到端等待时间它解决什么问题Callback 模式的生产者不等消费者——你还没处理完它又推过来了Promise 只能返回一个值——中间状态没法表达工具顺序执行浪费了 API 流的等">
+<meta property="og:description" content="把流式理解成“边收边显示”，只看到了最表面的一层。真正难的是控制流：谁决定什么时候拉下一条，取消怎么从界面传到 HTTP 连接，一个可恢复的错误该不该让调用方看见，工具执行和 API 流怎么共享时间。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,158 +240,62 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 6 章：流式处理</h1>
 
-        <h1>第 6 章：流式处理</h1>
-<blockquote>
-<p>&quot;在异步世界中，数据流的控制权比数据本身更重要。&quot;</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>模型回复是流式到达的——用户不想等完整响应才看到输出</li><li>工具执行可以和 API 流并行跑——减少端到端等待时间</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>Callback 模式的生产者不等消费者——你还没处理完它又推过来了</li><li>Promise 只能返回一个值——中间状态没法表达</li><li>工具顺序执行浪费了 API 流的等待时间——好的调度应该是并行的</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>贯穿整个数据管道：API SSE → queryModelWithStreaming → queryLoop → QueryEngine → REPL</li><li>StreamingToolExecutor 在工具执行层和查询循环并行跑</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>AsyncGenerator 的 pull 语义自带背压——消费者慢的时候生产者自然停下来等</li><li>StreamingToolExecutor 管工具的四态生命周期——排队、执行、完成、已产出</li><li>并发安全的工具（Read/Glob）可以并行，不安全的（Bash）串行独占</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>三层 Generator 管道：queryLoop → query → QueryEngine.submitMessage</li><li>yield* 委托把孩子 generator 的值透给消费者，还能接到 return 值</li><li>Bash 出错了通过 siblingAbortController 中止其他兄弟工具</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：支持并行工具调用但没有 Generator Pipeline，走 EventEmitter</li><li><strong>OpenClaw</strong>：工具串行执行，没有流式重叠</li><li><strong>Harness Agent</strong>：流水线式执行，不需要终端实时渲染</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>AsyncGenerator 天然背压 + 取消 + yield* 组合</li><li>进度消息走 pendingProgress 缓冲区不阻塞工具执行</li><li>新/旧两种执行模式可以渐进式切换</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<p>Claude Code 选择了 AsyncGenerator 作为其核心的流式数据传输范式。这不是一个随意的技术选型——它在背压控制、组合性、取消传播和类型安全四个维度上，都优于传统的 Callback 和 EventEmitter 模式。本章将从设计动机出发，深入分析流式响应的接收、工具执行的进度反馈、Generator 的组合与取消机制。</p>
-<hr>
-<h2 id="asyncgenerator-范式">6.1 AsyncGenerator 范式</h2>
-<h3 id="为什么不是-callback">为什么不是 Callback？</h3>
-<p>Callback 模式是最原始的异步通知机制。如果用 callback 实现查询引擎，接口大致如下：</p>
-<pre><code class="language-typescript">// 假想的 callback 接口
+<p>把流式理解成“边收边显示”，只看到了最表面的一层。真正难的是控制流：谁决定什么时候拉下一条，取消怎么从界面传到 HTTP 连接，一个可恢复的错误该不该让调用方看见，工具执行和 API 流怎么共享时间。这些问题的答案决定系统在长会话里是稳定，还是偶发卡死。</p>
+
+<p>沿着数据流往下，第一道选择是接口形状，第二道是字节到消息的翻译，第三道是可恢复错误的边界，第四道是工具执行器的双通道与 <code>yield*</code> 的委托；到了下游，才是背压、内存和“什么时候不该用流式工具执行”这些工程问题。</p>
+
+<h2 id="6-1">6.1 选 AsyncGenerator 是把控制权交回消费者</h2>
+
+<p>Callback 的问题不在写法丑，在控制权。把回调交给生产者之后，消费者无法说“慢一点”，取消要额外拿一个函数，最终返回值只能再开一个回调。查询一次可能持续几十秒，中间有助手消息、工具结果、进度更新，callback 接口会变成五个回调加一个 cancel 句柄。</p>
+
+<pre><code class="language-typescript">// 用来对照三种范式的假想接口
 function query(params: QueryParams, callbacks: {
   onAssistantMessage: (msg: AssistantMessage) =&gt; void
   onToolResult: (msg: UserMessage) =&gt; void
   onProgress: (msg: ProgressMessage) =&gt; void
   onError: (err: Error) =&gt; void
   onComplete: (terminal: Terminal) =&gt; void
-}): void</code></pre><p>这种模式的问题在于：</p>
-<ol>
-<li><strong>调用方无法控制速度</strong>：生产者不等消费者处理完就继续推送。</li>
-<li><strong>取消困难</strong>：需要额外的机制（如返回一个 cancel 函数）。</li>
-<li><strong>组合困难</strong>：嵌套 callback 导致&quot;回调地狱&quot;。</li>
-<li><strong>返回值丢失</strong>：<code>Terminal</code> 只能通过 callback 传递，不能用 <code>return</code>。</li>
-</ol>
-<h3 id="为什么不是-promise">为什么不是 Promise？</h3>
-<p>Promise 表示单个异步值。查询引擎需要在一次调用中产生多个中间结果——assistant 消息、进度更新、工具结果——Promise 无法表达这种&quot;多次产出&quot;语义。可以用 <code>Promise&lt;Message[]&gt;</code> 返回所有消息的数组，但这要求等待查询完全结束才能开始处理，对于可能持续数十秒的长查询来说，用户体验是不可接受的。</p>
-<h3 id="asyncgenerator-的优势">AsyncGenerator 的优势</h3>
-<p>Claude Code 的核心查询接口：</p>
-<pre><code class="language-typescript">export async function* query(
-  params: QueryParams,
-): AsyncGenerator&lt;
-  | StreamEvent
-  | RequestStartEvent
-  | Message
-  | TombstoneMessage
-  | ToolUseSummaryMessage,
-  Terminal
-&gt; {</code></pre><p>AsyncGenerator 提供了四个关键能力：</p>
-<p><strong>拉取式消费（Pull-based）</strong>：消费者通过 <code>for await...of</code> 或 <code>.next()</code> 主动拉取下一个值。在消费者没有准备好时，生产者自然地暂停在 <code>yield</code> 点。这是隐式的背压控制。</p>
-<p><strong>返回值语义</strong>：Generator 函数的 <code>return</code> 值（<code>Terminal</code>）通过 <code>IteratorResult.value</code> 在完成时传递，与中间 yield 的值类型独立。<code>query()</code> 的签名中，yield 类型是消息联合，return 类型是 <code>Terminal</code>——调用方既能逐步消费中间消息，又能获得最终的终止原因。</p>
-<p><strong>取消传播</strong>：调用方在 <code>for await...of</code> 中 break 或抛出异常，Generator 会自动触发 <code>return()</code> 方法，执行清理逻辑。这与 <code>using</code> 声明和 <code>AbortController</code> 配合，构成完整的取消链。</p>
-<p><strong>类型安全的组合</strong>：<code>yield*</code> 委托在 TypeScript 中保留类型信息，允许将多个 Generator 串联。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>AsyncGenerator 是 Node.js 异步编程中最被低估的 API——它同时实现了惰性求值、背压控制和取消传播。</li>
-<li>Callback 的问题是控制反转（Inversion of Control）：你把回调交给生产者，你就失去了对流程的控制。AsyncGenerator 把控制权还给了消费者。</li>
-<li>用 for await...of 消费 Generator 时，每次迭代的等待既是生产者产出数据的时间，也是消费者处理的时间——天然背压。</li>
-<li>对比：事件发射器（EventEmitter）是推模式，AsyncGenerator 是拉模式。推模式在快速生产者面前会把消费者压垮。</li>
-</ul>
-</div><hr>
-<h2 id="api-流式响应">6.2 API 流式响应</h2>
-<h3 id="消息流的接收">消息流的接收</h3>
-<p>API 流式响应在 <code>queryLoop</code> 的内层 <code>for await</code> 循环中处理：</p>
-<pre><code class="language-typescript">for await (const message of deps.callModel({
-  messages: prependUserContext(messagesForQuery, userContext),
-  systemPrompt: fullSystemPrompt,
-  thinkingConfig: toolUseContext.options.thinkingConfig,
-  tools: toolUseContext.options.tools,
-  signal: toolUseContext.abortController.signal,
-  options: {
-    model: currentModel,
-    fallbackModel,
-    onStreamingFallback: () =&gt; {
-      streamingFallbackOccured = true
-    },
-    querySource,
-    // ...
-  },
-})) {
-  // 处理每个流式事件
-}</code></pre><p><code>deps.callModel</code>（实际上是 <code>queryModelWithStreaming</code>）本身也是一个 AsyncGenerator，它将 Claude API 的 SSE（Server-Sent Events）流转换为结构化的消息对象。</p>
-<h3 id="流式数据流图">流式数据流图</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart TD
-    API[Claude API SSE Stream] --&gt; |message_start| QMS[queryModelWithStreaming]
-    API --&gt; |content_block_start| QMS
-    API --&gt; |content_block_delta| QMS
-    API --&gt; |content_block_stop| QMS
-    API --&gt; |message_delta| QMS
-    API --&gt; |message_stop| QMS
+}): void</code></pre>
 
-    QMS --&gt; |yield AssistantMessage| QL[queryLoop]
-    QMS --&gt; |yield StreamEvent| QL
+<p>Promise 也不合适。它只表示一个最终值。<code>Promise&lt;Message[]&gt;</code> 能等到全部结束再返回，但那就没有流式了；Promise 链能表达先后，却表达不了“多次产出”和“中途取消”。查询引擎需要的是过程中的每一步。</p>
 
-    QL --&gt; |收集 tool_use blocks| TUB[toolUseBlocks]
-    QL --&gt; |推送到| STE[StreamingToolExecutor]
+<p>AsyncGenerator 把节奏交给消费者。<code>for await...of</code> 每取一条，生产者才继续走到下一个 <code>yield</code>。消费者在写盘、渲染或等待权限时，上游自然停住。取消也沿着同一个接口走：循环 <code>break</code> 或抛异常，生成器的 <code>return()</code> 被调用，<code>finally</code> 里的清理得以执行。</p>
 
-    STE --&gt; |yield progress| QL
-    STE --&gt; |yield tool_result| QL
+<table>
+  <thead>
+    <tr><th>机制</th><th>节奏由谁控制</th><th>结束与取消</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>callback</td><td>生产者</td><td>额外 cancel 函数</td></tr>
+    <tr><td>Promise</td><td>无法中途控制</td><td>只能等最终值</td></tr>
+    <tr><td>AsyncGenerator</td><td>消费者</td><td>return() 与 break</td></tr>
+  </tbody>
+</table>
 
-    QL --&gt; |yield message| QE[QueryEngine.submitMessage]
-    QL --&gt; |yield stream_event| QE
+<p><code>query()</code> 的签名还保留了返回值的独立语义。yield 的类型是消息联合，return 的类型是 <code>Terminal</code>。调用方可以逐条消费，也可以在流结束后拿到终止原因。这个区分很重要：终止原因不属于消息流，它是这次查询的返回值。</p>
 
-    QE --&gt; |yield SDKMessage| CALLER[SDK/REPL 调用方]
+<p>这也是为什么 <code>query()</code> 不直接返回 <code>Promise&lt;Terminal&gt;</code>。终止原因是控制信息，消息是数据；把它们塞进同一个返回值，调用方要么提前知道结局，要么丢掉中间过程。生成器用两个通道把两者分开，类型系统也能分别约束。</p>
 
-    subgraph "流式工具执行"
-        STE --&gt; |addTool| QUEUE[工具队列]
-        QUEUE --&gt; |processQueue| EXEC[并行/串行执行]
-        EXEC --&gt; |runToolUse| RESULT[工具结果缓冲]
-        RESULT --&gt; |getCompletedResults| STE
-    end</div><h3 id="流中的消息降级处理">流中的消息降级处理</h3>
-<p>当流式接收过程中模型降级（fallback）发生，引擎需要处理已经 yield 出去的&quot;孤儿&quot;消息：</p>
+<h2 id="6-2">6.2 API 的字节流先被翻译成消息</h2>
+
+<p><code>deps.callModel</code> 背后是 <code>queryModelWithStreaming</code>，它本身也是 AsyncGenerator。它把 SSE 事件解包成结构化消息：文本增量、<code>tool_use</code> 块、usage 更新、错误。查询循环拿到的已经是消息，不需要自己解析 SSE。</p>
+
+<p><code>tool_use</code> 块在流里可能分片到达。文本可以先显示，工具调用必须等参数完整才能执行。这解释了两个层次的存在：一层负责把字节变成消息，一层负责决定这条消息是渲染、入历史还是触发工具。</p>
+
+<p>分片处理的关键在状态。文本增量可以立刻变成助手消息的片段；<code>tool_use</code> 的参数是 JSON 字符串，必须等块结束才能解析。解析失败时工具不会执行，错误会变成一条消息进入后续判断。这个边界处理错了，表现就是模型偶尔调用一个参数残缺的工具。</p>
+
+<p>流式降级发生时，已经交给界面的部分助手消息成了孤儿。引擎的做法是发 tombstone 撤回，清空本轮收集的助手消息、工具结果和 tool_use 块，再废弃旧的执行器、新建一个。</p>
+
 <pre><code class="language-typescript">if (streamingFallbackOccured) {
-  // 发射墓碑以撤回已 yield 的 partial messages
   for (const msg of assistantMessages) {
     yield { type: 'tombstone' as const, message: msg }
   }
-
-  // 清空所有状态
   assistantMessages.length = 0
   toolResults.length = 0
   toolUseBlocks.length = 0
   needsFollowUp = false
-
-  // 废弃流式执行器并创建新的
   if (streamingToolExecutor) {
     streamingToolExecutor.discard()
     streamingToolExecutor = new StreamingToolExecutor(
@@ -400,11 +304,16 @@ flowchart TD
       toolUseContext,
     )
   }
-}</code></pre><p><code>discard()</code> 方法设置一个标志，阻止已入队的工具启动执行，已在执行中的工具收到合成错误：</p>
-<pre><code class="language-typescript">discard(): void {
-  this.discarded = true
-}</code></pre><h3 id="消息的quot扣留quot与延迟-yield">消息的&quot;扣留&quot;与延迟 yield</h3>
-<p>流式循环中有一个关键的&quot;扣留&quot;逻辑——某些错误消息不会立即 yield 给消费者：</p>
+}</code></pre>
+
+<p><code>discard()</code> 只设一个布尔标志，不调用 abort。已经入队但没启动的工具不再启动，正在执行的工具不会被粗暴中断，它们的结果之后自然被丢弃。对可能产生副作用的工具，这个区别很重要：中止一个 <code>Bash</code> 进程和忽略它的输出不是一回事。</p>
+
+<p>这套降级路径说明流式系统必须回答一个问题：已经发出去的东西怎么收回？用删除历史做不到，因为消费者可能已经渲染了。追加一条撤回事件，让每个消费者自己决定怎么投影，是一种能同时照顾界面和转录的做法。</p>
+
+<h2 id="6-3">6.3 可恢复的错误先扣留</h2>
+
+<p>流式循环里有一个 <code>withheld</code> 标志。命中 <code>prompt_too_long</code> 或 <code>max_output_tokens</code> 这类可恢复错误时，消息仍然被 push 进 <code>assistantMessages</code>，但不 yield 给调用方。恢复链走完仍然失败，才放行。</p>
+
 <pre><code class="language-typescript">let withheld = false
 if (reactiveCompact?.isWithheldPromptTooLong(message)) {
   withheld = true
@@ -414,305 +323,94 @@ if (isWithheldMaxOutputTokens(message)) {
 }
 if (!withheld) {
   yield yieldMessage
-}</code></pre><p>被扣留的消息仍然被 push 到 <code>assistantMessages</code> 数组中，供流结束后的恢复逻辑检查。这种&quot;先收集后决策&quot;的模式避免了过早地向 SDK 消费者暴露可恢复的错误。</p>
-<p>注释中专门解释了为什么 SDK 消费者不能看到这些中间错误：</p>
-<pre><code>// Yielding early leaks an intermediate error to SDK callers (e.g.
-// cowork/desktop) that terminate the session on any `error` field —
-// the recovery loop keeps running but nobody is listening.</code></pre><div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<ul>
-<li>SSE（Server-Sent Events）是流式 API 的事实标准。相比于 WebSocket，SSE 是单向的、文本协议的、天然支持断线重连的。</li>
-<li>Claude Code 把 API 流式响应解包成消息类型（text、tool_use、content_block_start 等），每一类都是一个 AsyncGenerator 的 yield。这让消费方可以逐类型处理，不用自己解析流。</li>
-<li>流式 API 的好处不只是&quot;快&quot;，而是&quot;实时性&quot;——模型还在推理时，用户就能看到 token 逐个出现。这改变了&quot;等待&quot;的心理感受。</li>
-<li>工具调用块在流中可能是分片到达的，需要收集完整后才能执行。这比普通文本流的处理复杂了一个数量级。</li>
-</ul>
-</div><hr>
-<h2 id="工具执行进度流">6.3 工具执行进度流</h2>
-<h3 id="streamingtoolexecutor-架构">StreamingToolExecutor 架构</h3>
-<p><code>StreamingToolExecutor</code> 是 Claude Code 中最精巧的并发控制器之一。它管理着工具的入队、并行执行、结果缓冲和进度传递。</p>
-<pre><code class="language-typescript">export class StreamingToolExecutor {
-  private tools: TrackedTool[] = []
-  private toolUseContext: ToolUseContext
-  private hasErrored = false
-  private siblingAbortController: AbortController
-  private discarded = false
-  private progressAvailableResolve?: () =&gt; void</code></pre><p>每个工具被追踪为一个 <code>TrackedTool</code> 对象，拥有自己的生命周期状态：</p>
-<pre><code class="language-typescript">type ToolStatus = 'queued' | 'executing' | 'completed' | 'yielded'
+}</code></pre>
 
-type TrackedTool = {
-  id: string
-  block: ToolUseBlock
-  assistantMessage: AssistantMessage
-  status: ToolStatus
-  isConcurrencySafe: boolean
-  promise?: Promise&lt;void&gt;
-  results?: Message[]
-  pendingProgress: Message[]
-  contextModifiers?: Array&lt;(context: ToolUseContext) =&gt; ToolUseContext&gt;
-}</code></pre><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<p>注释解释了原因：提前 yield 会把中间错误泄漏给 SDK 消费者，而 SDK 或桌面端可能在看到 <code>error</code> 字段时就终止会话。恢复循环还在跑，但已经没人听了。扣留把内部重试和对外契约分开，调用方看到的要么是成功，要么是最终失败。</p>
+
+<p>扣留的判断发生在消息进入流的那一刻，恢复逻辑则在流结束后读 <code>assistantMessages</code> 里的同一条消息。两处看的是同一份数据，一个决定要不要现在给，一个决定接下来怎么救。拆成两个阶段，恢复链才能在不改变对外行为的前提下增加新策略。</p>
+
+<p>代价是恢复期间没有进度。一次 413 触发的压缩需要时间，调用方只能等。引擎选择用沉默换契约干净，这个取舍适合 SDK，不一定适合所有界面。更细的产品可以额外发一条“正在恢复”的进度消息，但那又要把内部状态暴露出去。</p>
+
+<h2 id="6-4">6.4 工具执行器把进度和结果拆成两条通道</h2>
+
+<p><code>StreamingToolExecutor</code> 管的是工具的生命周期。每个工具被追踪成 <code>TrackedTool</code>，状态是 <code>queued → executing → completed → yielded</code>。进度消息不进入结果数组，而是进独立的 <code>pendingProgress</code>；结果按入队顺序产出。</p>
+
+<div class="mermaid">
 stateDiagram-v2
-    [*] --&gt; queued: addTool()
-    queued --&gt; executing: processQueue() + canExecuteTool()
-    executing --&gt; completed: 工具执行完成
-    completed --&gt; yielded: getCompletedResults()
+  [*] --> queued
+  queued --> executing: 并发条件满足
+  executing --> completed: 工具返回
+  completed --> yielded: 结果交给消费方
+  yielded --> [*]
+</div>
 
-    queued --&gt; completed: 被中止（synthetic error）
-    executing --&gt; completed: 被兄弟工具错误中止
+<p>并发规则由工具自己声明。<code>isConcurrencySafe(input)</code> 返回 true 的工具可以和其他并发安全工具并行；返回 false 的工具必须独占。<code>canExecuteTool</code> 的判断很短：没有工具在执行，或者当前工具并发安全且所有执行中的工具也并发安全。</p>
 
-    note right of queued
-        等待并发条件满足
-    end note
-
-    note right of executing
-        进度消息实时传递
-    end note</div><h3 id="并发控制策略">并发控制策略</h3>
-<p>并发安全性由工具自己声明：</p>
-<pre><code class="language-typescript">const parsedInput = toolDefinition.inputSchema.safeParse(block.input)
-const isConcurrencySafe = parsedInput?.success
-  ? (() =&gt; {
-      try {
-        return Boolean(toolDefinition.isConcurrencySafe(parsedInput.data))
-      } catch {
-        return false
-      }
-    })()
-  : false</code></pre><p>执行条件检查：</p>
 <pre><code class="language-typescript">private canExecuteTool(isConcurrencySafe: boolean): boolean {
   const executingTools = this.tools.filter(t =&gt; t.status === 'executing')
   return (
     executingTools.length === 0 ||
     (isConcurrencySafe &amp;&amp; executingTools.every(t =&gt; t.isConcurrencySafe))
   )
-}</code></pre><p>规则很明确：</p>
-<ul>
-<li>并发安全的工具可以与其他并发安全的工具并行。</li>
-<li>非并发安全的工具必须独占执行——等待所有正在执行的工具完成后才能开始。</li>
-</ul>
-<p>这意味着多个 <code>Read</code> 文件操作可以并行，但 <code>Bash</code> 命令会串行执行。</p>
-<h3 id="进度消息的即时传递">进度消息的即时传递</h3>
-<p>进度消息不经过结果缓冲区，而是通过独立的 <code>pendingProgress</code> 数组即时传递：</p>
-<pre><code class="language-typescript">for await (const update of generator) {
-  if (update.message) {
-    if (update.message.type === 'progress') {
-      tool.pendingProgress.push(update.message)
-      // 唤醒等待进度的消费者
-      if (this.progressAvailableResolve) {
-        this.progressAvailableResolve()
-        this.progressAvailableResolve = undefined
-      }
-    } else {
-      messages.push(update.message)
-    }
-  }
-}</code></pre><p><code>getCompletedResults</code> 在每次调用时都先清空 pending progress：</p>
-<pre><code class="language-typescript">*getCompletedResults(): Generator&lt;MessageUpdate, void&gt; {
-  for (const tool of this.tools) {
-    // 先 yield 进度消息
-    while (tool.pendingProgress.length &gt; 0) {
-      const progressMessage = tool.pendingProgress.shift()!
-      yield { message: progressMessage, newContext: this.toolUseContext }
-    }
-    // 再 yield 完成结果（按序）
-    if (tool.status === 'completed' &amp;&amp; tool.results) {
-      tool.status = 'yielded'
-      for (const message of tool.results) {
-        yield { message, newContext: this.toolUseContext }
-      }
-    }
-  }
-}</code></pre><p>这确保了用户能实时看到工具的执行进度（如 Bash 命令的输出流），而最终结果仍然保持工具的入队顺序。</p>
-<h3 id="错误的级联中止">错误的级联中止</h3>
-<p>当一个 Bash 工具执行出错，<code>StreamingToolExecutor</code> 会级联中止所有兄弟工具：</p>
-<pre><code class="language-typescript">if (isErrorResult) {
-  thisToolErrored = true
-  if (tool.block.name === BASH_TOOL_NAME) {
-    this.hasErrored = true
-    this.erroredToolDescription = this.getToolDescription(tool)
-    this.siblingAbortController.abort('sibling_error')
-  }
-}</code></pre><p>注意只有 <strong>Bash</strong> 错误会触发级联中止。注释解释了原因：</p>
-<pre><code>// Only Bash errors cancel siblings. Bash commands often have implicit
-// dependency chains (e.g. mkdir fails → subsequent commands pointless).
-// Read/WebFetch/etc are independent — one failure shouldn't nuke the rest.</code></pre><p><code>siblingAbortController</code> 是 <code>toolUseContext.abortController</code> 的子控制器——中止兄弟工具不会中止整个查询循环。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<ul>
-<li>工具进度流是 Generator Pipe 思想的最佳应用——工具在执行时可以 yield 进度更新，而不需要等完成才报告结果。</li>
-<li>pendingProgress 缓冲区设计解决了一个实时性问题：进度消息可能在 UI 还没准备好渲染时就已经产生了，缓冲区让消息可以暂存。</li>
-<li>进度流让&quot;长时间运行的工具&quot;变得可以接受——用户看到进度条在走，就不会焦虑地按 Ctrl+C。</li>
-<li>这是观察者（Observer）和生成器（Generator）模式的融合：工具报告进度，管道传递进度，UI 消费进度——三方松耦合。</li>
-</ul>
-</div><hr>
-<h2 id="generator-组合">6.4 Generator 组合</h2>
-<h3 id="yield-委托">yield* 委托</h3>
-<p>Claude Code 广泛使用 <code>yield*</code> 将 Generator 链式组合。<code>query()</code> 函数是第一层包装：</p>
-<pre><code class="language-typescript">export async function* query(
-  params: QueryParams,
-): AsyncGenerator&lt;..., Terminal&gt; {
+}</code></pre>
+
+<p>输入也要参与判断。<code>isConcurrencySafe</code> 接收解析后的 input，所以同一个 <code>BashTool</code> 执行 <code>ls</code> 时可以被视为并发安全，执行写操作时不可以。解析失败按不安全处理，这个默认方向是对的。</p>
+
+<p>进度走独立通道，是为了不阻塞。工具执行中产生进度就 push 到 <code>pendingProgress</code>，并唤醒等待的消费者；<code>getCompletedResults</code> 每次先清空进度，再按顺序交出完成结果。消费侧的 <code>getRemainingResults</code> 用 <code>Promise.race</code> 等“任一工具完成或任一新进度”，不会因为一个长工具挡住其他工具的进度。</p>
+
+<p>结果保序靠 <code>yielded</code> 状态。一个工具完成时结果先留在 <code>results</code> 里，等轮询走到它才标记为已产出，之后不会重复。进度则每次先被清空，再交出结果。这个顺序保证用户先看到正在做什么，再看到做完了什么。</p>
+
+<p>错误级联只对 <code>Bash</code> 生效。<code>Bash</code> 命令常有隐式依赖链，<code>mkdir</code> 失败后后续命令没有意义；<code>Read</code>、<code>WebFetch</code> 彼此独立，一个失败不该拖垮全部。触发的是 <code>siblingAbortController</code>，它是查询级 controller 的子控制器，中止兄弟工具不会中止整个查询。</p>
+
+<p>这个“按工具类型决定级联范围”的规则，通用框架推不出来，它依赖对工具语义的理解。可迁移的部分是：把并发安全和错误传播都做成工具自己声明的属性，执行器只负责组合，不替工具猜。</p>
+
+<p>执行器还有一条传统路径。流式开关关闭时，查询循环走 <code>runTools</code>，工具按顺序执行，不利用 API 流的等待时间。两条路径都返回 AsyncGenerator，消费者用同一个 <code>for await</code> 消费，切换不需要改上层。新路径挂在开关后面，旧路径保留作 fallback，这是渐进发布的常见做法。</p>
+
+<h2 id="6-5">6.5 yield* 让取消、清理和返回值走同一条管道</h2>
+
+<p>生成器管道分三层。<code>queryLoop</code> 产出消息，<code>query</code> 用 <code>yield*</code> 透传并做命令生命周期后处理，<code>QueryEngine.submitMessage</code> 再用 <code>for await</code> 消费、做转录和 SDK 输出。<code>yield*</code> 同时传递 yield 值和 return 值，所以 <code>query</code> 能拿到 <code>queryLoop</code> 的 <code>Terminal</code>，做完清理再返回给引擎。</p>
+
+<pre><code class="language-typescript">export async function* query(params: QueryParams) {
   const consumedCommandUuids: string[] = []
   const terminal = yield* queryLoop(params, consumedCommandUuids)
   for (const uuid of consumedCommandUuids) {
     notifyCommandLifecycle(uuid, 'completed')
   }
   return terminal
-}</code></pre><p><code>yield*</code> 的语义：将 <code>queryLoop</code> 的所有 yield 值透传给 <code>query</code> 的消费者，同时捕获 <code>queryLoop</code> 的 return 值（<code>Terminal</code>）赋给 <code>terminal</code>。</p>
-<p>这种组合模式形成了一个三层 Generator 管道：</p>
-<pre><code>queryLoop (产生消息)
-  ↓ yield*
-query (后处理: command lifecycle)
-  ↓ for await...of
-QueryEngine.submitMessage (消息路由: transcript, SDK output)
-  ↓ yield
-SDK/REPL 调用方 (最终消费)</code></pre><h3 id="stop-hook-中的-generator-委托">Stop Hook 中的 Generator 委托</h3>
-<p><code>handleStopHooks</code> 也是一个 AsyncGenerator，通过 <code>yield*</code> 在 queryLoop 中调用：</p>
-<pre><code class="language-typescript">const stopHookResult = yield* handleStopHooks(
-  messagesForQuery,
-  assistantMessages,
-  systemPrompt,
-  userContext,
-  systemContext,
-  toolUseContext,
-  querySource,
-  stopHookActive,
-)</code></pre><p><code>handleStopHooks</code> 可能 yield 出额外的消息（如 hook 摘要、错误通知），这些消息自动透传给查询循环的消费者。同时，它的 return 值——<code>StopHookResult</code>——被解构用于控制流决策。</p>
-<h3 id="取消传播">取消传播</h3>
-<p>Generator 的取消通过三种机制传播：</p>
-<p><strong>1. AbortController 信号</strong></p>
-<pre><code class="language-typescript">const toolAbortController = createChildAbortController(
-  this.siblingAbortController,
-)
-toolAbortController.signal.addEventListener('abort', () =&gt; {
-  if (!this.toolUseContext.abortController.signal.aborted &amp;&amp; !this.discarded) {
-    this.toolUseContext.abortController.abort(toolAbortController.signal.reason)
-  }
-}, { once: true })</code></pre><p>形成树状的 abort 传播：</p>
-<pre><code>toolUseContext.abortController (查询级)
-  └─ siblingAbortController (工具批次级)
-       └─ toolAbortController (单工具级)</code></pre><p><strong>2. Generator.return()</strong></p>
-<p>当 <code>for await...of</code> 循环被 <code>break</code> 或异常中断，Generator 的 <code>return()</code> 被自动调用。<code>using</code> 声明（如 <code>using pendingMemoryPrefetch = ...</code>）确保即使在异常退出路径上，资源清理也能执行。</p>
-<p><strong>3. discarded 标志</strong></p>
-<p><code>StreamingToolExecutor.discard()</code> 不使用 abort 信号，而是设置一个简单的布尔标志：</p>
-<pre><code class="language-typescript">discard(): void {
-  this.discarded = true
-}</code></pre><p>这比 abort 更轻量——被废弃的执行器只需要阻止新工具启动和停止结果产出，不需要中断正在运行的工具（那些工具的结果会被自然丢弃）。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>Generator 组合是 Claude Code 流式架构中最灵活的设计模式——不是通过继承或回调组合代码，而是通过 yield* 组合数据流。</p>
-<ul>
-<li>yield* 委托是 JavaScript 中最被低估的语法特性——它让一个 Generator 可以将自己的产出委托给另一个 Generator，形成无限嵌套的流水线。</li>
-<li>Generator 组合 vs 函数组合：函数组合传递的是返回值，Generator 组合传递的是产出流。前者适合纯计算，后者适合流式处理。</li>
-<li>废弃（discarding）策略通过封闭执行器而非终止 Generator 来实现&quot;软中止&quot;——Generator 还在运行，但它的产出被静默丢弃了。</li>
-<li>这种模式的好处是：正在执行的工具不会被粗暴中断，只是其结果不会被消费。这在工具可能产生副作用时尤为重要。</li>
-</ul>
-</div><hr>
-<h2 id="背压控制">6.5 背压控制</h2>
-<h3 id="隐式背压">隐式背压</h3>
-<p>AsyncGenerator 的 pull-based 语义提供了天然的背压。考虑以下消费链：</p>
-<pre><code class="language-typescript">// QueryEngine.submitMessage
-for await (const message of query({...})) {
-  // 处理 message（可能涉及磁盘 I/O）
-  if (persistSession) {
-    await recordTranscript(messages)  // 阻塞
-  }
-  yield* normalizeMessage(message)    // 向上 yield
-}</code></pre><p>当 <code>recordTranscript</code> 执行磁盘写入时，<code>for await</code> 循环暂停，<code>query()</code> 的 Generator 在上一个 <code>yield</code> 点挂起，<code>queryModelWithStreaming</code> 的 Generator 也随之挂起。底层的 HTTP 流读取暂停，TCP 接收窗口填满，最终 API 服务端会降低发送速率。</p>
-<p>这种从消费者到生产者的速率信号传播完全是隐式的——不需要任何显式的流量控制代码。</p>
-<h3 id="进度消息的无阻塞传递">进度消息的无阻塞传递</h3>
-<p>然而，完全的背压并不总是理想的。进度消息不应阻塞工具执行——用户希望实时看到 Bash 命令的输出，即使 UI 层的渲染略有滞后。</p>
-<p><code>StreamingToolExecutor</code> 通过将进度消息存入独立的缓冲区来解决这个问题：</p>
-<pre><code class="language-typescript">// 工具执行中：进度不阻塞
-if (update.message.type === 'progress') {
-  tool.pendingProgress.push(update.message)
-  if (this.progressAvailableResolve) {
-    this.progressAvailableResolve()
-  }
-}</code></pre><p>消费侧使用 <code>Promise.race</code> 实现非阻塞等待：</p>
-<pre><code class="language-typescript">async *getRemainingResults(): AsyncGenerator&lt;MessageUpdate, void&gt; {
-  while (this.hasUnfinishedTools()) {
-    await this.processQueue()
+}</code></pre>
 
-    for (const result of this.getCompletedResults()) {
-      yield result
-    }
+<p>Stop Hook 也用同一种方式嵌入。<code>handleStopHooks</code> 可能 yield 出 hook 摘要或错误通知，这些消息自动进入查询循环的消息流；它的返回值 <code>StopHookResult</code> 被解构出来参与控制流决策。一个函数同时承担产出消息和返回决策，靠生成器的双通道语义才成立。</p>
 
-    if (this.hasExecutingTools() &amp;&amp; !this.hasCompletedResults()
-        &amp;&amp; !this.hasPendingProgress()) {
-      const executingPromises = this.tools
-        .filter(t =&gt; t.status === 'executing' &amp;&amp; t.promise)
-        .map(t =&gt; t.promise!)
+<p>取消沿三条路径传播。<code>AbortController</code> 是树状的：查询级、工具批次级、单工具级，子控制器中止时按需向上报告。生成器的 <code>return()</code> 是第二条，<code>break</code> 或异常退出都会触发。<code>discard</code> 标志是第三条，它不中断执行，只阻止结果被消费。</p>
 
-      const progressPromise = new Promise&lt;void&gt;(resolve =&gt; {
-        this.progressAvailableResolve = resolve
-      })
+<p>三种机制并不互斥。用户中断时，AbortController 先中止流，生成器在下一个 yield 点退出，执行器可能同时被 discard。每一层只负责自己那段，组合起来才覆盖完整清理。测试的难点也在这里：只验证 abort 不够，还要验证生成器停在哪一个 yield 点。</p>
 
-      await Promise.race([...executingPromises, progressPromise])
-    }
-  }
-}</code></pre><p><code>Promise.race</code> 确保只要有工具完成或有进度可用，循环就会唤醒——不会因为某个长时间运行的工具而阻塞其他工具的进度报告。</p>
-<h3 id="内存管理">内存管理</h3>
-<p>长时间运行的查询会在 <code>mutableMessages</code> 中累积大量消息。Claude Code 使用多种策略控制内存增长：</p>
-<p><strong>Snip Compact</strong>：在 <code>HISTORY_SNIP</code> 功能开启时，旧消息被裁剪：</p>
-<pre><code class="language-typescript">if (feature('HISTORY_SNIP')) {
-  const snipResult = snipModule!.snipCompactIfNeeded(messagesForQuery)
-  messagesForQuery = snipResult.messages
-  snipTokensFreed = snipResult.tokensFreed
-}</code></pre><p><strong>Tool Result Budget</strong>：工具结果的大小受限：</p>
-<pre><code class="language-typescript">messagesForQuery = await applyToolResultBudget(
-  messagesForQuery,
-  toolUseContext.contentReplacementState,
-  // ...
-)</code></pre><p><strong>Auto Compact</strong>：当 token 数超过阈值时自动压缩：</p>
-<pre><code class="language-typescript">const { compactionResult } = await deps.autocompact(
-  messagesForQuery,
-  toolUseContext,
-  { systemPrompt, userContext, systemContext, toolUseContext, forkContextMessages },
-  querySource,
-  tracking,
-  snipTokensFreed,
-)</code></pre><p><strong>Fetch 闭包复用</strong>：</p>
-<pre><code class="language-typescript">// Creating it once means only the latest request body is retained (~700KB),
-// instead of all request bodies from the session (~500MB for long sessions).
-const dumpPromptsFetch = config.gates.isAnt
-  ? createDumpPromptsFetch(toolUseContext.agentId ?? config.sessionId)
-  : undefined</code></pre><p>注释中量化了这个优化的影响：从保留所有请求体（~500MB）到只保留最新的（~700KB）。</p>
-<h3 id="fire-and-forget-与-await-的选择">Fire-and-forget 与 await 的选择</h3>
-<p>消息写入遵循一个明确的策略：</p>
-<pre><code class="language-typescript">// Assistant 消息：fire-and-forget
-if (message.type === 'assistant') {
-  void recordTranscript(messages)
-}
-// User 消息和 compact boundary：await
-else {
-  await recordTranscript(messages)
-}</code></pre><p>这是背压控制的一个精细调节：assistant 消息的 fire-and-forget 允许 API 流继续推进（避免流式更新被磁盘 I/O 阻塞），而 user 消息的 await 确保崩溃恢复的可靠性。写入队列的内部实现保证了顺序性——fire-and-forget 不会导致消息乱序。</p>
-<h3 id="流式工具执行与传统模式的抉择">流式工具执行与传统模式的抉择</h3>
-<p>查询循环中有一个运行时开关决定使用哪种工具执行模式：</p>
-<pre><code class="language-typescript">const useStreamingToolExecution = config.gates.streamingToolExecution
-let streamingToolExecutor = useStreamingToolExecution
-  ? new StreamingToolExecutor(
-      toolUseContext.options.tools,
-      canUseTool,
-      toolUseContext,
-    )
-  : null</code></pre><p>在流结束后，工具结果的收集也依据这个开关分叉：</p>
-<pre><code class="language-typescript">const toolUpdates = streamingToolExecutor
-  ? streamingToolExecutor.getRemainingResults()
-  : runTools(toolUseBlocks, assistantMessages, canUseTool, toolUseContext)</code></pre><p><code>runTools</code> 是传统的顺序执行路径——它本身也是一个 AsyncGenerator，但工具按顺序执行，不利用流式重叠。<code>StreamingToolExecutor</code> 则允许工具在 API 流仍在推送时就开始执行，显著减少了端到端延迟。</p>
-<p>这种双轨设计体现了 Claude Code 的工程哲学——新特性通过功能开关渐进式发布，旧路径作为 fallback 保留，直到新路径经过充分验证。AsyncGenerator 的统一接口（<code>for await...of</code>）使得两种路径对消费者完全透明。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>背压控制是整个流式架构的&quot;调压阀&quot;——没有背压，快速的生产者会把消费者压垮，导致内存暴涨甚至进程崩溃。</p>
-<ul>
-<li>AsyncGenerator 的 pull-based 语义提供了最高级的背压控制——消费者不拉取下一条，生产者就暂停。这比任何缓存策略都更优雅。</li>
-<li>隐式背压（pull-based）vs 显式背压（buffer + 水位线）：前者是语言层面的支持，后者是应用层面的 hack。Claude Code 两者都用——Generator 管数据流，buffer 管进度消息。</li>
-<li>Promise.race 唤醒模式允许 Generator 在等待多个异步源时，谁先返回就处理谁——这是&quot;事件驱动&quot;和&quot;生成器&quot;两种模式的融合。</li>
-<li>双轨设计（StreamingToolExecutor / runTools）的启示：新特性从 feature flag 开始，旧路径长期保留作为安全网——不是&quot;重构&quot;，而是&quot;渐进式迁移&quot;。</li>
-</ul>
-</div>
+<p><code>using</code> 声明把资源清理绑在作用域上，异常路径也能执行。取消由语言结构在退出时统一收尾，不需要每一层记得检查布尔。写错的地方通常是某一层把生成器包成了普通 Promise，取消信号在这里断掉。</p>
 
+<h2 id="6-6">6.6 背压是隐式的，内存不是</h2>
+
+<p><code>for await</code> 本身就是背压。消费者在 <code>recordTranscript</code> 里等磁盘，<code>query()</code> 就停在上一个 yield，HTTP 流读取暂停，TCP 接收窗口填满，服务端降低发送速率。整条链路没有一行显式限流代码。</p>
+
+<p>进度消息是例外。它不该阻塞工具执行，所以走缓冲区；消费侧用 <code>Promise.race</code> 在“工具完成”和“有新进度”之间醒来。这是有意的双轨：结果路径保持背压，进度路径优先实时。</p>
+
+<p>内存需要单独管。长会话会在 <code>mutableMessages</code> 里累积大量消息，历史裁剪、工具结果预算、自动压缩各自守一段。请求体的闭包复用是另一个容易忽略的点：只保留最新一份请求体，长会话的内存占用从数百 MB 降到约 700KB，源码注释给了这个量级。</p>
+
+<p>三种内存手段的触发条件不同。历史裁剪在特性开启时减少消息条数，工具结果预算限制单条结果的体积，自动压缩在 token 超过阈值时把旧消息换成摘要。它们不能互相替代，少一个就会在某一类长会话里失效。</p>
+
+<p>写入策略也是背压的一部分。助手消息 fire-and-forget，让 API 流继续推进；用户消息和 compact boundary 用 <code>await</code>，保证崩溃后可恢复。写入队列内部保证顺序，所以 fire-and-forget 不会让转录乱序。这个选择的前提是队列可靠，如果队列本身会丢，异步写入就会变成数据丢失。</p>
+
+<p>什么时候不该用流式工具执行？我的判断是：工具之间有强顺序依赖，或者工具的副作用难以撤销时，传统串行更稳。流式执行器的收益是把 API 等待时间和工具执行重叠起来，代价是并发、取消、结果保序、错误级联四套逻辑同时存在。工具少、调用短、失败代价高的场景，串行路径更容易证明正确。</p>
+
+<p>这套设计值得抄走的是三个判断。流式接口选生成器，让消费者掌握节奏；可恢复错误在内部消化，对外只暴露最终结果；并发和级联规则由工具声明，执行器只做组合。代价是状态多、路径多，测试要覆盖取消和降级的组合。一个只跑单轮、只调一个工具的脚本，不值得为此付出这些复杂度。</p>
+
+<p>你的流式管线里，取消信号能一路传到最底层的 HTTP 连接吗？如果中途有一层把生成器换成了 Promise，你会怎么发现？</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-05-message-system/" class="chapter-prev">← 第 5 章：消息系统</a>
       <a href="/2026/05/21/claude-code-07-tool-architecture/" class="chapter-next">第 7 章：工具架构 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#asyncgenerator-范式">6.1 AsyncGenerator 范式</a><a class="reading-toc-link level-3" href="#为什么不是-callback">为什么不是 Callback？</a><a class="reading-toc-link level-3" href="#为什么不是-promise">为什么不是 Promise？</a><a class="reading-toc-link level-3" href="#asyncgenerator-的优势">AsyncGenerator 的优势</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#api-流式响应">6.2 API 流式响应</a><a class="reading-toc-link level-3" href="#消息流的接收">消息流的接收</a><a class="reading-toc-link level-3" href="#流式数据流图">流式数据流图</a><a class="reading-toc-link level-3" href="#流中的消息降级处理">流中的消息降级处理</a><a class="reading-toc-link level-3" href="#消息的quot扣留quot与延迟-yield">消息的&quot;扣留&quot;与延迟 yield</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#工具执行进度流">6.3 工具执行进度流</a><a class="reading-toc-link level-3" href="#streamingtoolexecutor-架构">StreamingToolExecutor 架构</a><a class="reading-toc-link level-3" href="#并发控制策略">并发控制策略</a><a class="reading-toc-link level-3" href="#进度消息的即时传递">进度消息的即时传递</a><a class="reading-toc-link level-3" href="#错误的级联中止">错误的级联中止</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#generator-组合">6.4 Generator 组合</a><a class="reading-toc-link level-3" href="#yield-委托">yield* 委托</a><a class="reading-toc-link level-3" href="#stop-hook-中的-generator-委托">Stop Hook 中的 Generator 委托</a><a class="reading-toc-link level-3" href="#取消传播">取消传播</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#背压控制">6.5 背压控制</a><a class="reading-toc-link level-3" href="#隐式背压">隐式背压</a><a class="reading-toc-link level-3" href="#进度消息的无阻塞传递">进度消息的无阻塞传递</a><a class="reading-toc-link level-3" href="#内存管理">内存管理</a><a class="reading-toc-link level-3" href="#fire-and-forget-与-await-的选择">Fire-and-forget 与 await 的选择</a><a class="reading-toc-link level-3" href="#流式工具执行与传统模式的抉择">流式工具执行与传统模式的抉择</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-05-message-system/"><small>← 上一篇</small><span>第 5 章：消息系统</span></a></div><div><a href="/2026/05/21/claude-code-07-tool-architecture/"><small>下一篇 →</small><span>第 7 章：工具架构</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#6-1">6.1 选 AsyncGenerator 是把控制权交回消费者</a><a class="reading-toc-link level-2" href="#6-2">6.2 API 的字节流先被翻译成消息</a><a class="reading-toc-link level-2" href="#6-3">6.3 可恢复的错误先扣留</a><a class="reading-toc-link level-2" href="#6-4">6.4 工具执行器把进度和结果拆成两条通道</a><a class="reading-toc-link level-2" href="#6-5">6.5 yield* 让取消、清理和返回值走同一条管道</a><a class="reading-toc-link level-2" href="#6-6">6.6 背压是隐式的，内存不是</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-05-message-system/"><small>← 上一篇</small><span>第 5 章：消息系统</span></a></div><div><a href="/2026/05/21/claude-code-07-tool-architecture/"><small>下一篇 →</small><span>第 7 章：工具架构</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

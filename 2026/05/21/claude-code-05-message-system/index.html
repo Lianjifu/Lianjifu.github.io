@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 5 章：消息系统__DESCRIPTION__quot;在一个以对话为核心的系统中，消息类型的设计就是系统架构的缩影。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在用户输入、模型回复、工具执行、系统事件——所有交互都要用统一的消息格式表达一个 Message 联合类型管 7+ 种消息变体，靠 type 字段区分它解决什么问题内部的丰富消息要转换成 API 能理解的 user/assistant 交替格式——归一化管线">
+  <meta name="description" content="读消息系统最常见的误区，是把它当成一组等着被序列化的数据类。真正重要的地方在于：Message 联合类型是整个系统的协议。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 5 章：消息系统">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-05-message-system/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 5 章：消息系统__DESCRIPTION__quot;在一个以对话为核心的系统中，消息类型的设计就是系统架构的缩影。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在用户输入、模型回复、工具执行、系统事件——所有交互都要用统一的消息格式表达一个 Message 联合类型管 7+ 种消息变体，靠 type 字段区分它解决什么问题内部的丰富消息要转换成 API 能理解的 user/assistant 交替格式——归一化管线">
+<meta property="og:description" content="读消息系统最常见的误区，是把它当成一组等着被序列化的数据类。真正重要的地方在于：Message 联合类型是整个系统的协议。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,356 +240,92 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 5 章：消息系统</h1>
 
-        <h1>第 5 章：消息系统</h1>
-<blockquote>
-<p>&quot;在一个以对话为核心的系统中，消息类型的设计就是系统架构的缩影。&quot;</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>用户输入、模型回复、工具执行、系统事件——所有交互都要用统一的消息格式表达</li><li>一个 Message 联合类型管 7+ 种消息变体，靠 type 字段区分</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>内部的丰富消息要转换成 API 能理解的 user/assistant 交替格式——归一化管线做这个</li><li>进程崩了消息不能丢——JSONL 增量录制 + 父链追踪保证崩溃安全</li><li>工具结果要存两份：序列化版本给 API、原始数据给 UI 渲染</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>消息是各层的通信载体——查询引擎生产、API 客户端传输、UI 层消费</li><li>Transcript 以 JSONL 存消息链到磁盘，支撑 --resume 恢复</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>工厂函数保证每条消息符合不变量——createUserMessage 自动补 uuid 和 timestamp</li><li>normalizeMessagesForAPI 过五关斩六将：过滤 → 附件重排序 → user 合并 → system 转换 → 媒体剥离</li><li>recordTranscript 通过 messageSet 去重实现增量录制——每次只写新消息</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>UUID 确定性派生——拆分后的子消息在不同时刻保证 UUID 一致，transcript 才能正确 resume</li><li>TombstoneMessage 是事件溯源的&quot;撤回&quot;机制——不删历史，追加一个删除事件</li><li>SYNTHETIC_TOOL_RESULT_PLACEHOLDER 被 HFI 逻辑排除——占位用的内容不能拿去训练模型</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：用 VS Code ExtensionContext.workspaceState 存 JSON，没有消息类型体系</li><li><strong>OpenClaw</strong>：消息类型简化成 user/assistant/system，没有 tombstone/progress 控制消息</li><li><strong>Harness Agent</strong>：数据模型以流水线执行记录为主，对话消息标准化后入审计日志</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>判别联合让 TypeScript 穷举每一条分支，不会有遗漏</li><li>JSONL 崩溃安全 + 父链支持分支会话</li><li>UUID 确定性派生保证 resume 可靠性</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<p>Claude Code 的消息系统远不止于&quot;用户说了什么、助手回复了什么&quot;的简单交替。它是一个精心分层的类型体系，涵盖了从流式事件到工具结果、从进度通知到墓碑标记的完整生命周期。本章将从类型定义出发，深入到工厂函数、序列化、持久化和 API 归一化的全过程。</p>
-<hr>
-<h2 id="消息类型层次">5.1 消息类型层次</h2>
-<h3 id="核心联合类型">核心联合类型</h3>
-<p>Claude Code 的消息系统建立在一个判别式联合类型（discriminated union）之上。从 <code>src/query.ts</code> 的导入可以看出完整的类型全貌：</p>
-<pre><code class="language-typescript">import type {
-  AssistantMessage,
-  AttachmentMessage,
-  Message,
-  RequestStartEvent,
-  StreamEvent,
-  ToolUseSummaryMessage,
-  UserMessage,
-  TombstoneMessage,
-} from './types/message.js'</code></pre><p><code>Message</code> 是所有消息类型的联合：</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-classDiagram
-    class Message {
-        &lt;&lt;union&gt;&gt;
-        +type: string
-        +uuid: UUID
-        +timestamp: string
-    }
+<p>读消息系统最常见的误区，是把它当成一组等着被序列化的数据类。真正重要的地方在于：<code>Message</code> 联合类型是整个系统的协议。查询引擎、界面、磁盘转录、会话恢复都按同一套判别规则说话。换掉其中一个分支的语义，四处都要跟着改。</p>
 
-    class UserMessage {
-        +message.role: user
-        +message.content: text
-        +isMeta: boolean
-        +isVirtual: boolean
-    }
+<p>一条消息从产生到被消费，会经过判别联合、工厂、tool_result 编码、JSONL 转录和两套归一化。每一步都在回答同一个问题：这条消息该被谁看见、以什么形状看见。消息层的复杂度不在字段多，在消费方多。</p>
 
-    class AssistantMessage {
-        +message.role: assistant
-        +message.content: ContentBlock[]
-        +message.model: string
-    }
+<h2 id="5-1">5.1 判别联合先分角色，再分责任</h2>
 
-    class SystemMessage {
-        +subtype: string
-    }
+<p><code>Message</code> 的判别字段是 <code>type</code>。<code>query.ts</code> 顶部导入的类型名单能看出光谱有多宽：<code>AssistantMessage</code>、<code>UserMessage</code>、<code>AttachmentMessage</code>、<code>TombstoneMessage</code>、<code>ToolUseSummaryMessage</code>，再加上流事件和控制事件。每个分支都在定义一种行为，不能只当成另一种 JSON 形状。</p>
 
-    class ProgressMessage {
-        +toolUseID: string
-        +data: object
-    }
-
-    class AttachmentMessage {
-        +attachment: object
-    }
-
-    class TombstoneMessage {
-        +message: AssistantMessage
-    }
-
-    class StreamEvent {
-        +event: object
-    }
-
-    class RequestStartEvent
-
-    class ToolUseSummaryMessage {
-        +summary: string
-        +toolUseIds: string[]
-    }
-
-    Message &lt;|-- UserMessage
-    Message &lt;|-- AssistantMessage
-    Message &lt;|-- SystemMessage
-    Message &lt;|-- ProgressMessage
-    Message &lt;|-- AttachmentMessage
-
-    SystemMessage &lt;|-- SystemCompactBoundaryMessage
-    SystemMessage &lt;|-- SystemLocalCommandMessage
-    SystemMessage &lt;|-- SystemAPIErrorMessage
-    SystemMessage &lt;|-- SystemInformationalMessage
-    SystemMessage &lt;|-- SystemMicrocompactBoundaryMessage
-    SystemMessage &lt;|-- SystemMemorySavedMessage
-    SystemMessage &lt;|-- SystemStopHookSummaryMessage
-    SystemMessage &lt;|-- SystemTurnDurationMessage
-    SystemMessage &lt;|-- SystemPermissionRetryMessage
-    SystemMessage &lt;|-- SystemBridgeStatusMessage
-    SystemMessage &lt;|-- SystemAwaySummaryMessage
-    SystemMessage &lt;|-- SystemApiMetricsMessage
-    SystemMessage &lt;|-- SystemScheduledTaskFireMessage
-    SystemMessage &lt;|-- SystemAgentsKilledMessage</div><h3 id="判别字段">判别字段</h3>
-<p><code>type</code> 字段是主判别器。在处理消息的 switch 语句中，TypeScript 的控制流分析可以精确推断每个分支的类型：</p>
 <pre><code class="language-typescript">switch (message.type) {
   case 'tombstone':
     // message: TombstoneMessage
     break
   case 'assistant':
-    // message: AssistantMessage
     this.mutableMessages.push(message)
     yield* normalizeMessage(message)
     break
   case 'progress':
-    // message: ProgressMessage
     break
   case 'user':
-    // message: UserMessage
     break
   case 'stream_event':
-    // message: StreamEvent
     break
-}</code></pre><h3 id="usermessage-的多面性">UserMessage 的多面性</h3>
-<p><code>UserMessage</code> 是系统中最多态的类型。同一个 <code>type: &quot;user&quot;</code> 下承载了截然不同的语义：</p>
-<p><strong>人类输入</strong>：用户在终端或 SDK 中输入的文本。</p>
-<p><strong>工具结果</strong>：模型的工具调用执行后返回的结果，通过 <code>tool_result</code> content block 标识。<code>toolUseResult</code> 字段存储原始输出，<code>sourceToolAssistantUUID</code> 指向触发这次工具调用的 assistant 消息。</p>
-<p><strong>Meta 消息</strong>：<code>isMeta: true</code> 标记的消息不会在 UI 中显示给用户，仅供模型消费。典型用例包括：</p>
-<ul>
-<li>系统注入的警告提示</li>
-<li>max_output_tokens 恢复指令</li>
-<li>compact 后的摘要</li>
-</ul>
-<p><strong>虚拟消息</strong>：<code>isVirtual: true</code> 标记的消息存在于内存中用于 UI 渲染，但在发送给 API 时被过滤掉。</p>
-<p>这种设计将所有&quot;用户角色&quot;（API 层面 role=&quot;user&quot;）的消息统一到一个类型下，避免了 API 协议的 user/assistant 交替规则被破坏。</p>
-<h3 id="assistantmessage-的丰富元数据">AssistantMessage 的丰富元数据</h3>
-<pre><code class="language-typescript">function baseCreateAssistantMessage({
-  content,
-  isApiErrorMessage = false,
+}</code></pre>
+
+<p>TypeScript 的穷举检查是这套设计最直接的收益。<code>switch</code> 少写一个分支，编译器就报错；新增一个 <code>type</code>，所有消费消息的地方都会被迫处理。对消息系统这种被十几处代码同时消费的模块，穷举检查比文档可靠得多。</p>
+
+<p>拿四类最常打交道的消息看，分工很清楚。<code>UserMessage</code> 同时承载人类输入、<code>tool_result</code>、meta 和 virtual 四种语义；<code>AssistantMessage</code> 承载模型回复和它的全部运行元数据；<code>SystemMessage</code> 用 <code>subtype</code> 再分十几种子类型；<code>TombstoneMessage</code> 不承载内容，它是一条撤回事件。</p>
+
+<table>
+  <thead>
+    <tr><th>类型</th><th>承载的语义</th><th>主要消费方</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>user</code></td><td>人类输入、tool_result、meta、virtual</td><td>API 归一化、UI、转录</td></tr>
+    <tr><td><code>assistant</code></td><td>模型回复、usage、stop_reason、thinking</td><td>查询循环、成本统计、UI</td></tr>
+    <tr><td><code>system</code></td><td>压缩边界、本地命令、API 错误、耗时</td><td>恢复、状态栏、转录</td></tr>
+    <tr><td><code>tombstone</code></td><td>撤回已经发出的 partial 消息</td><td>UI 投影</td></tr>
+  </tbody>
+</table>
+
+<p><code>SystemMessage</code> 的扁平 subtype 值得一提。<code>compact_boundary</code>、<code>local_command</code>、<code>api_error</code>、<code>turn_duration</code>、<code>stop_hook_summary</code> 这些值没有继承链，只有一个字符串字段。先看 <code>type</code> 再查 <code>subtype</code>，匹配逻辑保持在一层 switch 里。代价是 subtype 一多，消费方还是得逐个处理；收益是没有基类和子类的构造顺序问题。</p>
+
+<p>Tombstone 用的是事件溯源思路。流式降级发生时，之前的部分助手消息已经交给界面了；引擎不回头修改历史，而是追加一条 <code>{ type: 'tombstone', message: msg }</code>，让界面把对应消息从投影里移除。原始转录不动，由显示层解释。</p>
+
+<h2 id="5-2">5.2 AssistantMessage 的元数据比正文更值得读</h2>
+
+<p>界面只需要 <code>content</code> 就能画出回复，引擎不行。它要用 <code>usage</code> 算成本，用 <code>stop_reason</code> 判断是正常结束还是被截断，用 <code>model</code> 决定 fallback 后还能不能回放 thinking 块，用 <code>requestId</code> 把一次 API 调用和日志对上。正文回答“说了什么”，元数据回答“这次调用发生了什么”。</p>
+
+<p>工厂函数的默认值把这件事写死了。合成消息的 <code>usage</code> 是一个完整对象，字段覆盖缓存创建与读取、服务层级、推理地理位置、迭代次数。即便是一条本地构造的错误消息，下游拿到的形状也和真实响应一致。否则每个统计函数都要先判空。</p>
+
+<pre><code class="language-typescript">// 工厂函数返回对象的骨架，usage 的默认值长字段从略
+return {
+  type: 'assistant',
+  uuid: randomUUID(),
+  timestamp: new Date().toISOString(),
+  message: {
+    id: randomUUID(),
+    model: SYNTHETIC_MODEL,
+    role: 'assistant',
+    stop_reason: 'stop_sequence',
+    stop_sequence: '',
+    type: 'message',
+    usage,
+    content,
+    context_management: null,
+  },
+  requestId: undefined,
   apiError,
   error,
   errorDetails,
+  isApiErrorMessage,
   isVirtual,
-  usage = {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_creation_input_tokens: 0,
-    cache_read_input_tokens: 0,
-    server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
-    service_tier: null,
-    cache_creation: {
-      ephemeral_1h_input_tokens: 0,
-      ephemeral_5m_input_tokens: 0,
-    },
-    inference_geo: null,
-    iterations: null,
-    speed: null,
-  },
-}: ...): AssistantMessage {
-  return {
-    type: 'assistant',
-    uuid: randomUUID(),
-    timestamp: new Date().toISOString(),
-    message: {
-      id: randomUUID(),
-      container: null,
-      model: SYNTHETIC_MODEL,
-      role: 'assistant',
-      stop_reason: 'stop_sequence',
-      stop_sequence: '',
-      type: 'message',
-      usage,
-      content,
-      context_management: null,
-    },
-    requestId: undefined,
-    apiError,
-    error,
-    errorDetails,
-    isApiErrorMessage,
-    isVirtual,
-  }
-}</code></pre><p>注意 <code>usage</code> 的默认值结构——它镜像了 Claude API 响应的完整 usage 对象，包括缓存统计、服务层级、推理地理位置甚至迭代次数。合成消息（如错误消息）使用 <code>SYNTHETIC_MODEL = &#39;&lt;synthetic&gt;&#39;</code> 作为模型标识，这让下游的 <code>isSyntheticApiErrorMessage</code> 检查成为可能。</p>
-<h3 id="tombstonemessage消息的墓碑">TombstoneMessage：消息的墓碑</h3>
-<pre><code class="language-typescript">// Tombstone messages are control signals for removing messages
-case 'tombstone':
-  break</code></pre><p>当模型降级回退（streaming fallback）发生时，之前的 partial assistant 消息已经 yield 给了 UI。为了&quot;撤回&quot;这些消息，引擎发射 tombstone：</p>
-<pre><code class="language-typescript">for (const msg of assistantMessages) {
-  yield { type: 'tombstone' as const, message: msg }
-}</code></pre><p>UI 层接收到 tombstone 后，应从显示列表中移除对应的消息。这是一种事件溯源（event sourcing）模式——不是直接修改历史，而是追加一个&quot;删除&quot;事件。</p>
-<h3 id="systemmessage-的子类型体系">SystemMessage 的子类型体系</h3>
-<p>SystemMessage 通过 <code>subtype</code> 字段进一步细分：</p>
-<ul>
-<li><code>compact_boundary</code>：标记压缩边界，用于 --resume 恢复</li>
-<li><code>local_command</code>：本地命令（如 /compact）的输出</li>
-<li><code>api_error</code>：API 错误通知</li>
-<li><code>informational</code>：一般性信息</li>
-<li><code>microcompact_boundary</code>：微压缩边界</li>
-<li><code>memory_saved</code>：内存保存通知</li>
-<li><code>stop_hook_summary</code>：stop hook 执行摘要</li>
-<li><code>turn_duration</code>：轮次耗时统计</li>
-<li><code>api_metrics</code>：API 性能指标</li>
-<li><code>permission_retry</code>：权限重试通知</li>
-<li><code>bridge_status</code>：桥接状态变更</li>
-<li><code>away_summary</code>：离开期间摘要</li>
-<li><code>agents_killed</code>：代理终止通知</li>
-<li><code>scheduled_task_fire</code>：定时任务触发</li>
-</ul>
-<p>这种扁平的子类型枚举（而非深层继承）让 pattern matching 保持简洁，同时避免了面向对象继承链的刚性约束。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<p>Message 判别联合是 Claude Code 消息系统的&quot;DNA&quot;——它定义了整个系统中消息的边界和变体。</p>
-<ul>
-<li>10 种消息类型覆盖了从用户输入到系统诊断的完整光谱——类型系统在这里起了穷举约束的作用：处理 Message 的代码必须考虑所有变体。</li>
-<li>SystemMessage 通过 subtype 字段进一步细分 10+ 种系统子类型——这是一种&quot;两阶段判别&quot;：先分大类，再分小类。</li>
-<li>Tombstone 和 Progress 这类控制消息的存在说明：Engine 内部的状态管理同时也产生了大量终端用户看不到的消息类型。</li>
-<li>扁平的联合类型 vs 深层继承——Claude Code 选择了前者，因为 pattern matching 比继承链更容易推理和维护。</li>
-</ul>
-</div><hr>
-<h2 id="消息创建与序列化">5.2 消息创建与序列化</h2>
-<h3 id="工厂函数体系">工厂函数体系</h3>
-<p>Claude Code 不直接构造消息对象，而是通过一组工厂函数确保每条消息都满足不变量。</p>
-<p><strong>createUserMessage</strong> 是使用最频繁的工厂函数：</p>
-<pre><code class="language-typescript">export function createUserMessage({
-  content,
-  isMeta,
-  isVisibleInTranscriptOnly,
-  isVirtual,
-  isCompactSummary,
-  toolUseResult,
-  mcpMeta,
-  uuid,
-  timestamp,
-  imagePasteIds,
-  sourceToolAssistantUUID,
-  permissionMode,
-  origin,
-  // ...
-}: { ... }): UserMessage {
-  const m: UserMessage = {
-    type: 'user',
-    message: {
-      role: 'user',
-      content: content || NO_CONTENT_MESSAGE,
-    },
-    isMeta,
-    isVisibleInTranscriptOnly,
-    isVirtual,
-    isCompactSummary,
-    uuid: (uuid as UUID | undefined) || randomUUID(),
-    timestamp: timestamp ?? new Date().toISOString(),
-    toolUseResult,
-    mcpMeta,
-    imagePasteIds,
-    sourceToolAssistantUUID,
-    permissionMode,
-    origin,
-  }
-  return m
-}</code></pre><p>关键不变量：</p>
-<ol>
-<li><code>content</code> 为空时替换为 <code>NO_CONTENT_MESSAGE</code>，防止向 API 发送空消息。</li>
-<li><code>uuid</code> 如果未提供则自动生成，确保每条消息都有唯一标识。</li>
-<li><code>timestamp</code> 如果未提供则使用当前时间。</li>
-</ol>
-<p><strong>createAssistantMessage</strong> 和 <strong>createAssistantAPIErrorMessage</strong> 分别用于正常回复和错误回复：</p>
-<pre><code class="language-typescript">export function createAssistantMessage({
-  content,
-  usage,
-  isVirtual,
-}: { ... }): AssistantMessage {
-  return baseCreateAssistantMessage({
-    content:
-      typeof content === 'string'
-        ? [{ type: 'text', text: content === '' ? NO_CONTENT_MESSAGE : content }]
-        : content,
-    usage,
-    isVirtual,
-  })
-}</code></pre><p>注意字符串到 ContentBlock 数组的自动转换——调用方可以传入纯文本，工厂函数会将其包装为 <code>[{ type: &#39;text&#39;, text: ... }]</code>。</p>
-<p><strong>createProgressMessage</strong> 创建工具执行进度消息：</p>
-<pre><code class="language-typescript">export function createProgressMessage&lt;P extends Progress&gt;({
-  toolUseID,
-  parentToolUseID,
-  data,
-}: { ... }): ProgressMessage&lt;P&gt; {
-  return {
-    type: 'progress',
-    data,
-    toolUseID,
-    parentToolUseID,
-    uuid: randomUUID(),
-    timestamp: new Date().toISOString(),
-  }
-}</code></pre><p>Progress 是泛型参数——不同工具可以定义自己的进度数据结构，类型安全地传递给 UI 层。</p>
-<h3 id="合成消息常量">合成消息常量</h3>
-<p>系统定义了一组固定的合成消息文本：</p>
-<pre><code class="language-typescript">export const INTERRUPT_MESSAGE = '[Request interrupted by user]'
-export const CANCEL_MESSAGE =
-  "The user doesn't want to take this action right now. ..."
-export const REJECT_MESSAGE =
-  "The user doesn't want to proceed with this tool use. ..."
+}</code></pre>
 
-export const SYNTHETIC_MESSAGES = new Set([
-  INTERRUPT_MESSAGE,
-  INTERRUPT_MESSAGE_FOR_TOOL_USE,
-  CANCEL_MESSAGE,
-  REJECT_MESSAGE,
-  NO_RESPONSE_REQUESTED,
-])</code></pre><p><code>SYNTHETIC_MESSAGES</code> 集合用于 <code>isSyntheticMessage</code> 检查——这些消息是系统生成的控制信号，不应被计入用户消息统计。</p>
-<h3 id="确定性-uuid-派生">确定性 UUID 派生</h3>
-<p>当消息需要拆分（normalizeMessages）时，子消息的 UUID 不是随机生成的，而是从父 UUID 确定性派生的：</p>
-<pre><code class="language-typescript">export function deriveUUID(parentUUID: UUID, index: number): UUID {
-  const hex = index.toString(16).padStart(12, '0')
-  return `${parentUUID.slice(0, 24)}${hex}` as UUID
-}</code></pre><p>这意味着同一条消息在不同时刻拆分总是产生相同的子 UUID，这对于 transcript 的一致性和 <code>--resume</code> 功能至关重要。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>UUID 派生和消息序列化的设计体现了&quot;确定性&quot;在分布式系统中的重要性——同样的操作产生同样的结果，这是可恢复性的基础。</p>
-<ul>
-<li>UUID 确定性派生（父 UUID + 序号）保证日志一致性——无论何时拆分消息，产生的 UUID 都相同，resume 时不会 mismatch。</li>
-<li>预写（pre-write）transcript 模式是&quot;先记日志再干活&quot;——崩溃时至少有最后状态的记录，不会丢数据。</li>
-<li>fire-and-forget 的 transcript 写入说明了一个权衡：实时性要求高时，异步落盘比同步可靠但可能丢最后几条。</li>
-<li>tool_use 与 tool_result 的关联靠 sourceToolAssistantUUID——这是消息系统的&quot;外键约束&quot;，没有它工具结果就不知道属于谁。</li>
-</ul>
-</div><hr>
-<h2 id="工具结果消息">5.3 工具结果消息</h2>
-<h3 id="tool_result-的编码">tool_result 的编码</h3>
-<p>工具执行结果被编码为 <code>UserMessage</code>，其 <code>content</code> 字段包含一个 <code>tool_result</code> content block：</p>
+<p><code>SYNTHETIC_MODEL = '&lt;synthetic&gt;'</code> 这个标识让下游能区分“模型说的”和“系统补的”。<code>isApiErrorMessage</code> 加上 <code>apiError</code> 和 <code>errorDetails</code>，把一次失败保留成可查询的消息，不再只留一条日志。<code>isVirtual</code> 则标记“只在内存里给界面看，不发给 API”。这几个字段决定了同一条助手消息在四个消费方眼里的可见性。</p>
+
+<p>我认为这套元数据设计最容易被低估的地方，是它让失败也变成一等消息。查询循环不需要一个旁路的错误通道，错误就排在消息流里，带着同样的 uuid 和时间戳。代价是消息体变大，转录里会有不少只对调试有用的字段。</p>
+
+<h2 id="5-3">5.3 工厂函数把不变量和一个工具回执收进同一入口</h2>
+
+<p>消息统一走 <code>createUserMessage</code>、<code>createAssistantMessage</code>、<code>createProgressMessage</code> 这些工厂，不直接 <code>new</code>。工厂做三件事：补 <code>uuid</code> 和 <code>timestamp</code>，把空内容换成 <code>NO_CONTENT_MESSAGE</code>，把字符串内容包装成 content block 数组。调用方因此不需要记住这些规则，也不容易漏。</p>
+
+<p><code>tool_result</code> 也从这个入口进来。工具执行完，结果被编码成一条 <code>UserMessage</code>，<code>content</code> 里放一个 <code>tool_result</code> block，真正的原始输出放在 <code>toolUseResult</code> 字段，<code>sourceToolAssistantUUID</code> 指向触发它的助手消息。</p>
+
 <pre><code class="language-typescript">createUserMessage({
   content: [
     {
@@ -601,316 +337,97 @@ export const SYNTHETIC_MESSAGES = new Set([
   ],
   toolUseResult: originalOutput,
   sourceToolAssistantUUID: assistantMessage.uuid,
-})</code></pre><p>这里存在一个重要的双重存储：</p>
-<ul>
-<li><code>content[0].content</code>：发送给 API 的序列化结果（字符串或 content block 数组）。</li>
-<li><code>toolUseResult</code>：工具的原始输出（保持原始类型），用于 UI 渲染和 HFI 数据提取。</li>
-</ul>
-<h3 id="合成工具结果占位符">合成工具结果占位符</h3>
-<p>当工具执行被中断，或 API 调用意外抛出异常，可能出现 <code>tool_use</code> 没有对应 <code>tool_result</code> 的情况。<code>yieldMissingToolResultBlocks</code> 函数处理这个&quot;悬空配对&quot;问题：</p>
-<pre><code class="language-typescript">function* yieldMissingToolResultBlocks(
-  assistantMessages: AssistantMessage[],
-  errorMessage: string,
-) {
-  for (const assistantMessage of assistantMessages) {
-    const toolUseBlocks = assistantMessage.message.content.filter(
-      content =&gt; content.type === 'tool_use',
-    ) as ToolUseBlock[]
+})</code></pre>
 
-    for (const toolUse of toolUseBlocks) {
-      yield createUserMessage({
-        content: [
-          {
-            type: 'tool_result',
-            content: errorMessage,
-            is_error: true,
-            tool_use_id: toolUse.id,
-          },
-        ],
-        toolUseResult: errorMessage,
-        sourceToolAssistantUUID: assistantMessage.uuid,
-      })
-    }
-  }
-}</code></pre><p>占位符的存在有一个训练数据安全影响：</p>
-<pre><code class="language-typescript">// Exported so HFI submission can reject any payload containing it —
-// placeholder satisfies pairing structurally but the content is fake,
-// which poisons training data if submitted.
-export const SYNTHETIC_TOOL_RESULT_PLACEHOLDER =
-  '[Tool result missing due to internal error]'</code></pre><h3 id="权限拒绝的精细消息">权限拒绝的精细消息</h3>
-<p>工具被拒绝时，消息根据上下文有不同的表述：</p>
-<pre><code class="language-typescript">// 用户手动拒绝
-export const REJECT_MESSAGE =
-  "The user doesn't want to proceed with this tool use. The tool use was rejected..."
+<p>这里有两份结果。<code>content[0].content</code> 是给 API 的序列化版本，<code>toolUseResult</code> 是给界面和后续处理的原始数据。分开存的原因很实际：API 只接受文本或有限的块类型，界面却可能想拿结构化输出做专门渲染。<code>sourceToolAssistantUUID</code> 是外键，没有它，工具结果就不知道属于哪次调用。</p>
 
-// 子代理内的拒绝（无用户交互）
-export const SUBAGENT_REJECT_MESSAGE =
-  'Permission for this tool use was denied. The tool use was rejected...'
+<p>悬空配对由 <code>yieldMissingToolResultBlocks</code> 补。工具被中断或 API 抛异常时，可能只有 <code>tool_use</code> 没有 <code>tool_result</code>；函数会为每个缺失的调用合成一条 <code>is_error: true</code> 的结果，内容是 <code>SYNTHETIC_TOOL_RESULT_PLACEHOLDER</code>。源码注释专门说明，这个占位符在结构上满足了配对，但内容是假的，提交训练数据时必须被拒绝。</p>
 
-// 自动模式分类器拒绝
-export function buildYoloRejectionMessage(reason: string): string {
-  return `${AUTO_MODE_REJECTION_PREFIX}${reason}. ` +
-    `If you have other tasks that don't depend on this action, continue working on those. ` +
-    `${DENIAL_WORKAROUND_GUIDANCE} ` + ruleHint
-}</code></pre><p><code>DENIAL_WORKAROUND_GUIDANCE</code> 是一段精心撰写的指导文本：</p>
-<pre><code class="language-typescript">export const DENIAL_WORKAROUND_GUIDANCE =
-  `IMPORTANT: You *may* attempt to accomplish this action using other tools ` +
-  `that might naturally be used to accomplish this goal, ` +
-  `e.g. using head instead of cat. But you *should not* attempt to work ` +
-  `around this denial in malicious ways...`</code></pre><p>这段文本在安全工程和用户体验之间取得平衡——允许模型寻找合理替代方案，但明确禁止恶意绕过。</p>
-<h3 id="消息创建与工具结果的数据流">消息创建与工具结果的数据流</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-sequenceDiagram
-    participant User as 用户输入
-    participant REPL as REPL.tsx
-    participant QE as QueryEngine
-    participant API as Claude API
-    participant STE as StreamingToolExecutor
-    participant Tool as 具体工具
-    participant TS as Transcript Storage
+<p>权限拒绝也不是一句 denied。用户手动拒绝用 <code>REJECT_MESSAGE</code>，子代理里没有交互时用 <code>SUBAGENT_REJECT_MESSAGE</code>，自动模式分类器拒绝时用 <code>buildYoloRejectionMessage</code> 拼出原因和后续建议。<code>DENIAL_WORKAROUND_GUIDANCE</code> 明确允许模型换一种自然工具完成目标，比如用 <code>head</code> 代替 <code>cat</code>，同时禁止恶意绕过。这段话同时守住安全边界，并给模型下一步指令。</p>
 
-    User-&gt;&gt;REPL: 输入文本
-    REPL-&gt;&gt;QE: submitMessage(prompt)
-    QE-&gt;&gt;QE: createUserMessage({content})
-    QE-&gt;&gt;TS: recordTranscript(messages) [预写]
-    QE-&gt;&gt;API: messages + systemPrompt
-    API--&gt;&gt;QE: AssistantMessage (stream)
-    QE-&gt;&gt;QE: baseCreateAssistantMessage({content, usage})
+<h3 id="5-3-1">确定性 UUID 让拆分可重放</h3>
 
-    Note over API,STE: 模型返回 tool_use block
-    QE-&gt;&gt;STE: addTool(toolUseBlock)
-    STE-&gt;&gt;Tool: tool.call(input, context)
-    Tool--&gt;&gt;STE: ToolResult{data}
-    STE-&gt;&gt;STE: createUserMessage({tool_result})
-    Note right of STE: toolUseResult = 原始输出&lt;br/&gt;content = 序列化结果&lt;br/&gt;sourceToolAssistantUUID = 关联
+<p>界面归一化会把一条多块助手消息拆成多条，每条一个 block。拆出来的 UUID 不能随机生成，否则同一段历史每次渲染都得到不同的 key，转录和 <code>--resume</code> 也会对不上。<code>deriveUUID</code> 用父 UUID 的前 24 个字符加序号的 12 位十六进制补齐，保证同样的拆分永远得到同样的结果。</p>
 
-    STE--&gt;&gt;QE: yield 工具结果消息
-    QE-&gt;&gt;TS: void recordTranscript() [fire-and-forget]
-    QE-&gt;&gt;API: 继续下一轮...</div><h3 id="消息归一化管线">消息归一化管线</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart LR
-    A["内部消息列表&lt;br/&gt;(7+ 种类型)"] --&gt; B["过滤阶段"]
-    B --&gt; B1["移除 progress"]
-    B --&gt; B2["移除 isVirtual"]
-    B --&gt; B3["移除 synthetic API errors"]
+<pre><code class="language-typescript">export function deriveUUID(parentUUID: UUID, index: number): UUID {
+  const hex = index.toString(16).padStart(12, '0')
+  return `${parentUUID.slice(0, 24)}${hex}` as UUID
+}</code></pre>
 
-    B1 & B2 & B3 --&gt; C["附件重排序&lt;br/&gt;reorderAttachmentsForAPI"]
+<p>确定性还带来两个副作用。测试里可以断言拆分后的 id 是某个固定值，不需要 mock 随机数；持久化层可以用 UUID 去重，同一消息重复写入不会产生两条记录。代价是 UUID 的可读性下降，调试时很难一眼看出它属于谁。</p>
 
-    C --&gt; D["连续 user 合并&lt;br/&gt;mergeUserMessages"]
+<h2 id="5-4">5.4 转录是追加日志，崩溃安全靠先写</h2>
 
-    D --&gt; E["system → user 转换&lt;br/&gt;local_command 等"]
+<p><code>recordTranscript</code> 把消息写进 JSONL。它不重写整个历史：先用 <code>messageSet</code> 查出已经落盘的 UUID，只把新消息追加进去。长对话因此不必每轮重写整段历史。</p>
 
-    E --&gt; F["媒体剥离&lt;br/&gt;过大图片/PDF"]
+<p>父链是恢复的关键。每条消息带着 <code>parentUUID</code>，<code>startingParentUuid</code> 记录这一批新消息接在哪条旧消息后面。已录制的消息只有形成前缀时才更新这个指针，这样 compaction 产生的边界和摘要消息不会被误认成父链的一部分。</p>
 
-    F --&gt; G["API 格式&lt;br/&gt;user/assistant 交替"]
+<p>崩溃安全体现在写入时机。用户消息在进入查询循环之前就写盘，注释里描述了反例：如果进程在 API 调用前被杀，转录里只剩队列操作记录，<code>--resume</code> 会报 No conversation found。助手消息则用 fire-and-forget，因为流式层在 yield 之后还会修改这条消息的 <code>usage</code> 和 <code>stop_reason</code>，等它落盘会挡住后续的 <code>message_delta</code>。</p>
 
-    style A fill:#ecfeff,stroke:#06b6d4
-    style G fill:#dcfce7,stroke:#22c55e</div><div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>工具结果消息（tool_result）是&quot;用户&quot;和&quot;系统&quot;的混合体——它既是工具执行的产物，又伪装成用户消息。</p>
-<ul>
-<li>tool_result 塞进 user 消息是 Anthropic API 的要求——API 的 user/assistant 交替规则不允许独立工具结果消息类型。</li>
-<li>UserMessage 承载了过多的语义（工具结果、meta、虚拟消息）——API 约束和设计理想之间的妥协。</li>
-<li>sourceToolAssistantUUID 作为工具结果和工具调用的关联键——没有它消息系统就无法关联请求和响应。</li>
-<li>fire-and-forget 的 transcript 写入是吞吐和可靠性的经典权衡。</li>
-</ul>
-</div><hr>
-<h2 id="消息持久化">5.4 消息持久化</h2>
-<h3 id="transcript-录制机制">Transcript 录制机制</h3>
-<p>Claude Code 使用 JSONL（JSON Lines）格式将对话消息持久化到磁盘。核心入口是 <code>recordTranscript</code> 函数：</p>
-<pre><code class="language-typescript">export async function recordTranscript(
-  messages: Message[],
-  teamInfo?: TeamInfo,
-  startingParentUuidHint?: UUID,
-  allMessages?: readonly Message[],
-): Promise&lt;UUID | null&gt; {
-  const cleanedMessages = cleanMessagesForLogging(messages, allMessages)
-  const sessionId = getSessionId() as UUID
-  const messageSet = await getSessionMessages(sessionId)
-  const newMessages: typeof cleanedMessages = []
-  let startingParentUuid: UUID | undefined = startingParentUuidHint
-  let seenNewMessage = false
-  for (const m of cleanedMessages) {
-    if (messageSet.has(m.uuid as UUID)) {
-      if (!seenNewMessage &amp;&amp; isChainParticipant(m)) {
-        startingParentUuid = m.uuid as UUID
-      }
-    } else {
-      newMessages.push(m)
-      seenNewMessage = true
-    }
-  }
-  if (newMessages.length &gt; 0) {
-    await getProject().insertMessageChain(
-      newMessages,
-      false,
-      undefined,
-      startingParentUuid,
-      teamInfo,
-    )
-  }
-  return (lastRecorded?.uuid as UUID | undefined) ?? startingParentUuid ?? null
-}</code></pre><p>这个函数有几个关键的设计决策：</p>
-<p><strong>增量录制</strong>：通过 <code>messageSet</code> 跟踪已录制的消息 UUID，每次只写入新消息。这避免了在长对话中反复序列化整个历史。</p>
-<p><strong>父链追踪</strong>：<code>startingParentUuid</code> 维护消息之间的因果链。这对于 <code>--resume</code> 恢复和分支管理至关重要。</p>
-<p><strong>前缀检测</strong>：已录制消息只有在形成前缀时才更新 <code>startingParentUuid</code>。这处理了 compaction 场景——新的 compact boundary 和摘要消息出现在保留消息之前，不应被视为父链的一部分。</p>
-<h3 id="crashproof-设计">Crashproof 设计</h3>
-<p>消息持久化的时序经过精心设计以实现崩溃安全：</p>
-<pre><code class="language-typescript">// 用户消息在进入查询循环之前写入
-if (persistSession &amp;&amp; messagesFromUserInput.length &gt; 0) {
+<pre><code class="language-typescript">if (persistSession &amp;&amp; messagesFromUserInput.length &gt; 0) {
   const transcriptPromise = recordTranscript(messages)
   if (isBareMode()) {
-    void transcriptPromise  // fire-and-forget for scripts
+    void transcriptPromise
   } else {
-    await transcriptPromise  // block for interactive sessions
+    await transcriptPromise
   }
-}</code></pre><p>注释中详细解释了为什么用户消息必须在 API 调用之前写入：</p>
-<pre><code>// If the process is killed before that (e.g. user clicks Stop in cowork
-// seconds after send), the transcript is left with only queue-operation
-// entries; getLastSessionLog filters those out, returns null, and --resume
-// fails with "No conversation found".</code></pre><p>对于 assistant 消息，策略不同——使用 fire-and-forget：</p>
-<pre><code class="language-typescript">if (message.type === 'assistant') {
-  void recordTranscript(messages)  // fire-and-forget
-} else {
-  await recordTranscript(messages)  // await for user messages
-}</code></pre><p>原因是 <code>claude.ts</code> 的流式机制——它 yield 一个 assistant 消息后会 mutate 该消息的 <code>usage</code> 和 <code>stop_reason</code> 字段。如果 await 写入，后续的 <code>message_delta</code> 事件就无法及时处理。写入队列的 100ms 延迟 jsonStringify 自然处理了这个竞态。</p>
-<h3 id="compact-boundary-的持久化">Compact Boundary 的持久化</h3>
-<p>压缩边界需要特殊处理——在写入 compact boundary 之前，必须确保保留段的尾部消息已经写入：</p>
-<pre><code class="language-typescript">if (message.type === 'system' &amp;&amp; message.subtype === 'compact_boundary') {
-  const tailUuid = message.compactMetadata?.preservedSegment?.tailUuid
-  if (tailUuid) {
-    const tailIdx = this.mutableMessages.findLastIndex(
-      m =&gt; m.uuid === tailUuid,
-    )
-    if (tailIdx !== -1) {
-      await recordTranscript(this.mutableMessages.slice(0, tailIdx + 1))
-    }
-  }
-}</code></pre><p>如果跳过这一步，<code>--resume</code> 恢复时 <code>applyPreservedSegmentRelinks</code> 的 tail-to-head 遍历会因找不到已录制的尾部消息而失败。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>JSONL 持久化和 --resume 恢复机制是 Claude Code 区别于纯 Web 聊天的重要能力——所有历史都在本地，随时可以回到之前的对话。</p>
-<ul>
-<li>JSONL 追加写比 JSON 批量写更 crash-safe——写一行 flush 一行，写到一半崩溃也不会丢已写部分。</li>
-<li>父链（parentUUID）支持分支会话——同一条消息可以 fork 出多个不同的后续路径，像 git branch 一样灵活。</li>
-<li>入口点存档（entry-point archiving）解决的是&quot;断点续传&quot;的定位问题——从入口到当前消息的路径必须完整记录。</li>
-<li>transcript 的预写 + fire-and-forget 双模式既保证了数据安全性，又不阻塞主流程——是吞吐和可靠性的平衡方案。</li>
-</ul>
-</div><hr>
-<h2 id="消息归一化">5.5 消息归一化</h2>
-<h3 id="normalizemessagesforapi">normalizeMessagesForAPI</h3>
-<p><code>normalizeMessagesForAPI</code> 是消息发送给 API 前的最后一道转换。它的职责是将内部的丰富消息类型映射为 Claude API 接受的 user/assistant 交替格式。</p>
-<pre><code class="language-typescript">export function normalizeMessagesForAPI(
-  messages: Message[],
-  tools: Tools = [],
-): (UserMessage | AssistantMessage)[] {
-  const availableToolNames = new Set(tools.map(t =&gt; t.name))
+}</code></pre>
 
-  const reorderedMessages = reorderAttachmentsForAPI(messages).filter(
-    m =&gt; !((m.type === 'user' || m.type === 'assistant') &amp;&amp; m.isVirtual),
-  )</code></pre><p>转换过程包含多个阶段：</p>
-<p><strong>第一阶段：过滤</strong></p>
-<ul>
-<li>移除 <code>progress</code> 消息（仅用于 UI）</li>
-<li>移除虚拟消息（<code>isVirtual: true</code>）</li>
-<li>移除合成 API 错误消息（<code>isSyntheticApiErrorMessage</code>）</li>
-</ul>
-<p><strong>第二阶段：附件重排序</strong></p>
-<p><code>reorderAttachmentsForAPI</code> 将 attachment 消息上移到它们相关的 tool_result 之前，因为 API 要求 user 消息不能出现在 tool_result 之间。</p>
-<p><strong>第三阶段：连续 user 消息合并</strong></p>
-<p>Bedrock API 不支持连续的 user 消息（1P API 支持但会自动合并），所以归一化函数主动合并它们：</p>
-<pre><code class="language-typescript">case 'user': {
-  const lastMessage = last(result)
-  if (lastMessage?.type === 'user') {
-    result[result.length - 1] = mergeUserMessages(lastMessage, userMsg)
-    return
-  }
-  result.push(userMsg)
-  return
-}</code></pre><p><strong>第四阶段：System 消息转 User 消息</strong></p>
-<p><code>local_command</code> 类型的系统消息需要转换为 user 消息，因为 API 不接受 system role 的中间消息：</p>
-<pre><code class="language-typescript">case 'system': {
-  const userMsg = createUserMessage({
-    content: message.content,
-    uuid: message.uuid,
-    timestamp: message.timestamp,
-  })
-  // ...
-}</code></pre><p><strong>第五阶段：错误引起的媒体剥离</strong></p>
-<p>如果之前的 API 调用因为图片/PDF 过大而失败，归一化函数会从对应的 user 消息中剥离这些媒体块，防止重复触发同样的错误：</p>
-<pre><code class="language-typescript">const typesToStrip = stripTargets.get(normalizedMessage.uuid)
-if (typesToStrip &amp;&amp; normalizedMessage.isMeta) {
-  const content = normalizedMessage.message.content
-  if (Array.isArray(content)) {
-    const filtered = content.filter(
-      block =&gt; !typesToStrip.has(block.type),
-    )
-    // ...
-  }
-}</code></pre><h3 id="normalizemessagesui-归一化">normalizeMessages（UI 归一化）</h3>
-<p>与 API 归一化不同，UI 归一化（<code>normalizeMessages</code>）将多 content block 的消息拆分为每条消息一个 block：</p>
-<pre><code class="language-typescript">export function normalizeMessages(messages: Message[]): NormalizedMessage[] {
-  let isNewChain = false
-  return messages.flatMap(message =&gt; {
-    switch (message.type) {
-      case 'assistant': {
-        isNewChain = isNewChain || message.message.content.length &gt; 1
-        return message.message.content.map((_, index) =&gt; {
-          const uuid = isNewChain
-            ? deriveUUID(message.uuid, index)
-            : message.uuid
-          return {
-            type: 'assistant',
-            message: { ...message.message, content: [_] },
-            uuid,
-            // ...
-          }
-        })
-      }
-      // ...
-    }
-  })
-}</code></pre><p><code>isNewChain</code> 标志确保一旦发生拆分，后续所有消息的 UUID 都重新派生。这维护了 UUID 的唯一性不变量——不会出现两条消息共享同一个 UUID 的情况。</p>
-<h3 id="reordermessagesinui">reorderMessagesInUI</h3>
-<p>UI 渲染需要的消息顺序与 API 不同。<code>reorderMessagesInUI</code> 将工具调用相关的消息按逻辑分组：</p>
-<pre><code>tool_use -&gt; pre_hooks -&gt; tool_result -&gt; post_hooks</code></pre><p>而非按时间顺序。这让用户看到的是一个完整的&quot;工具调用故事&quot;，而非零散的交错事件。</p>
-<pre><code class="language-typescript">// First pass: group messages by tool use ID
-for (const message of messages) {
-  if (isToolUseRequestMessage(message)) {
-    toolUseGroups.set(toolUseID, {
-      toolUse: null,
-      preHooks: [],
-      toolResult: null,
-      postHooks: [],
-    })
-  }
-}
+<p><code>isBareMode()</code> 的分支是给脚本调用留的。交互式会话需要崩溃后可恢复，所以 <code>await</code>；一次性脚本不需要 <code>--resume</code>，可以 <code>void</code> 掉。同一个函数，两种等待策略，判断依据是这次会话有没有人回来找。同步等待在交互式会话里换恢复能力，在一次性脚本里就是纯开销。</p>
 
-// Second pass: reconstruct in logical order
-for (const message of messages) {
-  if (isToolUseRequestMessage(message)) {
-    const group = toolUseGroups.get(toolUseID)
-    result.push(group.toolUse)
-    result.push(...group.preHooks)
-    if (group.toolResult) result.push(group.toolResult)
-    result.push(...group.postHooks)
-  }
-}</code></pre><p>这种两遍扫描算法（first pass: group, second pass: reconstruct）在保持 O(n) 时间复杂度的同时，实现了任意交错消息的正确重排。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>消息归一化管线是&quot;入站消息的安检通道&quot;——所有消息在发送给 API 之前都要经过 5 个阶段的过滤和重组。</p>
+<p>compact boundary 需要额外一步。写边界之前，先把保留段的尾部消息落盘，否则恢复时 <code>applyPreservedSegmentRelinks</code> 的 tail-to-head 遍历找不到锚点。这类“顺序本身就是正确性”的地方，是追加日志最容易被写错的部分。</p>
+
+<h2 id="5-5">5.5 两套归一化服务两个消费者</h2>
+
+<p>内部消息很丰富，API 只认 user/assistant 交替。<code>normalizeMessagesForAPI</code> 负责把前者压成后者，步骤可以列成五段：</p>
+
 <ul>
-<li>5 阶段管线（过滤 → 重排序 → 合并 → 转换 → 剥离）每一阶段都有明确的职责——这比一个巨大的处理函数更容易测试和维护。</li>
-<li>连续 user 消息合并且不是简单拼接——因为 tool_result 后的 user 消息和用户真实输入的区别需要在合并时保留关键信息。</li>
-<li>媒体剥离说明了一个现实：token 预算有限，超大附件不能无限制地塞进上下文——归一化管线是最后一层防护。</li>
-<li>user/assistant 交替是 Anthropic API 的硬性要求——归一化管线最后一步确保格式合规，把脏活累活留给框架而非开发者。</li>
+  <li>过滤 progress、virtual 和合成的 API 错误消息</li>
+  <li>把 attachment 上移到相关 tool_result 之前</li>
+  <li>合并连续的 user 消息</li>
+  <li>把 local_command 一类的 system 消息转成 user</li>
+  <li>在上一次媒体相关错误后剥离对应媒体块</li>
 </ul>
+
+<p>第三步不是可选项。Bedrock 不接受连续 user 消息，1P API 虽然会自动合并，但归一化层主动做掉，行为才在不同后端上一致。第四步的原因类似：API 不接受夹在对话中间的 system role，本地命令的输出只能以 user 身份出现。</p>
+
+<p><code>normalizeMessages</code> 服务的是界面，目标完全不同。它把多 content block 的消息拆成一条消息一个 block，让渲染层可以逐块做 key 和动画。<code>isNewChain</code> 标志保证一旦开始拆分，后续消息的 UUID 都重新派生，不会出现两条消息共享同一个 id。</p>
+
+<p><code>reorderMessagesInUI</code> 修的是时间顺序和叙事顺序不一致。工具调用、pre hook、<code>tool_result</code>、post hook 可能交错到达，按时间渲染会让用户看到半截故事。它用两遍扫描：第一遍按 tool use id 分组，第二遍按 <code>tool_use → pre_hooks → tool_result → post_hooks</code> 重建。时间复杂度仍是 O(n)，但每个工具调用变成一段完整叙事。</p>
+
+<div class="mermaid">
+flowchart LR
+  M["Message[]"] --> A["normalizeMessagesForAPI"]
+  A --> API["user / assistant 交替"]
+  M --> U["normalizeMessages"]
+  U --> R["reorderMessagesInUI"]
+  R --> UI["逐块渲染"]
 </div>
 
+<h3 id="5-5-1">为什么不合成一套</h3>
+
+<p>两套归一化的输入相同，约束相反。API 侧关心协议合法、token 成本和后端差异，宁可合并、剥离、丢消息；UI 侧关心顺序、稳定 key 和可读性，宁可拆分、重排、保留。硬合成一套，最后一定是在函数里塞满 <code>if (isAPI)</code>。分开的代价是两条管线都要维护，新增消息类型时两边都得记得改。</p>
+
+<p>推断一下这套结构的动机：消息类型是内部协议，API 格式是外部协议，界面顺序是表现协议。三种协议的生命周期不同，外部 API 可能几年不变，界面可能每个版本都调。把它们绑在一起，任何一边的变化都会波及另外两边。</p>
+
+<h2 id="5-6">5.6 每加一种消息，四处都要跟着改</h2>
+
+<p>消息层最容易被低估的成本在这里。新增一个子类型，查询引擎的 switch 要处理它，界面的渲染分发要认识它，转录要决定存不存、怎么存，恢复逻辑要判断它是否参与父链。四处少一处，表现通常是“大部分时候正常，恢复后少一条”或者“界面偶尔空白”。</p>
+
+<p>这套设计的可迁移部分有三点。先把判别字段和分支语义定清楚，再写工厂；顺序反了，工厂会变成补丁堆。让 id 可推导，不要让随机性进入持久化路径。把给机器的形状和给人的形状分成两条管线，中间用同一份内部消息做源。</p>
+
+<p>代价同样明确。<code>UserMessage</code> 现在承载了人类输入、工具结果、meta、virtual 四种语义，读一个 <code>type === 'user'</code> 的分支时，必须先确认自己在哪条管线里。<code>SystemMessage</code> 的 subtype 持续增长，扁平枚举的可读性会下降。消息体越来越大，转录和日志的存储成本也跟着涨。</p>
+
+<p>如果重来一次，我会不会把 <code>tool_result</code> 拆成独立的消息类型？大概不会。API 的交替规则是硬约束，拆开只会多一层转换。但我会更早地把“哪些字段只给 UI、哪些字段只给 API”标出来，不必靠 <code>isVirtual</code>、<code>isMeta</code> 这类布尔在管线里逐段判断。</p>
+
+<p>你的系统里，消息类型是当成 DTO 还是当成协议？如果明天要加一种“模型请求用户确认”的消息，你能立刻说出它要改哪四个地方吗？</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-04-query-engine/" class="chapter-prev">← 第 4 章：查询引擎</a>
       <a href="/2026/05/21/claude-code-06-streaming/" class="chapter-next">第 6 章：流式处理 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#消息类型层次">5.1 消息类型层次</a><a class="reading-toc-link level-3" href="#核心联合类型">核心联合类型</a><a class="reading-toc-link level-3" href="#判别字段">判别字段</a><a class="reading-toc-link level-3" href="#usermessage-的多面性">UserMessage 的多面性</a><a class="reading-toc-link level-3" href="#assistantmessage-的丰富元数据">AssistantMessage 的丰富元数据</a><a class="reading-toc-link level-3" href="#tombstonemessage消息的墓碑">TombstoneMessage：消息的墓碑</a><a class="reading-toc-link level-3" href="#systemmessage-的子类型体系">SystemMessage 的子类型体系</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#消息创建与序列化">5.2 消息创建与序列化</a><a class="reading-toc-link level-3" href="#工厂函数体系">工厂函数体系</a><a class="reading-toc-link level-3" href="#合成消息常量">合成消息常量</a><a class="reading-toc-link level-3" href="#确定性-uuid-派生">确定性 UUID 派生</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#工具结果消息">5.3 工具结果消息</a><a class="reading-toc-link level-3" href="#tool_result-的编码">tool_result 的编码</a><a class="reading-toc-link level-3" href="#合成工具结果占位符">合成工具结果占位符</a><a class="reading-toc-link level-3" href="#权限拒绝的精细消息">权限拒绝的精细消息</a><a class="reading-toc-link level-3" href="#消息创建与工具结果的数据流">消息创建与工具结果的数据流</a><a class="reading-toc-link level-3" href="#消息归一化管线">消息归一化管线</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#消息持久化">5.4 消息持久化</a><a class="reading-toc-link level-3" href="#transcript-录制机制">Transcript 录制机制</a><a class="reading-toc-link level-3" href="#crashproof-设计">Crashproof 设计</a><a class="reading-toc-link level-3" href="#compact-boundary-的持久化">Compact Boundary 的持久化</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#消息归一化">5.5 消息归一化</a><a class="reading-toc-link level-3" href="#normalizemessagesforapi">normalizeMessagesForAPI</a><a class="reading-toc-link level-3" href="#normalizemessagesui-归一化">normalizeMessages（UI 归一化）</a><a class="reading-toc-link level-3" href="#reordermessagesinui">reorderMessagesInUI</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-04-query-engine/"><small>← 上一篇</small><span>第 4 章：查询引擎</span></a></div><div><a href="/2026/05/21/claude-code-06-streaming/"><small>下一篇 →</small><span>第 6 章：流式处理</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#5-1">5.1 判别联合先分角色，再分责任</a><a class="reading-toc-link level-2" href="#5-2">5.2 AssistantMessage 的元数据比正文更值得读</a><a class="reading-toc-link level-2" href="#5-3">5.3 工厂函数把不变量和一个工具回执收进同一入口</a><a class="reading-toc-link level-3" href="#5-3-1">确定性 UUID 让拆分可重放</a><a class="reading-toc-link level-2" href="#5-4">5.4 转录是追加日志，崩溃安全靠先写</a><a class="reading-toc-link level-2" href="#5-5">5.5 两套归一化服务两个消费者</a><a class="reading-toc-link level-3" href="#5-5-1">为什么不合成一套</a><a class="reading-toc-link level-2" href="#5-6">5.6 每加一种消息，四处都要跟着改</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-04-query-engine/"><small>← 上一篇</small><span>第 4 章：查询引擎</span></a></div><div><a href="/2026/05/21/claude-code-06-streaming/"><small>下一篇 →</small><span>第 6 章：流式处理</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

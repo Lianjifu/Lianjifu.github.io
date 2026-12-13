@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 23 章：构建系统“构建系统是软件的骨架 —— 用户看不到它，但它决定了软件的形态、大小和到达用户手中的速度。”Claude Code 选择了 Bun 作为运行时和打包器，这一决策深刻影响了整个项目的架构。本章将分析其构建系统的设计、依赖管理策略和发布流程。思考维度内容引导思考 展开它为什么存在一份源码要同时服务内部员工和外部用户——两套构建配置需要精确的代码裁剪Bun 的编译时宏能力给了 N">
+  <meta name="description" content="构建系统常被当成打包步骤，真正影响产品形态的决定却都在这里发生。同一份源码要同时服务内部用户和外部用户，内部功能不能出现在外部产物里，敏感字符串不能靠“运行时别调用”来保守秘密。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 23 章：构建系统">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-23-build-system/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 23 章：构建系统“构建系统是软件的骨架 —— 用户看不到它，但它决定了软件的形态、大小和到达用户手中的速度。”Claude Code 选择了 Bun 作为运行时和打包器，这一决策深刻影响了整个项目的架构。本章将分析其构建系统的设计、依赖管理策略和发布流程。思考维度内容引导思考 展开它为什么存在一份源码要同时服务内部员工和外部用户——两套构建配置需要精确的代码裁剪Bun 的编译时宏能力给了 N">
+<meta property="og:description" content="构建系统常被当成打包步骤，真正影响产品形态的决定却都在这里发生。同一份源码要同时服务内部用户和外部用户，内部功能不能出现在外部产物里，敏感字符串不能靠“运行时别调用”来保守秘密。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,156 +240,160 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 23 章：构建系统</h1>
 
-        <h1>第 23 章：构建系统</h1>
-<blockquote>
-<p>“构建系统是软件的骨架 —— 用户看不到它，但它决定了软件的形态、大小和到达用户手中的速度。”Claude Code 选择了 Bun 作为运行时和打包器，这一决策深刻影响了整个项目的架构。本章将分析其构建系统的设计、依赖管理策略和发布流程。</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>一份源码要同时服务内部员工和外部用户——两套构建配置需要精确的代码裁剪</li><li>Bun 的编译时宏能力给了 Node.js 生态做不到的死代码消除方案</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>双构建：内部版带 VOICE_MODE、COORDINATOR，外部版通过 DCE 把这些代码连根拔了</li><li>字符串排除：excluded-strings.txt 确保内部特性名、UUID 不出现外部产物里</li><li>迁移系统：版本号门控 + 幂等迁移保证从老版本升级不会炸</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>源码 → Bun bundler → 单文件 cli.js + vendor 目录 → npm 发布</li><li>用户通过 npx @anthropic-ai/claude-code 使用，内置自动更新</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>feature() 在 bundle 时求值，假分支触发 tree-shake——同一份源码编出不同产物</li><li>迁移在 main.tsx 的 init 阶段跑，先同步迁核心配置再异步迁插件</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>feature() 通过 bun:module 的编译时宏实现，构建时被替换为布尔字面量</li><li>excluded-strings.txt + 构建后验证确保字符串不泄漏</li><li>migrations/ 下 11 个迁移文件组成模型重命名链</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：esbuild/rollup 构建，功能开关靠运行时配置不靠 DCE</li><li><strong>OpenClaw</strong>：功能模块靠插件系统动态加载</li><li><strong>Harness Agent</strong>：标准 Node.js 构建，环境变量 + 运行时配置开关</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>feature() DCE 零开销且内部代码物理不存在于外部构建</li><li>Bun 把 1884 个文件打成 ~13MB 单文件，部署简单</li><li>迁移系统幂等保证跨版本安全升级</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="bun-runtime">23.1 Bun Runtime</h2>
-<h3 id="为什么选择-bun">23.1.1 为什么选择 Bun</h3>
-<p>Claude Code 在构建和运行时都依赖 Bun。从源码中可以看到直接使用 Bun 特有的 API：<br><code>bun:bundle</code> 是 Bun 打包器的专有模块，<code>feature()</code> 函数在打包时被求值为字面量（<code>true</code> 或 <code>false</code>），实现编译时条件分支。这是 Node.js 生态中没有直接对应物的能力。<br>选择 Bun 的技术理由包括：</p>
-<ol>
-<li><strong>启动速度</strong> —— Bun 的 JavaScript 引擎（JavaScriptCore）启动速度快于 V82. <strong>内置打包器</strong> —— 无需 webpack/esbuild 等额外工具3. <strong>编译时宏</strong> —— <code>feature()</code> 实现了零运行时开销的特性开关4. <strong>TypeScript 原生支持</strong> —— 无需编译步骤即可运行 <code>.ts</code> 文件</li>
-</ol>
-<h3 id="兼容性层">23.1.2 兼容性层</h3>
-<p>尽管使用 Bun，Claude Code 仍保留了 Node.js 兼容性检查：<br>这说明 Claude Code 可以同时在 Bun 和 Node.js 上运行，但某些特性的可用性取决于具体的运行时版本。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>Bun 作为 CLI 工具的运行时选择是典型的&quot;平台锁定换取性能&quot;——牺牲了 Node.js 的生态兼容性，换来了 3 倍以上的启动速度和编译时 DCE 能力。</li>
-<li>1884 个 TypeScript 文件 → ~13MB 单文件二进制——这个压缩比来自 Bun 的内置打包器 + tree-shaker + 编译器，一套工具链搞定构建全流程。</li>
-<li>feature() 编译时 DCE 是 Bun 对比 Node.js 的最大优势：不是&quot;运行时不加载&quot;，而是&quot;编译时就不存在&quot;。这在安全和性能上都是质的飞跃。</li>
-<li>绑 Bun 运行时的代价：纯 Node 环境跑不了，部分 Node API 行为差异需要 patch，调试工具链不成熟。这是一个&quot;权衡之后接受代价&quot;的决策。</li>
-</ul>
-</div><hr>
-<h2 id="bundle-策略">23.2 Bundle 策略</h2>
-<h3 id="双构建配置">23.2.1 双构建配置</h3>
-<p>Claude Code 有两种构建配置：</p>
-<h3 id="死代码消除dce">23.2.2 死代码消除（DCE）</h3>
-<p><code>feature()</code> 宏与 Bun 打包器的 DCE 配合，实现了精确的代码裁剪：<br>这种模式遍布整个代码库。在 REPL.tsx 中：</p>
-<h3 id="字符串排除">23.2.3 字符串排除</h3>
-<p>敏感字符串的保护是构建系统的重要职责。<code>excluded-strings.txt</code> 列出了不应出现在外部构建中的字符串：<br>构建后验证步骤会扫描产物，确保这些字符串不存在。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<ul>
-<li>构建产物根据不同目标用户（ant/internal/external）做条件编译——同一份源码，多份产出。feature() 宏在这里起了&quot;编译时代码开关&quot;的作用。</li>
-<li>迁移系统（migration system）集成在构建流程中：版本升级时自动执行迁移逻辑，保证旧配置兼容新版本。</li>
-<li>Source Map 占产物 4.6 倍体积（68MB vs 13MB）——这是调试友好性和分发效率的冲突。Claude Code 选择保留 Source Map 支持线上问题排查。</li>
-<li>&quot;构建一次，到处部署&quot;的思路让测试和生产环境保持一致——不再出现&quot;我本地能跑&quot;的经典问题。</li>
-</ul>
-</div><hr>
-<h2 id="依赖管理">23.3 依赖管理</h2>
-<h3 id="依赖策略">23.3.1 依赖策略</h3>
-<p>从导入分析可以看到 Claude Code 的依赖策略：<br>关键决策：</p>
-<ol>
-<li><strong>lodash-es 逐函数导入</strong> —— 而非 <code>import _ from &#39;lodash&#39;</code>，确保 tree shaking 有效2. <strong>Ink 内部化</strong> —— 而非作为 npm 依赖，获得完全控制权3. <strong>Yoga WASM</strong> —— 通过 <code>native-ts/yoga-layout</code> 加载，而非 npm 的 yoga-layout4. <strong>Anthropic SDK</strong> —— 使用官方 SDK，但也有自定义 API 层</li>
-</ol>
-<h3 id="循环依赖管理">23.3.2 循环依赖管理</h3>
-<p>代码中有多处明确处理循环依赖的注释：<br>循环依赖管理策略：</p>
-<ol>
-<li><strong>内联常量</strong> —— 复制小的常量值并用测试保证一致性2. <strong>懒加载 require</strong> —— 在函数体内而非顶层导入3. <strong>类型独立文件</strong> —— 将类型定义放在独立文件（如 <code>AppStateStore.ts</code> vs <code>AppState.tsx</code>）</li>
-</ol>
-<h3 id="类型与运行时分离">23.3.3 类型与运行时分离</h3>
-<p><code>AppStateStore.ts</code> 是纯类型和逻辑文件（不依赖 React），<code>AppState.tsx</code> 包含 React 组件。将类型从 <code>.tsx</code> 迁移到 <code>.ts</code> 是一个进行中的重构，目标是让非 React 的 <code>.ts</code> 文件不需要引入 React 依赖。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>依赖管理决定构建是否可重复——没有锁文件，两个月后的构建可能静默失败。</p>
-<ul>
-<li>Bun 的 bun.lock 锁文件锁定所有精确版本——比 semver ^1.2.3 更可靠。</li>
-<li>最小依赖原则——40+ 内置工具不依赖外部 npm 包，减少供应链攻击面。</li>
-<li>依赖树的可视化和审计工具帮助发现潜伏漏洞。</li>
-<li>monorepo 中多个项目共享依赖配置——公共的 TS 配置、ESLint、工具版本。</li>
-</ul>
-</div><hr>
-<h2 id="发布流程">23.4 发布流程</h2>
-<h3 id="版本管理">23.4.1 版本管理</h3>
-<p>从代码中的版本检查可以推断发布流程的严谨性：</p>
-<h3 id="构建验证">23.4.2 构建验证</h3>
-<h3 id="npm-发布产物分析">23.4.3 NPM 发布产物分析</h3>
-<p>Claude Code 的 NPM 包 <code>@anthropic-ai/claude-code</code> 的发布产物结构揭示了构建系统的最终输出：<br>几个关键观察：<br><strong>单文件打包</strong>：1884 个 TypeScript 源文件被打包为单个 <code>cli.js</code>（~13MB）。这意味着 Bun 的 bundler 进行了完整的 tree-shaking、DCE、模块拼接。<br><strong>Source Map 体积</strong>：<code>cli.js.map</code> 是 <code>cli.js</code> 的 4.6 倍大。这是因为 Source Map 保留了原始源码的完整映射，用于 <code>--inspect</code> 调试和错误堆栈的源码定位。<br><strong>vendor 目录</strong>：不可打包的资源（如 WASM 模块、native addon）通过 <code>vendor/</code> 目录分发，而非嵌入到 <code>cli.js</code> 中。</p>
-<h3 id="自动更新">23.4.4 自动更新</h3>
-<p>Claude Code 内置了自动更新机制，支持多种安装方式：<br>更新检测在后台异步执行，不阻塞主交互循环。当检测到新版本时，会在 REPL 的状态栏显示更新提示，用户可以选择立即更新或稍后处理。</p>
-<h3 id="迁移系统-跨版本数据兼容">23.4.5 迁移系统 —— 跨版本数据兼容</h3>
-<p>迁移系统是 Claude Code 版本升级的关键保障。<code>src/main.tsx</code> 中定义了迁移的核心机制：<br>迁移系统的设计要点：<br><strong>版本门控</strong>：<code>migrationVersion</code> 记录在全局配置中。只有当本地版本低于 <code>CURRENT_MIGRATION_VERSION</code> 时才执行迁移，避免每次启动重复运行 11 次 <code>saveGlobalConfig</code>。<br><strong>模型重命名链</strong>：多个迁移函数形成了一条模型名称的演进链：<br>这确保了无论用户从哪个版本升级，模型配置都能正确迁移到最新名称。<br><strong>同步 vs 异步</strong>：核心配置迁移是同步的（必须在 init 完成前生效），而插件迁移是异步的（<code>void migrateInstalledPlugins()</code>），避免阻塞启动。<br><strong>幂等性</strong>：每个迁移函数内部检查是否需要执行。例如 <code>migrateSonnet45ToSonnet46</code> 只有在发现旧模型名时才修改配置。这保证了迁移可以安全地重复运行。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>发布流程是把源码变成用户手中可执行文件的全链路——不是&quot;构建&quot;，而是&quot;交付&quot;。</p>
-<ul>
-<li>多环境构建（ant/internal/external）需要不同的 feature flag 组合。</li>
-<li>迁移系统伴随发布流程自动执行——版本升级时自动迁移旧配置。</li>
-<li>发布版本号的语义化管理和变更日志自动生成。</li>
-<li>回滚策略：如果新版本出现问题，如何快速恢复到上一个稳定版本。</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<p>Claude Code 的构建系统体现了“不多不少，恰到好处“的工程哲学：</p>
-<ol>
-<li><p><strong>Bun 选型</strong>：编译时宏 <code>feature()</code> 实现了零运行时开销的多构建配置，一份代码服务内外部用户2. <strong>Bundle 策略</strong>：DCE + 字符串排除确保外部构建不泄漏内部功能3. <strong>依赖管理</strong>：lodash-es 逐函数导入、Ink 内部化、循环依赖的三种处理策略4. <strong>发布产物</strong>：单文件 <code>cli.js</code>（13MB）+ vendor 目录，Source Map 保留完整调试能力5. <strong>迁移系统</strong>：版本门控 + 幂等迁移 + 模型重命名链，确保无缝升级```mermaid<br>%%{init: {&quot;theme&quot;: &quot;base&quot;, &quot;themeVariables&quot;:{&quot;primaryColor&quot;:&quot;#3b82f6&quot;,&quot;primaryTextColor&quot;:&quot;#1e293b&quot;,&quot;primaryBorderColor&quot;:&quot;#60a5fa&quot;,&quot;lineColor&quot;:&quot;#94a3b8&quot;,&quot;secondaryColor&quot;:&quot;#f1f5f9&quot;,&quot;tertiaryColor&quot;:&quot;#ffffff&quot;,&quot;fontFamily&quot;:&quot;-apple-system, BlinkMacSystemFont, &#39;Segoe UI&#39;, &#39;PingFang SC&#39;, sans-serif&quot;}}}%%<br>graph LR<br> Source[源码<br/>1884 个 .ts/.tsx 文件]<br> Source --&gt; Internal[内部构建 ant]<br> Source --&gt; External[外部构建 external]</p>
-<p> Internal --&gt; |feature flags ON| InternalBundle[完整功能包<br/>VOICE_MODE, COORDINATOR,<br/>PROACTIVE, etc.]</p>
-<p> External --&gt; |feature flags OFF + DCE| ExternalBundle[精简包<br/>仅公开功能]</p>
-</li>
-</ol>
-<pre><code>```mermaid
-%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart LR
-    Build[构建] --&gt; TypeCheck[TypeScript 类型检查]
-    TypeCheck --&gt; DCEVerify[DCE 验证&lt;br/&gt;检查排除字符串]
-    DCEVerify --&gt; Tests[运行测试]
-    Tests --&gt; SizeCheck[包大小检查]
-    SizeCheck --&gt; Publish[发布]</code></pre><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<p>构建系统常被当成打包步骤，真正影响产品形态的决定却都在这里发生。同一份源码要同时服务内部用户和外部用户，内部功能不能出现在外部产物里，敏感字符串不能靠“运行时别调用”来保守秘密。Claude Code 的答案是编译期删除：让不该存在的代码在产物里根本不存在。</p>
+
+<p>构建系统要回答的是“同一份源码如何变成不同产物”：Bun 提供运行时和打包能力，双构建共用代码但裁剪不同分支，依赖和循环依赖决定哪些模块能进产物，发布与迁移保证旧版本能走到新版本。构建期的选择会反过来逼着源码改写法。</p>
+
+<h2 id="23-1">23.1 选 Bun 的决定性理由，是编译期能删代码</h2>
+
+<p>Bun 在这个项目里同时是运行时和打包器。启动速度、内置 bundler、TypeScript 原生支持都是理由，但真正让双构建成立的是 <code>bun:bundle</code> 的 <code>feature()</code> 宏：它在打包时被求值成布尔字面量，假分支连同依赖树一起被 tree-shake。Node.js 生态没有直接对应物，运行时开关做不到“代码物理不存在”。</p>
+
+<p>这带来一个安全上的差别。运行时开关只是不执行，代码还在产物里，字符串、路径、内部接口名都能被翻出来；编译期删除之后，外部产物里连这些符号都没有。对于要区分内部版和外部版的产品，这个差别比启动速度快几百毫秒重要得多。启动速度仍然是收益，但它不是这套构建方案成立的前提。</p>
+
+<p>代价是平台绑定。项目保留了 Node.js 兼容性检查，说明它并不假设只在 Bun 上跑，但某些能力依赖具体运行时版本。从项目结构看，兼容面至少有三类：Node API 的行为差异、终端能力的探测、WASM 模块的加载。Yoga 通过 <code>native-ts</code> 加载 WASM，Ink 被内部化以控制终端渲染，setup 阶段还要检测终端能力。每一类都要单独维护，纯 Node 环境跑不了 <code>bun:bundle</code>，部分 Node API 的差异要补丁，调试工具链也不如 Node 成熟。这是一个用生态兼容性换构建能力的决定，不是无代价的升级。</p>
+
+<pre><code class="language-typescript">// 按这一章描述的调用关系还原的骨架，不是源码
+import { feature } from 'bun:bundle'
+
+if (feature('VOICE_MODE')) {
+  // 这段代码只进入内部构建
+}
+
+if (feature('COORDINATOR')) {
+  // 外部构建里整个分支会被删除
+}</code></pre>
+
+<p>1884 个 TypeScript 文件最终打成一个约 13MB 的 <code>cli.js</code>。这个数字说明打包器做了完整的工作：tree-shaking、DCE、模块拼接。它带来的部署优势很直接，用户拿到一个入口文件就能跑，不需要解析成百上千个模块。代价是单文件很大，增量更新只能整包替换，启动解析和下载缓存都要为这个体积买单。</p>
+
+<p>这套机制也约束了写法。要让 <code>feature()</code> 在打包时被求值，判断条件得是构建器能静态识别的形式，分支里的导入也要能静态分析；如果依赖运行时变量再决定分支，DCE 就退化成普通的条件执行。<code>feature()</code> 不是随便写一个 if，它要求开发者把“哪些代码属于哪个构建”提前想清楚。这个约束会一路传到模块边界：一个模块如果同时服务内外两个版本，它的导出就不能把内部实现暴露成公共形状。</p>
+
+<h2 id="23-2">23.2 双构建的边界要由构建器守住，不能靠约定</h2>
+
+<p>内部构建打开 <code>VOICE_MODE</code>、<code>COORDINATOR</code>、<code>PROACTIVE</code> 这类特性，外部构建把它们关掉，再由 DCE 删除。源码只有一份，差异集中在构建配置和 <code>feature()</code> 判断上。这样做的直接好处是内部功能不需要维护一个 fork，坏处是每个新特性都要先想清楚“外部版关掉之后，依赖它的代码还能不能编译”。</p>
+
+<table>
+  <thead>
+    <tr><th>维度</th><th>内部构建</th><th>外部构建</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>feature 开关</td><td>内部特性打开</td><td>关闭并由 DCE 删除</td></tr>
+    <tr><td>产物内容</td><td>完整功能</td><td>仅公开功能</td></tr>
+    <tr><td>泄漏检查</td><td>不是重点</td><td><code>excluded-strings.txt</code> 扫描</td></tr>
+  </tbody>
+</table>
+
+<p>光删代码不够，字符串还会泄漏。<code>excluded-strings.txt</code> 列出不应出现在外部产物里的字符串，构建后扫描 <code>cli.js</code>，命中就失败。为什么需要这一步？因为 DCE 删的是代码路径，日志、错误消息、遥测事件名里的字符串可能被共享模块保留下来。一个内部特性名出现在错误提示里，等于告诉外部用户这个功能存在。字符串排除是把“代码没删干净”和“删干净了但文本还在”这两种泄漏一起堵住。</p>
+
+<p>双构建最怕“靠约定”。约定是“外部版不会调用这个函数”，构建器看不见约定，只能看见静态引用。一旦某个共享模块在顶层引用了内部模块，DCE 就删不掉，字符串扫描也可能漏掉。把边界放进构建配置和 <code>feature()</code> 判断里，等于把约定变成构建器能验证的事实。代价是每加一个特性都要多问一句“它在外部构建里长什么样”，这个问题问得越早，返工越少。</p>
+
+<pre><code class="language-typescript">// 按这一章描述的构建验证还原的骨架，不是源码
+const bundle = readFile('cli.js')
+
+for (const banned of readLines('excluded-strings.txt')) {
+  if (bundle.includes(banned)) {
+    throw new Error('external bundle contains ' + banned)
+  }
+}</code></pre>
+
+<p>构建验证的顺序也值得看：类型检查、DCE 验证（扫描排除字符串）、运行测试、包大小检查、发布。把“产物里不该有什么”放在测试之前，是因为这类错误一旦流出去就无法收回。包大小检查则是在防另一件事：某次改动意外把一个大依赖拖进了外部产物。顺序固定、失败即停，比每一步都写得很聪明更重要。</p>
+
+<div class="mermaid">
 flowchart TD
-    A[启动] --&gt; B{migrationVersion == 11?}
-    B -- 是 --&gt; C[跳过迁移]
-    B -- 否 --&gt; D[执行 11 个同步迁移]
-    D --&gt; D1[设置迁移]
-    D --&gt; D2[模型重命名链]
-    D --&gt; D3[权限迁移]
-    D1 & D2 & D3 --&gt; E[保存 migrationVersion = 11]
-    E --&gt; F[异步: 插件迁移]
-    C --&gt; G[继续启动]
-    F --&gt; G</div>
+  A["同一份源码"] --> B["内部构建"]
+  A --> C["外部构建"]
+  B --> D["feature 全开"]
+  C --> E["feature 关闭"]
+  E --> F["DCE 删除分支"]
+  F --> G["excluded-strings 扫描"]
+</div>
 
+<p>Source Map 是另一个取舍。<code>cli.js.map</code> 大约是 <code>cli.js</code> 的 4.6 倍，13MB 的产物带几十 MB 的映射。项目选择保留它，用于 <code>--inspect</code> 调试和错误堆栈定位。分发体积变大，换来线上问题能落到源码行。这个选择适合开发者工具，不适合对下载体积敏感的产品。它同时提醒一件事：发布产物里有可执行代码，也有调试信息，后者也可能泄漏源码结构。</p>
+
+<h2 id="23-3">23.3 依赖策略的目标，是让没用到的代码真的消失</h2>
+
+<p>打包器的 tree-shaking 只看静态结构。<code>import _ from 'lodash'</code> 会把整包拖进来，<code>import debounce from 'lodash-es/debounce'</code> 才能只留一个函数。项目选择后者，理由很实际：让 DCE 有东西可删，风格统一只是顺带。同理，Ink 被内部化成 <code>ink/</code> 目录，而不是作为 npm 依赖；Yoga 通过 <code>native-ts/yoga-layout</code> 加载 WASM；Anthropic SDK 用官方包，但外面还有一层自定义 API 层。这些决定的共同点是：把运行时行为和打包结果都握在自己手里。</p>
+
+<p>循环依赖的处理也能看出构建约束。项目里有三种做法：把小的常量复制一份，用测试保证两处一致；在函数体内懒加载 <code>require</code>，避免顶层导入形成环；把类型定义拆到独立文件，比如 <code>AppStateStore.ts</code> 和 <code>AppState.tsx</code>。第一种把同步责任交给测试，第二种牺牲一点静态可分析性换启动顺序，第三种让非 React 的 <code>.ts</code> 文件不必引入 React 依赖。三种都不是免费的，但都比一个隐式的循环依赖容易排查。</p>
+
+<p>懒加载 <code>require</code> 是一个例外，不是默认写法。它会破坏静态分析，让打包器难以判断依赖是否真的被使用；但在循环依赖里，它是让启动顺序成立的最短路径。项目接受这个例外，同时用其他手段把影响限制在局部。这个取舍值得记住：构建优化不要求所有代码都完美静态，它要求例外有明确的理由和边界。</p>
+
+<p>类型与运行时分离是同一思路的延伸。<code>AppStateStore.ts</code> 放纯类型和逻辑，<code>AppState.tsx</code> 放 React 组件，重构目标是让 <code>.ts</code> 文件不依赖 React。这个目标对打包很重要：一个只被服务端或 CLI 使用的模块，不该因为引用了一个类型而把 React 运行时拖进产物。类型导入如果不加 <code>import type</code>，在有些配置下会留下运行时引用，这类细节只有真正在意产物的人才会盯。</p>
+
+<p>锁文件是构建可重复性的底线。项目用锁文件锁定精确版本。没有它，两个月后同一条构建命令可能装出不同的依赖树，DCE 的结果也会跟着变。最小依赖原则则是另一层：内置工具尽量不引入额外的运行时包，减少供应链攻击面，也让产物更可预测。这里有一个反作用力，工具功能越复杂越容易想引入现成包，而构建约束会逼你先问“这个包能不能被删掉一半”。</p>
+
+<p>这些选择共同塑造了源码的写法。动态导入、顶层副作用、隐式的类型依赖，都会让打包器失去静态分析能力。开发者要在写的时候就避开那些会让优化失效的模式；写完再交给构建器补救，通常已经晚了。构建系统在这里扮演的是代码风格的隐形评审。</p>
+
+<h2 id="23-4">23.4 发布完成的标准，是产物能被验证和升级</h2>
+
+<p>npm 包的最终形态很集中：一个约 13MB 的 <code>cli.js</code>，一个约为它 4.6 倍的 <code>cli.js.map</code>，外加 <code>vendor/</code> 目录放 WASM 和 native addon 这类不能打进单文件的资源。1884 个 TypeScript 文件被拼成一个入口，部署简单，启动时不用解析成百上千个模块。代价是单文件很大，增量更新只能整包替换，source map 也要单独分发。</p>
+
+<pre><code class="language-text">cli.js        ~13 MB
+cli.js.map    ~4.6x cli.js
+vendor/       WASM 与 native addon</code></pre>
+
+<p>自动更新在后台异步检查，不阻塞主交互循环。发现新版本后在状态栏提示，用户选择立即更新或稍后。这个设计把“更新”从启动路径上挪走，避免每次启动都等网络。它同时带来两个必须处理的问题：更新失败怎么回滚，以及更新包怎么验签。这两点没有在现有材料里展开，但从自动更新的形态看，它们是发布流程绕不开的成本。支持多种安装方式还意味着更新逻辑要认识不同的安装目录和权限，不能假设自己永远由 npm 管理。</p>
+
+<p>版本管理不只是改版本号。构建产物要能被验证：类型检查过不过、排除字符串有没有漏、测试跑不跑得通、包大小有没有异常。任何一项失败都不该发布。这套门禁的价值不在于每一步都复杂，而在于顺序固定、失败即停。发布之后，自动更新和迁移系统接手，保证用户从旧版本走到新版本时，磁盘上的状态还能被新代码读懂。</p>
+
+<p>版本管理还要处理“内部版和外部版是不是同一个版本号”的问题。对外发布的版本要能被用户理解，内部构建又要能独立迭代；如果两者共用一个版本号，内部构建的频繁变更会污染外部版本的历史。更常见的做法是共享源码提交，但发布通道和版本节奏分开。现有材料没有展开发布通道的细节，但从双构建的结构看，版本号至少要能区分产物形态，否则自动更新可能把内部版推给外部用户。</p>
+
+<h2 id="23-5">23.5 迁移系统是构建系统里最容易被忽略的运行时</h2>
+
+<p>版本号变了，用户磁盘上的配置还是旧的。迁移系统要解决的就是这件事。<code>src/main.tsx</code> 里维护 <code>migrationVersion</code> 和 <code>CURRENT_MIGRATION_VERSION</code>，只有本地版本低于当前版本才执行迁移，避免每次启动都重复跑 11 个迁移、重复写全局配置。</p>
+
+<p>11 个迁移文件里有一条模型重命名链，比如 <code>sonnet45</code> 到 <code>sonnet46</code>。每个迁移函数自己检查旧值是否存在，存在才改，所以可以安全地重复运行。核心配置迁移是同步的，必须在 init 完成前生效；插件迁移是异步的，用 <code>void migrateInstalledPlugins()</code> 放出去，避免阻塞启动。这个同步与异步的划分对应两类状态：启动前必须正确，启动后可以补。</p>
+
+<pre><code class="language-typescript">// 按这一章描述的迁移机制还原的骨架，不是源码
+const CURRENT_MIGRATION_VERSION = 11
+
+function migrateIfNeeded(config) {
+  if (config.migrationVersion &gt;= CURRENT_MIGRATION_VERSION) {
+    return config
+  }
+
+  config = migrateSonnet45ToSonnet46(config)
+  // 其余迁移按同样方式串起来
+
+  config.migrationVersion = CURRENT_MIGRATION_VERSION
+  saveGlobalConfig(config)
+  return config
+}</code></pre>
+
+<div class="mermaid">
+flowchart TD
+  A["启动"] --> B{"migrationVersion 低于当前?"}
+  B -- "否" --> C["跳过迁移"]
+  B -- "是" --> D["同步迁移核心配置"]
+  D --> E["写入新版本号"]
+  E --> F["异步迁移插件"]
+</div>
+
+<p>迁移链越长，越容易断。假设用户从很老的版本升级，中间某个迁移假设了某个字段一定存在，而更老的配置里没有，链条就会停在那里。幂等只能保证重复运行不出错，不能保证跨代升级一定成功。测试要覆盖的是“从每个历史版本出发”的路径，这会随着版本数增长而膨胀，所以迁移设计要尽量让每一步只依赖上一步的结果，而不是依赖某个遥远版本的细节。</p>
+
+<p>迁移的测试也应该按链来组织。只测单个迁移函数不够，还要测“从版本 1 一路迁到 11”的整条路径，以及“从版本 7 直接升到 11”的跳跃路径。前者验证顺序，后者验证每步的幂等和缺省处理。链越长，后者的组合越多，所以迁移设计要尽量让每一步都能独立处理“字段不存在”的情况，而不是假设前一步一定跑过。</p>
+
+<p>迁移与构建的关系常被忽略。发布一个新二进制，不只是多了新功能，还意味着旧配置要能被新代码解释。构建期的版本号、运行时的迁移版本号、模型名称的演进链，三者必须一起设计。只改其中一个，用户升级时就会看到“配置读不出来”或者“模型名不认识”这类本该在发布前发现的错误。</p>
+
+<h2 id="23-6">23.6 这套构建系统真正值得抄走的部分</h2>
+
+<p>代价先说清楚。DCE 让测试环境和生产环境行为不同：<code>feature()</code> 关掉的分支在测试里可能根本不存在，测试全绿不代表内部构建也正确。迁移链越长越容易断，自动更新要处理回滚和签名，Source Map 会暴露源码结构，Bun 绑定意味着 Node 兼容性要长期维护。单文件 13MB 也不是没有成本，启动解析、下载、缓存都要为它买单。</p>
+
+<p>值得抄走的部分是三条。第一，把构建配置当成产品架构的一部分，先问“要几种形态”，再问“怎么打包”。第二，能编译期删的开关不要留到运行时，尤其是涉及安全和内部功能的开关。第三，发布流程要验证“产物里没有什么”，不只是“产物能跑”。迁移系统则提醒我们，版本升级的完成标准是新二进制发布之后，旧状态还能变成新状态。</p>
+
+<p>还有一个容易被忽略的经验：构建约束会反向塑造源码。静态导入、无副作用模块、类型与运行时分离，这些写法看起来像风格偏好，实际上是让 DCE 能工作的前提。先选构建能力，再接受它带来的写法约束，比先写爽再回头优化要省事得多。代价是开发者要一直知道自己的代码最终会被怎么裁。</p>
+
+<p>如果只能先抄一件事，我会抄“构建期验证产物里没有什么”。它比 DCE 本身更容易落地，也更能立刻挡住泄漏。DCE 需要工具链支持，排除字符串扫描只需要一个文件清单和一次构建后检查。先把这条底线建立起来，再考虑把更多开关移到编译期。</p>
+
+<p>你的项目里，哪一个 feature flag 应该从运行时移到编译期？如果真移过去，会逼你改哪些源码写法，哪些动态导入会先撑不住？这两个问题的答案，基本就是构建系统下一步该动的地方。</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-22-testing/" class="chapter-prev">← 第 22 章：测试策略</a>
       <a href="/2026/05/21/claude-code-24-design-patterns/" class="chapter-next">第 24 章：设计模式提炼 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#bun-runtime">23.1 Bun Runtime</a><a class="reading-toc-link level-3" href="#为什么选择-bun">23.1.1 为什么选择 Bun</a><a class="reading-toc-link level-3" href="#兼容性层">23.1.2 兼容性层</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#bundle-策略">23.2 Bundle 策略</a><a class="reading-toc-link level-3" href="#双构建配置">23.2.1 双构建配置</a><a class="reading-toc-link level-3" href="#死代码消除dce">23.2.2 死代码消除（DCE）</a><a class="reading-toc-link level-3" href="#字符串排除">23.2.3 字符串排除</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#依赖管理">23.3 依赖管理</a><a class="reading-toc-link level-3" href="#依赖策略">23.3.1 依赖策略</a><a class="reading-toc-link level-3" href="#循环依赖管理">23.3.2 循环依赖管理</a><a class="reading-toc-link level-3" href="#类型与运行时分离">23.3.3 类型与运行时分离</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#发布流程">23.4 发布流程</a><a class="reading-toc-link level-3" href="#版本管理">23.4.1 版本管理</a><a class="reading-toc-link level-3" href="#构建验证">23.4.2 构建验证</a><a class="reading-toc-link level-3" href="#npm-发布产物分析">23.4.3 NPM 发布产物分析</a><a class="reading-toc-link level-3" href="#自动更新">23.4.4 自动更新</a><a class="reading-toc-link level-3" href="#迁移系统-跨版本数据兼容">23.4.5 迁移系统 —— 跨版本数据兼容</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-22-testing/"><small>← 上一篇</small><span>第 22 章：测试策略</span></a></div><div><a href="/2026/05/21/claude-code-24-design-patterns/"><small>下一篇 →</small><span>第 24 章：设计模式提炼</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#23-1">23.1 选 Bun 的决定性理由，是编译期能删代码</a><a class="reading-toc-link level-2" href="#23-2">23.2 双构建的边界要由构建器守住，不能靠约定</a><a class="reading-toc-link level-2" href="#23-3">23.3 依赖策略的目标，是让没用到的代码真的消失</a><a class="reading-toc-link level-2" href="#23-4">23.4 发布完成的标准，是产物能被验证和升级</a><a class="reading-toc-link level-2" href="#23-5">23.5 迁移系统是构建系统里最容易被忽略的运行时</a><a class="reading-toc-link level-2" href="#23-6">23.6 这套构建系统真正值得抄走的部分</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-22-testing/"><small>← 上一篇</small><span>第 22 章：测试策略</span></a></div><div><a href="/2026/05/21/claude-code-24-design-patterns/"><small>下一篇 →</small><span>第 24 章：设计模式提炼</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="Claude Code — 启动流程“一个 CLI 工具的启动时间决定了它能否被程序员日常使用。每多 100 毫秒的等待，就多一份切换回浏览器的冲动。”思考维度内容引导思考 展开它为什么存在用户敲完 claude 到出现提示符这 300ms 里发生了什么——这章就是在讲这个一个 CLI 工具怎么从进程启动到完全就绪——编译时优化、并行预取、延迟加载，300ms 内全搞定它解决什么问题没有优化的 N">
+  <meta name="description" content="“启动慢是因为代码多”是这类项目里最常见的误判。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Claude Code — 启动流程">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-02-bootstrap/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="Claude Code — 启动流程“一个 CLI 工具的启动时间决定了它能否被程序员日常使用。每多 100 毫秒的等待，就多一份切换回浏览器的冲动。”思考维度内容引导思考 展开它为什么存在用户敲完 claude 到出现提示符这 300ms 里发生了什么——这章就是在讲这个一个 CLI 工具怎么从进程启动到完全就绪——编译时优化、并行预取、延迟加载，300ms 内全搞定它解决什么问题没有优化的 N">
+<meta property="og:description" content="“启动慢是因为代码多”是这类项目里最常见的误判。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,51 +240,16 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 2 章：启动流程</h1>
 
-        <h1>第 2 章：启动流程</h1>
-<blockquote>
-<p>“一个 CLI 工具的启动时间决定了它能否被程序员日常使用。每多 100 毫秒的等待，就多一份切换回浏览器的冲动。”</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>用户敲完 claude 到出现提示符这 300ms 里发生了什么——这章就是在讲这个</li><li>一个 CLI 工具怎么从进程启动到完全就绪——编译时优化、并行预取、延迟加载，300ms 内全搞定</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>没有优化的 Node CLI 要 1-2 秒——等得人心烦</li><li>Claude Code 通过各种技术压到 300ms——到了&quot;瞬间响应&quot;的感知阈值</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>沿 entrypoints/cli.tsx → main.tsx → init() 这条路径展开</li><li>在五层架构的 L5 层，REPL 交互开始之前——后面所有功能都依赖这个阶段完成的初始化</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>快速路径优先：--version 直接返回，连模块都不加载——零成本</li><li>并行预取：import 链在走的时候，后台已经把 MDM 和 Keychain 数据读好了——等待时间被藏起来了</li><li>分阶段：安全变量在信任确认前设好，完整变量在确认后设，迁移在配置加载后——每一步时序都有道理</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>cli.tsx 先判断你是要 --version、--mcp 还是正常启动，不同路径不同处理</li><li>main.tsx 在最顶部就启动了异步 I/O——利用 import 链的执行窗口</li><li>init() 被 memoize 保证只跑一次，里面是 enableConfigs → applySafeConfig → preconnectAnthropicApi 等 13+ 步</li><li>feature() 编译时把没启用的代码分支整个砍掉——内部特性不可能出现在外部产物里</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td>在启动策略上，四个平台选择了截然不同的路径：<br><br><ul><li><strong>Claude Code</strong>——Bun 单二进制，编译时 DCE，启动时并行预取 + 预连接，~300ms。核心思路：把能并行的都塞进 import 链的间隙</li><li><strong>Cursor Agent</strong>——Electron 壳层 + 编辑器体系，冷启动 2-5 秒，但后续复用长连接</li><li><strong>OpenClaw</strong>——发现节点、建集群、同步记忆，秒级到十秒级，但加入后就能被调度</li><li><strong>Harness Agent</strong>——嵌入式 CI/CD 组件，启动时间受流水线复杂度影响，但对冷启动没那么敏感</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>300ms 几乎感觉不到等待</li><li>并行预取把 I/O 藏进 import 链，设计很巧妙</li><li>feature() 宏又是安全又是性能——一举两得</li><li>迁移系统让跨版本升级不炸</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="入口点从-clitsx-到-maintsx">2.1 入口点：从 cli.tsx 到 main.tsx</h2>
-<p>启动流程始于 <code>src/entrypoints/cli.tsx</code>，设计体现<strong>快速路径优先</strong>原则：</p>
+<p>“启动慢是因为代码多”是这类项目里最常见的误判。代码多当然有影响，但 Claude Code 的启动优化主要不是把代码删小，而是把工作重新排了一遍：能在编译时消失的，不要留到运行时；能并行的，不要串行；能推迟到首屏之后的，不要挡在提示符前面；必须等的，按依赖顺序排好。300ms 是调度出来的，不是压缩出来的。</p>
+
+<p>冷启动的每一步都在回答同一个问题：它能不能等。入口分流决定哪些调用根本不需要初始化，并行预取把 I/O 藏进模块加载的窗口，编译时开关和延迟加载决定哪些代码不该进产物，profileCheckpoint 和 init() 则把剩下必须等的步骤排成一条可观测的顺序。</p>
+
+<h2 id="2-1">2.1 入口先分流：<code>--version</code> 不该为整个应用买单</h2>
+
+<p><code>entrypoints/cli.tsx</code> 只有三百行左右，它先判断这次调用需不需要初始化，再决定加载哪些模块。<code>--version</code> 和 <code>-v</code> 走一条完全独立的路径：打印版本号，直接返回，连 <code>main.js</code> 都不动态导入。</p>
+
 <pre><code class="language-typescript">// src/entrypoints/cli.tsx
 async function main(): Promise&lt;void&gt; {
   const args = process.argv.slice(2);
@@ -297,33 +262,18 @@ async function main(): Promise&lt;void&gt; {
 
   const { main } = await import('../main.js');
   await main();
-}</code></pre><p><code>--version</code> 甚至不加载 <code>startupProfiler</code> 模块，<code>MACRO.VERSION</code> 是构建时内联常量。</p>
-<p><strong>环境预设</strong>（任何模块加载前执行）：</p>
-<pre><code class="language-typescript">// 远程容器环境下增大 V8 堆上限
-if (process.env.CLAUDE_CODE_REMOTE === 'true') {
-  process.env.NODE_OPTIONS = `--max-old-space-size=8192`;
-}</code></pre><h3 id="启动路径分流">启动路径分流</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    A["cli.tsx&lt;br/&gt;二进制入口"] --&gt;|"--version"| B["直接输出&lt;br/&gt;零 import"]
-    A --&gt;|"--dump-system-prompt"| C["加载最小依赖&lt;br/&gt;输出提示后退出"]
-    A --&gt;|"--claude-in-chrome-mcp"| D["启动 Chrome MCP&lt;br/&gt;独立服务"]
-    A --&gt;|"默认路径"| E["import main.tsx"]
-    E --&gt; F["main()"]
-    F --&gt; G["eagerLoadSettings()"]
-    G --&gt; H["Commander.js 解析"]
-    H --&gt;|"交互模式"| I["setup() → launchRepl()"]
-    H --&gt;|"-p/--print"| J["runHeadless()"]
-    H --&gt;|"mcp serve"| K["MCP 服务端"]</div><div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<p>&quot;快速路径优先&quot;是 CLI 设计的黄金法则——不是优化问题，而是用户体验的分水岭。</p>
-<ul>
-<li><code>--version</code> 零模块加载看起来简单，但实际上决定了用户对 CLI 的第一印象。300ms vs 2 秒，区别就是&quot;瞬间&quot;和&quot;等一会儿&quot;。</li>
-<li>入口点分流的设计意味着不同使用场景走完全不同的代码路径——<code>--version</code>、<code>--mcp</code>、交互模式各有各的入口，互不干扰。</li>
-<li>这个看似简单的分叉逻辑，是整个启动优化的根基——没有这个，后面的所有优化都只能靠&quot;把一切加载快点&quot;这种单一思路。</li>
-</ul>
-</div><hr>
-<h2 id="并行预取与时间赛跑">2.2 并行预取：与时间赛跑</h2>
-<p><code>main.tsx</code> 前 20 行利用 <strong>ES 模块 import 同步求值但内部异步操作后台执行</strong> 的特性：</p>
+}</code></pre>
+
+<p><code>MACRO.VERSION</code> 是构建时内联的常量，所以这条路径不需要读 <code>package.json</code>，也不需要加载 <code>startupProfiler</code>。这个设计看起来只是省了几十毫秒，实际定下了一条规矩：所有“只想知道版本或帮助”的调用，都不应该为整个应用买单。CLI 的第一印象往往就来自这些一次性命令。</p>
+
+<p>正常路径才 <code>await import('../main.js')</code>，把控制权交给逻辑入口。入口之前还有一小段环境预设，比如远程容器环境下把 V8 堆上限调到 8192MB。这段代码必须在任何模块加载之前执行，因为它改的是进程级配置，晚一步就可能被别的模块读走。</p>
+
+<p>入口分流不只发生在 <code>--version</code> 上。源码里 <code>cli.tsx</code> 还负责把 <code>--mcp</code> 这类模式送到各自的入口，正常交互再交给 <code>main.tsx</code>。这些路径不共享初始化流程，所以每个入口都可以只加载自己需要的东西。代价是入口逻辑分散在几个文件里，排查“为什么这个参数下没加载某个模块”时，得先确认自己走的是哪条路。</p>
+
+<h2 id="2-2">2.2 并行预取：把 I/O 塞进模块初始化的窗口</h2>
+
+<p><code>main.tsx</code> 有四千七百多行，是整个应用最大的单文件之一。它在文件最顶部就启动了两个异步任务：MDM 原始数据读取和 keychain 预取。后面的模块初始化继续往前走，这两个任务在后台跑，等真正需要它们时，结果通常已经就绪。</p>
+
 <pre><code class="language-typescript">// src/main.tsx — 文件最顶部（所有 import 之前）
 import { profileCheckpoint, profileReport } from './utils/startupProfiler.js';
 profileCheckpoint('main_tsx_entry');
@@ -332,299 +282,106 @@ import { startMdmRawRead } from './utils/settings/mdm/rawRead.js';
 startMdmRawRead();  // 启动 MDM 子进程（异步）
 
 import { startKeychainPrefetch } from './utils/secureStorage/keychainPrefetch.js';
-startKeychainPrefetch();  // 并行启动两个 keychain 读取</code></pre><h3 id="并行预取时间线">并行预取时间线</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-sequenceDiagram
-    participant M as main.tsx 模块加载
-    participant MDM as MDM 子进程
-    participant KC as Keychain 读取
-    participant Imports as 后续 import 链
+startKeychainPrefetch();  // 并行启动两个 keychain 读取</code></pre>
 
-    Note over M: profileCheckpoint('main_tsx_entry')
-    M-&gt;&gt;MDM: startMdmRawRead()
-    Note over MDM: 异步：plutil/reg query
-    M-&gt;&gt;KC: startKeychainPrefetch()
-    Note over KC: 异步：security find-generic-password
-    M-&gt;&gt;Imports: 继续同步 import 链 (~135ms)
+<p>这里利用的是模块加载期的执行窗口：<code>startMdmRawRead()</code> 和 <code>startKeychainPrefetch()</code> 都只负责发起，不负责等待，所以调用会立刻返回。</p>
 
-    Note over M,Imports: 并行执行
+<p>这两个预取不是可有可无的优化。OAuth 和 legacy API key 两次 keychain 读取，如果在 <code>applySafeConfigEnvironmentVariables()</code> 里同步串行执行，大约要 65ms；预取把它们藏进了后续约 135ms 的模块加载里。用户感知不到这 65ms，因为它和别的工作重叠了。</p>
 
-    Imports--&gt;&gt;M: 所有 import 完成
-    MDM--&gt;&gt;M: MDM 数据就绪
-    KC--&gt;&gt;M: Keychain 数据就绪
+<p>把打点连起来，一次典型冷启动大致是这样：0ms 进入 <code>cli_entry</code>，约 137ms 模块加载完成，312ms 左右走到 <code>main_after_run</code>。中间那 135ms 是最大的一块，也是预取最值得藏东西的窗口；首屏之后的工作再往后排，用户开始输入时慢慢补。</p>
 
-    Note over M: profileCheckpoint('main_tsx_imports_loaded')</div><p><strong>关键洞察</strong>：两个 keychain 读取（OAuth + legacy API key）在 <code>applySafeConfigEnvironmentVariables()</code> 中会同步串行执行（约 65ms）。通过预取，这 65ms 被完全隐藏在后续 135ms import 之内。</p>
-<h3 id="延迟预取首次渲染后">延迟预取（首次渲染后）</h3>
-<pre><code class="language-typescript">export function startDeferredPrefetches(): void {
-  if (isEnvTruthy(process.env.CLAUDE_CODE_EXIT_AFTER_FIRST_RENDER) || isBareMode()) {
-    return;
-  }
-  // 进程级预取（用户输入前完成）
-  void initUser();
-  void getUserContext();
-  prefetchSystemContextIfSafe();
-  // 云凭证预取
-  if (isEnvTruthy(process.env.CLAUDE_CODE_USE_BEDROCK))
-    void prefetchAwsCredentialsAndBedRockInfoIfSafe();
-  // 文件计数（ripgrep，3秒超时）
-  void countFilesRoundedRg(getCwd(), AbortSignal.timeout(3000), []);
-}</code></pre><p>全部 <code>void</code> 前缀，fire-and-forget，不阻塞 REPL 首次渲染。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>并行预取是&quot;利用系统特性藏延迟&quot;的教科书案例。</p>
-<ul>
-<li>ES Module 的 import 求值窗口是一个天然的时间缝隙——main.tsx 在最顶部就启动异步 I/O，恰好利用了后续 import 链的执行时间。</li>
-<li>两个 keychain 读取如果能从同步改成异步预取，65ms 就被完全隐藏。这不是什么高深的技术，但需要你意识到&quot;这个窗口可以藏东西&quot;。</li>
-<li>startDeferredPrefetches 里的 fire-and-forget 模式进一步说明：不是所有事情都要在启动时做完，用户看到界面后的 100ms 也是可以利用的。</li>
-</ul>
-</div><hr>
-<h2 id="feature-flag编译时死代码消除">2.3 Feature Flag：编译时死代码消除</h2>
-<p><code>feature()</code> 函数来自 Bun 的 <code>bun:bundle</code>，在编译期被求值为布尔常量：</p>
-<pre><code class="language-typescript">import { feature } from 'bun:bundle'
+<p>首屏渲染之后还有一批延迟预取：用户信息、用户上下文、系统上下文、Bedrock 凭证、当前目录的文件计数。它们全部是 <code>void</code> 前缀的 fire-and-forget，不阻塞 REPL 第一次渲染。文件计数还带了 3 秒超时，避免在一个巨大的仓库里把启动拖住。</p>
 
-const WebBrowserTool = feature('WEB_BROWSER_TOOL')
-  ? require('./tools/WebBrowserTool/WebBrowserTool.js').WebBrowserTool
-  : null  // 整个模块树被 tree-shake 移除</code></pre><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    subgraph "源码"
-        S1["feature('X')&lt;br/&gt;? require(ModuleX)&lt;br/&gt;: null"]
-    end
-    subgraph "Bundler (feature X = true)"
-        B1["require(ModuleX)"]
-    end
-    subgraph "Bundler (feature X = false)"
-        B2["null"]
-        B3["ModuleX 整个模块树&lt;br/&gt;被移除"]
-    end
-    S1 --&gt;|"构建 ant 版本"| B1
-    S1 --&gt;|"构建 external 版本"| B2
-    B2 -.-&gt;|"tree-shake"| B3</div><h3 id="feature-vs-processenv-运行时检查">feature() vs process.env 运行时检查</h3>
+<p>判断哪些工作可以不等，标准是“第一次交互需不需要它”。提示符渲染、信任对话框、第一条命令的解析必须等；用户信息、系统上下文、文件计数可以等用户开始输入之后再做。<code>startDeferredPrefetches()</code> 还会在 <code>CLAUDE_CODE_EXIT_AFTER_FIRST_RENDER</code> 或 bare 模式下直接返回，因为这两种场景根本没有“之后”。</p>
+
+<p>代价是预取失败会被藏起来。一个 keychain 读取失败，可能要等到第一次 API 调用才暴露；文件计数超时也不会告诉用户。预取让关键路径变短，但也让错误离现场更远，所以必须有日志或诊断入口兜底。</p>
+
+<h2 id="2-3">2.3 <code>feature()</code> 与 <code>process.env</code>：一个从产物里消失，一个只是分支不执行</h2>
+
+<p>Claude Code 用 Bun 的 <code>feature()</code> 做编译时开关。它在构建时被求值成布尔常量，未启用的分支连同依赖的模块一起被 tree-shake 掉。<code>process.env.X</code> 则是运行时判断：代码在产物里，只是这次不执行。</p>
+
 <table>
-<thead>
-<tr>
-<th>维度</th>
-<th><code>feature()</code> 编译时消除</th>
-<th><code>process.env.X</code> 运行时检查</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>产物大小</td>
-<td>未使用代码物理移除</td>
-<td>全部代码打包</td>
-</tr>
-<tr>
-<td>运行时开销</td>
-<td>零</td>
-<td>每次条件检查有分支预测成本</td>
-</tr>
-<tr>
-<td>安全性</td>
-<td>内部代码不在产物中</td>
-<td>代码存在，可被逆向</td>
-</tr>
-<tr>
-<td>调试</td>
-<td>需要不同构建产物</td>
-<td>同一产物，改环境变量即可</td>
-</tr>
-</tbody></table>
-<p><code>&quot;external&quot;</code> 是构建时被替换的宏，bundler 可进行同样的死代码消除。</p>
-<hr>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>feature() 编译时 DCE 是 Bun 生态最独特的能力——不是&quot;运行时不执行&quot;，而是&quot;编译时不存在&quot;。</p>
-<ul>
-<li>对比 process.env 运行时检查：条件分支在编译时就被求值并消除，未启用的代码分支物理上不在产物中。</li>
-<li>编译时 DCE 不只是性能优化——外部构建中内部功能的代码连被逆向的机会都没有。</li>
-<li>feature() + require() 延迟加载的组合实现了&quot;按需加载 + 编译时消除&quot;的双重效果。</li>
-<li>代价：不同 feature 组合需要不同的构建产物，测试需要覆盖多种构建配置。</li>
-</ul>
-</div><hr>
-<h2 id="延迟加载require-的策略性使用">2.4 延迟加载：require() 的策略性使用</h2>
-<h3 id="模式-1打破循环依赖">模式 1：打破循环依赖</h3>
-<pre><code class="language-typescript">const getTeamCreateTool = () =&gt;
+  <thead>
+    <tr><th>维度</th><th><code>feature()</code></th><th><code>process.env.X</code></th></tr>
+  </thead>
+  <tbody>
+    <tr><td>产物大小</td><td>未使用代码物理移除</td><td>全部代码打包</td></tr>
+    <tr><td>运行时开销</td><td>零</td><td>每次条件检查有分支成本</td></tr>
+    <tr><td>可逆向性</td><td>内部代码不在产物中</td><td>代码存在，可被查看</td></tr>
+    <tr><td>调试方式</td><td>需要对应构建产物</td><td>同一产物改环境变量即可</td></tr>
+  </tbody>
+</table>
+
+<p>这个差别在“同一份源码服务不同发行版”时最明显。外部构建里，内部功能的代码物理上不存在，没有运行时开销，也没有被逆向的机会；内部构建则可以把这些功能编进去。<code>"external"</code> 这类宏在构建时被替换，bundler 才能做同样的死代码消除。</p>
+
+<p>所以 <code>feature()</code> 不只是性能工具，它是分发机制。代价是不同 feature 组合需要不同构建产物，测试要覆盖多种配置；DCE 之后，源码里存在的代码不一定在你的产物里，排查问题时不能只看源码。</p>
+
+<h2 id="2-4">2.4 延迟 <code>require()</code> 的两种用法：断环与条件加载</h2>
+
+<p><code>require()</code> 在这套代码里承担的是控制模块求值时机的角色。它有两种典型用法。</p>
+
+<p>第一种是打破循环依赖。工具之间可能互相引用，静态 <code>import</code> 会在模块初始化时形成环，导致某一方拿到 <code>undefined</code>。把 <code>require()</code> 放进一个箭头函数里，真正的求值推迟到调用时；再用 <code>as typeof import(...)</code> 把类型补回来，调用方仍然有完整的类型提示。</p>
+
+<p>第二种是条件加载。<code>feature('COORDINATOR_MODE')</code> 为真时才 <code>require()</code> 协调者模块，否则返回 <code>null</code>。这一行同时做到三件事：编译时 DCE、运行时按需加载、类型安全。</p>
+
+<pre><code class="language-typescript">// 模式 1：把求值推迟到调用时，打破循环依赖
+const getTeamCreateTool = () =&gt;
   require('./tools/TeamCreateTool/TeamCreateTool.js').TeamCreateTool
-    as typeof import('./tools/TeamCreateTool/TeamCreateTool.js').TeamCreateTool</code></pre><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    A["tools.ts"] --&gt;|"静态 import"| B["TeamCreateTool"]
-    B --&gt;|"间接 import 链"| A
-    style A fill:#fee2e2,stroke:#ef4444
-    style B fill:#fee2e2,stroke:#ef4444</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    A["tools.ts"] --&gt;|"延迟 require()"| B["TeamCreateTool"]
-    B --&gt;|"间接 import 链"| A
-    style A fill:#dcfce7,stroke:#22c55e
-    style B fill:#dcfce7,stroke:#22c55e
-    Note["require() 被调用时&lt;br/&gt;tools.ts 已完成初始化"]</div><h3 id="模式-2条件加载-类型安全">模式 2：条件加载 + 类型安全</h3>
-<pre><code class="language-typescript">const coordinatorModeModule = feature('COORDINATOR_MODE')
+    as typeof import('./tools/TeamCreateTool/TeamCreateTool.js').TeamCreateTool
+
+// 模式 2：条件加载 + 编译时消除 + 类型安全
+const coordinatorModeModule = feature('COORDINATOR_MODE')
   ? require('./coordinator/coordinatorMode.js')
     as typeof import('./coordinator/coordinatorMode.js')
-  : null;</code></pre><p>同时实现三个目标：编译时死代码消除 + 延迟加载 + 类型安全。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>feature() 同时解决安全、性能、代码组织三个问题，是编译时多态的经典应用。</p>
-<ul>
-<li>DCE 不只是性能优化——外部构建中内部代码物理不存在，比任何运行时守卫都安全。</li>
-<li>require() 延迟加载同时实现三个目标：打破循环依赖、按需加载、类型安全——一个模式三份收益。</li>
-<li>与 process.env 运行时检查相比，编译时消除的代码连被逆向的机会都没有——安全是设计出来的，不是加固出来的。</li>
-</ul>
-</div><hr>
-<h2 id="profilecheckpoint-启动性能系统">2.5 profileCheckpoint 启动性能系统</h2>
-<pre><code class="language-typescript">// src/utils/startupProfiler.ts
-const DETAILED_PROFILING = isEnvTruthy(process.env.CLAUDE_CODE_PROFILE_STARTUP)
-const STATSIG_SAMPLE_RATE = 0.005
-const STATSIG_LOGGING_SAMPLED =
-  process.env.USER_TYPE === 'ant' || Math.random() &lt; STATSIG_SAMPLE_RATE
-const SHOULD_PROFILE = DETAILED_PROFILING || STATSIG_LOGGING_SAMPLED</code></pre><p><strong>两种工作模式</strong>：</p>
-<ul>
-<li><strong>采样日志模式</strong>：100% 内部用户 + 0.5% 外部用户，上报到 Statsig</li>
-<li><strong>详细分析模式</strong>：<code>CLAUDE_CODE_PROFILE_STARTUP=1</code> 手动启用，输出完整时间线</li>
-</ul>
-<p>当 <code>SHOULD_PROFILE = false</code> 时，<code>profileCheckpoint()</code> 是<strong>空函数，零运行时开销</strong>。</p>
-<h3 id="性能打点时间线">性能打点时间线</h3>
-<pre><code>profileCheckpoint('main_tsx_entry')           // import 开始
+  : null;</code></pre>
+
+<p>这两种用法共享一个前提：模块的求值时间是可以设计的。静态导入把求值时间固定在模块加载时，<code>require()</code> 把求值时间推到第一次使用。对于启动路径上的重模块，这个差别就是几十到几百毫秒。</p>
+
+<h2 id="2-5">2.5 启动的后半段：先测得出，再排得对</h2>
+
+<h3 id="2-5-1">profileCheckpoint 把启动切成阶段</h3>
+
+<p><code>utils/startupProfiler.ts</code> 提供了 <code>profileCheckpoint()</code>，在关键位置打时间戳。它有两种模式：采样日志模式对内部用户 100% 上报、外部用户按 0.5% 采样；详细分析模式通过 <code>CLAUDE_CODE_PROFILE_STARTUP=1</code> 手动开启，输出完整时间线。当 <code>SHOULD_PROFILE</code> 为 false 时，这个函数是空函数，零运行时开销。</p>
+
+<pre><code class="language-typescript">profileCheckpoint('main_tsx_entry')           // import 开始
 // ... 135ms import 链 ...
 profileCheckpoint('main_tsx_imports_loaded')   // import 结束
 profileCheckpoint('main_function_start')       // main() 入口
 profileCheckpoint('eagerLoadSettings_start')   // 配置加载开始
-profileCheckpoint('eagerLoadSettings_end')     // 配置加载结束</code></pre><h3 id="详细报告">详细报告</h3>
-<pre><code>================================================================================
-STARTUP PROFILING REPORT
-================================================================================
-    0ms    +0ms  profiler_initialized          [RSS: 45MB, Heap: 12MB]
-    1ms    +1ms  cli_entry                      [RSS: 45MB, Heap: 12MB]
-  137ms  +135ms  main_tsx_imports_loaded         [RSS: 89MB, Heap: 42MB]
-  ...
-  312ms  +174ms  main_after_run                 [RSS: 112MB, Heap: 58MB]
-Total startup time: 312ms
-================================================================================</code></pre><hr>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>profileCheckpoint 是&quot;预先埋点、事后分析&quot;的性能观测模式——不是等出问题了才加日志。</p>
-<ul>
-<li>双模式设计：0.5% 外部用户自动上报 + 内部用户 100% 上报 + 手动详细模式。</li>
-<li>profileCheckpoint 在非采样用户下是空函数——零开销的可观测性是最好的可观测性。</li>
-<li>启动时间线精确到每毫秒——有了这个时间线，优化就不再是拍脑袋。</li>
-<li>&quot;检测→报告→修复→验证&quot;的闭环才是真正价值：不测量就无法优化。</li>
-</ul>
-</div><hr>
-<h2 id="init-流程从配置到就绪">2.6 init 流程：从配置到就绪</h2>
-<p><code>init()</code> 被 <code>memoize</code> 包装，确保全局只执行一次：</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    Init["init() 入口"] --&gt; Configs["enableConfigs()&lt;br/&gt;验证配置文件"]
-    Configs --&gt; SafeEnv["applySafeConfigEnvironmentVariables()&lt;br/&gt;应用安全环境变量"]
-    SafeEnv --&gt; CACerts["applyExtraCACertsFromConfig()&lt;br/&gt;配置 CA 证书"]
-    CACerts --&gt; Shutdown["setupGracefulShutdown()&lt;br/&gt;注册退出处理"]
-    Shutdown --&gt; Analytics["初始化 1P 事件日志&lt;br/&gt;(异步)"]
-    Analytics --&gt; OAuth["填充 OAuth 信息&lt;br/&gt;(异步)"]
-    OAuth --&gt; MTLS["configureGlobalMTLS()&lt;br/&gt;配置 mTLS"]
-    MTLS --&gt; Proxy["configureGlobalAgents()&lt;br/&gt;配置代理"]
-    Proxy --&gt; Preconnect["preconnectAnthropicApi()&lt;br/&gt;TCP+TLS 预连接"]
-    Preconnect --&gt; Remote["远程管理设置&lt;br/&gt;(条件性加载)"]
-    Remote --&gt; Done["init 完成"]
-    style Analytics fill:#e0f2fe,stroke:#38bdf8
-    style OAuth fill:#e0f2fe,stroke:#38bdf8
-    style Preconnect fill:#e0f2fe,stroke:#38bdf8</div><h3 id="分阶段环境变量应用">分阶段环境变量应用</h3>
-<table>
-<thead>
-<tr>
-<th>阶段</th>
-<th>函数</th>
-<th>执行时机</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>安全</td>
-<td><code>applySafeConfigEnvironmentVariables()</code></td>
-<td>trust 对话框之前</td>
-</tr>
-<tr>
-<td>完整</td>
-<td><code>applyConfigEnvironmentVariables()</code></td>
-<td>trust 建立之后</td>
-</tr>
-</tbody></table>
-<h3 id="preconnectanthropicapi-预连接优化">preconnectAnthropicApi 预连接优化</h3>
-<p>TCP+TLS 握手通常需要 100-200ms。在 CA 证书和代理配置完成后立即发起预连接，使其与后续 ~100ms 初始化工作并行。第一次 API 调用时连接已就绪。</p>
-<h3 id="迁移系统">迁移系统</h3>
-<pre><code class="language-typescript">const CURRENT_MIGRATION_VERSION = 11;
-function runMigrations(): void {
-  if (getGlobalConfig().migrationVersion !== CURRENT_MIGRATION_VERSION) {
-    migrateAutoUpdatesToSettings();
-    migrateBypassPermissionsAcceptedToSettings();
-    migrateSonnet1mToSonnet45();
-    migrateLegacyOpusToCurrent();
-    migrateSonnet45ToSonnet46();
-    migrateOpusToOpus1m();
-    // ...
-  }
-}</code></pre><p><strong>设计特点</strong>：</p>
-<ul>
-<li><strong>版本门控</strong>：<code>migrationVersion</code> 整数避免重复执行</li>
-<li><strong>幂等性</strong>：每个迁移函数必须幂等</li>
-<li><strong>全量执行</strong>：每次检查时运行所有迁移</li>
-<li><strong>异步分离</strong>：<code>migrateChangelogFromConfig()</code> fire-and-forget，不阻塞启动</li>
-</ul>
-<p><strong>模型演进历史</strong>：<code>Fennec → Opus → Legacy Opus → Sonnet 1M → Sonnet 4.5 → Sonnet 4.6 → Opus 1M</code></p>
-<h3 id="安全前置检查">安全前置检查</h3>
-<pre><code class="language-typescript">// 安全：防止 Windows 从当前目录执行命令
-process.env.NoDefaultCurrentDirectoryInExePath = '1';
+profileCheckpoint('eagerLoadSettings_end')     // 配置加载结束</code></pre>
 
-// 外部构建中检测并阻止调试器附加
-if ("external" !== 'ant' &amp;&amp; isBeingDebugged()) {
-  process.exit(1);
-}</code></pre><div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>init() 的 13+ 步串行链展示了生产级 CLI 启动的完整复杂度。</p>
-<ul>
-<li>安全前置（NoDefaultCurrentDirectoryInExePath、调试器检测）放在最开始——安全不可协商。</li>
-<li>TCP+TLS 预连接把 100-200ms 握手延迟藏进初始化流程——不是&quot;优化&quot;而是&quot;时序设计&quot;。</li>
-<li>迁移系统的版本门控 + 幂等性设计保证跨版本升级不炸——CLI 工具不能热更新，必须在启动时完成所有迁移。</li>
-<li>从 Fennec 到 Opus 1M 的模型演进历史——一个二进制要兼容多少代模型接口？</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<table>
-<thead>
-<tr>
-<th>优化手段</th>
-<th>实现方式</th>
-</tr>
-</thead>
-<tbody><tr>
-<td>快速路径优先</td>
-<td><code>--version</code> 零 import，特殊入口延迟加载</td>
-</tr>
-<tr>
-<td>并行预取</td>
-<td>利用模块加载窗口并行执行 I/O</td>
-</tr>
-<tr>
-<td>编译时优化</td>
-<td><code>feature()</code> 实现物理级代码消除</td>
-</tr>
-<tr>
-<td>分阶段初始化</td>
-<td>安全敏感操作在 trust 后执行</td>
-</tr>
-<tr>
-<td>延迟到首次使用</td>
-<td>预取结果在第一次需要时才被消费</td>
-</tr>
-<tr>
-<td>可观测性内建</td>
-<td>profileCheckpoint 零成本（非采样用户）</td>
-</tr>
-</tbody></table>
-<p><strong>最终效果</strong>：典型 macOS 环境 300ms 左右启动时间，达到&quot;瞬间响应&quot;阈值。</p>
-<hr>
-<hr>
-<p class="note-meta"><em>Last updated: 2026-05-14</em></p>
+<p>时间线里能直接看到大头：模块加载约 135ms，<code>main_after_run</code> 之前还有一段初始化。没有这条时间线，优化就只能靠猜；有了它，才知道该动 import 图、该预取哪一段、该把什么推迟。采样模式对非采样用户是空函数，这一点很关键：可观测性不能自己变成启动成本。</p>
 
+<h3 id="2-5-2">init 的顺序就是安全边界</h3>
 
+<p><code>init()</code> 被 memoize 包装，保证全局只执行一次。它内部不是一串随便排的函数，顺序本身有语义：安全的环境变量在信任对话框之前应用，完整的环境变量在信任建立之后应用。原因是项目级配置来自当前目录，在用户确认信任之前，不能让它设置可能影响进程行为的变量。</p>
+
+<p>环境变量应用完之后是 <code>preconnectAnthropicApi</code>。TCP + TLS 握手通常要 100 到 200ms，预连接让这段握手和后续约 100ms 的初始化并行；等第一次 API 调用时，连接已经就绪。</p>
+
+<p>这几步的先后不能随便换。信任决定能不能应用项目级环境变量，环境变量决定代理和 CA 配置，代理配置决定预连接能不能成功，迁移决定后面读到的是旧配置还是新配置。把它看成一张依赖图，顺序就自然了。新增一步时，先问它依赖谁、谁依赖它，比问“放前面还是放后面”更可靠。</p>
+
+<p>迁移系统按 <code>CURRENT_MIGRATION_VERSION</code> 做版本门控，每个迁移函数要求幂等，检查时全量执行。模型重命名链、设置格式升级这些兼容逻辑都放在启动时完成，因为 CLI 没有热更新，跨版本升级必须在进程起来时把旧配置搬到新格式。部分迁移是 fire-and-forget 的，比如 changelog 迁移，不阻塞启动。迁移清单里能看到产品演进留下的痕迹：Fennec、Opus、Legacy Opus、Sonnet 1M、Sonnet 4.5、Sonnet 4.6、Opus 1M，一个二进制要替用户把这些旧名字都翻译成当前配置。</p>
+
+<p>安全前置检查放在更前面：Windows 上设置 <code>NoDefaultCurrentDirectoryInExePath</code>，防止从当前目录执行命令；外部构建里检测到调试器附加就直接退出。这些检查的共同点是“不能等”，一旦进程带着不安全的假设跑起来，后面再补就晚了。</p>
+
+<h2 id="2-6">2.6 这套启动设计的代价与可迁移经验</h2>
+
+<p>代价首先落在构建矩阵上。feature 组合越多，要测的产物越多；DCE 让源码和产物分叉，调试时得先确认自己看的是哪个构建。预取把错误藏到后台，失败可能延迟暴露。<code>init()</code> 的顺序是一种隐式契约，新增一步时要判断它该放在信任前还是信任后，放错了不会立刻报错，却可能留下安全缺口。</p>
+
+<p>还有一个隐性代价是“优化会过期”。今天藏在 import 窗口里的 65ms，明天可能因为依赖变多而变成 200ms；今天能推迟到首屏后的工作，明天可能变成首屏必需。启动时间线要持续看，不能只优化一次就把打点删掉。</p>
+
+<p>可迁移的部分更值钱。第一，启动时间是调度问题：先画关键路径，再把非关键工作挪出路径；删代码是最后手段。第二，快路径要单独存在：<code>--version</code> 这种命令不该加载应用。第三，模块初始化窗口可以藏 I/O，但要把失败记录下来。第四，编译时开关适合“发行版差异”，运行时开关适合“同一次构建里的行为差异”，两者不要混用。第五，埋点要在设计时就有，否则优化没有依据。</p>
+
+<p>如果按收益和风险排序，快路径和编译时裁剪最稳：前者不改变正常路径的行为，后者在构建时就把边界定死了；并行预取收益大，但要求依赖关系清楚，藏错东西会把错误推迟暴露；延迟加载最容易做过头，模块拆得太碎，第一次使用反而变慢。启动优化不该把所有手段都上一遍；先确认瓶颈在哪一段，再选对应手段。</p>
+
+<p>这套做法适合启动敏感、发行版多、依赖外部 I/O 的 CLI；如果只是一个单文件脚本，预取和分阶段初始化只会增加理解成本。启动时间如果是两秒，先把时间线打出来，这一步不能省，否则优化没有靶子，再决定用预取、延迟还是编译时裁剪，三个手段解决的是不同段落的问题。你自己的 CLI 启动时间主要花在哪一段：模块加载、配置读取，还是第一次网络请求？如果只能先砍一条路径，你会砍 <code>--version</code> 的快路径，还是插件和 MCP 的启动加载？</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-01-overview/" class="chapter-prev">← 第 1 章：全景概览</a>
       <a href="/2026/05/21/claude-code-03-type-system/" class="chapter-next">第 3 章：类型系统设计 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#入口点从-clitsx-到-maintsx">2.1 入口点：从 cli.tsx 到 main.tsx</a><a class="reading-toc-link level-3" href="#启动路径分流">启动路径分流</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#并行预取与时间赛跑">2.2 并行预取：与时间赛跑</a><a class="reading-toc-link level-3" href="#并行预取时间线">并行预取时间线</a><a class="reading-toc-link level-3" href="#延迟预取首次渲染后">延迟预取（首次渲染后）</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#feature-flag编译时死代码消除">2.3 Feature Flag：编译时死代码消除</a><a class="reading-toc-link level-3" href="#feature-vs-processenv-运行时检查">feature() vs process.env 运行时检查</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#延迟加载require-的策略性使用">2.4 延迟加载：require() 的策略性使用</a><a class="reading-toc-link level-3" href="#模式-1打破循环依赖">模式 1：打破循环依赖</a><a class="reading-toc-link level-3" href="#模式-2条件加载-类型安全">模式 2：条件加载 + 类型安全</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#profilecheckpoint-启动性能系统">2.5 profileCheckpoint 启动性能系统</a><a class="reading-toc-link level-3" href="#性能打点时间线">性能打点时间线</a><a class="reading-toc-link level-3" href="#详细报告">详细报告</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#init-流程从配置到就绪">2.6 init 流程：从配置到就绪</a><a class="reading-toc-link level-3" href="#分阶段环境变量应用">分阶段环境变量应用</a><a class="reading-toc-link level-3" href="#preconnectanthropicapi-预连接优化">preconnectAnthropicApi 预连接优化</a><a class="reading-toc-link level-3" href="#迁移系统">迁移系统</a><a class="reading-toc-link level-3" href="#安全前置检查">安全前置检查</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-01-overview/"><small>← 上一篇</small><span>第 1 章：全景概览</span></a></div><div><a href="/2026/05/21/claude-code-03-type-system/"><small>下一篇 →</small><span>第 3 章：类型系统设计</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#2-1">2.1 入口先分流：--version 不该为整个应用买单</a><a class="reading-toc-link level-2" href="#2-2">2.2 并行预取：把 I/O 塞进模块初始化的窗口</a><a class="reading-toc-link level-2" href="#2-3">2.3 feature() 与 process.env：一个从产物里消失，一个只是分支不执行</a><a class="reading-toc-link level-2" href="#2-4">2.4 延迟 require() 的两种用法：断环与条件加载</a><a class="reading-toc-link level-2" href="#2-5">2.5 启动的后半段：先测得出，再排得对</a><a class="reading-toc-link level-3" href="#2-5-1">profileCheckpoint 把启动切成阶段</a><a class="reading-toc-link level-3" href="#2-5-2">init 的顺序就是安全边界</a><a class="reading-toc-link level-2" href="#2-6">2.6 这套启动设计的代价与可迁移经验</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-01-overview/"><small>← 上一篇</small><span>第 1 章：全景概览</span></a></div><div><a href="/2026/05/21/claude-code-03-type-system/"><small>下一篇 →</small><span>第 3 章：类型系统设计</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

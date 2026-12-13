@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 4 章：查询引擎__DESCRIPTION__quot;一个优秀的引擎设计，不在于它能跑多快，而在于它在出错时仍能保持可控。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在查询引擎就是整个系统的心脏——每次敲回车到 AI 回复，都经过它SDK 和 REPL 共用同一个抽象——不用维护两套代码它解决什么问题聊了好几轮了状态不能丢——mutableMessages 跨多次 submitMessage 保持模型说__DESCRIPTION__quot;">
+  <meta name="description" content="查询引擎是 Claude Code 里最容易写错的一层。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 4 章：查询引擎">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-04-query-engine/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 4 章：查询引擎__DESCRIPTION__quot;一个优秀的引擎设计，不在于它能跑多快，而在于它在出错时仍能保持可控。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在查询引擎就是整个系统的心脏——每次敲回车到 AI 回复，都经过它SDK 和 REPL 共用同一个抽象——不用维护两套代码它解决什么问题聊了好几轮了状态不能丢——mutableMessages 跨多次 submitMessage 保持模型说__DESCRIPTION__quot;">
+<meta property="og:description" content="查询引擎是 Claude Code 里最容易写错的一层。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,238 +240,92 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 4 章：查询引擎</h1>
 
-        <h1>第 4 章：查询引擎</h1>
-<blockquote>
-<p>&quot;一个优秀的引擎设计，不在于它能跑多快，而在于它在出错时仍能保持可控。&quot;</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>查询引擎就是整个系统的心脏——每次敲回车到 AI 回复，都经过它</li><li>SDK 和 REPL 共用同一个抽象——不用维护两套代码</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>聊了好几轮了状态不能丢——mutableMessages 跨多次 submitMessage 保持</li><li>模型说&quot;我要调个工具&quot;——引擎自动执行并把结果喂回去，用户不用管</li><li>模型输出被截断了？上下文超长了？模型挂了？——引擎自己会恢复，不用重来</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>L4 层——工作在 CLI/UI 和 Tool 系统之间，承上启下</li><li>一个实例绑一个完整对话——聊多久状态都还在</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>submitMessage 是个 AsyncGenerator——调用方可以一条一条消费流式产出</li><li>queryLoop 是个无限循环状态机，每轮都判断是结束（Terminal）还是继续（Continue）</li><li>BudgetTracker 盯着 token 用量——快超了就自动停或者塞一条&quot;差不多了&quot;的消息</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>Config 对象注入 20+ 依赖项——配置对象模式比构造函数参数列表好用</li><li>State.transition 记住上次为啥继续——智能决策，同样的失败不重蹈覆辙</li><li>withhold 模式扣住错误消息不发给 SDK——恢复成功了就假装没发生过</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：没有独立的查询引擎——AI 请求直接走 VS Code 消息通道</li><li><strong>OpenClaw</strong>：查询循环简化版，不支持 max_output_tokens 恢复和 token 预算</li><li><strong>Harness Agent</strong>：查询引擎嵌在流水线框架里，任务级重试有但缺少 Generator 模式</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>AsyncGenerator 天然背压 + 惰性计算</li><li>错误恢复链（413 → collapse → compact → fallback）覆盖极端场景</li><li>withhold 模式不让 SDK 消费者看到虚假错误</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<p>查询引擎（Query Engine）是 Claude Code 整个交互循环的心脏。无论用户是通过命令行 REPL 输入一条提示，还是通过 SDK 以编程方式发送消息，最终都会汇入同一条河流——<code>QueryEngine.submitMessage()</code> 方法。本章将深入剖析这一核心组件的设计哲学、状态管理与错误恢复机制。</p>
-<hr>
-<h2 id="queryengine-类">4.1 QueryEngine 类</h2>
-<h3 id="设计目标与职责划分">设计目标与职责划分</h3>
-<p><code>QueryEngine</code> 的文件头注释道出了它的设计意图：</p>
+<p>查询引擎是 Claude Code 里最容易写错的一层。它看起来只是把用户输入发给模型、再把模型的工具调用执行掉，但真正难的是三件事同时成立：一次对话的状态要跨轮次活着，一条流要能被用户随时掐断，一个可恢复的错误要在调用方看见之前被消化掉。任何一件没处理好，系统都会表现成“偶尔卡死”“偶尔重来”“偶尔报一个没人看得懂的错误”。</p>
+
+<p>读这一章不用急着看每个分支。先确认状态放在哪里，再看消息怎么从输入流到模型、再流回工具和界面，最后看失败时这套结构怎么收场。<code>QueryEngine.ts</code> 大约 1300 行，<code>query.ts</code> 大约 1730 行。“会话容器”包住“轮次循环”，这就是两个文件的分工。理解了这层关系，后面的字段、状态和恢复链才有位置可放。</p>
+
+<h2 id="4-1">4.1 一个对话一个引擎，状态放在类字段里</h2>
+
+<p><code>QueryEngine</code> 的文件头注释把设计意图写得很直白：一个对话对应一个实例，每次 <code>submitMessage()</code> 只是同一个对话里的新一轮，消息、文件缓存、用量这些状态要跨轮次保留。这句话解释了它为什么是类，而不是一个接收 <code>messages</code> 再返回 <code>messages</code> 的纯函数。纯函数每轮都要把整个会话重新搬一遍，编译器不会拦你，但内存和缓存命中率会替你付账。</p>
+
 <pre><code class="language-typescript">/**
  * QueryEngine owns the query lifecycle and session state for a conversation.
- * It extracts the core logic from ask() into a standalone class that can be
- * used by both the headless/SDK path and (in a future phase) the REPL.
- *
  * One QueryEngine per conversation. Each submitMessage() call starts a new
  * turn within the same conversation. State (messages, file cache, usage, etc.)
  * persists across turns.
  */
-export class QueryEngine {</code></pre><p>这段注释揭示了三个关键设计决策：</p>
-<ol>
-<li><strong>一个对话一个实例</strong>：每个 <code>QueryEngine</code> 实例绑定一个完整的对话会话，状态在多轮交互之间持久化。</li>
-<li><strong>从 ask() 提取</strong>：它是从早期的 <code>ask()</code> 函数中重构而来，将会话状态从函数闭包提升为类字段。</li>
-<li><strong>统一抽象</strong>：SDK 和 REPL 共享同一个引擎，消除了两套代码路径的维护负担。</li>
-</ol>
-<h3 id="核心字段">核心字段</h3>
-<pre><code class="language-typescript">export class QueryEngine {
+export class QueryEngine {
   private config: QueryEngineConfig
   private mutableMessages: Message[]
   private abortController: AbortController
   private permissionDenials: SDKPermissionDenial[]
   private totalUsage: NonNullableUsage
-  private hasHandledOrphanedPermission = false
   private readFileState: FileStateCache
   private discoveredSkillNames = new Set&lt;string&gt;()
-  private loadedNestedMemoryPaths = new Set&lt;string&gt;()</code></pre><p>让我们逐一分析这些字段的设计考量：</p>
-<p><strong><code>mutableMessages: Message[]</code></strong> 是整个对话的消息历史，它贯穿多次 <code>submitMessage()</code> 调用。注意这里使用了 <code>mutable</code> 前缀——这是有意为之的命名。在函数式风格占主导的代码库中，显式标记可变状态是一种防御性编程实践。每次用户输入处理完成后，新消息通过 <code>push()</code> 追加：</p>
-<pre><code class="language-typescript">this.mutableMessages.push(...messagesFromUserInput)</code></pre><p><strong><code>readFileState: FileStateCache</code></strong> 缓存了已读取文件的状态，用于避免重复读取和检测文件变更。在多轮工具调用中，同一文件可能被多次引用——缓存避免了不必要的磁盘 I/O。</p>
-<p><strong><code>totalUsage: NonNullableUsage</code></strong> 追踪整个会话的 API 使用量（input tokens、output tokens、缓存命中等）。初始化为 <code>EMPTY_USAGE</code>，在每次 API 调用后累加。</p>
-<p><strong><code>permissionDenials: SDKPermissionDenial[]</code></strong> 记录被拒绝的工具使用请求。这不仅用于 SDK 消费者的状态报告，也是安全审计的关键数据源。</p>
-<p><strong><code>discoveredSkillNames</code></strong> 跟踪当前 turn 中发现的技能名称，用于分析反馈。注意注释中强调它在每次 <code>submitMessage</code> 开头清空：</p>
-<pre><code class="language-typescript">// Turn-scoped skill discovery tracking. Must persist across the two
-// processUserInputContext rebuilds inside submitMessage, but is cleared
-// at the start of each submitMessage to avoid unbounded growth across
-// many turns in SDK mode.
-private discoveredSkillNames = new Set&lt;string&gt;()</code></pre><h3 id="配置对象">配置对象</h3>
-<p><code>QueryEngineConfig</code> 类型是一个庞大的配置结构，将引擎初始化所需的一切依赖注入其中：</p>
-<pre><code class="language-typescript">export type QueryEngineConfig = {
-  cwd: string
-  tools: Tools
-  commands: Command[]
-  mcpClients: MCPServerConnection[]
-  agents: AgentDefinition[]
-  canUseTool: CanUseToolFn
-  getAppState: () =&gt; AppState
-  setAppState: (f: (prev: AppState) =&gt; AppState) =&gt; void
-  initialMessages?: Message[]
-  readFileCache: FileStateCache
-  customSystemPrompt?: string
-  appendSystemPrompt?: string
-  maxTurns?: number
-  maxBudgetUsd?: number
-  taskBudget?: { total: number }
-  jsonSchema?: Record&lt;string, unknown&gt;
-  // ...
-}</code></pre><p>这种&quot;配置对象&quot;模式（有别于构造函数参数列表）有两个好处：第一，可选参数不需要固定位置；第二，新增配置项不会破坏现有调用方。</p>
-<p>值得特别关注的是 <code>snipReplay</code> 回调：</p>
-<pre><code class="language-typescript">snipReplay?: (
-  yieldedSystemMsg: Message,
-  store: Message[],
-) =&gt; { messages: Message[]; executed: boolean } | undefined</code></pre><p>注释解释了为什么将这个功能注入而非硬编码——<code>feature(&#39;HISTORY_SNIP&#39;)</code> 是编译时条件，在 bun test 环境下返回 false，如果在 QueryEngine 内直接引用被 tree-shake 掉的模块字符串，测试会中断。这是一个典型的&quot;依赖倒置解决编译约束&quot;案例。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<p>QueryEngine 是 Claude Code 的&quot;会话容器&quot;——它不关心你传什么消息进来，只管维护会话生命周期。</p>
-<ul>
-<li>AsyncGenerator 的惰性求值是最优雅的设计选择——调用方逐条消费，引擎逐条产出，天然背压。</li>
-<li>mutableMessages 贯穿整个生命周期，每次 submitMessage 都基于前一次的状态——这意味着 QueryEngine 实例天然支持多轮对话。</li>
-<li>依赖倒置（injectHistorySnipTools）解决编译约束的设计说明：feature() DCE 不只是性能优化，还会影响模块的可测试性。</li>
-<li>&quot;生命周期容器&quot;的抽象让 SDK 和 REPL 共享同一个 QueryEngine——不是两套代码，是一个接口两个消费者。</li>
-</ul>
-</div><hr>
-<h2 id="submitmessage-流程">4.2 submitMessage 流程</h2>
-<p><code>submitMessage</code> 是 QueryEngine 的唯一公共方法——或者更准确地说，是唯一的公共 <strong>AsyncGenerator</strong>。这个选择意味着调用方不是获得一个 Promise，而是获得一个可以逐步消费的异步流。</p>
-<h3 id="完整生命周期">完整生命周期</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-sequenceDiagram
-    participant Caller as SDK/REPL 调用方
-    participant QE as QueryEngine
-    participant PUI as processUserInput
-    participant TS as Transcript
-    participant Q as query()
-    participant API as Claude API
+}</code></pre>
 
-    Caller-&gt;&gt;QE: submitMessage(prompt)
-    QE-&gt;&gt;QE: discoveredSkillNames.clear()
-    QE-&gt;&gt;QE: setCwd(cwd)
-    QE-&gt;&gt;QE: fetchSystemPromptParts()
-    QE-&gt;&gt;QE: 构造 systemPrompt
+<p><code>mutableMessages</code> 这个前缀是有意加的。在一个大量使用不可变数据的代码库里，把“这个数组会被就地追加”写进名字，等于给后来读代码的人一个警告：不要把它当成快照传给异步任务。每次用户输入处理完，新消息通过 <code>push()</code> 追加；查询循环产生的助手消息和工具结果也沿着同一条历史往后长。好处是转录天然是追加式的，坏处是任何需要“截断历史”的功能都必须小心处理，不能随手 <code>slice</code> 一下就完事。</p>
 
-    alt 有 orphanedPermission
-        QE-&gt;&gt;QE: handleOrphanedPermission()
-    end
+<p>另外几个字段各自守着一个边界。<code>readFileState</code> 缓存已读文件的内容和状态，避免多轮工具调用反复打磁盘；<code>totalUsage</code> 在每次 API 调用后累加，最后变成 <code>result</code> 消息里的成本报告；<code>permissionDenials</code> 收集被拒绝的工具请求，既是 SDK 的返回值，也是权限审计的原始材料。<code>discoveredSkillNames</code> 更细，它只在当前轮次有效，注释里专门说明要在每次 <code>submitMessage</code> 开头清空，否则 SDK 长会话里这个集合会无界增长。</p>
 
-    QE-&gt;&gt;PUI: processUserInput(prompt)
-    PUI--&gt;&gt;QE: { messages, shouldQuery, allowedTools }
-    QE-&gt;&gt;QE: mutableMessages.push(...messages)
+<h3 id="4-1-1">配置对象是依赖注入，也是隐式耦合</h3>
 
-    alt persistSession
-        QE-&gt;&gt;TS: recordTranscript(messages)
-    end
+<p><code>QueryEngineConfig</code> 把二十多个依赖一次性塞进一个对象：工具表、命令表、MCP 连接、Agent 定义、权限回调、状态读写函数、初始消息、文件缓存、系统提示、轮次上限、预算、JSON Schema。用配置对象而不是一长串构造参数，最直接的好处是新增依赖不破坏调用方，测试里也可以只构造自己关心的那几项。代价同样明显：一个函数只要拿到 <code>QueryEngineConfig</code>，就能访问里面所有东西，依赖关系从签名里消失了。项目选择接受这个代价，因为工具和配置的增速远高于单个函数的阅读频率。</p>
 
-    QE-&gt;&gt;Caller: yield buildSystemInitMessage(...)
+<p>配置里有一个 <code>snipReplay</code> 回调，值得单独看。它承担的是一个不普通的职责：绕开编译期裁剪带来的测试问题。<code>feature('HISTORY_SNIP')</code> 是编译时条件，在 <code>bun test</code> 环境下返回 false，如果 <code>QueryEngine</code> 直接引用被 tree-shake 掉的模块字符串，测试会直接断掉。把这段能力做成注入，运行时由外部决定是否提供，既保住了生产构建的体积，也保住了测试的可运行性。这是“依赖倒置解决编译约束”的一个具体例子，比泛泛谈解耦更有说服力。</p>
 
-    alt !shouldQuery (本地命令)
-        QE-&gt;&gt;Caller: yield 命令输出
-        QE-&gt;&gt;Caller: yield { type: 'result', subtype: 'success' }
-        Note over QE: 提前返回
-    end
+<h2 id="4-2">4.2 submitMessage 是一条可暂停的流</h2>
 
-    QE-&gt;&gt;Q: query({ messages, systemPrompt, ... })
-    loop 消息流
-        Q-&gt;&gt;API: callModel(streaming)
-        API--&gt;&gt;Q: yield assistant messages
-        Q-&gt;&gt;Q: 执行工具调用
-        Q--&gt;&gt;QE: yield message
-        QE-&gt;&gt;QE: mutableMessages.push(message)
-        QE-&gt;&gt;TS: recordTranscript(messages)
-        QE-&gt;&gt;Caller: yield normalizeMessage(message)
-    end
+<p><code>submitMessage</code> 是 <code>QueryEngine</code> 唯一的公共入口，它返回 <code>AsyncGenerator</code>。这个选择决定了整个上层怎么消费它：调用方可以一条一条拿消息，界面可以边收边渲染，SDK 可以在任意一条消息后停下，用户按 Escape 时取消也能沿着生成器往外传。Promise 只能给你“最终结果”，生成器给你的是“过程中的每一步”。</p>
 
-    Q--&gt;&gt;QE: return Terminal
-    QE-&gt;&gt;Caller: yield { type: 'result' }</div><h3 id="阶段一上下文构建">阶段一：上下文构建</h3>
-<p><code>submitMessage</code> 的前半段是一个精心编排的上下文构建过程：</p>
-<pre><code class="language-typescript">const {
-  defaultSystemPrompt,
-  userContext: baseUserContext,
-  systemContext,
-} = await fetchSystemPromptParts({
-  tools,
-  mainLoopModel: initialMainLoopModel,
-  additionalWorkingDirectories: Array.from(
-    initialAppState.toolPermissionContext.additionalWorkingDirectories.keys(),
-  ),
-  mcpClients,
-  customSystemPrompt: customPrompt,
-})</code></pre><p>系统提示由多个层次组成：默认系统提示、可选的自定义提示、内存机制提示和追加提示。它们通过 <code>asSystemPrompt()</code> 组合为最终的系统提示数组。</p>
-<h3 id="阶段二用户输入处理">阶段二：用户输入处理</h3>
-<pre><code class="language-typescript">const {
-  messages: messagesFromUserInput,
-  shouldQuery,
-  allowedTools,
-  model: modelFromUserInput,
-  resultText,
-} = await processUserInput({
-  input: prompt,
-  mode: 'prompt',
-  // ...
-})</code></pre><p><code>processUserInput</code> 负责将原始输入（可能是纯文本、斜杠命令或 ContentBlock 数组）转换为消息列表。如果是本地命令（如 <code>/compact</code>），<code>shouldQuery</code> 为 false，引擎不会调用 API。</p>
-<h3 id="阶段三transcript-预写">阶段三：Transcript 预写</h3>
-<p>在进入查询循环之前，引擎将用户消息写入 transcript：</p>
-<pre><code class="language-typescript">if (persistSession &amp;&amp; messagesFromUserInput.length &gt; 0) {
-  const transcriptPromise = recordTranscript(messages)
-  if (isBareMode()) {
-    void transcriptPromise  // fire-and-forget
-  } else {
-    await transcriptPromise
+<pre><code class="language-typescript">async *submitMessage(prompt: string | ContentBlock[]): AsyncGenerator&lt;SDKMessage&gt; {
+  const { defaultSystemPrompt, userContext, systemContext } =
+    await fetchSystemPromptParts({ tools, mainLoopModel, mcpClients, ... })
+
+  const { messages: messagesFromUserInput, shouldQuery, model } =
+    await processUserInput({ input: prompt, mode: 'prompt', ... })
+
+  if (persistSession &amp;&amp; messagesFromUserInput.length &gt; 0) {
+    const transcriptPromise = recordTranscript(messages)
+    if (isBareMode()) {
+      void transcriptPromise
+    } else {
+      await transcriptPromise
+    }
   }
-}</code></pre><p>这里有一个精妙的区分：在 <code>bare</code> 模式（脚本化调用）下不等待写入完成，因为这类场景不需要 <code>--resume</code> 能力。注释中甚至量化了性能影响：&quot;~4ms on SSD, ~30ms under disk contention&quot;。</p>
-<h3 id="阶段四查询循环">阶段四：查询循环</h3>
-<p>最终，引擎进入查询主循环：</p>
-<pre><code class="language-typescript">for await (const message of query({
-  messages,
-  systemPrompt,
-  userContext,
-  systemContext,
-  canUseTool: wrappedCanUseTool,
-  toolUseContext: processUserInputContext,
-  fallbackModel,
-  querySource: 'sdk',
-  maxTurns,
-  taskBudget,
-})) {
-  // 处理每个 yielded message...
-}</code></pre><p><code>query()</code> 函数本身也是一个 AsyncGenerator——引擎在外层消费它的产出，同时向上层调用方再次 yield。这形成了一个 <strong>Generator 管道</strong>（我们将在第 6 章详细讨论）。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>submitMessage 的异步 Generator 管道是整本书最核心的&quot;数据高速公路&quot;——所有消息、工具结果、流式文本都在这条管道里流动。</p>
-<ul>
-<li>外层 Engine 管理状态，内层 query() 管理循环——职责分离清晰，Engine 不用关心循环细节。</li>
-<li>管道是单向的：Engine → query() → API → 工具执行 → 回到 query() → Engine。每一步都是 yield，天然背压。</li>
-<li>状态机（4.3 节）追踪 queryStatus（Running/Terminal/Error），每次循环迭代检查 status——不是 try/catch 驱动，而是状态驱动。</li>
-<li>while(true) 循环 + break 条件（无 tool_use 或 Terminal 状态）——这是最直接但也最清晰的事件循环实现。</li>
-</ul>
-</div><hr>
-<h2 id="状态机模型">4.3 状态机模型</h2>
-<p><code>query.ts</code> 中的 <code>queryLoop</code> 函数是一个显式的无限循环状态机。它的设计理念是：每次循环迭代要么以 <code>return</code> 终止（Terminal），要么以 <code>continue</code> 转向下一轮（Continue）。</p>
-<h3 id="状态定义">状态定义</h3>
+
+  if (!shouldQuery) return
+
+  for await (const message of query({ messages, systemPrompt, ... })) {
+    // 逐条处理：扣留可恢复错误、累计用量、向上 yield
+  }
+}</code></pre>
+
+<p>这四段的分工很清楚。系统提示和用户上下文先构建，决定这一轮模型看到的世界；<code>processUserInput</code> 把纯文本、斜杠命令和内容块统一成消息列表，本地命令在这里就被判定为 <code>shouldQuery: false</code>，根本不会发 API；转录在查询之前预写，保证进程崩了以后还能从磁盘恢复；最后才是查询循环。预写那段的 <code>isBareMode()</code> 分支不是随手加的优化，脚本化调用不需要 <code>--resume</code>，所以可以不等待落盘，注释里给出的量级是 SSD 上约 4 毫秒、磁盘争用时约 30 毫秒。对交互式会话，这 30 毫秒买的是崩溃后可恢复；对一次性脚本，它就是纯开销。</p>
+
+<div class="mermaid">
+flowchart TD
+  A["submitMessage"] --> B["构建系统提示与用户上下文"]
+  B --> C["processUserInput"]
+  C --> D{"shouldQuery?"}
+  D -- "否" --> E["返回本地命令结果"]
+  D -- "是" --> F["recordTranscript 预写"]
+  F --> G["query() 查询循环"]
+  G --> H["API 流式响应"]
+  H --> I{"有 tool_use?"}
+  I -- "是" --> J["执行工具"]
+  J --> G
+  I -- "否" --> K["result 消息"]
+</div>
+
+<p>外层引擎和内层 <code>query()</code> 是两级生成器。引擎负责会话级的事：初始化、权限包装、用量累计、最终结果；<code>query()</code> 负责轮次级的事：调模型、收流、执行工具、判断这一轮该继续还是结束。两级之间只通过 <code>yield</code> 传递消息，没有共享的可变上下文。这种分法让“会话”和“轮次”各自有明确的生命周期，也让某一轮失败时不会把整个引擎的状态搅乱。</p>
+
+<h2 id="4-3">4.3 把“继续”和“结束”写成可枚举的原因</h2>
+
+<p><code>queryLoop</code> 没有用异常来控制流程，也没有靠一堆布尔标志互相覆盖。它维护一个显式的 <code>State</code>，每轮要么 <code>return</code> 一个终止原因，要么构造一个新的 <code>State</code> 并 <code>continue</code>。<code>transition</code> 字段记住上一轮为什么继续，下一次迭代据此决定还能不能走同一条恢复路径。</p>
+
 <pre><code class="language-typescript">type State = {
   messages: Message[]
   toolUseContext: ToolUseContext
@@ -483,365 +337,76 @@ sequenceDiagram
   stopHookActive: boolean | undefined
   turnCount: number
   transition: Continue | undefined
-}</code></pre><p><code>State</code> 是 queryLoop 的全部可变状态。每次 <code>continue</code> 都通过构建一个新的 <code>State</code> 对象来执行状态转换：</p>
-<pre><code class="language-typescript">const next: State = {
-  messages: [...messagesForQuery, ...assistantMessages, ...toolResults],
-  toolUseContext: toolUseContextWithQueryTracking,
-  // ...
-  transition: { reason: 'next_turn' },
-}
-state = next</code></pre><h3 id="状态转换图">状态转换图</h3>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-stateDiagram-v2
-    [*] --&gt; LoopEntry: 进入 while(true)
+}</code></pre>
 
-    LoopEntry --&gt; Preprocess: snip / microcompact / collapse / autocompact
-    Preprocess --&gt; APICall: callModel (streaming)
+<p>终止原因被写成一组能直接进日志和指标的值：<code>completed</code>、<code>blocking_limit</code>、<code>aborted_streaming</code>、<code>aborted_tools</code>、<code>prompt_too_long</code>、<code>image_error</code>、<code>model_error</code>、<code>stop_hook_prevented</code>、<code>hook_stopped</code>、<code>max_turns</code>。继续原因同样具体：<code>next_turn</code>、<code>collapse_drain_retry</code>、<code>reactive_compact_retry</code>、<code>max_output_tokens_escalate</code>、<code>max_output_tokens_recovery</code>、<code>stop_hook_blocking</code>、<code>token_budget_continuation</code>。把这些原因枚举出来，恢复逻辑才能判断“同一条路是不是已经走过”，外部也才能统计“用户中断”和“模型错误”各占多少。</p>
 
-    APICall --&gt; StreamingFallback: FallbackTriggeredError
-    StreamingFallback --&gt; APICall: 切换模型重试
-
-    APICall --&gt; StreamComplete: 流式接收完成
-
-    StreamComplete --&gt; AbortedStreaming: signal.aborted
-    AbortedStreaming --&gt; [*]: return 'aborted_streaming'
-
-    StreamComplete --&gt; CheckFollowUp: needsFollowUp?
-
-    CheckFollowUp --&gt; NoFollowUp: 无工具调用
-    CheckFollowUp --&gt; ToolExecution: 有工具调用
-
-    NoFollowUp --&gt; CollapseDrainRetry: 413 + 有可清除的 collapse
-    CollapseDrainRetry --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; ReactiveCompactRetry: 413 + reactive compact 成功
-    ReactiveCompactRetry --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; MaxOutputEscalate: max_output + 可升级到 64k
-    MaxOutputEscalate --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; MaxOutputRecovery: max_output + 恢复次数 &lt; 3
-    MaxOutputRecovery --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; StopHookBlocking: stop hook 返回阻塞错误
-    StopHookBlocking --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; TokenBudgetContinuation: token 预算未满
-    TokenBudgetContinuation --&gt; LoopEntry: continue
-
-    NoFollowUp --&gt; Completed: 正常完成
-    Completed --&gt; [*]: return 'completed'
-
-    ToolExecution --&gt; AbortedTools: signal.aborted
-    AbortedTools --&gt; [*]: return 'aborted_tools'
-
-    ToolExecution --&gt; HookStopped: hook 阻止继续
-    HookStopped --&gt; [*]: return 'hook_stopped'
-
-    ToolExecution --&gt; MaxTurns: turnCount &gt; maxTurns
-    MaxTurns --&gt; [*]: return 'max_turns'
-
-    ToolExecution --&gt; NextTurn: 正常递归
-    NextTurn --&gt; LoopEntry: continue</div><h3 id="terminal-与-continue-的类型约束">Terminal 与 Continue 的类型约束</h3>
-<p>从源码中提取的所有终止原因（Terminal reasons）：</p>
 <table>
-<thead>
-<tr>
-<th>reason</th>
-<th>触发条件</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>completed</code></td>
-<td>模型正常完成回复（无工具调用）</td>
-</tr>
-<tr>
-<td><code>blocking_limit</code></td>
-<td>token 数超过硬性限制</td>
-</tr>
-<tr>
-<td><code>aborted_streaming</code></td>
-<td>用户中断（流式阶段）</td>
-</tr>
-<tr>
-<td><code>aborted_tools</code></td>
-<td>用户中断（工具执行阶段）</td>
-</tr>
-<tr>
-<td><code>prompt_too_long</code></td>
-<td>413 错误且无法恢复</td>
-</tr>
-<tr>
-<td><code>image_error</code></td>
-<td>图片/PDF 过大且无法恢复</td>
-</tr>
-<tr>
-<td><code>model_error</code></td>
-<td>API 抛出非预期异常</td>
-</tr>
-<tr>
-<td><code>stop_hook_prevented</code></td>
-<td>stop hook 明确阻止</td>
-</tr>
-<tr>
-<td><code>hook_stopped</code></td>
-<td>工具执行期间 hook 阻止</td>
-</tr>
-<tr>
-<td><code>max_turns</code></td>
-<td>达到最大轮次限制</td>
-</tr>
-</tbody></table>
-<p>Continue 转换原因：</p>
-<table>
-<thead>
-<tr>
-<th>reason</th>
-<th>含义</th>
-</tr>
-</thead>
-<tbody><tr>
-<td><code>next_turn</code></td>
-<td>正常的工具调用后递归</td>
-</tr>
-<tr>
-<td><code>collapse_drain_retry</code></td>
-<td>清除 context collapse 后重试</td>
-</tr>
-<tr>
-<td><code>reactive_compact_retry</code></td>
-<td>reactive compact 后重试</td>
-</tr>
-<tr>
-<td><code>max_output_tokens_escalate</code></td>
-<td>从 8k 升级到 64k 重试</td>
-</tr>
-<tr>
-<td><code>max_output_tokens_recovery</code></td>
-<td>注入恢复消息后继续</td>
-</tr>
-<tr>
-<td><code>stop_hook_blocking</code></td>
-<td>stop hook 错误后重试</td>
-</tr>
-<tr>
-<td><code>token_budget_continuation</code></td>
-<td>token 预算内继续</td>
-</tr>
-</tbody></table>
-<p><code>transition</code> 字段记录了上一次迭代的 Continue 原因，让下一次迭代能根据历史做出不同决策——例如，<code>collapse_drain_retry</code> 只尝试一次，如果重试后仍然 413，则退回到 reactive compact。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>Token 预算是查询引擎的&quot;燃油表&quot;——它决定了一次查询还能跑多远，以及什么时候该减速或停车。</p>
-<ul>
-<li>27K/5K 的双阈值设计区分了&quot;需要行动&quot;和&quot;必须行动&quot;——不是等到油箱空了才找加油站。</li>
-<li>BudgetTracker 在每次 API 调用前检查 token——这是一种预检（pre-flight check）而非事后补救。</li>
-<li>collapse 策略不是简单的删消息，而是用摘要替换——这是一个&quot;信息密度 vs 长度&quot;的权衡决策。</li>
-<li>wait_for_budget_tokens 模式是&quot;暂停而非报错&quot;——引擎知道恢复后重试能成功，所以不需要用户参与。</li>
-</ul>
-</div><hr>
-<h2 id="token-预算">4.4 Token 预算</h2>
-<h3 id="budgettracker-机制">BudgetTracker 机制</h3>
-<p><code>src/query/tokenBudget.ts</code> 实现了一个轻量级的 token 预算追踪器：</p>
-<pre><code class="language-typescript">export type BudgetTracker = {
-  continuationCount: number
-  lastDeltaTokens: number
-  lastGlobalTurnTokens: number
-  startedAt: number
-}
+  <thead>
+    <tr><th>状态</th><th>含义</th><th>谁来决定</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>completed</code></td><td>模型正常结束，没有待执行工具</td><td>查询循环</td></tr>
+    <tr><td><code>aborted_streaming</code> / <code>aborted_tools</code></td><td>用户在流式阶段或工具阶段中断</td><td>AbortController</td></tr>
+    <tr><td><code>prompt_too_long</code></td><td>413 且所有压缩手段都失败</td><td>恢复链</td></tr>
+    <tr><td><code>max_output_tokens_recovery</code></td><td>输出被截断，注入续写消息后重试</td><td>恢复链</td></tr>
+    <tr><td><code>collapse_drain_retry</code></td><td>释放 context collapse 后重试，只允许一次</td><td>transition 记忆</td></tr>
+    <tr><td><code>token_budget_continuation</code></td><td>预算未到阈值，继续下一轮</td><td>BudgetTracker</td></tr>
+  </tbody>
+</table>
 
-export function createBudgetTracker(): BudgetTracker {
-  return {
-    continuationCount: 0,
-    lastDeltaTokens: 0,
-    lastGlobalTurnTokens: 0,
-    startedAt: Date.now(),
-  }
-}</code></pre><p>预算检查在模型完成回复（无工具调用）时触发：</p>
-<pre><code class="language-typescript">export function checkTokenBudget(
-  tracker: BudgetTracker,
-  agentId: string | undefined,
-  budget: number | null,
-  globalTurnTokens: number,
-): TokenBudgetDecision {
-  if (agentId || budget === null || budget &lt;= 0) {
-    return { action: 'stop', completionEvent: null }
-  }
+<p>把状态写成联合类型还有一层工程价值：新增一个终止原因时，所有消费这个联合类型的地方都会被类型检查器逼着处理新分支。恢复逻辑里那些“只试一次”的规则也能直接落在 <code>transition</code> 上，不需要额外的全局标志。<code>collapse_drain_retry</code> 之所以只走一次，是因为下一次迭代能看见上一轮的 <code>transition.reason</code>；如果还不行，就退回更重的 <code>reactive_compact_retry</code>。这套做法的成本是类型和分支变多，收益是失败路径可读、可测、可统计。</p>
 
-  const turnTokens = globalTurnTokens
-  const pct = Math.round((turnTokens / budget) * 100)
-  const deltaSinceLastCheck = globalTurnTokens - tracker.lastGlobalTurnTokens
+<h2 id="4-4">4.4 预算、截断与 413：错误在到达调用方之前处理</h2>
 
-  const isDiminishing =
-    tracker.continuationCount &gt;= 3 &amp;&amp;
-    deltaSinceLastCheck &lt; DIMINISHING_THRESHOLD &amp;&amp;
-    tracker.lastDeltaTokens &lt; DIMINISHING_THRESHOLD
+<p>查询引擎把“错误”当成状态机的一部分，而不是一层 <code>try/catch</code>。最轻的一层是 token 预算：当模型完成一次回复、没有工具调用时，<code>checkTokenBudget</code> 会判断这次查询是否还值得继续。已用 token 达到预算的 90% 就停；连续三次继续后增量都低于 500 token，也停。后一条规则针对的是“模型在原地打转”——每轮只多吐一点点，继续下去只是烧钱。</p>
 
-  if (!isDiminishing &amp;&amp; turnTokens &lt; budget * COMPLETION_THRESHOLD) {
-    // 继续
-    tracker.continuationCount++
-    return { action: 'continue', nudgeMessage: ... }
-  }
-  // 停止
-}</code></pre><p>这个算法有三个关键阈值：</p>
-<ul>
-<li><strong><code>COMPLETION_THRESHOLD = 0.9</code></strong>：当已使用 token 达到预算的 90% 时停止。</li>
-<li><strong><code>DIMINISHING_THRESHOLD = 500</code></strong>：如果连续两次迭代的增量都小于 500 token，判定为&quot;收益递减&quot;。</li>
-<li><strong>连续检查次数 &gt;= 3</strong>：收益递减判定需要至少 3 次 continuation 历史。</li>
-</ul>
-<h3 id="子代理排除">子代理排除</h3>
-<p>注意第一个条件：<code>if (agentId || ...)</code>——子代理（subagent）不参与 token 预算。这是因为子代理有自己独立的生命周期，由父级的 <code>maxTurns</code> 控制。</p>
-<h3 id="与-task_budget-的区别">与 task_budget 的区别</h3>
-<p>源码中有两种不同的&quot;预算&quot;概念：</p>
-<ol>
-<li><strong>tokenBudget</strong>：客户端侧的输出 token 追踪，通过 <code>checkTokenBudget</code> 在 queryLoop 内决策是否继续。</li>
-<li><strong>taskBudget</strong>：API 服务端的 <code>output_config.task_budget</code>，通过请求参数传递给服务端。跨越 compaction 边界时需要计算 <code>remaining</code>。</li>
-</ol>
-<pre><code class="language-typescript">// task_budget.remaining tracking across compaction boundaries.
-// While context is uncompacted the server sees the full history
-// and handles the countdown from {total} itself. After a compact,
-// the server sees only the summary and would under-count spend.
-let taskBudgetRemaining: number | undefined = undefined</code></pre><div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>Token 预算是查询引擎的&quot;油箱表&quot;——决定一次查询还能跑多远。</p>
-<ul>
-<li>27K/5K 双阈值是&quot;预警 + 告警&quot;模式，不是等到油箱空了才找加油站。</li>
-<li>BudgetTracker 在每次 API 调用前检查——预检而非事后补救。</li>
-<li>collapse 策略用摘要替换历史——&quot;用计算成本换 token 空间&quot;的权衡。</li>
-<li>wait_for_budget_tokens 是&quot;暂停而非报错&quot;——引擎知道重试后能成功。</li>
-</ul>
-</div><hr>
-<h2 id="错误恢复">4.5 错误恢复</h2>
-<p>Claude Code 的查询引擎实现了多层错误恢复策略，每一层都有明确的职责边界。</p>
-<h3 id="max_output_tokens-恢复">max_output_tokens 恢复</h3>
-<p>当模型输出被截断（<code>apiError === &#39;max_output_tokens&#39;</code>），引擎执行两阶段恢复：</p>
-<p><strong>阶段一：升级输出限制</strong></p>
-<p>如果当前使用的是默认的 8k 限制，且功能开关允许，引擎将 <code>maxOutputTokensOverride</code> 设置为 <code>ESCALATED_MAX_TOKENS</code>（64k）并重试同一请求：</p>
-<pre><code class="language-typescript">if (capEnabled &amp;&amp; maxOutputTokensOverride === undefined) {
-  const next: State = {
-    // ...
-    maxOutputTokensOverride: ESCALATED_MAX_TOKENS,
-    transition: { reason: 'max_output_tokens_escalate' },
-  }
-  state = next
-  continue
-}</code></pre><p><strong>阶段二：多轮恢复</strong></p>
-<p>如果升级后仍然截断，引擎注入一条特殊的 meta 消息，引导模型继续输出：</p>
-<pre><code class="language-typescript">if (maxOutputTokensRecoveryCount &lt; MAX_OUTPUT_TOKENS_RECOVERY_LIMIT) {
-  const recoveryMessage = createUserMessage({
-    content:
-      `Output token limit hit. Resume directly — no apology, no recap. ` +
-      `Pick up mid-thought if that is where the cut happened. ` +
-      `Break remaining work into smaller pieces.`,
-    isMeta: true,
-  })
-  // ...
-}</code></pre><p><code>MAX_OUTPUT_TOKENS_RECOVERY_LIMIT = 3</code> 意味着最多重试 3 次。消息中的措辞是经过精心设计的——&quot;no apology, no recap&quot; 防止模型浪费 token 重复已说过的内容。</p>
-<h3 id="prompt-too-long-恢复链">Prompt-too-long 恢复链</h3>
-<p>当上下文超出模型窗口限制（HTTP 413），恢复链按优先级执行：</p>
-<ol>
-<li><strong>Context Collapse 清除</strong>（最轻量）：清除暂存的 collapse 操作，释放上下文空间。</li>
-<li><strong>Reactive Compact</strong>（全量压缩）：如果 collapse 不够，执行完整的上下文压缩。</li>
-<li><strong>错误表面化</strong>：如果压缩后仍然超限，向用户展示错误。</li>
-</ol>
-<pre><code class="language-typescript">if (isWithheld413) {
-  // 第一步：drain collapses
-  if (state.transition?.reason !== 'collapse_drain_retry') {
-    const drained = contextCollapse.recoverFromOverflow(...)
-    if (drained.committed &gt; 0) {
-      state = { ..., transition: { reason: 'collapse_drain_retry' } }
-      continue
-    }
-  }
+<pre><code class="language-typescript">const COMPLETION_THRESHOLD = 0.9
+const DIMINISHING_THRESHOLD = 500
+
+const isDiminishing =
+  tracker.continuationCount &gt;= 3 &amp;&amp;
+  deltaSinceLastCheck &lt; DIMINISHING_THRESHOLD &amp;&amp;
+  tracker.lastDeltaTokens &lt; DIMINISHING_THRESHOLD
+
+if (!isDiminishing &amp;&amp; turnTokens &lt; budget * COMPLETION_THRESHOLD) {
+  tracker.continuationCount++
+  return { action: 'continue', nudgeMessage: ... }
 }
-// 第二步：reactive compact
-if ((isWithheld413 || isWithheldMedia) &amp;&amp; reactiveCompact) {
-  const compacted = await reactiveCompact.tryReactiveCompact({
-    hasAttempted: hasAttemptedReactiveCompact,
-    // ...
-  })
-}</code></pre><h3 id="模型降级回退">模型降级回退</h3>
-<p>当主模型不可用时，引擎自动切换到备用模型：</p>
-<pre><code class="language-typescript">try {
-  for await (const message of deps.callModel({...})) {
-    // ...
-  }
-} catch (innerError) {
-  if (innerError instanceof FallbackTriggeredError &amp;&amp; fallbackModel) {
-    currentModel = fallbackModel
-    attemptWithFallback = true
-    // 清理并重试
-  }
-}</code></pre><p>降级过程中有一个关键细节——thinking 签名是模型绑定的：</p>
-<pre><code class="language-typescript">// Thinking signatures are model-bound: replaying a protected-thinking
-// block (e.g. capybara) to an unprotected fallback (e.g. opus) 400s.
-if (process.env.USER_TYPE === 'ant') {
-  messagesForQuery = stripSignatureBlocks(messagesForQuery)
-}</code></pre><h3 id="错误消息的quot扣留quot机制">错误消息的&quot;扣留&quot;机制</h3>
-<p>查询引擎使用一种&quot;扣留&quot;（withhold）模式处理可恢复的错误：</p>
-<pre><code class="language-typescript">let withheld = false
-if (reactiveCompact?.isWithheldPromptTooLong(message)) {
-  withheld = true
-}
-if (isWithheldMaxOutputTokens(message)) {
-  withheld = true
-}
-if (!withheld) {
-  yield yieldMessage
-}</code></pre><p>被扣留的消息不会立即 yield 给调用方。只有当所有恢复手段用尽后，才将错误消息表面化。这防止了 SDK 消费者在恢复成功时收到虚假的错误信号。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>错误恢复链是查询引擎的&quot;逃生路线&quot;——每一步失败都自动触发下一步。</p>
-<ul>
-<li>恢复链（413 → collapse → compact → fallback）有明确的优先级——先做最简单的（413 重试），不行再走重量级方案（compact）。</li>
-<li>withhold 模式让可恢复的错误对消费者透明——SDK 方不需要知道 engine 内部出了什么问题，只需要等到最终结果。</li>
-<li>fallback 模型触发时自动清理 thinking 签名——这是&quot;主模型不行就用备胎&quot;的保险策略。</li>
-<li>所有恢复手段用尽后，被扣留的错误消息才被释放——消费者要么看到成功要么看到最终失败，没有中间状态。</li>
-</ul>
-</div><hr>
-<h2 id="sdk-vs-repl">4.6 SDK vs REPL</h2>
-<p>QueryEngine 通过构造函数参数的差异化实现了 SDK 和 REPL 两种模式的统一：</p>
-<h3 id="sdk-模式">SDK 模式</h3>
-<p>在 SDK 模式下，<code>QueryEngine</code> 是完全无头的（headless）：</p>
-<pre><code class="language-typescript">processUserInputContext = {
-  // ...
-  options: {
-    debug: false,          // 不输出调试信息到 stdout
-    isNonInteractiveSession: true,  // 标记为非交互
-  },
-  setInProgressToolUseIDs: () =&gt; {},   // 不需要 UI 更新
-  setResponseLength: () =&gt; {},          // 不需要实时长度显示
-}</code></pre><p>SDK 调用方通过 <code>for await...of</code> 消费 <code>submitMessage</code> 的产出，每个 <code>SDKMessage</code> 都是自包含的——包括类型标签、session ID 和所有必要的元数据。</p>
-<h3 id="repl-模式">REPL 模式</h3>
-<p>REPL 模式下，消息同时流向两个目标：</p>
-<ol>
-<li><strong>UI 渲染</strong>：通过 React/Ink 组件实时渲染到终端。</li>
-<li><strong>状态持久化</strong>：通过 <code>recordTranscript</code> 写入 JSONL 文件。</li>
-</ol>
-<p>关键区别在于 snip 处理：</p>
-<pre><code class="language-typescript">/**
- * SDK-only: the REPL keeps full history for UI scrollback and
- * projects on demand via projectSnippedView; QueryEngine truncates
- * here to bound memory in long headless sessions (no UI to preserve).
- */
-snipReplay?: (
-  yieldedSystemMsg: Message,
-  store: Message[],
-) =&gt; { messages: Message[]; executed: boolean } | undefined</code></pre><p>REPL 保留完整历史用于滚动回看，snip 只是一个&quot;视图投影&quot;；而 SDK 模式下，snip 会实际截断 <code>mutableMessages</code> 数组以控制内存。</p>
-<h3 id="权限追踪包装">权限追踪包装</h3>
-<p>两种模式共享同一个权限包装器：</p>
-<pre><code class="language-typescript">const wrappedCanUseTool: CanUseToolFn = async (
-  tool, input, toolUseContext, assistantMessage, toolUseID, forceDecision,
-) =&gt; {
-  const result = await canUseTool(...)
-  if (result.behavior !== 'allow') {
-    this.permissionDenials.push({
-      tool_name: sdkCompatToolName(tool.name),
-      tool_use_id: toolUseID,
-      tool_input: input,
-    })
-  }
-  return result
-}</code></pre><p>被拒绝的权限请求被收集到 <code>permissionDenials</code> 数组中，最终包含在 <code>result</code> 消息的 <code>permission_denials</code> 字段中返回给 SDK 调用方。REPL 模式下，这些信息同样可用于权限审计和调试。</p>
-<h3 id="统一的生命周期信号">统一的生命周期信号</h3>
-<p>无论哪种模式，查询结束时都会 yield 一个统一的结果消息：</p>
+return { action: 'stop', completionEvent: null }</code></pre>
+
+<p>这里有两个预算概念，容易混。客户端侧的 <code>tokenBudget</code> 由 <code>BudgetTracker</code> 追踪，决定查询循环要不要继续；服务端侧的 <code>taskBudget</code> 通过请求参数传给 API，由服务端自己倒计时。跨越 compaction 边界时，服务端只看见摘要，会低估已经花掉的量，所以客户端还要维护 <code>remaining</code> 并在下一次请求里修正。一个管“要不要再跑一轮”，一个管“服务端还能输出多少”，两者都叫预算，但责任完全不同。</p>
+
+<p>输出被截断时，引擎先尝试提高上限：默认 8k 不够就把 <code>maxOutputTokensOverride</code> 提到 64k 重试。还不行，就注入一条续写消息，最多三次。那条消息的措辞是精心设计的——“Output token limit hit. Resume directly — no apology, no recap. Pick up mid-thought if that is where the cut happened.” 它禁止模型道歉、复述和重新开头，因为恢复场景下最贵的就是把已经说过的内容再说一遍。</p>
+
+<p>上下文超长的 413 走另一条链。最轻的是清掉暂存的 context collapse，释放一点空间后重试；不够就执行完整的 reactive compact；压缩后仍然超限，才把错误暴露给调用方。模型不可用时还有 fallback：切换到备用模型并重试，切换前要清掉 thinking 签名块，因为签名是模型绑定的，把受保护模型的 thinking 块回放给另一个模型会直接 400。</p>
+
+<div class="mermaid">
+flowchart TD
+  E["错误发生"] --> T{"错误类型"}
+  T -- "max_output_tokens" --> A["提升到 64k 重试"]
+  A --> A2{"仍然截断?"}
+  A2 -- "是" --> A3["注入续写消息，最多 3 次"]
+  T -- "413" --> B["drain context collapse"]
+  B --> B2{"释放了空间?"}
+  B2 -- "是" --> R["重试"]
+  B2 -- "否" --> C["reactive compact"]
+  C --> C2{"压缩成功?"}
+  C2 -- "是" --> R
+  C2 -- "否" --> S["向调用方暴露错误"]
+  T -- "模型不可用" --> F["切换 fallback 模型"]
+  F --> R
+</div>
+
+<p>整条链最关键的设计是“扣留”。可恢复的错误在恢复成功之前不会 <code>yield</code> 给调用方，SDK 消费者看到的要么是成功，要么是最终失败，不会先收到一个吓人的错误、再收到一个成功结果。实现上只是一个 <code>withheld</code> 标志：命中可恢复错误就置位，不把当前消息交出去；恢复链走完仍然失败，才放行。这个模式把“内部重试”和“对外契约”分开了，代价是调用方在长恢复期间看不到进度，只能等。</p>
+
+<h2 id="4-5">4.5 同一套引擎，两种消费方式</h2>
+
+<p>SDK 和 REPL 共用 <code>QueryEngine</code>，差异不在引擎内部，而在构造时注入的选项。SDK 模式是无头的：<code>debug</code> 关闭，<code>isNonInteractiveSession</code> 为 true，<code>setInProgressToolUseIDs</code> 和 <code>setResponseLength</code> 都是空函数，调用方只关心消息和最终结果。REPL 模式则把同一批消息同时送进 React/Ink 渲染和 JSONL 转录，界面要能滚动回看，状态要能恢复。</p>
+
+<p>真正需要分叉的是历史管理。REPL 保留完整历史用于滚动，snip 只是一次视图投影，原始消息不动；SDK 长会话没有界面要照顾，snip 会直接截断 <code>mutableMessages</code> 以限制内存。源码里那段注释说得很清楚：REPL 按需投影，SDK 在这里截断。同一个“裁剪历史”的动作，在两种消费方式下一个是视图，一个是事实。</p>
+<p>权限处理则在两种模式下统一。<code>wrappedCanUseTool</code> 包住真正的权限回调，只要结果不是 <code>allow</code>，就把工具名、工具调用 ID 和输入记进 <code>permissionDenials</code>。查询结束时，这些记录和耗时、成本、token 用量一起进入 <code>result</code> 消息。对 SDK 调用方，这是一次查询的完整审计报告；对 REPL，这些字段可以直接喂给状态栏和调试面板。</p>
+
 <pre><code class="language-typescript">yield {
   type: 'result',
   subtype: 'success',
@@ -849,31 +414,32 @@ snipReplay?: (
   duration_ms: Date.now() - startTime,
   duration_api_ms: getTotalAPIDuration(),
   num_turns: messages.length - 1,
-  result: resultText ?? '',
   total_cost_usd: getTotalCost(),
   usage: this.totalUsage,
   modelUsage: getModelUsage(),
   permission_denials: this.permissionDenials,
-  fast_mode_state: getFastModeState(mainLoopModel, initialAppState.fastMode),
-  // ...
-}</code></pre><p>这个 <code>result</code> 消息是查询引擎的&quot;最终裁决&quot;——它汇总了整个查询轮次的耗时、成本、token 使用量和权限事件，为上层（无论是 SDK 的 JSON 输出还是 REPL 的状态栏更新）提供了完整的查询报告。</p>
-<div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>错误恢复链和 SDK/REPL 双模设计展示了 QueryEngine 作为&quot;会话容器&quot;的完整能力——不只要跑通正常流程，更要优雅处理各种异常。</p>
-<ul>
-<li>错误恢复链（413 → collapse → compact → fallback）是一条有优先级的&quot;逃生路线&quot;——每一步失败都自动触发下一步，不需要用户介入。</li>
-<li>withhold 模式是最体贴的设计：可恢复的错误不告诉消费者，等恢复成功了静默跳过——SDK 开发者不需要为引擎的内部问题写处理逻辑。</li>
-<li>SDK vs REPL 的差异本质上是对&quot;消息流向&quot;的不同需求——REPL 要渲染到终端还要保留回看，SDK 只关心最终结果和最小内存占用。</li>
-<li>result 消息作为统一生命周期信号，包含 duration、cost、usage、permission_denials——这是引擎对一次查询的&quot;完整审计报告&quot;。</li>
-</ul>
-</div>
+}</code></pre>
 
+<p>把 <code>result</code> 做成统一的生命周期信号，意味着上层不需要知道查询循环内部发生了什么，只要订阅最后一条消息就能拿到全部账目。这对 SDK 尤其重要：调用方不应该为了拿成本数据去解析中间消息，也不应该为了判断成功与否去猜最后一条助手消息的语义。</p>
+
+<h2 id="4-6">4.6 这套设计真正值得抄走的部分</h2>
+
+<p>QueryEngine 的核心是三层边界：会话状态归引擎，轮次状态归 <code>query()</code>，错误恢复归状态机的转移规则。三层各自有明确的输入输出，失败时也能定位到是哪一层没守住。很多 Agent 运行时写着写着就变成一个巨大的 <code>while</code> 循环，状态、重试、渲染、权限全缠在一起；问题多半出在没有先定义“会话”和“轮次”这两个生命周期。</p>
+
+<p>第二个值得学的是“可枚举的失败”。终止原因和继续原因都是联合类型，这些枚举有实际用途：让恢复逻辑能判断历史、让外部能统计分布、让新增分支被编译器检查。一个布尔值只能告诉你“停了”，一个枚举能告诉你“为什么停、下一次还能不能救”。这在长会话系统里是能不能定位问题的分水岭。</p>
+
+<p>第三个是“扣留可恢复错误”。内部重试是引擎的责任，不该泄漏成调用方的异常处理负担。这个选择有代价：恢复期间调用方没有进度，长时间重试看起来像卡住；引擎内部也多了状态和分支，测试要覆盖的组合明显变多。但如果把每个中间错误都抛出去，SDK 消费者就会被逼着写一层和引擎内部实现耦合的重试逻辑，那才是真正的泄漏。</p>
+
+<p>这套结构也不是没有成本。<code>QueryEngine</code> 一千三百行、配置对象二十多个字段，意味着读一个方法时很难只看这个方法；<code>mutableMessages</code> 的就地追加和 snip 的截断共享同一份历史，任何新功能想动历史都要先弄清自己站在哪一边；恢复链的优先级和“只试一次”的规则散落在状态转移里，改一条可能影响另一条。它适合“会话长、工具多、错误类型复杂”的产品，不适合一个只跑单轮、只调一个工具的脚本。抄之前先量一下自己的失败面有多大，不然只会继承复杂度，继承不到收益。</p>
+
+<p>如果你的 Agent 运行时只能保留一个机制，你会保留显式的状态机，还是 <code>AsyncGenerator</code> 管道？我的答案是前者：流可以换实现，状态机换了，失败路径就得重写。你在自己的项目里遇到过哪种“看起来是偶发卡死、实际是状态没收干净”的问题？欢迎带着具体代码来聊。</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-03-type-system/" class="chapter-prev">← 第 3 章：类型系统设计</a>
       <a href="/2026/05/21/claude-code-05-message-system/" class="chapter-next">第 5 章：消息系统 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#queryengine-类">4.1 QueryEngine 类</a><a class="reading-toc-link level-3" href="#设计目标与职责划分">设计目标与职责划分</a><a class="reading-toc-link level-3" href="#核心字段">核心字段</a><a class="reading-toc-link level-3" href="#配置对象">配置对象</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#submitmessage-流程">4.2 submitMessage 流程</a><a class="reading-toc-link level-3" href="#完整生命周期">完整生命周期</a><a class="reading-toc-link level-3" href="#阶段一上下文构建">阶段一：上下文构建</a><a class="reading-toc-link level-3" href="#阶段二用户输入处理">阶段二：用户输入处理</a><a class="reading-toc-link level-3" href="#阶段三transcript-预写">阶段三：Transcript 预写</a><a class="reading-toc-link level-3" href="#阶段四查询循环">阶段四：查询循环</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#状态机模型">4.3 状态机模型</a><a class="reading-toc-link level-3" href="#状态定义">状态定义</a><a class="reading-toc-link level-3" href="#状态转换图">状态转换图</a><a class="reading-toc-link level-3" href="#terminal-与-continue-的类型约束">Terminal 与 Continue 的类型约束</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#token-预算">4.4 Token 预算</a><a class="reading-toc-link level-3" href="#budgettracker-机制">BudgetTracker 机制</a><a class="reading-toc-link level-3" href="#子代理排除">子代理排除</a><a class="reading-toc-link level-3" href="#与-task_budget-的区别">与 task_budget 的区别</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#错误恢复">4.5 错误恢复</a><a class="reading-toc-link level-3" href="#max_output_tokens-恢复">max_output_tokens 恢复</a><a class="reading-toc-link level-3" href="#prompt-too-long-恢复链">Prompt-too-long 恢复链</a><a class="reading-toc-link level-3" href="#模型降级回退">模型降级回退</a><a class="reading-toc-link level-3" href="#错误消息的quot扣留quot机制">错误消息的&quot;扣留&quot;机制</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#sdk-vs-repl">4.6 SDK vs REPL</a><a class="reading-toc-link level-3" href="#sdk-模式">SDK 模式</a><a class="reading-toc-link level-3" href="#repl-模式">REPL 模式</a><a class="reading-toc-link level-3" href="#权限追踪包装">权限追踪包装</a><a class="reading-toc-link level-3" href="#统一的生命周期信号">统一的生命周期信号</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-03-type-system/"><small>← 上一篇</small><span>第 3 章：类型系统设计</span></a></div><div><a href="/2026/05/21/claude-code-05-message-system/"><small>下一篇 →</small><span>第 5 章：消息系统</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#4-1">4.1 一个对话一个引擎，状态放在类字段里</a><a class="reading-toc-link level-3" href="#4-1-1">配置对象是依赖注入，也是隐式耦合</a><a class="reading-toc-link level-2" href="#4-2">4.2 submitMessage 是一条可暂停的流</a><a class="reading-toc-link level-2" href="#4-3">4.3 把“继续”和“结束”写成可枚举的原因</a><a class="reading-toc-link level-2" href="#4-4">4.4 预算、截断与 413：错误在到达调用方之前处理</a><a class="reading-toc-link level-2" href="#4-5">4.5 同一套引擎，两种消费方式</a><a class="reading-toc-link level-2" href="#4-6">4.6 这套设计真正值得抄走的部分</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-03-type-system/"><small>← 上一篇</small><span>第 3 章：类型系统设计</span></a></div><div><a href="/2026/05/21/claude-code-05-message-system/"><small>下一篇 →</small><span>第 5 章：消息系统</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

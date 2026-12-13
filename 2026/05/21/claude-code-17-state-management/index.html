@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 17 章：状态管理“状态是程序的记忆，而如何组织这份记忆，决定了整个系统的可维护性。”Claude Code 的状态管理体系是一套精心设计的响应式架构。它没有依赖 Redux 等重量级框架，而是从零构建了一个轻量级的 Zustand 风格 Store，配合 React 18 的 useSyncExternalStore 实现精准的响应式订阅。本章将深入剖析这一架构的每个层面。思考维度内容引导思">
+  <meta name="description" content="34 行的 Store 很容易让人以为这一章在讲“极简状态管理”。真正决定这套体系能不能长期用的，是另外两条纪律：所有写入必须经过同一个入口，所有副作用必须在同一个出口发生。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 17 章：状态管理">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-17-state-management/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 17 章：状态管理“状态是程序的记忆，而如何组织这份记忆，决定了整个系统的可维护性。”Claude Code 的状态管理体系是一套精心设计的响应式架构。它没有依赖 Redux 等重量级框架，而是从零构建了一个轻量级的 Zustand 风格 Store，配合 React 18 的 useSyncExternalStore 实现精准的响应式订阅。本章将深入剖析这一架构的每个层面。思考维度内容引导思">
+<meta property="og:description" content="34 行的 Store 很容易让人以为这一章在讲“极简状态管理”。真正决定这套体系能不能长期用的，是另外两条纪律：所有写入必须经过同一个入口，所有副作用必须在同一个出口发生。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,256 +240,147 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 17 章：状态管理</h1>
 
-        <h1>第 17 章：状态管理</h1>
-<blockquote>
-<p>“状态是程序的记忆，而如何组织这份记忆，决定了整个系统的可维护性。”Claude Code 的状态管理体系是一套精心设计的响应式架构。它没有依赖 Redux 等重量级框架，而是从零构建了一个轻量级的 Zustand 风格 Store，配合 React 18 的 <code>useSyncExternalStore</code> 实现精准的响应式订阅。本章将深入剖析这一架构的每个层面。</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>大型 React 应用需要统一管状态，但不想用 Redux 那一套重型框架</li><li>34 行代码实现一个够用的 Store——极简主义的典范</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>全局 UI 状态、会话配置、Agent 状态、权限上下文——这些都要统一管理而不是散落在各处</li><li>文件的读取缓存得有尺寸限制——100 个文件上限、25MB 大小上限，还得 LRU 驱逐</li><li>状态变了要触发副作用（通知远程、写磁盘），又不能把副作用逻辑散到各个 setState 调用中</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>Store 在应用内核层，所有组件和工具通过它读写状态</li><li>onChangeAppState 作为统一出口连持久化和远程通知，是状态变更的咽喉要道</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>34 行 createStore 实现 Zustand 风格——函数式更新 + Object.is 比较 + Set 做监听器</li><li>useSyncExternalStore 桥接 Store 和 React 渲染循环——React 18 的官方推荐做法</li><li>React Compiler 自动给所有组件加 _c() memoization，开发者不用手写 useMemo</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>state/store.ts 里 Set 管监听器，onChange 回调在每次状态变化后被调用</li><li>AppState 用 DeepImmutable 包起来——谁也别想偷改状态</li><li>FileStateCache 用 lru-cache 库做双维度限制——超过 100 条或超过 25MB 就驱逐</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：用 VS Code ExtensionContext.workspaceState 持久化，没有自己写 Store</li><li><strong>OpenClaw</strong>：没有统一全局 Store，各组件自己 useState/useReducer 管本地状态</li><li><strong>Harness Agent</strong>：React Redux + Toolkit，immer 中间件处理不可变更新</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>34 行核心实现极轻量，零外部依赖</li><li>onChangeAppState 集中式副作用消除分散通知的 bug</li><li>React Compiler 自动 memoization 免去手动优化负担</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="react-store-模式-createstore-工厂">17.1 React Store 模式 —— createStore 工厂</h2>
-<h3 id="核心实现">17.1.1 核心实现</h3>
-<p>Claude Code 的状态管理基石位于 <code>src/state/store.ts</code>，这是一个仅 34 行的微型 Store 实现。其简洁程度令人惊叹，却蕴含了响应式系统的全部本质：<br>这段代码看似简单，但每一行都经过深思熟虑。让我们逐一分析其设计决策。</p>
-<h3 id="设计决策解析">17.1.2 设计决策解析</h3>
-<p><strong>函数式更新器模式</strong>。<code>setState</code> 接受一个 <code>(prev: T) =&gt; T</code> 函数而非直接的新状态值。这是一个关键的设计选择 —— 它保证了并发更新的正确性。当多个组件同时修改状态时，每个更新器都基于最新的 <code>prev</code> 进行计算，避免了“丢失更新“问题。这与 React 自身的 <code>useState(prev =&gt; ...)</code> 模式完全一致。<br><strong>Object.is 相等性检查</strong>。在更新状态前，Store 使用 <code>Object.is(next, prev)</code> 进行严格相等性检查。如果更新器返回了完全相同的引用，则跳过通知。这是一个重要的性能优化 —— 避免不必要的重渲染。<code>Object.is</code> 而非 <code>===</code> 是因为前者能正确处理 <code>NaN</code> 和 <code>+0/-0</code> 的边界情况。<br><strong>Set 作为监听器容器</strong>。使用 <code>Set&lt;Listener&gt;</code> 而非数组，保证了同一个监听器不会被注册两次，且删除操作是 O(1) 的。返回取消订阅函数是标准的 teardown 模式，与 React 的 <code>useEffect</code> 清理函数无缝配合。<br><strong>onChange 回调</strong>。除了通知 React 组件的 listener 之外，Store 还支持一个全局的 <code>onChange</code> 回调。这是一个关键的扩展点 —— Claude Code 利用它实现了副作用系统，当状态变化时自动同步到磁盘、通知远程会话等。</p>
-<h3 id="与-zustand-的对比">17.1.3 与 Zustand 的对比</h3>
-<p>Claude Code 的 Store 可以被看作 Zustand 的极简子集。Zustand 提供了中间件系统（immer、devtools、persist），而 Claude Code 通过 <code>onChange</code> 回调和外部函数实现了等效功能，但没有引入任何额外的抽象层。这种“恰到好处“的设计哲学贯穿整个项目。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>34 行实现一个 Zustand 风格的 Store——这不是炫技，而是&quot;框架越小，理解越深&quot;的工程哲学体现。</li>
-<li>Set 作为监听器容器是最简洁的选择：add/delete 天然支持去重，迭代顺序与插入顺序一致——比数组去重后 push 更干净。</li>
-<li>Object.is 对比（而非 ===）处理了边界情况：NaN !== NaN，Object.is(NaN, NaN) 是 true。这不是过度设计，是&quot;不想因为 NaN 导致无限渲染&quot;。</li>
-<li>不用 Redux 的原因不是&quot;Redux 不好&quot;，而是&quot;我们不需要&quot;——34 行就能满足需求时，引入一个框架就是过度工程。</li>
-</ul>
-</div><hr>
-<h2 id="appstate-全局状态字段分析">17.2 AppState —— 全局状态字段分析</h2>
-<h3 id="状态结构概览">17.2.1 状态结构概览</h3>
-<p><code>AppState</code> 是 Claude Code 的全局状态类型，定义在 <code>src/state/AppStateStore.ts</code> 中。它是一个庞大而有组织的类型，包含了应用运行所需的全部状态：</p>
-<h3 id="状态分域">17.2.2 状态分域</h3>
-<p>AppState 的字段可以按职责划分为以下几个域：<br><strong>UI 状态域</strong>。控制终端界面的显示。<code>expandedView</code> 决定任务面板是否展开，<code>footerSelection</code> 追踪底部栏的焦点位置，<code>activeOverlays</code> 记录当前打开的对话框（用于 Escape 键协调）。<br><strong>会话配置域</strong>。<code>mainLoopModel</code> 存储当前使用的模型，支持会话级别和全局级别两个层次的设置。<code>toolPermissionContext</code> 是权限系统的核心，包含当前权限模式（default/plan/auto 等）和所有已授权的工具规则。<br><strong>Agent 状态域</strong>。<code>tasks</code> 是一个以 taskId 为键的字典，存储所有后台任务（子 Agent、远程 Agent 等）的状态。<code>agentNameRegistry</code> 将人类可读的名称映射到 AgentId，用于 <code>SendMessage</code> 工具的名称路由。<br><strong>推测执行状态域</strong>。这是 Claude Code 最前沿的特性之一 —— 在用户输入时预测可能的操作并提前执行。<code>speculation</code> 字段追踪推测执行的完整生命周期。</p>
-<h3 id="deepimmutable-与可变区域">17.2.3 DeepImmutable 与可变区域</h3>
-<p>注意 AppState 类型的特殊结构：主体被 <code>DeepImmutable&lt;...&gt;</code> 包裹，但通过交叉类型 <code>&amp; { ... }</code> 排除了部分字段。这是因为某些字段（如 <code>tasks</code>、<code>agentNameRegistry</code>）包含函数类型或 <code>Map</code>/<code>Set</code>，无法被 TypeScript 的 <code>Readonly</code> 完全冻结。</p>
-<h3 id="默认状态工厂">17.2.4 默认状态工厂</h3>
-<p><code>getDefaultAppState()</code> 函数构建完整的默认状态。值得注意的是它的懒加载策略 —— 使用 <code>require()</code> 而非顶层 <code>import</code> 来避免循环依赖：</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>AppState 是所有需要跨组件共享的状态的集中地——450+ 行类型定义的全局状态契约。</p>
-<ul>
-<li>DeepImmutable 包裹确保状态不被意外修改——所有变更必须通过 setAppState。</li>
-<li>从几十行到 450+ 行的膨胀反映了系统复杂度的自然增长。</li>
-<li>onChangeAppState 作为状态变更的统一出口——所有副作用集中在一处触发。</li>
-<li>全局状态管理是&quot;方便&quot;和&quot;可控&quot;之间的持续博弈。</li>
-</ul>
-</div><hr>
-<h2 id="usesyncexternalstore-响应式订阅机制">17.3 useSyncExternalStore —— 响应式订阅机制</h2>
-<h3 id="hook-实现">17.3.1 Hook 实现</h3>
-<p><code>useAppState</code> 是连接 Store 与 React 组件的桥梁，基于 React 18 的 <code>useSyncExternalStore</code>：</p>
-<h3 id="选择器优化模式">17.3.2 选择器优化模式</h3>
-<p>文档注释中明确了使用规范：<br>这里的关键洞察是：每次调用 <code>useAppState</code> 都独立订阅 Store。当 Store 更新时，每个订阅会独立运行选择器并比较结果。如果选择器每次返回新对象（如 <code>s =&gt; ({ a: s.a, b: s.b })</code>），则 <code>Object.is</code> 永远返回 <code>false</code>，导致无限重渲染。</p>
-<h3 id="context-注入">17.3.3 Context 注入</h3>
-<p>Store 通过 React Context 注入组件树：<br>注意 <code>HasAppStateContext</code> 的嵌套保护 —— 如果检测到已有 Provider，则抛出错误，防止状态树分裂。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<ul>
-<li>useSyncExternalStore 是 React 18 专门为外部 Store 设计的 hook——它解决了 React 并发模式下外部状态同步的 tearing 问题。</li>
-<li>使用这个 hook 替代手动 subscribe 的好处：React 可以安全地在并发渲染中暂停和恢复，不会因为外部状态在两次渲染间变化而导致 UI 不一致。</li>
-<li>Claude Code 的选择验证了一个趋势：React 生态正在从&quot;管理一切状态&quot;走向&quot;只管理 UI 状态，外部状态交给专门的 Store&quot;——useSyncExternalStore 就是桥梁。</li>
-<li>React Compiler 的自动 _c() memoization 是另一个效率提升——开发者不需要手动写 useMemo 来避免重渲染，编译器自动做了。</li>
-</ul>
-</div><hr>
-<h2 id="react-compiler-_c-自动-memoization">17.4 React Compiler —— _c() 自动 Memoization</h2>
-<h3 id="编译器输出分析">17.4.1 编译器输出分析</h3>
-<p>Claude Code 使用了 React Compiler（前身 React Forget），从编译后的 <code>AppState.tsx</code> 可以清楚地看到其输出特征：</p>
-<h3 id="_c-的工作机制">17.4.2 _c() 的工作机制</h3>
-<p><code>_c(n)</code> 函数来自 <code>react/compiler-runtime</code>，它在组件 Fiber 上分配一个固定大小的缓存数组。每次渲染时，编译器生成的代码会逐个检查依赖项是否变化，只在变化时重新计算。这等效于手动编写的 <code>useMemo</code>，但有以下优势：<br>在整个 Claude Code 代码库中，几乎所有 <code>.tsx</code> 组件都经过 React Compiler 处理，包括 5000 行的 REPL 主组件。这意味着开发者无需手动优化 <code>useMemo</code>/<code>useCallback</code>，编译器自动完成。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>React Compiler 自动为所有组件添加 _c() memoization——开发者不需要手动写 useMemo。</p>
-<ul>
-<li>自动 memoization 减少了手动优化的工作量——不用每次写组件都考虑&quot;要不要加 useMemo&quot;。</li>
-<li>_c() 缓存的是组件的输出——输入不变时跳过重新渲染。</li>
-<li>React Compiler 的&quot;自动&quot;特性意味着开发者不需要在&quot;需要 memo 的地方&quot;和&quot;不需要 memo 的地方&quot;做区分。</li>
-<li>自动 memo 不是银弹——复杂状态依赖的场景下，手动 useMemo 可能更精确。</li>
-</ul>
-</div><hr>
-<h2 id="文件状态缓存-filestatecache-lru-策略">17.5 文件状态缓存 —— FileStateCache LRU 策略</h2>
-<h3 id="缓存实现">17.5.1 缓存实现</h3>
-<p><code>FileStateCache</code> 是 Claude Code 用于追踪已读取文件内容的缓存系统，定义在 <code>src/utils/fileStateCache.ts</code>：</p>
-<h3 id="双维度驱逐策略">17.5.2 双维度驱逐策略</h3>
-<p>FileStateCache 采用了双维度的 LRU 驱逐策略：</p>
-<ol>
-<li><strong>条目数上限</strong> (<code>max: 100</code>)：最多缓存 100 个文件的状态2. <strong>总大小上限</strong> (<code>maxSize: 25MB</code>)：缓存内容的总字节数不超过 25MB<code>sizeCalculation</code> 回调使用 <code>Buffer.byteLength(value.content)</code> 计算每个条目的实际内存占用。<code>Math.max(1, ...)</code> 确保空文件也占据至少 1 字节的配额，避免除零错误。</li>
-</ol>
-<h3 id="路径归一化">17.5.3 路径归一化</h3>
-<p>所有缓存操作都通过 <code>normalize(key)</code> 对路径进行归一化。这解决了一个微妙但重要的问题 —— 相同文件可能通过不同路径被引用：</p>
-<h3 id="ispartialview-标记">17.5.4 isPartialView 标记</h3>
-<p><code>isPartialView</code> 字段标记了“部分视图“条目 —— 当文件通过自动注入（如 CLAUDE.md）进入缓存，且注入内容经过处理（去除 HTML 注释、截断等）时设置为 <code>true</code>。此时 Edit/Write 工具必须要求先执行显式的 Read 操作，确保模型看到完整内容后再进行修改。</p>
-<h3 id="缓存合并">17.5.5 缓存合并</h3>
-<p><code>mergeFileStateCaches</code> 实现了基于时间戳的缓存合并，用于会话恢复场景：<br>当用户通过 <code>--resume</code> 恢复会话时，需要合并恢复的缓存与当前的缓存。时间戳比较确保了“新的数据胜出“，这在文件可能在会话之间被外部修改时至关重要。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>FileStateCache 使用 LRU 策略管理文件状态——100 个文件上限 + 25MB 大小上限。</p>
-<ul>
-<li>LRU（最近最少使用）策略假设最近用过的文件最可能再次被用到——在 IDE 类场景中成立。</li>
-<li>双维度限制（数量 + 大小）防止单一维度失控——100 个小文件或几个大文件都不能撑爆缓存。</li>
-<li>缓存驱逐时的回调通知——被驱逐的文件状态可以持久化到磁盘，避免丢失。</li>
-<li>文件状态缓存的 hit/miss 率是衡量缓存效率的关键指标——miss 率高说明缓存策略需要调整。</li>
-</ul>
-</div><hr>
-<h2 id="状态变更副作用-onchangeappstate">17.6 状态变更副作用 —— onChangeAppState</h2>
-<h3 id="集中式副作用处理">17.6.1 集中式副作用处理</h3>
-<p><code>src/state/onChangeAppState.ts</code> 实现了状态变更的副作用系统。它作为 <code>createStore</code> 的 <code>onChange</code> 回调注入，在每次状态变化时被调用：</p>
-<h3 id="单一咽喉点模式">17.6.2 “单一咽喉点“模式</h3>
-<p>代码注释中对权限模式同步的说明尤为精彩。之前，权限模式变更通过 8 个以上的分散路径发生（Shift+Tab 循环、ExitPlanMode 对话框、<code>/plan</code> 命令、rewind 等），但只有 2 个路径正确通知了 CCR（Claude Code Remote）。将同步逻辑移到 <code>onChangeAppState</code> 后，任何修改权限模式的 <code>setState</code> 调用都会自动触发通知，零代码改动：</p>
-<div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>onChangeAppState 是状态变更后的&quot;副作用调度器&quot;——状态变了之后自动触发的一系列操作。</p>
-<ul>
-<li>副作用包括：持久化到磁盘、通知远程监听器、更新 UI、触发 hook。</li>
-<li>集中式副作用管理 vs 分散在各处——前者容易维护但可能单点瓶颈，后者灵活但容易遗漏。</li>
-<li>副作用是异步的——不阻塞状态变更本身，但保证最终会被执行。</li>
-<li>副作用中的错误处理：一个副作用的失败不应该影响其他副作用的执行。</li>
-</ul>
-</div><hr>
-<h2 id="selectors-派生状态">17.7 Selectors —— 派生状态</h2>
-<h3 id="纯函数选择器">17.7.1 纯函数选择器</h3>
-<p><code>src/state/selectors.ts</code> 定义了从 AppState 派生计算状态的纯函数：<br>选择器使用 <code>Pick&lt;AppState, ...&gt;</code> 精确声明所需字段，这既是文档也是接口契约 —— 调用者只需提供必要的状态切片，测试时无需构造完整的 AppState。</p>
-<div class="thinking-note"><h3 id="思考笔记-7">思考笔记</h3>
-<p>Selectors 是派生状态的工厂——不从全局 Store 直接读原始数据，而是通过 Selector 计算需要的值。</p>
-<ul>
-<li>Selector 缓存计算结果——只有依赖的原始状态变化时才重新计算。</li>
-<li>Selector 的组合能力——多个 Selector 可以组合成更复杂的派生状态。</li>
-<li>Selector 和 React 组件的连接通过 useSyncExternalStore——组件订阅 Selector 而非直接订阅 Store。</li>
-<li>这种模式类似 Redux 的 Reselect——不是巧合，而是&quot;派生状态需要缓存&quot;的必然选择。</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<p>Claude Code 的状态管理体系展示了一种“极简主义工程“的典范。34 行的 <code>createStore</code> 替代了 Redux 的数千行代码，<code>onChangeAppState</code> 用简单的 diff 比较实现了分散在多处的副作用统一管理，<code>FileStateCache</code> 的双维度 LRU 策略在内存效率和功能正确性之间取得了精妙的平衡。<br>React Compiler 的引入更是将“手动优化“这一开发者心智负担完全自动化。当一个 5000 行的 REPL 组件都无需手写 <code>useMemo</code> 时，我们看到了编译器辅助开发的未来。<br>下一章我们将探讨会话管理与压缩 —— 当对话历史超出上下文窗口时，Claude Code 如何优雅地处理这一根本性挑战。</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    subgraph "Zustand"
-        Z1[createStore] --&gt; Z2[immer middleware]
-        Z2 --&gt; Z3[devtools middleware]
-        Z3 --&gt; Z4[persist middleware]
-    end
-    subgraph "Claude Code Store"
-        C1[createStore] --&gt; C2[onChange callback]
-        C2 --&gt; C3[onChangeAppState]
-        C3 --&gt; C4[saveGlobalConfig / notify]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TB
-    AppState --&gt; UI[UI 状态]
-    AppState --&gt; Session[会话状态]
-    AppState --&gt; Tools[工具状态]
-    AppState --&gt; Agent[Agent 状态]
-    AppState --&gt; Bridge[Bridge 状态]
-    AppState --&gt; Speculation[推测执行状态]
+<p>34 行的 Store 很容易让人以为这一章在讲“极简状态管理”。真正决定这套体系能不能长期用的，是另外两条纪律：所有写入必须经过同一个入口，所有副作用必须在同一个出口发生。Store 只是把这两条纪律变得便宜；没有纪律，34 行和 3400 行没有区别。很多团队抄走了那个工厂函数，却把副作用散回各个组件，最后得到一个更轻的 Redux，问题一个没少。</p>
 
-    UI --&gt; |verbose, expandedView| UIFields[显示控制]
-    UI --&gt; |footerSelection, activeOverlays| UIInteraction[交互状态]
+<p>34 行的 Store 只解决“怎么存”，真正决定这套体系能不能长期用的是“谁来写、谁来收副作用”。<code>AppState</code> 的分域和冻结、<code>useSyncExternalStore</code> 与选择器的重渲染粒度、React Compiler 的隐式 memo、<code>FileStateCache</code> 的边界、<code>onChangeAppState</code> 的单一出口，都是围绕这两条纪律展开的。下面按写入、订阅、派生、副作用、缓存的顺序展开。</p>
 
-    Session --&gt; |mainLoopModel, thinkingEnabled| SessionConfig[会话配置]
-    Session --&gt; |toolPermissionContext| Permissions[权限上下文]
+<h2 id="17-1">17.1 34 行 Store 的真正设计是把“更新”写成函数</h2>
 
-    Tools --&gt; |mcp.clients, mcp.tools| MCPState[MCP 状态]
-    Tools --&gt; |plugins.enabled| PluginState[插件状态]
+<p><code>createStore</code> 的核心只有四件事：用一个闭包保存当前状态；<code>setState</code> 接受 <code>(prev: T) =&gt; T</code> 形式的更新器；用 <code>Object.is</code> 比较新旧值，相同就不通知；用 <code>Set</code> 保存监听器，并返回一个取消订阅函数。函数式更新器保证并发更新时每个调用都基于最新的 <code>prev</code> 计算，不会出现两个组件各自读到旧状态、后写的覆盖先写的。<code>Object.is</code> 而不是 <code>===</code>，是为了正确处理 <code>NaN</code> 和 <code>+0/-0</code>，避免一个永远不相等的值把渲染拖进死循环。</p>
 
-    Agent --&gt; |tasks, agentNameRegistry| AgentState[子 Agent 注册表]
-    Agent --&gt; |teamContext| TeamState[团队状态]
+<pre><code class="language-typescript">// 按本章描述的调用关系还原的骨架，不是逐字源码
+type Listener = () =&gt; void
 
-    Bridge --&gt; |replBridgeEnabled, replBridgeConnected| BridgeConn[连接状态]</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-sequenceDiagram
-    participant Store
-    participant useAppState
-    participant Component
+function createStore&lt;T&gt;(initial: T, onChange?: (next: T, prev: T) =&gt; void) {
+  let state = initial
+  const listeners = new Set&lt;Listener&gt;()
 
-    Store-&gt;&gt;Store: setState(updater)
-    Store-&gt;&gt;useAppState: notify listener
-    useAppState-&gt;&gt;Store: getSnapshot()
-    useAppState-&gt;&gt;useAppState: selector(state)
-    useAppState-&gt;&gt;useAppState: Object.is(prev, next)?
-    alt 值未变化
-        useAppState--&gt;&gt;Component: 不重渲染
-    else 值已变化
-        useAppState-&gt;&gt;Component: 触发重渲染
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    subgraph "手动 useMemo"
-        M1[开发者判断依赖] --&gt; M2[可能遗漏依赖]
-        M2 --&gt; M3[陈旧闭包 Bug]
-    end
-    subgraph "React Compiler _c()"
-        C1[编译器分析数据流] --&gt; C2[自动追踪所有依赖]
-        C2 --&gt; C3[保证正确性]
-        C3 --&gt; C4[零运行时开销]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    subgraph "FileStateCache"
-        LRU[LRU Cache&lt;br/&gt;max=100 entries&lt;br/&gt;maxSize=25MB]
-        LRU --&gt; E1[file_a.ts&lt;br/&gt;3KB, t=100]
-        LRU --&gt; E2[file_b.py&lt;br/&gt;15KB, t=95]
-        LRU --&gt; E3[file_c.md&lt;br/&gt;1KB, t=80]
-        LRU --&gt; E4[...&lt;br/&gt;更多条目]
-    end
+  const getState = () =&gt; state
 
-    New[新文件读取] --&gt;|超出限制| LRU
-    LRU --&gt;|驱逐最久未用| Evict[释放内存]</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart TB
-    subgraph "旧架构（分散通知）"
-        P1["Shift+Tab"] --&gt; |"手动通知"| CCR1["CCR"]
-        P2["ExitPlanMode"] --&gt; |"忘记通知"| CCR1
-        P3["/plan 命令"] --&gt; |"手动通知"| CCR1
-        P4["rewind"] --&gt; |"忘记通知"| CCR1
-        P5["Bridge"] --&gt; |"忘记通知"| CCR1
-    end
+  const setState = (updater: (prev: T) =&gt; T) =&gt; {
+    const prev = state
+    const next = updater(prev)
+    if (Object.is(next, prev)) return
+    state = next
+    onChange?.(next, prev)
+    for (const listener of listeners) listener()
+  }
 
-    subgraph "新架构（集中通知）"
-        Q1["Shift+Tab"] --&gt; QS["Store"]
-        Q2["ExitPlanMode"] --&gt; QS
-        Q3["/plan 命令"] --&gt; QS
-        Q4["rewind"] --&gt; QS
-        Q5["Bridge"] --&gt; QS
-        QS --&gt; |"onChangeAppState"| CCR2["CCR / SDK"]
-    end</div>
+  const subscribe = (listener: Listener) =&gt; {
+    listeners.add(listener)
+    return () =&gt; listeners.delete(listener)
+  }
 
+  return { getState, setState, subscribe }
+}</code></pre>
+
+<p>用 <code>Set</code> 而不是数组，省掉了“同一个监听器注册两次”和“删除时线性查找”两个小问题；返回取消订阅函数，则让它能直接作为 <code>useEffect</code> 的清理函数。这两点单独看都是细节，合起来决定了这个 Store 能不能被 React 安全地反复挂载和卸载。<code>onChange</code> 是额外的全局回调，Claude Code 用它把状态变化接到持久化、远程通知等副作用上，等于用外部函数替代了 Zustand 的中间件系统。</p>
+
+<p><code>getState</code> 在 <code>useSyncExternalStore</code> 里会被反复调用，它必须返回稳定引用：状态没变时返回同一个对象，变了才返回新对象。闭包变量天然满足这一点；如果每次 <code>getState</code> 都做深拷贝或对象展开，快照比较就会永远失败，订阅退化成每次渲染都重跑。这个约束不写在接口里，但每个使用外部 Store 的人都得记住。</p>
+
+<div class="mermaid">
+flowchart LR
+  A["setState 更新器"] --> B{"Object.is 相同?"}
+  B -- "是" --> C["不通知"]
+  B -- "否" --> D["更新闭包状态"]
+  D --> E["通知 Set 监听器"]
+  D --> F["调用 onChange"]
+  E --> G["React 重新读取快照"]
+  F --> H["持久化与远程通知"]
+</div>
+
+<p>把它和 Zustand 对照，关系更像“子集”而不是“替代”。Zustand 提供 <code>immer</code>、<code>devtools</code>、<code>persist</code> 等中间件，Claude Code 只保留最核心的订阅模型，把持久化和通知放到 <code>onChange</code> 里自己做。好处是依赖少、行为可读；坏处是这些能力没有统一的组合方式，新增一种副作用就要改 <code>onChangeAppState</code>，而不是加一个中间件。</p>
+
+<p>还有一个容易忽略的区别：React Context 在这里注入的是 store 实例，不是状态值。组件拿到实例后自己 <code>subscribe</code>，状态变化只唤醒真正订阅了变化切片的组件；如果把状态值放进 Context，每次更新都会让 Provider 下面的整棵子树重新渲染。<code>AppStateProvider</code> 只负责把实例挂到树上，重渲染的粒度交给选择器控制。这个分工是这套方案能在大组件树里站住的前提。</p>
+
+<h2 id="17-2">17.2 AppState 是契约，不是杂物间</h2>
+
+<p><code>AppStateStore.ts</code> 约 570 行，其中四百多行是 <code>AppState</code> 的类型定义。这个体量本身就是信息：它把终端里所有需要跨组件共享的状态都收进了一份契约。按职责可以分成几块：UI 状态域的 <code>expandedView</code>、<code>footerSelection</code>、<code>activeOverlays</code>，分别管任务面板、底部栏焦点和当前打开的对话框；会话配置域的 <code>mainLoopModel</code> 和 <code>toolPermissionContext</code>，前者是模型选择，后者是权限模式与已授权规则；Agent 状态域的 <code>tasks</code> 以 taskId 为键保存后台任务，<code>agentNameRegistry</code> 把人类可读的名字映射到 AgentId，供 <code>SendMessage</code> 路由；还有推测执行域的 <code>speculation</code>，记录用户输入时提前执行的那条路径。</p>
+
+<p>类型外层是 <code>DeepImmutable&lt;...&gt;</code>，但通过交叉类型排除了 <code>tasks</code>、<code>agentNameRegistry</code> 这类字段。原因很实际：这些字段里有函数、<code>Map</code>、<code>Set</code>，TypeScript 的 <code>Readonly</code> 没法把它们真正冻结。于是 <code>AppState</code> 变成“大部分只读、少数区域可变”的结构。这个边界必须被明确写出来，否则“不可变状态”只是一句口号：任何人拿到 <code>tasks</code> 都能就地改，<code>setState</code> 的比较也就失去意义。</p>
+
+<p><code>speculation</code> 值得单独看一眼。它不是普通的 UI 开关，而是一条跨输入、工具执行和界面的生命周期：用户还在打字时，系统可能已经预测了下一步操作并提前执行；预测命中了要复用结果，落空了要撤销。把这条生命周期放进全局状态，是因为它同时被输入层、工具层和渲染层观察；代价是它也成为 <code>AppState</code> 里最容易膨胀的一块，任何新的预测类型都会往这里加字段。从字段名和职责描述看，这块状态更像是“跨层协调器”，而不是某个组件自己的局部变量。</p>
+
+<h3 id="17-2-1">默认状态工厂为什么用 require 而不是顶层 import</h3>
+
+<p><code>getDefaultAppState()</code> 负责构造完整的默认状态。它用 <code>require()</code> 延迟加载部分依赖，目的是绕开循环依赖：状态模块会被很多模块引用，如果它在顶层再去引用那些反过来依赖状态模块的东西，模块图就会成环。把加载推迟到函数调用时，环就被打破了。这样做的目的与懒加载性能无关。这个手法在大型前端项目里很常见，代价是类型推断和静态分析会弱一些，读代码时也要注意“这个依赖到底是什么时候被拉进来的”。</p>
+
+<h2 id="17-3">17.3 useSyncExternalStore 把 Store 接进 React，选择器决定重渲染</h2>
+
+<p><code>useAppState</code> 基于 React 18 的 <code>useSyncExternalStore</code>，把外部 Store 接进渲染循环。这个 hook 解决的是并发渲染下的 tearing：React 可以在渲染中途暂停、恢复，如果外部状态在两次读取之间变了，界面可能一半是旧值一半是新值。<code>useSyncExternalStore</code> 让 React 在提交前重新检查快照，保证同一次渲染看到的是同一份状态。</p>
+
+<pre><code class="language-typescript">// 按本章描述的调用关系还原的骨架，不是逐字源码
+function useAppState&lt;T&gt;(selector: (state: AppState) =&gt; T): T {
+  const store = useContext(AppStateContext)
+  return useSyncExternalStore(
+    store.subscribe,
+    () =&gt; selector(store.getState()),
+  )
+}</code></pre>
+
+<p>每次调用 <code>useAppState</code> 都是一次独立订阅。Store 更新时，每个订阅各自跑自己的选择器，再用 <code>Object.is</code> 比较结果。选择器返回原始值时，比较很便宜；选择器返回一个新对象，比如 <code>s =&gt; ({ a: s.a, b: s.b })</code>，每次结果都是新引用，<code>Object.is</code> 永远为 false，组件就会无限重渲染。这个坑来自“快照必须稳定”这条契约，不能算 <code>useSyncExternalStore</code> 的缺陷。写选择器时要么只取原始值，要么把对象构造移进 <code>useMemo</code>，要么在 Store 外部做派生。</p>
+
+<p>Store 通过 React Context 注入组件树，<code>AppStateProvider</code> 负责挂载。源码里有一个 <code>HasAppStateContext</code> 嵌套保护：检测到已经有 Provider 时直接抛错，避免两棵状态树同时存在。这个检查看起来很防御，实际是在保护订阅模型：如果某个子树拿到的是另一个 store 实例，它的选择器和 <code>onChange</code> 都跟主树对不上，症状会表现为“这个组件永远不更新”或者“更新了但副作用没触发”。</p>
+
+<h3 id="17-3-1">选择器是纯函数，不是第二层缓存</h3>
+
+<p><code>selectors.ts</code> 里的函数从 <code>AppState</code> 派生计算值，参数类型用 <code>Pick&lt;AppState, ...&gt;</code> 精确声明需要哪些字段。这既是文档也是接口契约：调用者一眼能看出这个选择器依赖什么，测试时只需要构造那几个字段，不用拼一个完整的 <code>AppState</code>。这些函数是纯派生，代码层面没有证据表明它们内部还做了一层缓存；把选择器当成纯函数来用，比假设它有缓存更安全。纯函数的好处是可组合、可测试，代价是每次订阅都要重新算，复杂派生需要调用方自己控制频率。</p>
+
+<h3 id="17-3-2">React Compiler 把 memo 变成默认，但不解决选择器身份</h3>
+
+<p>Claude Code 的 <code>.tsx</code> 组件大多经过 React Compiler 处理，编译产物里能看到 <code>_c(n)</code> 调用。它来自 <code>react/compiler-runtime</code>，在组件 Fiber 上分配一个固定大小的缓存数组，每次渲染逐个检查依赖是否变化，只在变化时重新计算。效果等价于手写 <code>useMemo</code>，但不需要开发者判断“这里要不要加”。连五千行的 REPL 主组件也不需要手写 <code>useMemo</code> 和 <code>useCallback</code>，这确实把一类心智负担拿掉了。</p>
+
+<p>它拿不掉的是选择器的身份问题。<code>useSyncExternalStore</code> 的快照比较发生在 React 渲染之外，编译器无法替一个每次返回新对象的选择器做稳定化；组件本身被 memo 了，订阅仍然会因为快照变化而触发。另一个副作用是性能问题更难定位：以前看到 <code>useMemo</code> 就知道作者在这里做过优化，现在优化是隐式的，出现重渲染时只能回到选择器和 Store 的更新频率上找原因。</p>
+
+<h2 id="17-4">17.4 FileStateCache 用两个维度防止缓存失控</h2>
+
+<p><code>FileStateCache</code> 管的是已读文件的内容和状态，和 <code>AppState</code> 是两套东西。它用 LRU 缓存，同时限制条目数和总字节数：最多 100 个文件，总大小不超过 25MB。只限条目数，几个大文件就能把内存撑爆；只限大小，大量小文件会让查找和驱逐变慢。<code>sizeCalculation</code> 用 <code>Buffer.byteLength(value.content)</code> 算真实字节数，<code>Math.max(1, ...)</code> 保证空文件也占至少 1 字节的配额，避免零大小条目让容量计算失去意义。</p>
+
+<p>LRU 的假设是最近用过的文件最可能再次被用到。这个假设在 IDE 类场景基本成立：刚读过的文件往往马上要改。它不保证公平，一次大范围搜索可能把后面要用的文件挤出去；100 和 25MB 两个上限只能控制内存，不能控制命中率。命中率低时工具会重新读盘，缓存只是把重复读的窗口拉长，不承诺永远命中。</p>
+
+<pre><code class="language-typescript">// 按本章描述的策略还原的骨架，不是逐字源码
+const cache = new LRUCache&lt;string, FileState&gt;({
+  max: 100,
+  maxSize: 25 * 1024 * 1024,
+  sizeCalculation: (value) =&gt; Math.max(1, Buffer.byteLength(value.content)),
+})</code></pre>
+
+<p>所有缓存操作都先经过 <code>normalize(key)</code> 做路径归一化。同一个文件可能以相对路径、绝对路径或带冗余段的形式出现，不归一化就会在缓存里留下多份副本，读命中率下降，驱逐也会误伤。<code>isPartialView</code> 标记的是另一类边界：通过自动注入进入缓存的内容，比如处理过的 <code>CLAUDE.md</code>，可能去掉了 HTML 注释或做了截断，模型看到的不是完整文件。带这个标记的条目，<code>Edit</code> 和 <code>Write</code> 必须先执行一次显式 <code>Read</code>，否则模型会基于残缺内容改文件。</p>
+
+<p>恢复会话时，<code>mergeFileStateCaches</code> 按时间戳合并恢复的缓存和当前缓存，新的数据胜出。文件可能在两次会话之间被外部修改，时间戳是唯一能拿到的顺序信号。Agent fork 时则用 <code>cloneFileStateCache</code> 复制一份，避免子 Agent 的读写影响父 Agent 的缓存。这些操作都说明 <code>FileStateCache</code> 是一个有生命周期的可变结构，不适合塞进 <code>DeepImmutable</code> 的 <code>AppState</code> 里。</p>
+
+<h2 id="17-5">17.5 onChangeAppState 是副作用的单一咽喉点</h2>
+
+<p><code>onChangeAppState</code> 作为 <code>createStore</code> 的 <code>onChange</code> 回调注入，每次状态变化后调用。它把“状态变了之后要通知谁、写哪里”收在一个文件里。源码注释里有一个很有说服力的例子：权限模式变更过去发生在八条以上的分散路径上，Shift+Tab 循环、ExitPlanMode 对话框、<code>/plan</code> 命令、rewind 等等，但只有两条路径正确通知了 CCR（Claude Code Remote）。把同步逻辑移到 <code>onChangeAppState</code> 后，任何修改权限模式的 <code>setState</code> 都会自动触发通知，不需要逐个改调用点。</p>
+
+<p>这就是“单一咽喉点”的价值：副作用是对外部世界的写操作，写操作应该只有一个入口，才能保证顺序、去重和错误处理有统一的位置。代价是调用链变长，<code>setState</code> 之后发生了什么不再能从调用点直接看出来；如果 <code>onChange</code> 里再调用 <code>setState</code>，还可能出现递归或顺序问题。集中不等于简单，它只是把复杂度从“到处都可能漏”换成“一处必须写对”。</p>
+
+<p>维护这个文件时，我会把它当成一张副作用清单来读：哪些是本地持久化，哪些是远程通知，哪些只是 UI 协调；每个副作用是否幂等，失败后要不要继续执行后面的。源码只展开了权限模式同步这一条，其他分支没有给细节，但集中式出口的价值就在这里：顺序和失败策略可以被集中讨论，而不是散落在八个调用点里各自决定。</p>
+
+<p>和副作用相对的是派生状态。<code>selectors.ts</code> 里的纯函数不写外部世界，只从 <code>AppState</code> 算值，所以可以有多个、可以组合、可以在测试里单独调用。把这两类逻辑分开看，<code>onChangeAppState</code> 负责“状态变化后必须发生的事”，selectors 负责“从状态里读出什么”，前者要收口，后者可以分散。很多状态管理方案把两者混在一个 subscribe 回调里，最后测试和排查都很吃力。</p>
+
+<h2 id="17-6">17.6 轻量的代价是纪律</h2>
+
+<p>这套体系的第一层代价是 <code>AppState</code> 容易变成杂物间。全局 Store 一旦存在，任何两个组件想共享的东西都会被塞进去，字段从几十个长到几百个，类型文件从几十行长到五百多行。分域只是事后整理，真正的约束是“这个状态是否真的需要跨组件、跨工具共享”。放不进 <code>AppState</code> 的东西，应该放进 <code>FileStateCache</code> 这样的专门结构，或者留在组件本地。</p>
+
+<p>第二层代价是 <code>onChangeAppState</code> 可能变成隐藏的调用链。读一个 <code>setState</code> 调用时，你看到的是状态更新；实际发生的可能还有磁盘写入、远程通知、UI 协调。顺序错了会出现“先通知后落盘”的不一致，某个副作用抛错会影响后面的副作用，递归调用则可能直接把栈打爆。单一出口让这些问题有地方修，但也让它们更隐蔽。</p>
+
+<p>第三层代价来自 React Compiler。自动 memo 让手写 <code>useMemo</code> 的价值下降，组件代码更干净；同时它把“哪里做过优化”从代码里抹掉了，性能问题出现时少了一个明显的线索。第四层是 <code>DeepImmutable</code> 的可变区域：<code>tasks</code>、<code>agentNameRegistry</code> 这些字段绕过了冻结，任何拿到它们的人都能就地修改，类型系统不会再拦。边界写出来了，执行仍要靠人。</p>
+
+<p>从测试角度看，这套结构把可测性分成了两半：selectors 是纯函数，给定切片就能断言；<code>onChangeAppState</code> 依赖外部世界，要 mock 磁盘和网络。Store 本身的测试最便宜，给初始值、调 <code>setState</code>、检查监听器调用次数即可。真正难测的是三者组合后的顺序：一次 <code>setState</code> 触发多个副作用，其中一个失败，后面的还该不该跑，源码没有给出统一答案，只能靠约定和测试去固定。</p>
+
+<p>可迁移的部分是四条纪律：Store 保持小，只放真正共享的状态；可变缓存单独放，明确它的生命周期和驱逐策略；副作用收在一个出口，派生写成纯函数；选择器只取需要的切片，避免返回新对象。34 行不是成就，这四条才是。抄走工厂函数而不抄纪律，得到的只是一个更轻的全局变量。</p>
+
+<p>你的项目里，全局 Store 有多少字段其实可以搬进一个带 TTL 的缓存？<code>onChange</code> 里又藏了多少条没人画出来的调用链？如果只能保留一条纪律，我会保留“副作用单一出口”，因为它决定了出问题时你能不能找到第一现场。</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-16-mcp-auth/" class="chapter-prev">← 第 16 章：MCP 认证体系</a>
       <a href="/2026/05/21/claude-code-18-conversation/" class="chapter-next">第 18 章：会话管理与压缩 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#react-store-模式-createstore-工厂">17.1 React Store 模式 —— createStore 工厂</a><a class="reading-toc-link level-3" href="#核心实现">17.1.1 核心实现</a><a class="reading-toc-link level-3" href="#设计决策解析">17.1.2 设计决策解析</a><a class="reading-toc-link level-3" href="#与-zustand-的对比">17.1.3 与 Zustand 的对比</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#appstate-全局状态字段分析">17.2 AppState —— 全局状态字段分析</a><a class="reading-toc-link level-3" href="#状态结构概览">17.2.1 状态结构概览</a><a class="reading-toc-link level-3" href="#状态分域">17.2.2 状态分域</a><a class="reading-toc-link level-3" href="#deepimmutable-与可变区域">17.2.3 DeepImmutable 与可变区域</a><a class="reading-toc-link level-3" href="#默认状态工厂">17.2.4 默认状态工厂</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#usesyncexternalstore-响应式订阅机制">17.3 useSyncExternalStore —— 响应式订阅机制</a><a class="reading-toc-link level-3" href="#hook-实现">17.3.1 Hook 实现</a><a class="reading-toc-link level-3" href="#选择器优化模式">17.3.2 选择器优化模式</a><a class="reading-toc-link level-3" href="#context-注入">17.3.3 Context 注入</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#react-compiler-_c-自动-memoization">17.4 React Compiler —— _c() 自动 Memoization</a><a class="reading-toc-link level-3" href="#编译器输出分析">17.4.1 编译器输出分析</a><a class="reading-toc-link level-3" href="#_c-的工作机制">17.4.2 _c() 的工作机制</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#文件状态缓存-filestatecache-lru-策略">17.5 文件状态缓存 —— FileStateCache LRU 策略</a><a class="reading-toc-link level-3" href="#缓存实现">17.5.1 缓存实现</a><a class="reading-toc-link level-3" href="#双维度驱逐策略">17.5.2 双维度驱逐策略</a><a class="reading-toc-link level-3" href="#路径归一化">17.5.3 路径归一化</a><a class="reading-toc-link level-3" href="#ispartialview-标记">17.5.4 isPartialView 标记</a><a class="reading-toc-link level-3" href="#缓存合并">17.5.5 缓存合并</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#状态变更副作用-onchangeappstate">17.6 状态变更副作用 —— onChangeAppState</a><a class="reading-toc-link level-3" href="#集中式副作用处理">17.6.1 集中式副作用处理</a><a class="reading-toc-link level-3" href="#单一咽喉点模式">17.6.2 “单一咽喉点“模式</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a><a class="reading-toc-link level-2" href="#selectors-派生状态">17.7 Selectors —— 派生状态</a><a class="reading-toc-link level-3" href="#纯函数选择器">17.7.1 纯函数选择器</a><a class="reading-toc-link level-3" href="#思考笔记-7">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-16-mcp-auth/"><small>← 上一篇</small><span>第 16 章：MCP 认证体系</span></a></div><div><a href="/2026/05/21/claude-code-18-conversation/"><small>下一篇 →</small><span>第 18 章：会话管理与压缩</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#17-1">17.1 34 行 Store 的真正设计是把“更新”写成函数</a><a class="reading-toc-link level-2" href="#17-2">17.2 AppState 是契约，不是杂物间</a><a class="reading-toc-link level-3" href="#17-2-1">默认状态工厂为什么用 require 而不是顶层 import</a><a class="reading-toc-link level-2" href="#17-3">17.3 useSyncExternalStore 把 Store 接进 React，选择器决定重渲染</a><a class="reading-toc-link level-3" href="#17-3-1">选择器是纯函数，不是第二层缓存</a><a class="reading-toc-link level-3" href="#17-3-2">React Compiler 把 memo 变成默认，但不解决选择器身份</a><a class="reading-toc-link level-2" href="#17-4">17.4 FileStateCache 用两个维度防止缓存失控</a><a class="reading-toc-link level-2" href="#17-5">17.5 onChangeAppState 是副作用的单一咽喉点</a><a class="reading-toc-link level-2" href="#17-6">17.6 轻量的代价是纪律</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-16-mcp-auth/"><small>← 上一篇</small><span>第 16 章：MCP 认证体系</span></a></div><div><a href="/2026/05/21/claude-code-18-conversation/"><small>下一篇 →</small><span>第 18 章：会话管理与压缩</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

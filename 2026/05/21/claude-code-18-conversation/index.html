@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 18 章：会话管理与压缩“大型语言模型的上下文窗口是有限的，但用户的工作流是无限的。如何在有限中容纳无限，是 Agent 工程的核心挑战。”当一个开发者与 Claude Code 持续工作数小时，对话历史可能积累到数十万 Token。一旦超出模型的上下文窗口限制，对话将无法继续。Claude Code 通过一套精密的会话压缩体系解决这一问题 —— 自动检测阈值、智能裁剪历史、保留关键上下文，并">
+  <meta name="description" content="会话管理最容易被误解成“上下文超了就总结一下”。真正决定体验的是另一件事：压缩之后还能不能恢复。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 18 章：会话管理与压缩">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-18-conversation/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 18 章：会话管理与压缩“大型语言模型的上下文窗口是有限的，但用户的工作流是无限的。如何在有限中容纳无限，是 Agent 工程的核心挑战。”当一个开发者与 Claude Code 持续工作数小时，对话历史可能积累到数十万 Token。一旦超出模型的上下文窗口限制，对话将无法继续。Claude Code 通过一套精密的会话压缩体系解决这一问题 —— 自动检测阈值、智能裁剪历史、保留关键上下文，并">
+<meta property="og:description" content="会话管理最容易被误解成“上下文超了就总结一下”。真正决定体验的是另一件事：压缩之后还能不能恢复。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,217 +240,172 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 18 章：会话管理与压缩</h1>
 
-        <h1>第 18 章：会话管理与压缩</h1>
-<blockquote>
-<p>“大型语言模型的上下文窗口是有限的，但用户的工作流是无限的。如何在有限中容纳无限，是 Agent 工程的核心挑战。”当一个开发者与 Claude Code 持续工作数小时，对话历史可能积累到数十万 Token。一旦超出模型的上下文窗口限制，对话将无法继续。Claude Code 通过一套精密的会话压缩体系解决这一问题 —— 自动检测阈值、智能裁剪历史、保留关键上下文，并在需要时恢复先前的会话。本章将深入这一机制的每个层面。</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>模型上下文窗口就 200K，但用户干起活来可能是一整天的对话——怎么在有限里装无限，这章就是答案</li><li>既要不丢关键上下文又要自动压缩，还得支持断了续上——一个都不能少</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>对话超限了自动压缩历史释放 token 空间——不用用户手动点&quot;清除历史&quot;</li><li>写到一半电脑崩了、终端关了，--resume 能续上完整会话状态</li><li>断路器限制最多重试 3 次压缩——之前有个用户压了 3272 次都没成功，浪费了 250K API 调用/天</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>嵌入在主循环层，每个轮次跑完检查要不要压缩</li><li>Transcript 文件是会话的持久化存储——支持恢复和事后审计</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>JSONL 一行一条消息追加写文件，每条消息带 parentUuid 形成链式结构</li><li>token 超了先走 MicroCompact（只替换旧工具输出摘要），不行再走全量压缩（Fork 一个 Agent 做总结）</li><li>中断恢复通过五层过滤管道识别中断类型，然后注入&quot;请继续&quot;提示</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>阈值公式：有效窗口 = 上下文窗口 - 输出预留 - 安全缓冲</li><li>MicroCompact 按时间裁剪旧工具输出，被清掉的内容用特殊标记占位</li><li>断路器限 3 次连续失败就停手——BQ 数据证明这消除了每天十万级别的浪费调用</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：会话存 IDE 本地存储，用户手动点 Clear History——没有自动压缩</li><li><strong>OpenClaw</strong>：纯 JSON 日志，超了窗口直接丢掉最旧消息，不支持中断恢复</li><li><strong>Harness Agent</strong>：数据库持久化，支持滑动窗口裁剪和 LLM 摘要压缩</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>JSONL 崩溃安全天然支持分支会话</li><li>MicroCompact + 全量压缩双策略保证成功率</li><li>PTL 降级给极端情况留了逃生通道</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="会话持久化-transcript-机制">18.1 会话持久化 —— Transcript 机制</h2>
-<h3 id="jsonl-日志格式">18.1.1 JSONL 日志格式</h3>
-<p>Claude Code 将每条消息以 JSON Lines 格式追加写入磁盘文件，即所谓的 Transcript 文件。这是一种只追加的日志结构：<br>每条消息是一行 JSON，包含消息内容、UUID、时间戳和父消息引用。这种格式有几个重要的工程优势：</p>
-<ol>
-<li><strong>崩溃安全</strong>：只追加写入，即使进程崩溃也不会损坏已有数据2. <strong>链式结构</strong>：<code>parentUuid</code> 字段形成消息链，支持分支会话3. <strong>增量写入</strong>：无需重写整个文件</li>
-</ol>
-<h3 id="会话链重建">18.1.2 会话链重建</h3>
-<p>从 JSONL 文件恢复消息时，系统需要重建消息链。<code>loadMessagesFromJsonlPath</code> 实现了这一逻辑：<br><code>leafUuids</code> 是所有没有被其他消息引用为 parent 的 UUID 集合 —— 即链的末端。系统选择最新的非侧链叶节点作为起点，向上回溯重建主会话链。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>JSONL（JSON Lines）格式是对话日志的天然选择：每行一条独立 JSON，追加写不涉及文件重写，崩溃安全。</li>
-<li>JSONL vs SQLite 的选择反映了&quot;简单优先&quot;的哲学——不需要数据库引擎，不依赖外部库，一个文件就能搞定持久化。</li>
-<li>预写（pre-write）transcript 在消息产生前就写入磁盘——这是&quot;先记日志再执行&quot;的防御性编程模式，确保即使后面崩溃也有记录。</li>
-<li>fire-and-forget 的异步录制和预写模式看似矛盾，实则是两个不同场景：预写保底，异步补全。</li>
-</ul>
-</div><hr>
-<h2 id="自动压缩-token-触发的历史裁剪">18.2 自动压缩 —— Token 触发的历史裁剪</h2>
-<h3 id="阈值计算">18.2.1 阈值计算</h3>
-<p>自动压缩的核心是阈值检测。当对话的 Token 数量逼近上下文窗口限制时，系统自动触发压缩：<br>对于一个 200K 上下文窗口的模型，计算过程如下：</p>
-<h3 id="压缩决策流程">18.2.2 压缩决策流程</h3>
-<p><code>shouldAutoCompact</code> 函数实现了复杂的决策逻辑，包含多个递归守卫和实验性特性开关：</p>
-<h3 id="断路器模式">18.2.3 断路器模式</h3>
-<p>一个精巧的工程细节是连续失败的断路器：<br>注释中引用了真实的数据 —— “BQ 2026-03-10: 1,279 sessions had 50+ consecutive failures (up to 3,272)”，说明在没有断路器之前，某些会话在上下文不可恢复时会无限重试压缩，浪费约 250K API 调用/天。断路器限制为 3 次后，这些浪费被消除。</p>
-<h3 id="压缩执行">18.2.4 压缩执行</h3>
-<p>实际的压缩过程分为两个策略，按优先级尝试：</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<ul>
-<li>上下文窗口不是无限制的——自动压缩机制是 LLM 应用中必不可少的能力，否则长对话会因 token 超限而强制中断。</li>
-<li>MicroCompact + 全量压缩双策略是&quot;快失败 + 慢成功&quot;的组合：MicroCompact 快速释放空间尝试解决，不行再走全量压缩的重型方案。</li>
-<li>压缩本身也要消耗 API token——这是一个&quot;用 token 换 token&quot;的权衡：花一些 token 压缩历史，换来更大的可用窗口。</li>
-<li>摘要压缩不可避免会丢失细节——这是所有 AI Agent 系统在上下文管理中面临的根本矛盾：信息完整性和 token 经济性不可兼得。</li>
-</ul>
-</div><hr>
-<h2 id="snip-压缩-history_snip-特性">18.3 Snip 压缩 —— HISTORY_SNIP 特性</h2>
-<h3 id="microcompact-机制">18.3.1 MicroCompact 机制</h3>
-<p>在触发全量压缩之前，Claude Code 先尝试一种更轻量的压缩方式 —— MicroCompact（微压缩），又称 Snip：<br>MicroCompact 的核心思想是：许多工具调用的原始输出（文件内容、命令输出、搜索结果）占据大量 Token，但在后续对话中已不再需要。系统可以将这些输出替换为简短的摘要标记，释放 Token 空间而不丢失关键语义。</p>
-<h3 id="时间维度的压缩策略">18.3.2 时间维度的压缩策略</h3>
-<p>MicroCompact 采用基于时间的配置：<br>越老的工具输出越可能被压缩。<code>TIME_BASED_MC_CLEARED_MESSAGE</code> 标记（<code>&#39;[Old tool result content cleared]&#39;</code>）替换被清除的内容，让模型知道该位置曾有内容但已被清理。</p>
-<h3 id="缓存微压缩">18.3.3 缓存微压缩</h3>
-<p>对于内部使用的 <code>CACHED_MICROCOMPACT</code> 特性，系统维护了一个更精细的状态：<br>这些模块通过 <code>feature()</code> 宏进行条件加载 —— 在外部构建中，整个模块会被死代码消除，避免未使用的代码进入产品包。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>HISTORY_SNIP 是&quot;有损压缩&quot;在对话历史中的应用——移除冗余以换取更大的可用窗口。</p>
-<ul>
-<li>Snip 不是简单丢弃消息，而是智能选择&quot;什么可以安全移除&quot;。</li>
-<li>被 snipped 的消息可以通过 --resume 恢复——transcript 中保留了完整记录。</li>
-<li>压缩边界标记告诉系统&quot;从这里开始压缩&quot;——只压缩最旧的部分。</li>
-<li>目标不是&quot;最小化 token&quot;，而是&quot;在预算内最大化信息密度&quot;。</li>
-</ul>
-</div><hr>
-<h2 id="压缩边界-compact_boundary-标记">18.4 压缩边界 —— compact_boundary 标记</h2>
-<h3 id="compactboundary-消息">18.4.1 CompactBoundary 消息</h3>
-<p>压缩的结果需要在消息流中标记一个清晰的边界。<code>SystemCompactBoundaryMessage</code> 类型承担了这一职责：</p>
-<h3 id="消息分组-api-轮次边界">18.4.2 消息分组 —— API 轮次边界</h3>
-<p>压缩前需要将消息按 API 轮次分组，确保在安全的边界处切割：<br>分组以“新的 assistant 响应开始“为边界。同一个 API 响应中的多个消息（如流式传输的多个内容块）通过 <code>message.id</code> 识别 —— 它们共享同一个 ID，因此会被归入同一组。</p>
-<h3 id="压缩摘要生成">18.4.3 压缩摘要生成</h3>
-<p>压缩的核心是通过一个分叉的 Agent 生成对话摘要。摘要 Prompt 要求模型产出结构化的九段式总结：<br>摘要使用 <code>&lt;analysis&gt;</code> 和 <code>&lt;summary&gt;</code> XML 标签包裹。<code>&lt;analysis&gt;</code> 是模型的“草稿本“，最终会被 <code>formatCompactSummary()</code> 剥离 —— 它的存在是为了提升摘要质量（让模型先思考再总结），但不占用后续对话的 Token。</p>
-<h3 id="ptl-重试机制">18.4.4 PTL 重试机制</h3>
-<p>当压缩请求本身超出上下文窗口时（压缩需要发送全部消息给模型），系统有一个降级策略：<br>这是一个“有损但解除阻塞“的逃生通道 —— 当用户在极端情况下被卡住时，丢弃最老的上下文比完全无法继续要好。</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>compact_boundary 标记是压缩算法的&quot;路标&quot;——记录哪些消息被摘要化了、摘要从哪开始。</p>
-<ul>
-<li>微压缩边界（microcompact_boundary）和全量压缩边界（compact_boundary）区分了压缩深度。</li>
-<li>压缩边界的定位决定了后续查询的上下文起点——边界之前是摘要，之后是完整消息。</li>
-<li>多次压缩会形成多级压缩边界——最近的边界对应最近的压缩。</li>
-<li>压缩边界的维护是&quot;增量的&quot;——不需要每次压缩都重建整个历史。</li>
-</ul>
-</div><hr>
-<h2 id="会话恢复-resume-实现">18.5 会话恢复 —— –resume 实现</h2>
-<h3 id="恢复入口">18.5.1 恢复入口</h3>
-<p><code>loadConversationForResume</code> 是会话恢复的统一入口，支持多种来源：</p>
-<h3 id="反序列化与中断检测">18.5.2 反序列化与中断检测</h3>
-<p>恢复过程中最复杂的部分是检测会话是否在中途被中断：</p>
-<h3 id="终端工具结果检测">18.5.3 终端工具结果检测</h3>
-<p>一个微妙的边界情况处理 —— 当最后一条消息是 <code>tool_result</code> 时，需要判断这是否是正常的轮次结束（如 Brief 模式下 SendUserMessage 是最后一步），还是真正的中断：</p>
-<h3 id="技能状态恢复">18.5.4 技能状态恢复</h3>
-<p>压缩后，之前通过 <code>/skill</code> 加载的技能内容会丢失。恢复时需要从消息中重建技能状态：</p>
-<h3 id="session-memory-压缩">18.5.5 Session Memory 压缩</h3>
-<p>Session Memory 是一种实验性的增量压缩策略。与传统的全量压缩不同，它在会话进行过程中持续维护一个“会话记忆“摘要：<br>当 Session Memory 压缩可用时，它优先于传统压缩执行。优势在于摘要是增量维护的，无需每次重新总结整个对话。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>--resume 是 Claude Code 最强大的&quot;断点续传&quot;功能——上次聊到一半，今天继续。</p>
-<ul>
-<li>Resume 的核心是 transcript 中记录的完整消息历史——每条消息的 UUID 和父链保证了恢复的确定性。</li>
-<li>入口点存档记录了从对话开始到当前消息的完整路径——恢复时从入口点开始重放。</li>
-<li>恢复时会跳过已经被压缩的消息——用摘要替换完整的压缩内容。</li>
-<li>恢复的挑战：如果代码库在这期间发生了变化，恢复后的上下文可能已过时。</li>
-</ul>
-</div><hr>
-<h2 id="压缩后的上下文重建">18.6 压缩后的上下文重建</h2>
-<h3 id="post-compact-消息构建">18.6.1 Post-Compact 消息构建</h3>
-<p>压缩完成后，需要构建新的消息列表：<br>顺序至关重要：boundary 标记在最前（标明这是一个压缩恢复点），摘要紧随其后（提供上下文），保留的消息原样保持，最后是重新注入的附件（MCP 指令、技能列表等）。</p>
-<h3 id="摘要格式化">18.6.2 摘要格式化</h3>
-<p>原始摘要包含 <code>&lt;analysis&gt;</code> 和 <code>&lt;summary&gt;</code> 标签。在发送给用户之前，<code>formatCompactSummary</code> 会清理格式：</p>
-<div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>压缩后的上下文重建是 Resume 流程中反向操作的教科书案例——把压缩的消息还原为可用的上下文。</p>
-<ul>
-<li>重建不是简单地把压缩摘要展开，而是基于摘要 + 剩余完整消息重新构建推理上下文。</li>
-<li>摘要丢失的细节不可恢复——这是有损压缩的本质：压缩后的上下文永远不如原始上下文完整。</li>
-<li>重建策略在不同章节之间自适应——代码分析场景需要更多上下文，简单问答场景需要更少。</li>
-<li>重建后的上下文可能触发新的压缩——如果重建后 token 仍然超限，循环压缩机制再次启动。</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<p>会话管理与压缩是 Claude Code 最体现“工程深度“的模块之一。从 JSONL 链式日志结构保证崩溃安全，到基于 Token 阈值的自动压缩触发，从按 API 轮次的安全分组到 PTL 降级重试，从中断检测的五层过滤管道到技能状态的跨压缩恢复 —— 每一个细节都在解决真实的用户痛点。<br>断路器模式的引入尤其值得品味。一行 <code>if (consecutiveFailures &gt;= 3)</code> 的简单检查，基于 BQ 数据中 1,279 个异常会话的观察，消除了每天 250K 次浪费的 API 调用。这就是数据驱动工程的典范。<br>下一章我们将进入 Claude Code 的界面层 —— 看它如何在终端中运行一个完整的 React 应用。</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart LR
-    subgraph "JSONL 文件中的消息"
-        M1["msg-1&lt;br/&gt;parentUuid: null"] --&gt; M2["msg-2&lt;br/&gt;parentUuid: msg-1"]
-        M2 --&gt; M3["msg-3&lt;br/&gt;parentUuid: msg-2"]
-        M3 --&gt; M4["msg-4&lt;br/&gt;parentUuid: msg-3"]
-        M3 --&gt; S1["sidechain-1&lt;br/&gt;parentUuid: msg-3"]
-        M4 --&gt; M5["msg-5 leaf&lt;br/&gt;parentUuid: msg-4"]
-    end
+<p>会话管理最容易被误解成“上下文超了就总结一下”。真正决定体验的是另一件事：压缩之后还能不能恢复。一次压缩如果只把旧消息删掉、换一段摘要，进程一崩就等于把工作丢了；反过来，只要原始消息还在磁盘上，摘要只是一层可替换的视图，系统就有退路。Claude Code 把 Transcript 当事实，把压缩当视图，这个顺序决定了后面所有设计。</p>
 
-    subgraph "重建的链"
-        C1["msg-1"] --&gt; C2["msg-2"] --&gt; C3["msg-3"] --&gt; C4["msg-4"] --&gt; C5["msg-5"]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    A[上下文窗口&lt;br/&gt;200,000 tokens] --&gt; B[减去输出预留&lt;br/&gt;-20,000]
-    B --&gt; C[有效窗口&lt;br/&gt;180,000]
-    C --&gt; D[减去缓冲区&lt;br/&gt;-13,000]
-    D --&gt; E[自动压缩阈值&lt;br/&gt;167,000 tokens]</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<p>一次会话的生命周期可以按“事实、摘要、视图”三层来读：JSONL 转录是事实，自动压缩和 MicroCompact 是可替换的摘要，<code>--resume</code> 是从事实重建视图。压缩不是删消息，而是换一种可恢复的表示。三层之间的边界如果不清，压缩就会变成不可逆的删除；边界清楚，任何一层坏了都还能从下一层恢复。下面按写入、压缩、恢复的顺序展开。</p>
+
+<h2 id="18-1">18.1 Transcript 是事实，压缩是视图</h2>
+
+<p>Claude Code 把每条消息以 JSON Lines 格式追加写入 Transcript 文件。一行一条 JSON，带消息内容、UUID、时间戳和父消息引用。只追加的日志结构有三个直接好处：进程崩在写入中途，已有行仍然完整；新消息不需要重写整个文件；需要恢复时，从最后一行往前读即可。代价是没有索引，想按会话、按时间搜索要自己扫文件，<code>history.ts</code> 那四百多行就是在补这部分能力。</p>
+
+<pre><code class="language-typescript">// 一行 JSONL 的骨架，不是逐字源码
+{
+  "uuid": "msg_...",
+  "parentUuid": "msg_...",
+  "timestamp": "2026-...",
+  "message": { "role": "assistant", "content": [] }
+}</code></pre>
+
+<p><code>parentUuid</code> 把离散的行连成链。恢复时，<code>loadMessagesFromJsonlPath</code> 先找出所有“没有被别人当作 parent”的 UUID，也就是叶节点；再选最新的、不在 sidechain 里的叶节点作为起点，沿着 <code>parentUuid</code> 往上回溯，重建主会话链。sidechain 是子 Agent 或分支会话留下的旁路，它们也在同一个文件里，但不能混进主链。这个设计让“分叉”和“恢复”共用一套存储，不需要为分支单独建表。</p>
+
+<p>这条链的恢复有一个前提：文件没有被并发写过。多个实例同时写同一个 Transcript 时，追加行可能交错，<code>parentUuid</code> 仍然能指回各自的父节点，但“最新的叶节点”可能来自另一条链。源码没有展示并发写的锁策略，这里只能从格式推断：JSONL 适合单写者，多写者要么分文件，要么在更外层串行化。把这个假设写出来，比默认它永远成立更安全。</p>
+
+<p>第 4 章讲过 <code>submitMessage</code> 在查询前预写转录，这里只接它的存储格式。预写保证进程在模型返回之前崩溃时，用户输入已经落盘；查询过程中的消息继续追加，形成完整历史。JSONL 不是数据库，它不提供事务和并发写保护，所以写入方必须遵守“只追加、不回头改”的纪律。一旦有人为了修正某条消息去重写文件，崩溃安全和链式结构都会一起失效。</p>
+
+<p>选 JSONL 而不是 SQLite，是用查询能力换部署简单：一个文件、无引擎、可以直接看、可以直接删；代价是没有索引、没有事务、搜索要全扫。对本地 CLI 来说，这个交换合理，因为会话通常由单个进程写入、按时间顺序读取。对需要多端同步的服务端会话，同样的格式就不够，得在文件外面再补一层锁和索引。</p>
+
+<h2 id="18-2">18.2 自动压缩先算“有效窗口”，再决定动不动手</h2>
+
+<p>上下文窗口不是全部可用。模型要留出输出空间，客户端还要留一点安全缓冲吸收 token 估算误差，所以自动压缩比较的是“有效窗口”：上下文窗口减去输出预留，再减去安全缓冲。<code>autoCompact.ts</code> 在每个轮次结束后检查当前用量是否逼近这个值。阈值是随模型窗口和输出配置变化的结果，并非固定 token 数；现有材料没有给出具体常数，这里也不替它编。</p>
+
+<pre><code class="language-typescript">// 按本章描述的判断关系还原的骨架，不是逐字源码，常数未给出
+const effectiveWindow = contextWindow - outputReserve - safetyBuffer
+
+function shouldAutoCompact(tokens: number, consecutiveFailures: number) {
+  if (consecutiveFailures &gt;= 3) return { action: 'stop' as const }
+  if (tokens &lt; effectiveWindow) return { action: 'continue' as const }
+  return { action: 'compact' as const }
+}</code></pre>
+
+<p>决策里还有多个守卫和实验性开关：有些压缩策略只在特定 feature 下启用，有些会话类型不参与自动压缩，递归调用也要防止自己触发自己。这些条件放在 <code>shouldAutoCompact</code> 里，而不是散在查询循环中，目的是让“这次要不要压缩”成为一个可测试的判断。压缩本身要花 token：把历史发给模型生成摘要，是一次“用 token 换 token”的交易。用量还没到阈值就压缩，等于提前付费；到了阈值还不压缩，下一次请求就会直接 413。</p>
+
+<p>用量从哪里来？每次 API 响应会带 usage，客户端把它累加；压缩检查放在轮次边界，因为流式过程中历史还在增长，中途替换会把一条未完成的轮次切断。从代码位置看，判断发生在一次查询结束之后、下一次请求之前，这也是唯一能安全替换历史的时刻。这个时序是推断，但和“按轮次分组”的约束互相印证。</p>
+
+<h3 id="18-2-1">断路器：连续失败三次就停</h3>
+
+<p>压缩会失败，而且可能连续失败。上下文已经不可恢复时，每次压缩都把全部历史再发一遍，模型仍然返回超限，循环会一直转。源码注释里给了一组真实数据：2026 年 3 月 10 日观察到 1,279 个会话出现 50 次以上连续失败，最多的一个失败了 3,272 次，估算每天浪费约 25 万次 API 调用。加上“连续失败 3 次就停”的断路器后，这部分浪费被消除。</p>
+
+<p>断路器的判断极其便宜，价值却很高：它把“无限重试”换成了“显式停止”。系统在极端情况下选择既不压缩也不继续，把上下文限制暴露给用户，而不是继续烧钱。代价是某些本来第四次就能成功的会话被提前放弃；三次这个数字是经验值，不是理论最优。对产品来说，这个交换通常值得：用户看到一次明确的“上下文满了”，比看着进度条转十分钟更好。</p>
+
+<h2 id="18-3">18.3 MicroCompact 先动旧工具输出，不动对话骨架</h2>
+
+<p>全量压缩之前，Claude Code 先试更轻的 MicroCompact，也就是 Snip。它的判断是：许多工具调用的原始输出占了大量 token，但在后续对话里已经不再需要。文件内容、命令输出、搜索结果，这些内容在刚返回时很重要，几轮之后只剩“当时查过”这个语义。MicroCompact 把这些旧输出替换成 <code>[Old tool result content cleared]</code>，保留消息结构，只清掉最肥的部分。</p>
+
+<p>压缩按时间维度配置：越老的工具输出越可能被清掉。这个策略不需要理解内容，只需要知道顺序，所以便宜、可预测。<code>CACHED_MICROCOMPACT</code> 这个 feature 下还维护了更精细的状态，相关模块通过 <code>feature()</code> 宏条件加载，在外部构建里会被死代码消除，不进入产品包。附录把 <code>microCompact.ts</code> 的职责写成“用快速模型对单条过长工具结果做局部摘要”，正文则强调按时间清掉旧工具输出；两种描述指向同一层，都是先处理工具结果这块最肥的部分。具体到某个版本走哪条路径，现有材料没有给全，不把两者混成一条实现。</p>
+
+<table>
+  <thead>
+    <tr><th>策略</th><th>动作</th><th>主要代价</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>MicroCompact / Snip</td><td>按时间清掉旧工具输出，留占位标记</td><td>丢掉工具结果的细节</td></tr>
+    <tr><td>全量压缩</td><td>分叉 Agent 生成结构化摘要，替换整段历史</td><td>摘要质量不稳定，摘要本身也花 token</td></tr>
+  </tbody>
+</table>
+
+<p>MicroCompact 的边界很清楚：它不动用户消息和助手回复，只动工具结果。对话骨架还在，模型仍然知道“用户要求过什么、助手决定过什么”，只是看不到当时的完整命令输出。这个取舍适合“工具输出很大、后续引用很少”的场景；如果后续还要基于某段输出继续推理，清掉就会丢上下文，所以它只是第一道闸，不是最终方案。</p>
+
+<p>占位标记本身也是协议的一部分。模型看到 <code>[Old tool result content cleared]</code>，知道这里曾有内容但已被清理，不会把空白当成“工具什么都没返回”。如果直接删掉整条消息，模型可能会重新调用工具，或者基于缺失的结果继续推理。保留消息壳、只换内容，是为了让因果链还在。</p>
+
+<h2 id="18-4">18.4 compact_boundary 把摘要和原始历史接在一起</h2>
+
+<p>全量压缩完成后，消息流里会出现一条 <code>SystemCompactBoundaryMessage</code>。它承担的是路标职责，不能当普通消息处理：边界之前的消息由摘要代表，边界之后的消息保持原样。后续查询把这条边界当成上下文起点，不需要每次重新解析整段历史。多次压缩会形成多条边界，最近的一条对应最近一次压缩，旧的边界仍然留在转录里，作为审计和回溯的依据。</p>
+
+<pre><code class="language-typescript">// 按这一章描述的边界关系还原的骨架，不是逐字源码
+type SystemCompactBoundaryMessage = {
+  type: 'system'
+  subtype: 'compact_boundary'
+  summary: string
+}
+
+// 分组规则：新的 assistant 响应开启一组；
+// 共享 message.id 的流式消息归入同一组。</code></pre>
+
+<p>压缩前要按 API 轮次分组。分组以“新的 assistant 响应开始”为边界，同一个响应里的多个流式内容块通过 <code>message.id</code> 识别，归入同一组。切分只能在组与组之间，不能切在 <code>tool_use</code> 和它对应的 <code>tool_result</code> 中间，否则压缩后的消息序列不合法，下一次请求会直接失败。这个约束看起来是消息格式问题，实际决定了压缩算法能有多自由：它必须先理解轮次，再决定砍哪里。</p>
+
+<p>分组还有一个作用：让摘要的输入是完整轮次。把一次工具调用和它的结果放在同一组，摘要模型才能看到“为什么调、调出了什么、下一步做了什么”。如果按消息条数硬切，摘要可能只看到工具调用看不到结果，生成的总结会把一次成功操作写成失败。分组规则是摘要质量的前置条件，不是格式上的洁癖。</p>
+
+<p>摘要把历史交给一个分叉的 Agent 生成，Prompt 要求输出结构化的九段式总结，用 <code>&lt;analysis&gt;</code> 和 <code>&lt;summary&gt;</code> 两个标签包住。<code>&lt;analysis&gt;</code> 是模型的草稿本，先分析再总结能提升摘要质量；最终展示和后续上下文里，<code>formatCompactSummary()</code> 会把这段草稿和标签剥掉，只留下可读的摘要。草稿不占后续 token，这是“让模型多想一步，但不让用户为这一步持续付费”的具体做法。</p>
+
+<h3 id="18-4-1">PTL 重试：压缩请求自己也超限</h3>
+
+<p>压缩要把全部消息发给模型，所以压缩请求本身也可能 prompt too long。这时系统有一条降级路径：丢弃最老的上下文，再试一次。这是有损但解除阻塞的逃生通道，适合用户已经被卡住、继续等待没有意义的情况。代价很直接：丢掉的可能是最早的项目约束、用户最初的偏好，或者一段还没被摘要覆盖的决策过程。PTL 重试把“完全无法继续”换成了“可能丢细节但还能走”，这个交换只有在极端情况下才值得。</p>
+
+<div class="mermaid">
 flowchart TD
-    Start[Token 超过阈值] --&gt; SM{Session Memory&lt;br/&gt;压缩可用?}
-    SM --&gt;|是| SMCompact[Session Memory 压缩&lt;br/&gt;基于增量摘要]
-    SM --&gt;|否| Legacy[传统全量压缩&lt;br/&gt;Fork Agent 生成摘要]
-    SMCompact --&gt;|成功| Done[压缩完成]
-    SMCompact --&gt;|失败| Legacy
-    Legacy --&gt;|成功| Done
-    Legacy --&gt;|失败| Retry{重试次数 &lt; 3?}
-    Retry --&gt;|是| Legacy
-    Retry --&gt;|否| CircuitBreak[断路器触发&lt;br/&gt;停止尝试]</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    subgraph "Group 1 (API Round 1)"
-        U1[User: "读取 main.ts"]
-        A1[Assistant id=abc: tool_use Read]
-        R1[User: tool_result]
-        A2[Assistant id=abc: "文件内容是..."]
-    end
+  A["轮次结束"] --> B{"超过有效窗口?"}
+  B -- "否" --> C["继续"]
+  B -- "是" --> D{"连续失败达到 3 次?"}
+  D -- "是" --> E["停止压缩并暴露限制"]
+  D -- "否" --> F["MicroCompact 清旧工具输出"]
+  F --> G{"空间够了吗?"}
+  G -- "是" --> C
+  G -- "否" --> H["全量压缩生成摘要"]
+  H --> I{"成功?"}
+  I -- "是" --> J["写 compact_boundary 并替换视图"]
+  I -- "否，PTL" --> K["丢弃最老上下文后重试"]
+  K --> H
+</div>
 
-    subgraph "Group 2 (API Round 2)"
-        U2[User: "修改第 10 行"]
-        A3[Assistant id=def: tool_use Edit]
-        R2[User: tool_result]
-        A4[Assistant id=def: "已修改"]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<h2 id="18-5">18.5 --resume 恢复的是状态，不只是消息</h2>
+
+<p><code>loadConversationForResume</code> 是恢复的统一入口，支持从不同来源加载会话。它先把 JSONL 反序列化成消息，再按 <code>parentUuid</code> 重建主链，然后做中断检测。恢复的目标是将会话状态接回可继续执行的位置，不只是把文本重新打印一遍：文件缓存要合并，技能状态要重建，半完成的工具调用要判断是继续等还是标记失败。只恢复消息、不恢复状态，用户看到的是一段能读但不能跑的历史。</p>
+
+<h3 id="18-5-1">中断检测：最后一条消息不一定代表结束</h3>
+
+<p>恢复时最复杂的判断是“上次到底停在哪”。源码把它描述成一条多层过滤管道：先看最后一条消息的类型，再看它有没有对应的工具结果，再看会话是否处于某个特殊模式。一个典型的边界情况是最后一条消息为 <code>tool_result</code>：它可能是正常的轮次结束，比如 Brief 模式下 <code>SendUserMessage</code> 就是最后一步；也可能是工具执行到一半进程被杀，结果还没回来。两种情况的恢复动作不同，前者可以直接继续，后者要决定重试工具还是把中断暴露给模型。</p>
+
+<p>反序列化还要处理坏行。进程在写一行的中途被杀，最后一行可能不是合法 JSON；恢复时是跳过、截断还是报错，现有材料没有展开。从“崩溃安全”的目标推断，最合理的做法是丢弃最后一条不完整记录，保留之前的完整链，但这是推断，不能当成源码事实。</p>
+
+<p>终端工具结果的判断还可以再细一层：如果最后一条是 <code>tool_result</code>，要看它对应的 <code>tool_use</code> 是否在同一个轮次里、结果是否完整、工具本身是否幂等。幂等工具可以重试，非幂等工具重试可能重复写入。源码提到 Brief 模式下 <code>SendUserMessage</code> 是最后一步，说明“最后一条是工具结果”并不等于“中断”，还要结合会话模式判断。</p>
+
+<p>技能状态也需要从消息里重建。压缩后，之前通过 <code>/skill</code> 加载的技能内容可能只剩摘要或完全消失，恢复时要扫描历史中的技能调用记录，把当前仍有效的技能重新挂上。Session Memory 压缩是另一条实验性路径：它在会话进行中持续维护一份“会话记忆”摘要，增量更新，不需要每次重新总结整个对话。可用时它优先于传统压缩，优势是摘要不会因为一次全量重算而丢掉之前积累的要点；代价是多了一份需要维护的状态，摘要与原始消息之间又多了一层可能不一致的表示。</p>
+
+<p>文件缓存的恢复接第 17 章的 <code>mergeFileStateCaches</code>：按时间戳合并，新的数据胜出。会话之间文件可能被外部修改，恢复后的上下文如果还引用旧内容，模型会基于过时事实行动。合并缓存是恢复的一部分，不是可选优化；只恢复消息不恢复文件状态，模型会以为自己读过最新版本。</p>
+
+<p>压缩后的上下文按固定顺序重建：<code>compact_boundary</code> 在最前，标明这是压缩恢复点；摘要紧随其后，提供边界之前的语义；保留的消息原样接上；最后重新注入附件，比如 MCP 指令和技能列表。顺序不能乱：边界必须在摘要前，摘要必须在保留消息前，附件必须在最后，否则模型会把“这是摘要”当成“这是用户刚说的话”。</p>
+
+<pre><code class="language-typescript">// 按本章描述的构建顺序还原的骨架，不是逐字源码
+const postCompactMessages = [
+  boundary,
+  summaryMessage,
+  ...retainedMessages,
+  ...reInjectedAttachments,
+]</code></pre>
+
+<div class="mermaid">
 flowchart TD
-    Raw[原始 JSONL 消息] --&gt; Migrate[迁移旧版附件]
-    Migrate --&gt; FilterTU[过滤未解决 tool_use]
-    FilterTU --&gt; FilterThink[过滤孤立 thinking]
-    FilterThink --&gt; FilterWS[过滤空白 assistant]
-    FilterWS --&gt; Detect{检测中断类型}
+  A["--resume"] --> B["loadConversationForResume"]
+  B --> C["反序列化 JSONL"]
+  C --> D["按 parentUuid 重建消息链"]
+  D --> E["中断检测"]
+  E --> F["恢复技能状态与文件缓存"]
+  F --> G["按 boundary + 摘要 + 保留消息重建上下文"]
+  G --> H["继续查询循环"]
+</div>
 
-    Detect --&gt;|最后是 user 消息| IP[interrupted_prompt&lt;br/&gt;用户输入未被响应]
-    Detect --&gt;|最后是 tool_result| IT[interrupted_turn&lt;br/&gt;工具执行后中断]
-    Detect --&gt;|最后是 assistant| None[无中断&lt;br/&gt;正常结束]
+<h2 id="18-6">18.6 压缩系统的代价在“可恢复”三个字</h2>
 
-    IT --&gt; Synthetic[注入 'Continue from where you left off.']
-    IP --&gt; Ready[准备恢复]
-    None --&gt; Ready
-    Synthetic --&gt; Ready</div>
+<p>第一层代价是细节丢失。摘要是有损的，九段式结构能保住主干，但具体路径、错误信息、用户说过的某句限定条件，都可能在压缩后消失。MicroCompact 更直接，旧工具输出被替换成一行标记，模型只知道“这里曾经有内容”。系统能做的只是把损失控制在“后续不太会用到”的部分，不能保证无损。</p>
 
+<p>第二层代价是恢复要处理半完成状态。进程可能在工具执行中途被杀，可能刚写完用户消息还没写助手回复，可能压缩写到一半。<code>--resume</code> 的过滤管道要覆盖这些组合，任何一条判断错了，用户就会看到重复的工具调用、缺失的结果，或者一个永远等不到回复的轮次。恢复逻辑的复杂度不在读文件，而在给“不完整的过去”补一个合理的现在。</p>
+
+<p>第三层代价是断路器让系统在极端情况下选择“不压缩也不继续”。这是主动放弃，不是故障；它保护了 token 预算，也把问题明确地交给用户。PTL 重试则会丢掉最老的上下文，可能正好丢掉了用户最在意的约束。Session Memory 仍然是实验性的，增量摘要与原始消息之间的一致性没有免费保证。每一条路径都在用不同的方式承认同一个事实：上下文管理没有无损解，只有可恢复的近似。</p>
+
+<p>还有一层隐性成本是观测。一次压缩发生在第几轮、边界落在哪、用的是 MicroCompact 还是全量、断路器有没有跳闸，这些信息如果只在日志里，事后很难解释“为什么模型忘了前面的要求”。把压缩原因和边界位置写进会话元数据，比事后再总结一次更便宜。从 prompt cache 的机制推断，压缩还会让之前缓存的前缀失效，下一次请求要重新计费：压缩省下的是上下文窗口，不一定省下钱，频繁小压缩可能比一次大压缩更贵。</p>
+
+<p>可迁移的经验有四条：先把原始记录写下来，再谈摘要和视图；给压缩设一个显式边界，让“摘要之前”和“原始消息之后”在消息流里可区分；按 API 轮次分组，别把工具调用和结果切散；对反复失败的压缩加断路器，让系统能停下来。恢复则要按“状态”而不是“文本”设计，文件缓存、技能、半完成工具调用都要有位置。</p>
+
+<p>你的 Agent 在压缩后恢复时，能说清哪些状态是重建的、哪些是丢掉的吗？如果只能保留一种恢复依据，你会留原始 JSONL，还是留那份看起来更整洁的摘要？我的答案永远是前者：摘要是视图，原始记录才是事实。</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-17-state-management/" class="chapter-prev">← 第 17 章：状态管理</a>
       <a href="/2026/05/21/claude-code-19-ink-react/" class="chapter-next">第 19 章：React + Ink 终端 UI →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#会话持久化-transcript-机制">18.1 会话持久化 —— Transcript 机制</a><a class="reading-toc-link level-3" href="#jsonl-日志格式">18.1.1 JSONL 日志格式</a><a class="reading-toc-link level-3" href="#会话链重建">18.1.2 会话链重建</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#自动压缩-token-触发的历史裁剪">18.2 自动压缩 —— Token 触发的历史裁剪</a><a class="reading-toc-link level-3" href="#阈值计算">18.2.1 阈值计算</a><a class="reading-toc-link level-3" href="#压缩决策流程">18.2.2 压缩决策流程</a><a class="reading-toc-link level-3" href="#断路器模式">18.2.3 断路器模式</a><a class="reading-toc-link level-3" href="#压缩执行">18.2.4 压缩执行</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#snip-压缩-history_snip-特性">18.3 Snip 压缩 —— HISTORY_SNIP 特性</a><a class="reading-toc-link level-3" href="#microcompact-机制">18.3.1 MicroCompact 机制</a><a class="reading-toc-link level-3" href="#时间维度的压缩策略">18.3.2 时间维度的压缩策略</a><a class="reading-toc-link level-3" href="#缓存微压缩">18.3.3 缓存微压缩</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#压缩边界-compact_boundary-标记">18.4 压缩边界 —— compact_boundary 标记</a><a class="reading-toc-link level-3" href="#compactboundary-消息">18.4.1 CompactBoundary 消息</a><a class="reading-toc-link level-3" href="#消息分组-api-轮次边界">18.4.2 消息分组 —— API 轮次边界</a><a class="reading-toc-link level-3" href="#压缩摘要生成">18.4.3 压缩摘要生成</a><a class="reading-toc-link level-3" href="#ptl-重试机制">18.4.4 PTL 重试机制</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#会话恢复-resume-实现">18.5 会话恢复 —— –resume 实现</a><a class="reading-toc-link level-3" href="#恢复入口">18.5.1 恢复入口</a><a class="reading-toc-link level-3" href="#反序列化与中断检测">18.5.2 反序列化与中断检测</a><a class="reading-toc-link level-3" href="#终端工具结果检测">18.5.3 终端工具结果检测</a><a class="reading-toc-link level-3" href="#技能状态恢复">18.5.4 技能状态恢复</a><a class="reading-toc-link level-3" href="#session-memory-压缩">18.5.5 Session Memory 压缩</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#压缩后的上下文重建">18.6 压缩后的上下文重建</a><a class="reading-toc-link level-3" href="#post-compact-消息构建">18.6.1 Post-Compact 消息构建</a><a class="reading-toc-link level-3" href="#摘要格式化">18.6.2 摘要格式化</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-17-state-management/"><small>← 上一篇</small><span>第 17 章：状态管理</span></a></div><div><a href="/2026/05/21/claude-code-19-ink-react/"><small>下一篇 →</small><span>第 19 章：React + Ink 终端 UI</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#18-1">18.1 Transcript 是事实，压缩是视图</a><a class="reading-toc-link level-2" href="#18-2">18.2 自动压缩先算“有效窗口”，再决定动不动手</a><a class="reading-toc-link level-3" href="#18-2-1">断路器：连续失败三次就停</a><a class="reading-toc-link level-2" href="#18-3">18.3 MicroCompact 先动旧工具输出，不动对话骨架</a><a class="reading-toc-link level-2" href="#18-4">18.4 compact_boundary 把摘要和原始历史接在一起</a><a class="reading-toc-link level-3" href="#18-4-1">PTL 重试：压缩请求自己也超限</a><a class="reading-toc-link level-2" href="#18-5">18.5 --resume 恢复的是状态，不只是消息</a><a class="reading-toc-link level-3" href="#18-5-1">中断检测：最后一条消息不一定代表结束</a><a class="reading-toc-link level-2" href="#18-6">18.6 压缩系统的代价在“可恢复”三个字</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-17-state-management/"><small>← 上一篇</small><span>第 17 章：状态管理</span></a></div><div><a href="/2026/05/21/claude-code-19-ink-react/"><small>下一篇 →</small><span>第 19 章：React + Ink 终端 UI</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

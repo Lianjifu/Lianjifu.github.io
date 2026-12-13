@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 14 章：Bash 安全分析__DESCRIPTION__quot;在 AI 获得 shell 的那一刻，安全就不再是可选配置，而是系统设计的核心约束。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在Bash 工具是 Claude Code 里最强大但也最危险的——给 AI 一个 shell 的权限就像把车钥匙给了一个刚拿驾照的人安全边界完全依赖这章说的多层分析机制，一层被绕过还有下一层兜底它解决什么问题命令注入攻击：">
+  <meta name="description" content="给 AI 一个 shell，安全就不能靠几条正则。攻击者会换引号、插换行、切到 Zsh、用环境变量拼命令、用路径展开绕过检查。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 14 章：Bash 安全分析">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-14-bash-security/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 14 章：Bash 安全分析__DESCRIPTION__quot;在 AI 获得 shell 的那一刻，安全就不再是可选配置，而是系统设计的核心约束。__DESCRIPTION__quot;思考维度内容引导思考 展开它为什么存在Bash 工具是 Claude Code 里最强大但也最危险的——给 AI 一个 shell 的权限就像把车钥匙给了一个刚拿驾照的人安全边界完全依赖这章说的多层分析机制，一层被绕过还有下一层兜底它解决什么问题命令注入攻击：">
+<meta property="og:description" content="给 AI 一个 shell，安全就不能靠几条正则。攻击者会换引号、插换行、切到 Zsh、用环境变量拼命令、用路径展开绕过检查。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,107 +240,40 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 14 章：Bash 安全分析</h1>
 
-        <h1>第 14 章：Bash 安全分析</h1>
-<blockquote>
-<p>&quot;在 AI 获得 shell 的那一刻，安全就不再是可选配置，而是系统设计的核心约束。&quot;</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>Bash 工具是 Claude Code 里最强大但也最危险的——给 AI 一个 shell 的权限就像把车钥匙给了一个刚拿驾照的人</li><li>安全边界完全依赖这章说的多层分析机制，一层被绕过还有下一层兜底</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>命令注入攻击：引号状态机 + 命令替换模式检测，把注入企图扼杀在解析阶段</li><li>路径 TOCTOU 漏洞：拒绝包含 shell 展开语法（$VAR、$(cmd)）的路径输入——检查时是 /home/user，执行时被改成 /etc 这种漏洞被从源头封了</li><li>Zsh 特有的威胁：zmodload 加载恶意模块、=cmd 等号展开绕过 deny 规则——这些细节大部分安全工具都不会考虑</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>分布在 BashTool 的 18 个文件里，从 bashSecurity.ts 到 pathValidation.ts 到 readOnlyValidation.ts</li><li>所有上层安全检查都没拦住的话，它就是最后一道防线</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>三层去引号（保留双引号、全剥离、保留引号字符）服务于不同的验证器——单引号里的 $( ) 不展开，双引号里的要处理</li><li>23 个编号的安全检查串成验证流水线，遇到第一个非 passthrough 结果就停</li><li>固定点迭代算法识别嵌套的环境变量和包装命令——timeout 300 FOO=bar bazel run 经过多轮剥离找到 bazel run</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>extractQuotedContent 实现了精确的 shell 引号状态机——这是所有安全分析的基础</li><li>COMMAND_SUBSTITUTION_PATTERNS 涵盖了 Bash 和 Zsh 的所有命令替换变种</li><li>沙箱是最后防线——即使所有检查都被绕过，沙箱还能限制实际影响</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：不直接执行 shell 命令，所有操作通过 VS Code API 间接完成——没有这个安全负担</li><li><strong>OpenClaw</strong>：shell 执行通过 Agent 内建的 run 工具完成，安全检查主要是命令黑名单匹配</li><li><strong>Harness Agent</strong>：命令在 CI/CD 执行器里跑，安全靠 RBAC 和环境隔离</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>纵深防御（解析 → 模式检测 → 路径校验 → 沙箱）层层独立保护，攻破一层还有下一层</li><li>Zsh 特有威胁的覆盖（zmodload、=cmd 等号展开）超过大部分安全工具</li><li>数值 ID 避免在遥测数据里泄露安全检查的具体逻辑</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<p>Bash 工具是 Claude Code 中最强大也最危险的能力——它赋予 AI 直接在用户系统上执行任意 shell 命令的权力。这种能力的安全边界完全依赖于本章所述的多层安全分析机制。我们将从底层的命令解析开始，逐层上升到沙箱隔离，完整剖析这一安全体系。</p>
-<hr>
-<h2 id="命令解析">14.1 命令解析</h2>
-<p>在进行任何安全判断之前，系统必须首先理解命令的语义结构。这一过程涉及 shell 引号处理、命令分割、环境变量剥离等多个步骤。</p>
-<h3 id="引号内容提取">14.1.1 引号内容提取</h3>
-<p><code>bashSecurity.ts</code> 中的 <code>extractQuotedContent</code> 函数实现了一个精确的 shell 引号状态机：</p>
-<pre><code class="language-typescript">// src/tools/BashTool/bashSecurity.ts
-function extractQuotedContent(command: string, isJq = false): QuoteExtraction {
+<p>给 AI 一个 shell，安全就不能靠几条正则。攻击者会换引号、插换行、切到 Zsh、用环境变量拼命令、用路径展开绕过检查。每一条正则都假设输入长什么样，而攻击者专门破坏这个假设。Bash 安全的每一层，实际上都在回答同一个问题：对手下一步会怎么绕。</p>
+
+<p>一次 Bash 调用会依次经过解析、危险模式、23 个检查器、路径校验和沙箱。每一层挡的攻击不同，失效后的残余风险也不同；真正要记的是每一层被绕过之后还剩什么，不是检查列表本身。</p>
+
+<p>先给判断：这套系统真正值钱的是 fail-closed 的解析和层层独立的检查，不是某一条黑名单。黑名单会被新语法绕过，解析和分层不会。理解这一点，才知道哪些代码可以删，哪些删了就漏。</p>
+
+<h2 id="14-1">14.1 先解析，再判断：三种去引号视图</h2>
+
+<p>所有安全检查的前提是先把命令拆成可比较的结构。<code>bashSecurity.ts</code> 的 <code>extractQuotedContent</code> 是一个引号状态机，逐字符跟踪当前在单引号、双引号还是普通状态，同时处理转义。它的返回值不是一个字符串，而是三个视图。</p>
+
+<pre><code class="language-typescript">function extractQuotedContent(command: string, isJq = false): QuoteExtraction {
   let withDoubleQuotes = ''
   let fullyUnquoted = ''
   let unquotedKeepQuoteChars = ''
   let inSingleQuote = false
   let inDoubleQuote = false
   let escaped = false
+  // ...
+}</code></pre>
 
-  for (let i = 0; i &lt; command.length; i++) {
-    const char = command[i]
+<p><code>withDoubleQuotes</code> 剥掉单引号内容，保留双引号内容，因为双引号里的变量仍可能展开。<code>fullyUnquoted</code> 剥掉所有引号内容，只留下裸露的 shell 语法，命令替换检测需要它，单引号里的 <code>$(</code> 不会被 shell 展开，不能当成注入。<code>unquotedKeepQuoteChars</code> 剥掉内容但保留引号字符，用来检测引号相邻的特殊模式。三个视图服务不同验证器，用错一个就会误报或漏报。</p>
 
-    if (escaped) {
-      escaped = false
-      if (!inSingleQuote) withDoubleQuotes += char
-      if (!inSingleQuote &amp;&amp; !inDoubleQuote) fullyUnquoted += char
-      if (!inSingleQuote &amp;&amp; !inDoubleQuote) unquotedKeepQuoteChars += char
-      continue
-    }
+<p>解析失败时的选择也很重要。引号不匹配、命令不完整，系统拒绝执行，不尝试猜一个“最可能”的修复。猜错一次，后面的检查就全建立在错误结构上。fail-closed 会让一些畸形但无害的命令被拦，换来的是攻击者没法用解析歧义把危险命令藏进“看起来安全”的结构里。</p>
 
-    if (char === '\\' &amp;&amp; !inSingleQuote) {
-      escaped = true
-      // ...
-      continue
-    }
-    // ...
-  }
-  return { withDoubleQuotes, fullyUnquoted, unquotedKeepQuoteChars }
-}</code></pre><p>这个函数产生三种不同的&quot;去引号&quot;视图：</p>
-<ul>
-<li><code>withDoubleQuotes</code>：仅剥离单引号内容，保留双引号内容（因为双引号内仍可能有变量展开）</li>
-<li><code>fullyUnquoted</code>：剥离所有引号内容，仅保留裸露的 shell 语法</li>
-<li><code>unquotedKeepQuoteChars</code>：剥离引号内容但保留引号字符本身，用于检测引号相邻的特殊模式（如 <code>&#39;x&#39;#</code>）</li>
-</ul>
-<p>这三个视图服务于不同的安全验证器。例如，命令替换检测（<code>$(...)</code>）需要在 <code>fullyUnquoted</code> 上进行，因为单引号内的 <code>$(</code> 不会被 shell 展开；而 mid-word hash 检测需要 <code>unquotedKeepQuoteChars</code>，因为 <code>echo &#39;x&#39;#comment</code> 中引号的位置关系对 shell 解析有影响。</p>
-<h3 id="命令替换模式检测">14.1.2 命令替换模式检测</h3>
-<p>系统维护了一个完整的命令替换模式列表：</p>
-<pre><code class="language-typescript">const COMMAND_SUBSTITUTION_PATTERNS = [
-  { pattern: /&lt;\(/, message: 'process substitution &lt;()' },
-  { pattern: /&gt;\(/, message: 'process substitution &gt;()' },
-  { pattern: /=\(/, message: 'Zsh process substitution =()' },
-  { pattern: /(?:^|[\s;&amp;|])=[a-zA-Z_]/, message: 'Zsh equals expansion (=cmd)' },
-  { pattern: /\$\(/, message: '$() command substitution' },
-  { pattern: /\$\{/, message: '${} parameter substitution' },
-  { pattern: /\$\[/, message: '$[] legacy arithmetic expansion' },
-  { pattern: /~\[/, message: 'Zsh-style parameter expansion' },
-  { pattern: /\(e:/, message: 'Zsh-style glob qualifiers' },
-  { pattern: /\(\+/, message: 'Zsh glob qualifier with command execution' },
-  { pattern: /\}\s*always\s*\{/, message: 'Zsh always block' },
-  { pattern: /&lt;#/, message: 'PowerShell comment syntax' },
-]</code></pre><p>这份列表涵盖了 Bash 和 Zsh 两种 shell 的命令替换语法。特别值得注意的是 Zsh 的等号展开（<code>=cmd</code>）——<code>=curl evil.com</code> 在 Zsh 中等价于 <code>/usr/bin/curl evil.com</code>，可以绕过 <code>Bash(curl:*)</code> 的 deny 规则。</p>
-<h3 id="zsh-危险命令集">14.1.3 Zsh 危险命令集</h3>
-<p>系统额外维护了一个 Zsh 特有的危险命令列表：</p>
+<h2 id="14-2">14.2 攻击者先绕过的不是规则，是解析器</h2>
+
+<p>命令替换模式检测覆盖的不只是 <code>$(...)</code>。源码里的 <code>COMMAND_SUBSTITUTION_PATTERNS</code> 还列了进程替换 <code>&gt;(...)</code>、Zsh 的 <code>=(...)</code> 进程替换、<code>${...}</code> 参数替换、<code>$[...]</code> 旧式算术展开、<code>~[...]</code> 参数展开、<code>(e:...)</code> 和 <code>(+:...)</code> 这类带命令执行的 glob 限定符，以及 Zsh 的 <code>always</code> 块。每一条都对应一种“看起来像普通参数、实际会执行命令”的写法。</p>
+
+<p>Zsh 的等号展开尤其值得单独说。<code>=curl evil.com</code> 在 Zsh 里等价于 <code>/usr/bin/curl evil.com</code>。如果一条 deny 规则写的是 <code>Bash(curl:*)</code>，攻击者用等号开头就能绕过，因为命令名在规则看来不是 <code>curl</code>。正则没有写错，问题在解析器没有把这种方言展开算进命令名。</p>
+
+<p>Zsh 还有一组危险内建命令，源码用集合单独列出：</p>
+
 <pre><code class="language-typescript">const ZSH_DANGEROUS_COMMANDS = new Set([
   'zmodload',    // 模块加载 - 可以启用文件 I/O、网络、伪终端等
   'emulate',     // 带 -c 标志时是 eval 等价物
@@ -348,10 +281,22 @@ function extractQuotedContent(command: string, isJq = false): QuoteExtraction {
   'zpty',        // 伪终端命令执行
   'ztcp', 'zsocket',  // 网络连接
   'zf_rm', 'zf_mv', 'zf_ln', 'zf_chmod',  // zsh/files 内建命令
-  // ...
-])</code></pre><p><code>zmodload</code> 是 Zsh 安全的关键威胁——它可以加载 <code>zsh/mapfile</code>（通过数组赋值实现隐形文件 I/O）、<code>zsh/net/tcp</code>（通过 <code>ztcp</code> 进行网络外泄）等模块，使得许多&quot;安全&quot;的命令变成攻击向量。</p>
-<h3 id="安全检查编号系统">14.1.4 安全检查编号系统</h3>
-<p>为了日志和分析，每个安全检查都有一个数值 ID：</p>
+])</code></pre>
+
+<h3 id="14-2-1">Zsh 把攻击面扩大了一圈</h3>
+
+<p><code>zmodload</code> 是这组命令的核心威胁。它可以加载 <code>zsh/mapfile</code>，用数组赋值完成隐形的文件读写；可以加载 <code>zsh/net/tcp</code>，用 <code>ztcp</code> 建立网络连接往外传数据。加载之后，原本“安全”的 shell 内建命令就变成了文件 I/O 和网络工具。只按命令名做黑名单，挡不住这种先加载模块再用模块能力的组合。</p>
+
+<p><code>emulate -c</code> 是另一个口子。它把当前 shell 切到另一种仿真模式，并执行后面的命令，效果接近 eval。安全检查如果只识别 <code>eval</code> 这个词，就会把它漏掉。源码把 <code>emulate</code> 整条命令列为危险，而不是只匹配 <code>-c</code>，这是用误报换覆盖率的选择。</p>
+
+<p>这些细节说明一件事：Bash 安全检查要覆盖用户机器上可能存在的所有 shell 方言，Bash 只是其中之一。攻击者可以显式调用 <code>zsh</code>，也可以让一条命令在 Zsh 里被解释。检查器必须假设最坏的那个解释器。</p>
+
+<h2 id="14-3">14.3 检查器流水线只认第一个非 passthrough</h2>
+
+<p>解析之后是一串验证器。每个验证器返回 <code>allow</code>、<code>ask</code> 或 <code>passthrough</code>。allow 表示确认安全，ask 表示需要人工确认，passthrough 表示这个验证器判断不了，交给下一个。流水线在遇到第一个非 passthrough 的结果时停止。这个协议让每个检查器可以只关心自己那一类攻击，不用重复实现完整判断。</p>
+
+<p>每个检查有一个数值 ID。源码里的 <code>BASH_SECURITY_CHECK_IDS</code> 从 1 排到 23，覆盖不完整命令、jq 系统函数、jq 文件参数、混淆 flag、shell 元字符、危险变量、换行、命令替换、注释与引号错位、引号内换行等类别。</p>
+
 <pre><code class="language-typescript">const BASH_SECURITY_CHECK_IDS = {
   INCOMPLETE_COMMANDS: 1,
   JQ_SYSTEM_FUNCTION: 2,
@@ -364,20 +309,13 @@ function extractQuotedContent(command: string, isJq = false): QuoteExtraction {
   // ...
   COMMENT_QUOTE_DESYNC: 22,
   QUOTED_NEWLINE: 23,
-} as const</code></pre><p>使用数值而非字符串避免了在遥测数据中泄露安全检查的具体逻辑。</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>命令解析是 Bash 安全的第一道防线——不做解析，后面的所有安全检查都是在黑暗里摸索。</li>
-<li>引号状态机（quote state machine）跟踪命令中每一个字符是在单引号内、双引号内还是普通状态——这是防止命令注入的基础。</li>
-<li>三层去引号策略（保留双引号、全剥离、保留引号字符）服务于不同的验证器——每种验证器需要不同程度的引用信息。</li>
-<li>解析器的一个关键设计：即使解析失败（如引号不匹配），系统也会拒绝执行而不是尝试修复——fail-closed 原则。</li>
-</ul>
-</div><hr>
-<h2 id="危险命令检测">14.2 危险命令检测</h2>
-<h3 id="危险模式列表">14.2.1 危险模式列表</h3>
-<p><code>dangerousPatterns.ts</code> 维护了一组跨平台的代码执行入口点：</p>
-<pre><code class="language-typescript">// src/utils/permissions/dangerousPatterns.ts
-export const CROSS_PLATFORM_CODE_EXEC = [
+} as const</code></pre>
+
+<p>用数字而不是字符串，是为了遥测里不泄露检查逻辑。日志里出现 <code>check 22</code>，外面的人不知道 22 具体在查什么；出现 <code>COMMENT_QUOTE_DESYNC</code>，等于把绕过思路写在报告里。这个选择很小，但它把“可观测性”和“攻击面”之间的取舍摆到了明面上。</p>
+
+<p>危险命令模式是另一层。<code>dangerousPatterns.ts</code> 维护跨平台的代码执行入口：Python、Node、Deno、Ruby、Perl、PHP、Lua、<code>npx</code>、<code>bunx</code>、各包管理器的 <code>run</code>、<code>bash</code>、<code>sh</code>、<code>ssh</code>。再往上加 <code>zsh</code>、<code>fish</code>、<code>eval</code>、<code>exec</code>、<code>env</code>、<code>xargs</code>、<code>sudo</code>。这些模式用于 <code>isDangerousBashPermission</code>：进入 auto 模式时，像 <code>Bash(python:*)</code> 这种过于宽泛的 allow 规则会被自动剥离，因为它等于允许执行任意代码。</p>
+
+<pre><code class="language-typescript">export const CROSS_PLATFORM_CODE_EXEC = [
   'python', 'python3', 'python2',
   'node', 'deno', 'tsx',
   'ruby', 'perl', 'php', 'lua',
@@ -385,102 +323,19 @@ export const CROSS_PLATFORM_CODE_EXEC = [
   'npm run', 'yarn run', 'pnpm run', 'bun run',
   'bash', 'sh',
   'ssh',
-] as const
+] as const</code></pre>
 
-export const DANGEROUS_BASH_PATTERNS: readonly string[] = [
-  ...CROSS_PLATFORM_CODE_EXEC,
-  'zsh', 'fish', 'eval', 'exec', 'env', 'xargs', 'sudo',
-  ...(process.env.USER_TYPE === 'ant' ? [
-    'fa run', 'coo',
-    'gh', 'gh api', 'curl', 'wget',
-    'git', 'kubectl', 'aws', 'gcloud', 'gsutil',
-  ] : []),
-]</code></pre><p>这些模式被用于 <code>permissionSetup.ts</code> 中的 <code>isDangerousBashPermission</code>——当用户进入 auto 模式时，类似 <code>Bash(python:*)</code> 这种过于宽泛的 allow 规则会被自动剥离，因为它们本质上等于允许执行任意代码。</p>
-<p>注意 Anthropic 内部用户（<code>USER_TYPE === &#39;ant&#39;</code>）有更严格的限制，额外禁止了 <code>gh</code>（GitHub CLI）、<code>curl</code>/<code>wget</code>（网络请求）、<code>git</code>（可通过 hooks 执行代码）等工具的宽泛授权。</p>
-<h3 id="验证器流水线">14.2.2 验证器流水线</h3>
-<p><code>bashSecurity.ts</code> 实现了一系列验证函数，构成了安全验证流水线：</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-flowchart TD
-    A[原始命令] --&gt; B[命令解析]
-    B --&gt; C[空/不完整检查]
-    C --&gt; D[注入模式检测]
-    D --&gt; E[特殊字符分析]
-    E --&gt; F[Zsh 威胁检测]
-    F --&gt; G{全部通过?}
+<p>Anthropic 内部用户有更严格的列表，额外把 <code>gh</code>、<code>curl</code>、<code>wget</code>、<code>git</code>、<code>kubectl</code>、<code>aws</code>、<code>gcloud</code>、<code>gsutil</code> 的宽泛授权也剥掉。理由各不相同：<code>curl</code> 和 <code>wget</code> 能外传数据，<code>git</code> 能通过 hooks 执行代码，云 CLI 能改基础设施。这不是平台对比，是同一套机制按威胁模型调参。</p>
 
-    G --&gt;|是| H[返回 allow]
-    G --&gt;|任一失败| I[返回对应结果]
+<p>底层还有一个 <code>hasUnescapedChar</code>，用来在引号剥离后的内容里找未转义的危险字符。它故意只接受单字符，因为多字符匹配要处理 ANSI-C 引号，比如 <code>$'\n'</code>、<code>$'\x41'</code> 这种编码写法。处理错一次就可能引入绕过，所以函数直接把多字符输入判为错误。用能力换安全，在这里体现得很直白。</p>
 
-    subgraph P1["① 命令解析"]
-        direction LR
-        P1A["extractQuotedContent"] --&gt; P1B["ValidationContext"]
-    end
+<p>嵌套命令用固定点迭代剥离。像 <code>timeout 300 FOO=bar bazel run ...</code> 这样的命令，前面有超时包装和环境变量赋值，真正的命令在后面。检查器一轮轮去掉包装，直到命令不再变化，再拿最终的命令名去匹配规则。只剥一层，攻击者套两层就绕过去了。</p>
 
-    subgraph P2["② 基础检查"]
-        direction LR
-        P2A["validateEmpty"] --&gt; P2B["validateIncompleteCommands"]
-    end
+<h2 id="14-4">14.4 路径校验要同时防穿越和 TOCTOU</h2>
 
-    subgraph P3["③ 注入检测"]
-        direction LR
-        P3A["jq/obfuscatedFlags"] --&gt; P3B["shellMetacharacters"]
-        P3B --&gt; P3C["dangerousVariables"]
-        P3C --&gt; P3D["newlines/patterns/IFS"]
-        P3D --&gt; P3E["gitCommit/procEnviron"]
-    end
+<p>命令检查完之后，路径是另一条独立的攻击面。<code>isPathAllowed</code> 按优先级执行分层检查，顺序本身就是设计。</p>
 
-    subgraph P4["④ 字符分析"]
-        direction LR
-        P4A["malformedTokens/backslash"] --&gt; P4B["braceExpansion"]
-        P4B --&gt; P4C["controlChars/unicode"]
-        P4C --&gt; P4D["midWordHash"]
-    end
-
-    subgraph P5["⑤ Zsh 专项"]
-        direction LR
-        P5A["zshDangerousCmds"] --&gt; P5B["backslashOperators"]
-        P5B --&gt; P5C["commentQuoteDesync"]
-        P5C --&gt; P5D["quotedNewline"]
-    end
-
-    B -.-&gt; P1
-    C -.-&gt; P2
-    D -.-&gt; P3
-    E -.-&gt; P4
-    F -.-&gt; P5</div><p>每个验证器返回 <code>PermissionResult</code>，其 <code>behavior</code> 可以是 <code>allow</code>（确认安全）、<code>ask</code>（需要人工确认）或 <code>passthrough</code>（此验证器无法判断，交给下一个）。流水线在遇到第一个非 <code>passthrough</code> 结果时停止。</p>
-<h3 id="反转义后门检测">14.2.3 反转义后门检测</h3>
-<p><code>hasUnescapedChar</code> 是一个关键的底层函数，用于在引号剥离后的内容中检测未转义的危险字符：</p>
-<pre><code class="language-typescript">function hasUnescapedChar(content: string, char: string): boolean {
-  if (char.length !== 1) {
-    throw new Error('hasUnescapedChar only works with single characters')
-  }
-  let i = 0
-  while (i &lt; content.length) {
-    if (content[i] === '\\' &amp;&amp; i + 1 &lt; content.length) {
-      i += 2  // 跳过转义序列
-      continue
-    }
-    if (content[i] === char) {
-      return true
-    }
-    i++
-  }
-  return false
-}</code></pre><p>函数注释中的安全警告值得深思：它故意限制只接受单字符，因为多字符字符串匹配需要处理 ANSI-C 引号（如 <code>{{CONTENT}}#39;\n&#39;</code>、<code>{{CONTENT}}#39;\x41&#39;</code>）的编码问题，错误处理可能引入绕过漏洞。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<ul>
-<li>23 个编号的安全检查器串成验证流水线——每个检查器负责一种具体的攻击模式，遇到第一个非 passthrough 结果就停止。</li>
-<li>检查覆盖了常见的注入向量：命令替换（$(cmd) 和反引号）、重定向（&gt; /etc/passwd）、编码绕过（base64 decode + sh）。</li>
-<li>Zsh 特有的威胁（zmodload、=cmd 等号展开）被单独处理——这说明安全检查不是做一次通用方案就够了，而是要了解目标 shell 的所有特性。</li>
-<li>固定点迭代算法识别嵌套命令——timeout 300 FOO=bar bazel run 经过多轮剥离找到真正的命令 bazel run。</li>
-</ul>
-</div><hr>
-<h2 id="路径边界校验">14.3 路径边界校验</h2>
-<p><code>pathValidation.ts</code> 实现了文件系统路径的安全校验，确保工具操作不会超出授权范围。</p>
-<h3 id="路径分层检查">14.3.1 路径分层检查</h3>
-<p><code>isPathAllowed</code> 函数按优先级执行五层检查：</p>
-<pre><code class="language-typescript">// src/utils/permissions/pathValidation.ts
-export function isPathAllowed(
+<pre><code class="language-typescript">export function isPathAllowed(
   resolvedPath: string,
   context: ToolPermissionContext,
   operationType: FileOperationType,
@@ -490,7 +345,6 @@ export function isPathAllowed(
   if (denyRule !== null) {
     return { allowed: false, decisionReason: { type: 'rule', rule: denyRule } }
   }
-
   // 2. 内部可编辑路径（计划文件、暂存区、代理内存）
   if (operationType !== 'read') {
     const internalEditResult = checkEditableInternalPath(resolvedPath, {})
@@ -498,7 +352,6 @@ export function isPathAllowed(
       return { allowed: true }
     }
   }
-
   // 2.5. 安全性检查（Windows 模式、Claude 配置文件、危险文件）
   if (operationType !== 'read') {
     const safetyCheck = checkPathSafetyForAutoEdit(resolvedPath)
@@ -506,7 +359,6 @@ export function isPathAllowed(
       return { allowed: false, decisionReason: { type: 'safetyCheck', ... } }
     }
   }
-
   // 3. 工作目录检查
   const isInWorkingDir = pathInAllowedWorkingPath(resolvedPath, context)
   if (isInWorkingDir) {
@@ -514,51 +366,77 @@ export function isPathAllowed(
       return { allowed: true }
     }
   }
-
   // 3.7. 沙箱写入白名单
   if (operationType !== 'read' &amp;&amp; !isInWorkingDir &amp;&amp;
       isPathInSandboxWriteAllowlist(resolvedPath)) {
     return { allowed: true }
   }
-
   // 4. Allow 规则
   const allowRule = matchingRuleForInput(resolvedPath, context, permissionType, 'allow')
   if (allowRule !== null) {
     return { allowed: true, decisionReason: { type: 'rule', rule: allowRule } }
   }
-
   // 5. 默认不允许
   return { allowed: false }
-}</code></pre><p>步骤 2 必须在步骤 2.5 之前——因为内部可编辑路径位于 <code>~/.claude/</code> 目录下，而该目录在安全性检查中被标记为危险目录。如果顺序颠倒，计划文件等内部功能将无法写入。</p>
-<h3 id="toctou-防护">14.3.2 TOCTOU 防护</h3>
-<p><code>validatePath</code> 函数包含了多层 TOCTOU（Time-of-Check-Time-of-Use）防护：</p>
-<pre><code class="language-typescript">export function validatePath(path: string, cwd: string, ...): ResolvedPathCheckResult {
-  const cleanPath = expandTilde(path.replace(/^['"]|['"]$/g, ''))
+}</code></pre>
 
-  // 安全：阻止可泄露凭据的 UNC 路径
-  if (containsVulnerableUncPath(cleanPath)) {
-    return { allowed: false, resolvedPath: cleanPath,
-      decisionReason: { type: 'other', reason: 'UNC network paths require manual approval' } }
-  }
+<h3 id="14-4-1">层与层的顺序本身是安全决策</h3>
 
-  // 安全：拒绝 expandTilde 未处理的波浪号变体
-  // ~root, ~+, ~- 会被保留为字面文本并解析为相对路径
-  // 但 shell 会不同地展开它们，造成 TOCTOU 漏洞
-  if (cleanPath.startsWith('~')) {
-    return { allowed: false, ... }
-  }
+<p>内部可编辑路径的检查排在通用安全性检查之前，不是随手写的。内部路径位于 <code>~/.claude/</code> 下，而这个目录在安全性检查里被标记为危险目录。如果先跑通用检查，计划文件、暂存区、Agent 记忆这些内部功能会被自己的安全规则挡住。顺序在这里不是风格问题，是功能能不能用的问题。</p>
 
-  // 安全：拒绝包含 Shell 展开语法的路径
-  // $VAR, ${VAR}, $(cmd), %VAR%, =cmd
-  if (cleanPath.includes('
+<p>deny 规则排在最前，和权限模型的优先级一致：明确的拒绝不能被后面的 allow 翻案。工作目录检查排在 allow 规则之前，意味着工作目录内的读取和 acceptEdits 下的编辑可以先放行，不必再问规则。默认返回 false，把“没有规则命中”当成不允许。</p>
 
+<p><code>validatePath</code> 还要处理 TOCTOU：检查时看到的路径，执行时可能已经变了。UNC 路径可能泄露凭据，直接拒绝。<code>~root</code>、<code>~+</code>、<code>~-</code> 这些 <code>expandTilde</code> 没处理的波浪号变体，会被保留成字面文本并解析成相对路径，但 shell 会按另一种方式展开，检查和执行看到的不是同一个位置，所以直接拒绝。包含 <code>$VAR</code>、<code>${VAR}</code>、<code>$(cmd)</code>、<code>%VAR%</code>、<code>=cmd</code> 的路径也拒绝，因为路径在检查时是字面量，执行时会被 shell 展开。这些规则看起来保守，挡的正是“检查时是 /home/user，执行时变成 /etc”的那类绕过。</p>
+
+<h2 id="14-5">14.5 18 个文件、23 个检查器怎么组成纵深防御</h2>
+
+<p>BashTool 目录下有 18 个文件。主执行在 <code>BashTool.tsx</code>，安全分析在 <code>bashSecurity.ts</code>，权限判断在 <code>bashPermissions.ts</code>，路径校验在 <code>pathValidation.ts</code>，只读模式在 <code>readOnlyValidation.ts</code>，<code>sed</code> 有专门的 <code>sedValidation.ts</code>，危险模式库在 <code>dangerousPatterns.ts</code>，命令分类器在 <code>bashClassifier.ts</code>。23 个检查器分布在这些层里，不是并列的 23 条正则。</p>
+
+<p>纵深防御的层次可以粗略画成这样：解析层负责把命令拆对；模式层负责识别已知的危险语法和命令；规则层负责 allow、deny、ask 的匹配；分类器层负责规则没覆盖的判断；路径层负责文件边界和 TOCTOU；沙箱是最后一层，前面都失效时限制实际影响。</p>
+
+<div class="mermaid">
+flowchart TD
+  A["Bash 命令"] --> B["引号与结构解析"]
+  B --> C["危险模式与 Zsh 检查"]
+  C --> D["23 个检查器流水线"]
+  D --> E["路径与 TOCTOU 校验"]
+  E --> F["权限规则与分类器"]
+  F --> G["沙箱执行"]
+</div>
+
+<p>攻击者会从最薄的那层进。引号状态机写错，后面的模式匹配就全在错误结构上跑；注释和引号错位没查，攻击者可以用注释把危险部分藏进“看起来是字符串”的区域；换行没归一化，一条命令可以被拆成两行绕过前缀匹配；混淆 flag 没展开，<code>-rf</code> 换个写法就能躲开只匹配字面量的规则；环境变量没展开，命令名可以被拼出来；jq 的系统函数和文件参数没限制，一个“数据处理”命令就能读写文件。</p>
+
+<table>
+  <thead><tr><th>绕过手法</th><th>主要拦截层</th><th>失效后的残余风险</th></tr></thead>
+  <tbody>
+    <tr><td>引号或注释错位</td><td>引号状态机、注释错位检查</td><td>后续匹配建立在错误结构上</td></tr>
+    <tr><td>换行拼接、命令不完整</td><td>换行与不完整命令检查</td><td>前缀规则被拆行绕过</td></tr>
+    <tr><td>命令替换、Zsh 等号展开</td><td>替换模式检测、Zsh 危险命令集</td><td>命令名与规则看到的不一致</td></tr>
+    <tr><td>路径变量展开</td><td>路径校验、TOCTOU 规则</td><td>检查路径与执行路径不一致</td></tr>
+    <tr><td>宽泛 allow 规则</td><td>auto 模式剥离危险授权</td><td>一次授权等于任意代码执行</td></tr>
+  </tbody>
+</table>
+
+<p>沙箱放在最后，是因为前面所有检查都可能被新语法、新方言或实现 bug 绕过。沙箱不判断命令想干什么，它只限制命令能碰到什么。这个分工很重要：检查器负责“尽量不让危险命令跑”，沙箱负责“跑了也只影响这一小块”。把两者混成一层，任何一次绕过都会变成完全失守。</p>
+
+<h2 id="14-6">14.6 检查越多，误报越多</h2>
+
+<p>第一笔代价是误报。23 个检查器里任何一个判错，正常命令都会被拦。固定点迭代剥包装，可能把用户本来想执行的外层命令当成内层命令；路径规则拒绝含变量展开语法的路径，正常的变量路径也用不了；Zsh 危险命令集把 <code>emulate</code> 整条列为危险，从集合的写法看，不用 <code>-c</code> 的合法用法也可能被问。安全团队通常愿意接受这些误报，但用户每天被拦几次，就会开始找绕过办法，或者干脆关掉检查。</p>
+
+<p>第二笔代价是白名单和分类器都可能被绕过。白名单假设列出来的工具永远安全，工具本身出了漏洞，白名单就成了捷径。分类器基于历史行为判断，攻击者可以用一段看起来正常的对话把危险操作包装成常规步骤。系统用快速路径、置信度和拒绝计数降低风险，但没有把它们变成证明。</p>
+
+<p>第三笔代价是维护。Shell 方言在变，Zsh 会加新模块，Bash 会加新语法，攻击者会找新的解析歧义。每加一个检查器，就多一份测试负担和一份误报来源；每删一个检查器，就可能放开一类绕过。这套系统没有“配置好就结束”的状态，它需要持续对抗。</p>
+
+<p>值得抄走的部分是四条：先解析再匹配，别在原始字符串上直接跑正则；比较前先归一化，把引号、转义、换行、包装命令剥到同一种表示；每一层只负责一类判断，层与层之间用明确的 passthrough 协议交接；安全失败时选择拒绝，把“看不懂”当成“不允许”。这四条比任何一条黑名单都更耐用。</p>
+
+<p>如果你要给自己的 Agent 加一层 shell 安全，你会先写黑名单，还是先写解析器？当误报和漏报只能选一个时，你的产品会偏向哪边？</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-13-permission-model/" class="chapter-prev">← 第 13 章：权限模型</a>
       <a href="/2026/05/21/claude-code-15-mcp-protocol/" class="chapter-next">第 15 章：MCP 协议实现 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#命令解析">14.1 命令解析</a><a class="reading-toc-link level-3" href="#引号内容提取">14.1.1 引号内容提取</a><a class="reading-toc-link level-3" href="#命令替换模式检测">14.1.2 命令替换模式检测</a><a class="reading-toc-link level-3" href="#zsh-危险命令集">14.1.3 Zsh 危险命令集</a><a class="reading-toc-link level-3" href="#安全检查编号系统">14.1.4 安全检查编号系统</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#危险命令检测">14.2 危险命令检测</a><a class="reading-toc-link level-3" href="#危险模式列表">14.2.1 危险模式列表</a><a class="reading-toc-link level-3" href="#验证器流水线">14.2.2 验证器流水线</a><a class="reading-toc-link level-3" href="#反转义后门检测">14.2.3 反转义后门检测</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#路径边界校验">14.3 路径边界校验</a><a class="reading-toc-link level-3" href="#路径分层检查">14.3.1 路径分层检查</a><a class="reading-toc-link level-3" href="#toctou-防护">14.3.2 TOCTOU 防护</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-13-permission-model/"><small>← 上一篇</small><span>第 13 章：权限模型</span></a></div><div><a href="/2026/05/21/claude-code-15-mcp-protocol/"><small>下一篇 →</small><span>第 15 章：MCP 协议实现</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#14-1">14.1 先解析，再判断：三种去引号视图</a><a class="reading-toc-link level-2" href="#14-2">14.2 攻击者先绕过的不是规则，是解析器</a><a class="reading-toc-link level-3" href="#14-2-1">Zsh 把攻击面扩大了一圈</a><a class="reading-toc-link level-2" href="#14-3">14.3 检查器流水线只认第一个非 passthrough</a><a class="reading-toc-link level-2" href="#14-4">14.4 路径校验要同时防穿越和 TOCTOU</a><a class="reading-toc-link level-3" href="#14-4-1">层与层的顺序本身是安全决策</a><a class="reading-toc-link level-2" href="#14-5">14.5 18 个文件、23 个检查器怎么组成纵深防御</a><a class="reading-toc-link level-2" href="#14-6">14.6 检查越多，误报越多</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-13-permission-model/"><small>← 上一篇</small><span>第 13 章：权限模型</span></a></div><div><a href="/2026/05/21/claude-code-15-mcp-protocol/"><small>下一篇 →</small><span>第 15 章：MCP 协议实现</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

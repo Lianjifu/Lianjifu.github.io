@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 21 章：性能优化“在 Agent 系统中，性能不仅关乎用户体验，更关乎成本 —— 每一个浪费的 Token 都是真实的金钱。”Claude Code 运行在终端环境中，面对的性能约束与 Web 应用截然不同。它不需要考虑首屏渲染时间，但需要在数十万 Token 的对话中保持流畅的交互。它不需要优化图片加载，但需要控制每次 API 调用的 Token 预算。本章将系统性地分析 Claude C">
+  <meta name="description" content="Agent CLI 的性能问题，大多数不是“某段代码写得不够快”。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 21 章：性能优化">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-21-performance/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 21 章：性能优化“在 Agent 系统中，性能不仅关乎用户体验，更关乎成本 —— 每一个浪费的 Token 都是真实的金钱。”Claude Code 运行在终端环境中，面对的性能约束与 Web 应用截然不同。它不需要考虑首屏渲染时间，但需要在数十万 Token 的对话中保持流畅的交互。它不需要优化图片加载，但需要控制每次 API 调用的 Token 预算。本章将系统性地分析 Claude C">
+<meta property="og:description" content="Agent CLI 的性能问题，大多数不是“某段代码写得不够快”。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,223 +240,190 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 21 章：性能优化</h1>
 
-        <h1>第 21 章：性能优化</h1>
-<blockquote>
-<p>“在 Agent 系统中，性能不仅关乎用户体验，更关乎成本 —— 每一个浪费的 Token 都是真实的金钱。”Claude Code 运行在终端环境中，面对的性能约束与 Web 应用截然不同。它不需要考虑首屏渲染时间，但需要在数十万 Token 的对话中保持流畅的交互。它不需要优化图片加载，但需要控制每次 API 调用的 Token 预算。本章将系统性地分析 Claude Code 的性能优化策略。</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>终端里的 AI Agent 面临一堆独特的性能问题——几十万 token 的对话不能卡、API 调用都是钱、终端渲染不能闪</li><li>每一个浪费的 token 都是成本——性能优化就是省钱</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>启动慢？懒加载 + 并行预取把 300ms 内的每一毫秒都利用起来</li><li>重复计算？三层 Memoization（TTL/Async/LRU）覆盖不同场景</li><li>内部特性泄漏？feature() 编译时 DCE 让外部构建里根本不存在内部代码</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>贯穿整个系统：bootstrap → 消息处理 → API 通信 → 终端渲染，哪哪都有优化空间</li><li>查询引擎里的 token 预算追踪和上下文窗口管理是性能的守门员</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>启动：条件 require() 代替 import，并行预取把 I/O 藏进模块加载窗口</li><li>运行时：memoizeWithTTL 的写透缓存 + 后台刷新 + identity guard 防竞争</li><li>编译时：feature() 宏在 Bun 打包时求值为布尔常量，假分支被整个 tree-shake 掉</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>src/utils/memoize.ts 的三种 memoization，每种都暴露 cache 管理接口</li><li>profileCheckpoint 打点系统在 300ms 启动过程里标记每个阶段耗时</li><li>src/ink/screen.ts 的 CharPool/StylePool/HyperlinkPool 用对象池减少 GC</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：性能重心在编辑器索引层面，用向量加速代码检索而非 token 级优化</li><li><strong>OpenClaw</strong>：模块化加载 + Agent 间任务分配做负载均衡</li><li><strong>Harness Agent</strong>：基础模型的并发控制 + Harness 层缓存重试</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>三层 Memoization 差异化覆盖不同场景</li><li>feature() DCE 零运行时开销且内部代码物理不存在于外部构建</li><li>BQ 数据指导优化方向——不是拍脑袋优化</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="启动优化-并行预取-懒加载">21.1 启动优化 —— 并行预取 + 懒加载</h2>
-<h3 id="bootstrap-状态">21.1.1 Bootstrap 状态</h3>
-<p>Claude Code 的启动状态集中管理在 <code>src/bootstrap/state.ts</code> 中。这个文件开头有一个醒目的注释：<br>这说明团队对全局状态的扩散有明确的警惕。Bootstrap 状态包含：</p>
-<h3 id="条件导入与懒加载">21.1.2 条件导入与懒加载</h3>
-<p>Claude Code 大量使用条件 <code>require()</code> 代替顶层 <code>import</code>，实现真正的懒加载：<br>这种模式的关键优势是：</p>
-<ol>
-<li><strong>启动时间减少</strong> —— 未使用的模块不会被解析和执行2. <strong>内存节省</strong> —— 条件分支中的模块只在需要时占用内存3. <strong>死代码消除</strong> —— <code>feature()</code> 在编译时求值，假分支的 <code>require</code> 被完全移除</li>
-</ol>
-<h3 id="并行初始化">21.1.3 并行初始化</h3>
-<p>启动过程中的独立初始化步骤是并行执行的。例如设置加载、API key 验证、GrowthBook 特性开关拉取可以同时进行：</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>启动优化是&quot;感知性能&quot;的典型应用——不是真的让代码跑得更快，而是让用户感觉更快。并行预取把 I/O 延迟藏在模块加载后面，用户感觉不到。</li>
-<li>三层 Memoization（identity guard → memoize → React Compiler）不是过度优化——每一层解决不同粒度的问题：函数级、模块级、组件级。</li>
-<li>懒加载（require() vs import）的选择既是为了性能也是为了安全——不需要的功能连代码都不加载进产物，比运行时检查更安全。</li>
-<li>优化的第一条原则：先测量再优化。profileCheckpoint 为每次启动生成精确的时间线，告诉工程师哪里慢——不靠猜测靠数据。</li>
-</ul>
-</div><hr>
-<h2 id="运行时优化-memoization-lru-cache">21.2 运行时优化 —— Memoization + LRU Cache</h2>
-<h3 id="三层-memoization-体系">21.2.1 三层 Memoization 体系</h3>
-<p>Claude Code 在 <code>src/utils/memoize.ts</code> 中实现了三种不同特征的 memoization 函数，每种针对不同的使用场景：<br><strong>memoizeWithTTL —— 带 TTL 的写透缓存</strong><br>这个设计的精妙之处在于 <strong>identity guard</strong>。当后台刷新进行中时，如果有人调用了 <code>cache.clear()</code>，新的冷启动会创建一个新条目。后台刷新完成时，<code>cache.get(key) === cached</code> 检查确保不会用旧的刷新结果覆盖新的缓存条目。<br><strong>memoizeWithTTLAsync —— 异步版本</strong><br>异步版本增加了一个关键优化 —— <code>inFlight</code> 去重映射：<br>注释中解释了原因：对于 <code>refreshAndGetAwsCredentials</code> 这样的函数，并发冷启动会导致 N 个 <code>aws sso login</code> 进程同时生成。<code>inFlight</code> 去重确保相同参数只有一个计算在进行中。<br><strong>memoizeWithLRU —— 带 LRU 驱逐的 Memoization</strong><br>注释中有一个重要的历史教训：<br>之前使用 lodash 的 <code>memoize</code>（无限缓存），消息处理函数的缓存增长到 300MB 以上。替换为 LRU 后，缓存被限制在固定大小。</p>
-<h3 id="缓存管理接口">21.2.2 缓存管理接口</h3>
-<p>每种 memoize 都暴露了 <code>cache</code> 管理接口：<br>注意 <code>get</code> 使用的是 <code>peek()</code> 而非 <code>get()</code> —— 观察缓存不应改变 LRU 顺序。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>运行时优化关注的是&quot;系统运行起来之后的性能&quot;——不是启动快，而是持续运行中的响应性。</p>
-<ul>
-<li>三层 Memoization 不是过度设计：identity guard（函数级）、memoize（模块级）、React Compiler（组件级）。</li>
-<li>LRU Cache 假设&quot;最近使用的数据最可能再次被用&quot;——在 Agent 系统中成立。</li>
-<li>对象池减少频繁创建/销毁导致的 GC 压力和渲染抖动。</li>
-<li>核心原则：缓存尽可能靠近数据源——越早缓存，越少重复计算。</li>
-</ul>
-</div><hr>
-<h2 id="feature-flag-编译时死代码消除">21.3 Feature Flag —— 编译时死代码消除</h2>
-<h3 id="feature-宏">21.3.1 feature() 宏</h3>
-<p><code>feature()</code> 是 Claude Code 最重要的编译时优化工具：</p>
-<h3 id="消除效果">21.3.2 消除效果</h3>
-<p>在外部构建中，所有 <code>feature(&#39;ANT_ONLY_FEATURE&#39;)</code> 会被替换为 <code>false</code>，触发 JavaScript 打包器的死代码消除（DCE）。这不仅移除了条件分支内的代码，还移除了仅被该分支引用的 <code>require</code> 目标模块：</p>
-<h3 id="字符串保护">21.3.3 字符串保护</h3>
-<p>敏感字符串（如内部特性名称、UUID）被放入 <code>excluded-strings.txt</code>，确保它们不会出现在外部构建中。<code>feature()</code> 包裹的代码块内的字符串字面量会被自动排除。</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>Feature Flag 在性能层面的作用不只是代码消除——它是&quot;零开销抽象&quot;的工程实践。</p>
-<ul>
-<li>feature() 编译时 DCE 实现真正的零开销——没有 dead code、没有运行时判断、没有多余的字节在产物中。</li>
-<li>对比运行时条件（if/else + process.env）：代码仍然在产物中，分支预测有成本。</li>
-<li>Feature Flag 对构建的影响：不同 flag 组合需要不同的构建产物——CI 需要覆盖更多配置。</li>
-<li>从性能角度看，Feature Flag 是 &quot;用构建复杂度换运行时效率&quot;的经典交易。</li>
-</ul>
-</div><hr>
-<h2 id="prompt-cache-共享机制">21.4 Prompt Cache —— 共享机制</h2>
-<h3 id="api-级缓存">21.4.1 API 级缓存</h3>
-<p>Claude API 支持 Prompt Caching —— 当连续请求的前缀相同时，API 会重用已处理的上下文，大幅减少延迟和成本。Claude Code 的系统提示和工具定义被精心组织以最大化缓存命中：</p>
-<h3 id="cache-break-检测">21.4.2 Cache Break 检测</h3>
-<p><code>src/services/api/promptCacheBreakDetection.ts</code> 追踪缓存命中率。当缓存命中率异常下降时，系统会记录事件并尝试诊断原因：<br>注释中引用了真实数据 —— “BQ 2026-03-01: missing this made 20% of tengu_prompt_cache_break events false positives”，说明缓存检测的精确度直接影响诊断的可靠性。</p>
-<h3 id="cachesafeparams">21.4.3 CacheSafeParams</h3>
-<p>分叉 Agent（如压缩 Agent）需要使用与父进程相同的缓存参数以命中缓存：</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>undefined</p>
-</div><hr>
-<h2 id="token-预算-控制策略">21.5 Token 预算 —— 控制策略</h2>
-<h3 id="token-追踪">21.5.1 Token 追踪</h3>
-<p>Bootstrap 状态中维护了精细的 Token 统计：<br>REPL 在每个轮次中追踪输出 Token：</p>
-<h3 id="上下文窗口管理">21.5.2 上下文窗口管理</h3>
-<p>上下文窗口是最关键的 Token 预算。其管理涉及多个层次：</p>
-<h3 id="成本控制">21.5.3 成本控制</h3>
-<p>REPL 集成了成本阈值对话框：<br>当会话成本达到预设阈值时，系统暂停并要求用户确认是否继续。这是防止意外高额成本的安全网。</p>
-<h3 id="token-估算">21.5.4 Token 估算</h3>
-<p>精确的 Token 计数需要调用 tokenizer，代价较高。Claude Code 使用估算函数加速常见操作：<br>估算函数使用字符数/4 的经验公式（英文平均每个 Token 约 4 个字符），在需要精确计数时才调用完整的 tokenizer。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<p>Token 预算控制是性能优化的&quot;经济视角&quot;——不是代码跑多快，而是 token 花多少。</p>
-<ul>
-<li>Token 是 AI Agent 系统的&quot;货币&quot;——所有操作都消耗 token，预算是&quot;不能超支&quot;的硬约束。</li>
-<li>中文 token 估算偏差是中文用户独有的性能问题——中文字符占 token 比率和英文不同。</li>
-<li>Token 预算的控制策略决定了&quot;当预算不足时先牺牲什么&quot;——是先压缩历史还是先降级模型。</li>
-<li>从性能角度看，Token 预算控制比代码优化更重要——一个无限制的循环比一段慢的代码贵得多。</li>
-</ul>
-</div><hr>
-<h2 id="渲染性能">21.6 渲染性能</h2>
-<h3 id="fps-追踪">21.6.1 FPS 追踪</h3>
-<p>Claude Code 追踪终端渲染的帧率指标。当帧率下降时，可以通过 DevBar 查看诊断信息。</p>
-<h3 id="对象池">21.6.2 对象池</h3>
-<p><code>src/ink/screen.ts</code> 中的 <code>CharPool</code>、<code>StylePool</code>、<code>HyperlinkPool</code> 使用对象池模式，避免每帧创建大量临时对象导致 GC 压力。</p>
-<h3 id="usedeferredvalue">21.6.3 useDeferredValue</h3>
-<p>REPL 使用 React 18 的 <code>useDeferredValue</code> 延迟非关键更新：</p>
-<div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>渲染性能关注的是&quot;终端 UI 刷新有多快&quot;——Ink 组件树的 diff 和终端 I/O 优化。</p>
-<ul>
-<li>差异化输出（diff output）不是渲染&quot;当前状态&quot;，而是计算&quot;当前状态和上一状态的差异&quot;，只输出变化。</li>
-<li>批量更新合并多个状态变更——不是每次状态变化都渲染，而是在帧同步点统一渲染。</li>
-<li>对象池复用组件实例减少频繁创建/销毁——终端渲染中不需要每次都新建虚拟节点。</li>
-<li>React Compiler 的自动 memoization 在这里也起作用——不需要渲染的组件不会被渲染。</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<p>Claude Code 的性能优化体系展现了一种务实的工程哲学。<code>memoizeWithTTL</code> 的写透缓存策略、<code>feature()</code> 的编译时死代码消除、三层 memoization 的差异化设计 —— 每一种优化都针对具体的性能瓶颈。<br>最深刻的教训来自真实数据：lodash memoize 的 300MB 内存泄漏引出了 LRU 限制，1,279 个异常会话引出了断路器，20% 的缓存误报引出了压缩后的基线重置。性能优化不是猜测游戏，而是数据驱动的工程实践。</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-gantt
-    title Claude Code 启动时间线
-    dateFormat X
-    axisFormat %L ms
+<p>Agent CLI 的性能问题，大多数不是“某段代码写得不够快”。启动慢，通常是因为关键路径上塞了太多可以不做的初始化；对话久了变卡，通常是因为重复计算没有缓存，或者每帧都在重建本可以复用的对象；API 成本高，通常是因为请求前缀不稳定，缓存命不中。真正有效的优化，几乎都是在减少工作量、共享结果、把不必要的事情移出关键路径。“把循环写快一点”排在很后面。</p>
 
-    section 串行
-    CLI 参数解析      :a1, 0, 10
-    配置文件加载       :a2, after a1, 20
+<p>性能优化的顺序应该按“钱花在哪里”排：启动阶段先问哪些工作可以不进关键路径，运行时缓存按一致性要求分层，编译期 <code>feature()</code> 让不该存在的代码消失，Prompt Cache 和 Token 预算避免重复付费，渲染层最后才考虑少画。每一层都在减少工作量，而不是把循环写快。</p>
 
-    section 并行
-    API Key 验证      :b1, after a2, 50
-    GrowthBook 拉取   :b2, after a2, 40
-    MCP 服务器连接     :b3, after a2, 60
-    插件加载          :b4, after a2, 30
+<h2 id="21-1">21.1 启动优化的核心是把工作移出关键路径</h2>
 
-    section 渲染
-    React 树挂载      :c1, after b3, 30</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-stateDiagram-v2
-    [*] --&gt; ColdMiss: 首次调用
-    ColdMiss --&gt; Fresh: 计算并缓存（阻塞）
-    Fresh --&gt; Fresh: TTL 内调用 → 返回缓存
-    Fresh --&gt; Stale: TTL 过期
-    Stale --&gt; Refreshing: 调用 → 返回旧值 + 后台刷新
-    Refreshing --&gt; Fresh: 刷新完成
-    Refreshing --&gt; ColdMiss: 刷新失败 → 删除缓存</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    subgraph "源码"
-        A[REPL.tsx]
-        A --&gt; B{feature VOICE_MODE}
-        B --&gt;|true| C[voice/module.js]
-        B --&gt;|false| D[空实现]
-        A --&gt; E{feature COORDINATOR}
-        E --&gt;|true| F[coordinator/module.js]
-        E --&gt;|false| G[空实现]
-    end
+<p><code>src/bootstrap/state.ts</code> 大约 1760 行，管理会话 ID、全局计数器、成本追踪这些启动期状态。文件开头有一条醒目的注释，提醒不要把全局状态继续扩散。这个提醒本身就说明启动优化的第一个难点：状态越多，初始化顺序越难理清，越容易把本可以延后的工作放到第一帧之前。Claude Code 的做法是把启动拆成“必须现在做”和“可以晚点做”两类，后者用懒初始化和条件导入推到真正需要的时候。Bootstrap 状态里的昂贵字段也不是一次性全构造，常用的轻量字段先就位，重的用 getter 延迟到最后一次真正读取时。</p>
 
-    subgraph "外部构建产物"
-        A2[REPL.tsx]
-        A2 --&gt; D2[空实现]
-        A2 --&gt; G2[空实现]
-    end
+<p>终端应用的第一帧只需要很少的东西：命令行参数、基础配置、身份状态、初始消息。MCP 服务器连接、插件加载、GrowthBook 特性开关、遥测初始化这些工作，完全可以放到界面显示之后。它们仍然要做，只是不再阻塞用户看到输入框。条件 <code>require()</code> 在这里起的作用比顶层 <code>import</code> 更彻底：模块不在启动时解析和执行，未使用的分支在构建时就被删掉，内存和解析时间都省下来。</p>
 
-    subgraph "内部构建产物"
-        A3[REPL.tsx]
-        A3 --&gt; C3[voice/module.js]
-        A3 --&gt; F3[coordinator/module.js]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph LR
-    subgraph "请求 1"
-        S1[系统提示&lt;br/&gt;★ 缓存写入]
-        T1[工具定义&lt;br/&gt;★ 缓存写入]
-        M1[消息历史]
-        N1[新消息]
-    end
+<pre><code class="language-typescript">// 按本章描述的懒初始化与并行预取还原的骨架，不是逐字源码
+let settingsPromise: Promise&lt;Settings&gt; | undefined
 
-    subgraph "请求 2"
-        S2[系统提示&lt;br/&gt;★ 缓存命中]
-        T2[工具定义&lt;br/&gt;★ 缓存命中]
-        M2[消息历史&lt;br/&gt;★ 部分命中]
-        N2[新消息]
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    CW[上下文窗口 200K]
-    CW --&gt; SP[系统提示&lt;br/&gt;~2-5K tokens]
-    CW --&gt; Tools[工具定义&lt;br/&gt;~10-20K tokens]
-    CW --&gt; History[消息历史&lt;br/&gt;可变]
-    CW --&gt; Output[输出预留&lt;br/&gt;~20K tokens]
-    CW --&gt; Buffer[安全缓冲&lt;br/&gt;~13K tokens]
+function getSettings(): Promise&lt;Settings&gt; {
+  settingsPromise ??= loadSettings()
+  return settingsPromise
+}
 
-    History --&gt; |超过阈值| AutoCompact[自动压缩]
-    History --&gt; |微压缩| MicroCompact[Snip 旧工具输出]</div>
+async function bootstrap() {
+  const [settings, auth] = await Promise.all([
+    getSettings(),
+    validateApiKey(),
+  ])
+  renderFirstFrame({ settings, auth })
+  void prefetchGrowthBook()
+  void connectMcpServers()
+}</code></pre>
 
+<p>并行初始化把互不依赖的 I/O 叠在一起。设置加载、API key 验证、特性开关拉取如果串行执行，总耗时是三者之和；并行之后，总耗时接近最慢的那一个。<code>profileCheckpoint</code> 在启动过程里打点，把每个阶段的耗时记下来，优化才有依据。没有这层测量，团队只能凭感觉猜“是不是 MCP 连接拖慢了启动”，很容易优化错地方。</p>
+
+<table>
+  <thead>
+    <tr><th>工作</th><th>是否在关键路径</th><th>处理方式</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>CLI 参数解析、基础配置</td><td>是</td><td>同步完成，第一帧之前必须就绪</td></tr>
+    <tr><td>API key 验证、设置加载</td><td>是，但可并行</td><td>与彼此重叠，等最慢的一项</td></tr>
+    <tr><td>MCP 连接、插件加载</td><td>否</td><td>界面显示后后台进行</td></tr>
+    <tr><td>GrowthBook、遥测</td><td>否</td><td>预取或延迟，不阻塞首帧</td></tr>
+  </tbody>
+</table>
+
+<p>移出关键路径也有代价。懒初始化让启动顺序不再是代码从上到下的顺序，读代码时要追“谁第一次调用了这个 getter”；并行初始化要求依赖关系明确，如果两个任务其实共享同一个可变状态，叠在一起就会出竞态；后台任务失败时，错误出现的时机比串行更晚，用户可能已经输入了一半才发现 MCP 没连上。启动优化不是免费的时间旅行，它把复杂度从“等待”转移到了“时序”。</p>
+
+<h3 id="21-1-1">并行之前先画依赖图</h3>
+
+<p>哪些工作能并行，不由代码位置决定，而由依赖关系决定。设置加载和 API key 验证可以重叠，因为它们读的是不同的来源；MCP 连接依赖设置里的服务器配置，就不能无条件提前。Claude Code 把这层关系藏在启动编排里，读代码时要顺着 <code>await</code> 和 <code>void</code> 看：被 <code>await</code> 的是关键路径，被 <code>void</code> 丢出去的是后台任务。这个区分比“用了 Promise.all 就是并行”更接近真实行为。</p>
+
+<h2 id="21-2">21.2 缓存按一致性要求分层，不是所有 memoize 都叫缓存</h2>
+
+<p><code>src/utils/memoize.ts</code> 提供了三种 memoization，分别对应不同的数据新鲜度要求。第一种是带 TTL 的写透缓存：调用时先返回缓存值，TTL 过期后在后台刷新，下次调用拿到新值。第二种是异步版本，在第一种之上加了 in-flight 去重，保证相同参数的并发冷启动只计算一次。第三种是带 LRU 驱逐的缓存，用来限制内存上限。三者对应三种不同的正确性契约，不能当成同一件事的三种写法。</p>
+
+<pre><code class="language-typescript">// 按本章描述的 TTL 缓存与 identity guard 还原的骨架，不是逐字源码
+function memoizeWithTTL&lt;K, V&gt;(fn: (key: K) =&gt; V, ttlMs: number) {
+  const cache = new Map&lt;K, { value: V; expiresAt: number }&gt;()
+  return (key: K): V =&gt; {
+    const cached = cache.get(key)
+    if (cached &amp;&amp; Date.now() &lt; cached.expiresAt) return cached.value
+    const value = fn(key)
+    cache.set(key, { value, expiresAt: Date.now() + ttlMs })
+    return value
+  }
+}</code></pre>
+
+<p>真实实现比这段骨架多一个关键检查：后台刷新完成时，要确认 <code>cache.get(key) === cached</code>，也就是当初发起刷新的那个条目还在缓存里，没有被 <code>cache.clear()</code> 或新的冷启动替换掉。这个 identity guard 解决的是“清空缓存”和“后台刷新”之间的竞争。没有它，一次旧的刷新结果可能覆盖刚刚建立的新条目，缓存看起来生效了，实际返回的是过期数据。这类 bug 很难复现，因为要刚好卡在刷新窗口里。</p>
+
+<p>异步版本多一个 <code>inFlight</code> 映射。注释里举的例子很具体：<code>refreshAndGetAwsCredentials</code> 这类函数如果并发冷启动，会同时拉起 N 个 <code>aws sso login</code> 进程，用户会看到一堆登录窗口。<code>inFlight</code> 让相同参数的调用共享同一个 Promise，后来者等第一个结果，而不是自己再算一遍。这个优化不只是省 CPU，它改变的是副作用的次数。对有外部副作用的函数，去重是正确性要求，不是性能技巧。</p>
+
+<table>
+  <thead>
+    <tr><th>缓存类型</th><th>适用场景</th><th>主要风险</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><code>memoizeWithTTL</code></td><td>读多写少、能接受短暂旧值</td><td>过期窗口内返回旧数据，刷新竞争要靠 identity guard</td></tr>
+    <tr><td><code>memoizeWithTTLAsync</code></td><td>异步计算、并发冷启动有副作用</td><td>去重键设计错误会共享不该共享的结果</td></tr>
+    <tr><td><code>memoizeWithLRU</code></td><td>结果集可能无限增长、内存必须封顶</td><td>驱逐后重新计算，命中率依赖访问局部性</td></tr>
+  </tbody>
+</table>
+
+<p>LRU 的引入有一个很实际的历史教训：之前用 lodash 的 <code>memoize</code>，缓存没有上限，消息处理函数的缓存增长到 300MB 以上。换成 LRU 之后，内存被限制在固定大小。这个例子说明缓存的边界最终落在“最坏情况下能占多少”，这比“要不要缓存”更难回答。另外，缓存管理接口里的 <code>get</code> 用的是 <code>peek()</code> 而不是 <code>get()</code>，因为观察缓存不应该改变 LRU 顺序；一次调试或监控读取，不该把一条原本要被驱逐的条目救回来。</p>
+
+<h3 id="21-2-1">三层缓存解决的是三个粒度</h3>
+
+<p>函数级缓存记住一次计算的输入输出，模块级缓存记住跨调用的派生数据，组件级缓存由 React Compiler 自动完成，避免不必要的重渲染。三层叠在一起，效果是同一个值不会在三个粒度上被重复计算。但层数越多，失效路径越复杂：函数缓存过期了，组件缓存可能还拿着旧引用；模块缓存清了，函数缓存里的派生值还在。读这套代码时，要先问“这个值的新鲜度由哪一层负责”，再决定清哪一层。</p>
+
+<h2 id="21-3">21.3 feature() 把运行时分支变成构建期事实</h2>
+
+<p><code>feature()</code> 是编译期宏，不是运行时配置。Bun 打包时把它求值成布尔常量，假分支被 tree-shake 掉，分支里 <code>require</code> 的目标模块也不会进入产物。效果比运行时开关彻底得多：运行时开关的代码仍然在包里，只是不执行；编译期消除之后，代码物理上不存在。这也是为什么不同构建的体积差异会很大，内部构建包含语音、协调器、实验特性，外部构建里这些模块根本不存在。</p>
+
+<pre><code class="language-typescript">// 按本章描述的 feature 条件导入还原的骨架，不是逐字源码
+const voice = feature('VOICE_MODE')
+  ? require('./voice')
+  : emptyVoiceModule
+
+const coordinator = feature('COORDINATOR')
+  ? require('./coordinator')
+  : emptyCoordinatorModule</code></pre>
+
+<p>这个模式对启动也有好处。被消除的模块不需要解析、不需要执行、不需要分配内存，启动时自然少一块工作。它同时是一种边界：内部特性的模块名、接口、依赖关系不会出现在外部构建里。调用方拿到的是一个空实现：类型对得上，行为却退化成无操作。源码里读到的完整功能集，不等于发布产物里的功能集；讨论行为之前，必须先确认构建打开了哪些 feature。</p>
+
+<p>字符串保护是 DCE 的补丁。代码被删掉，不代表字符串一定被删掉：特性名、内部 UUID、错误信息可能以字面量形式留在包、source map 或诊断输出里。<code>excluded-strings.txt</code> 把这些敏感字符串列出来，确保它们不会出现在外部构建中。<code>feature()</code> 包裹的代码块里的字符串字面量也会被自动排除。这个机制的必要性在于，DCE 针对的是控制流和模块引用，不保证清理所有数据；安全边界要靠额外的字符串清单来兜。</p>
+
+<p>编译期分支意味着不同构建是不同的程序。外部构建里不存在的功能，测试覆盖不到；内部构建里通过的路径，外部构建可能因为空实现而表现不同。CI 要为不同的 flag 组合准备构建和测试，发布前还要确认字符串清单没有漏。性能上用构建复杂度换了运行时效率，这笔交易在“内部特性多、发布包要干净”的产品里划算，在只有一个发行版的小工具里就没必要。</p>
+
+<h2 id="21-4">21.4 Prompt Cache 和 Token 预算都在处理同一件事：别为同一段上下文付两次钱</h2>
+
+<p>Claude API 的 Prompt Cache 按前缀匹配：连续请求如果开头一段完全相同，API 可以复用已经处理过的上下文，降低延迟和成本。Claude Code 把系统提示和工具定义放在请求前部，并尽量保持顺序稳定，就是为了让这段前缀命中。任何早期内容的改动，比如系统提示多了一句、工具定义换了顺序，都可能让后面的缓存一起失效。缓存不是“打开了就生效”，它要求请求结构本身稳定。</p>
+
+<div class="mermaid">
+flowchart LR
+  A["系统提示 稳定"] --> B["工具定义 稳定"]
+  B --> C["历史消息 逐步增长"]
+  C --> D["新消息"]
+  D --> E["API 前缀匹配"]
+  E --> F["命中部分复用"]
+</div>
+
+<p><code>src/services/api/promptCacheBreakDetection.ts</code> 负责追踪缓存命中率。命中率异常下降时，系统记录事件并尝试诊断原因。这里有一个来自真实数据的教训：注释里提到，漏掉某个判断让 20% 的 <code>tengu_prompt_cache_break</code> 事件变成误报。缓存检测的难点在于，“前缀变了”不等于“缓存坏了”。</p>
+
+<p>压缩会合法地重写历史，Fork 会合法地换一段上下文，检测器必须知道这些正常变化，否则会把它们当成故障。压缩之后重置基线，就是为了让检测重新对齐。</p>
+
+<p>Fork 场景更微妙。第 11 章讲过子 Agent 如何克隆父上下文，这里只接它的缓存部分：分叉出来的 Agent 如果要用同一段缓存，请求参数必须和父进程一致，包括系统提示、工具定义、模型这些构成前缀的东西。<code>CacheSafeParams</code> 就是把这组参数固定下来，确保分叉请求的前缀稳定。如果子 Agent 自己改系统提示或工具顺序，缓存会立刻断掉，分叉的成本优势就没了。缓存在这里不只是性能优化，它反过来约束了 Fork 的实现方式。</p>
+
+<pre><code class="language-typescript">// 按本章描述的请求前缀与 CacheSafeParams 还原的骨架，不是逐字源码
+type CacheSafeParams = {
+  systemPrompt: string
+  tools: ToolSchema[]
+  model: string
+}
+
+function buildRequest(params: CacheSafeParams, messages: Message[]) {
+  return {
+    system: params.systemPrompt,
+    tools: params.tools,
+    model: params.model,
+    messages,
+  }
+}</code></pre>
+
+<p>Token 预算和缓存是一体两面。缓存关心“哪些前缀可以复用”，预算关心“这次请求还能带多少上下文”。Bootstrap 状态里维护 token 统计，REPL 在每个轮次结束后检查累计输出是否超过预算。上下文窗口不是无限的，系统提示、工具定义、历史消息、输出预留和安全缓冲要一起算。</p>
+
+<p>历史超过阈值就触发自动压缩，工具输出过长就用微压缩或 snip 截断。成本达到阈值时，<code>CostThresholdDialog</code> 暂停会话，让用户确认是否继续。</p>
+
+<p>Token 估算也在这一层。精确计数要跑 tokenizer，代价不低；常见操作先用字符数除以 4 的经验公式估算，英文大致是每 token 四字符。这个公式对中文会偏，因为中文字符和 token 的比例与英文不同。需要精确计费或判断硬上限时，仍然要调用真正的 tokenizer。估算的边界要写清楚：它适合快速判断“大概还剩多少”，不适合作为计费依据。</p>
+
+<h3 id="21-4-1">缓存检测要区分“变慢”和“变贵”</h3>
+
+<p>缓存未命中会同时影响延迟和成本，但两者的严重程度不同。一次未命中可能只是多花一点钱，连续未命中才说明前缀结构被破坏了。检测器如果把单次波动当成故障，会产生大量误报；如果只看成本不看命中率，又会漏掉“命中但前缀变短”的情况。这也是为什么缓存诊断需要基线，需要知道正常压缩和正常 Fork 长什么样。没有这层上下文，指标只能告诉你“变了”，不能告诉你“为什么变”。</p>
+
+<h2 id="21-5">21.5 渲染性能靠少画和复用，不靠更快的循环</h2>
+
+<p>终端渲染的成本主要在 I/O 和布局，不在 JavaScript 循环。Claude Code 追踪 FPS，并通过 DevBar 暴露诊断信息；帧率下降时，先看是布局变复杂了、消息变多了，还是每帧写了太多字节。对象池是另一项措施：<code>CharPool</code>、<code>StylePool</code>、<code>HyperlinkPool</code> 复用字符、样式和超链接对象，减少每帧的分配和垃圾回收。GC 暂停在终端里表现为掉帧，用户看到的是光标跳动或内容闪烁。</p>
+
+<p><code>useDeferredValue</code> 解决的是优先级问题。输入框的按键回显必须立即更新，消息列表的 Markdown 重排、搜索高亮可以晚一帧。把后者标记为可延迟更新，React 会先处理紧急更新，再在空闲时追上来。终端没有浏览器的 60 帧预算，但按键延迟照样直接影响操作手感。延迟更新让输入不被大块内容阻塞，代价是界面可能短暂显示旧值。</p>
+
+<pre><code class="language-typescript">// 按本章描述的延迟更新还原的骨架，不是逐字源码
+function MessageArea({ messages }: { messages: Message[] }) {
+  const deferredMessages = useDeferredValue(messages)
+  const isStale = deferredMessages !== messages
+  return &lt;VirtualMessageList messages={deferredMessages} dimmed={isStale} /&gt;
+}</code></pre>
+
+<p>差异输出和批量更新是渲染层的另外两根支柱。第 19 章讲过 <code>writeDiffToTerminal</code> 只写变化的单元格，这里补它的性能含义：终端每次写入都是系统调用，减少字节数就是减少等待。批量更新则把一帧内的多次状态变更合并成一次提交，避免“改一个字就重排整棵树”。对象池、差异输出、延迟更新、批量提交，四件事都在做同一件事：让每一帧的工作量可预测。</p>
+
+<h2 id="21-6">21.6 性能优化的代价，是让正确性和可读性都更难验证</h2>
+
+<p>缓存让正确性更难验证。TTL 缓存返回的是旧值，测试要覆盖过期窗口；identity guard 的竞争只在特定时序出现；LRU 驱逐会让原本命中的调用突然重新计算。每一个缓存都增加了一条“什么时候会不一致”的路径，而这些路径往往不在主流程的测试里。缓存越多，越需要明确的失效协议和可观测的命中率，否则性能提升会以偶发 bug 的形式还回来。</p>
+
+<p>DCE 让不同发行版行为不同。外部构建里不存在的模块，测试覆盖不到；内部构建里通过的路径，外部构建可能因为空实现而走另一条分支。字符串保护还要求维护一份清单，漏掉一个名字就可能把内部信息带出去。这些成本不会出现在性能报表里，但会出现在发布评审和安全审计里。性能优化从来不是单方面的收益，它把成本从运行时转移到了构建、测试和维护。</p>
+
+<p>过度优化还会让代码难读。一个函数如果同时有 TTL 缓存、in-flight 去重、LRU 驱逐和 identity guard，读它的人要先理解四层时序，才能看懂业务逻辑。性能代码应该尽量局部化：缓存放在数据边界，不要散落在业务分支里；延迟更新放在渲染入口，不要在每个子组件里各写一套；对象池只用在真正热的那一层。能用一个清晰缓存解决的问题，不要用三个互相嵌套的缓存。</p>
+
+<p>值得抄走的是三条判断。第一，先测量再优化：没有 <code>profileCheckpoint</code> 这样的时间线，优化就是猜。第二，缓存必须有边界：TTL、LRU、in-flight 去重各自解决一种失效模式，选之前先问“最坏情况下会占多少内存、会旧多久”。第三，把 Prompt 前缀当成接口契约：系统提示、工具定义、Fork 参数一旦被缓存依赖，就不能随手改顺序。反过来说，如果产品只有单轮调用、上下文很小、构建也只有一种，三层缓存和编译期 DCE 的收益很难覆盖复杂度，先把明显重复的工作删掉更划算。</p>
+
+<p>你上一次做性能优化，删掉的是代码，还是加了一层缓存？如果加的是缓存，你能说清它在最坏情况下会旧多久、占多少内存、什么时候失效吗？我更愿意先看到一张“哪些工作可以不做”的清单，再看缓存设计。你在 Agent 系统里遇到过的最大性能问题，是启动、上下文，还是渲染？</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-20-repl/" class="chapter-prev">← 第 20 章：REPL 实现</a>
       <a href="/2026/05/21/claude-code-22-testing/" class="chapter-next">第 22 章：测试策略 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#启动优化-并行预取-懒加载">21.1 启动优化 —— 并行预取 + 懒加载</a><a class="reading-toc-link level-3" href="#bootstrap-状态">21.1.1 Bootstrap 状态</a><a class="reading-toc-link level-3" href="#条件导入与懒加载">21.1.2 条件导入与懒加载</a><a class="reading-toc-link level-3" href="#并行初始化">21.1.3 并行初始化</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#运行时优化-memoization-lru-cache">21.2 运行时优化 —— Memoization + LRU Cache</a><a class="reading-toc-link level-3" href="#三层-memoization-体系">21.2.1 三层 Memoization 体系</a><a class="reading-toc-link level-3" href="#缓存管理接口">21.2.2 缓存管理接口</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#feature-flag-编译时死代码消除">21.3 Feature Flag —— 编译时死代码消除</a><a class="reading-toc-link level-3" href="#feature-宏">21.3.1 feature() 宏</a><a class="reading-toc-link level-3" href="#消除效果">21.3.2 消除效果</a><a class="reading-toc-link level-3" href="#字符串保护">21.3.3 字符串保护</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#prompt-cache-共享机制">21.4 Prompt Cache —— 共享机制</a><a class="reading-toc-link level-3" href="#api-级缓存">21.4.1 API 级缓存</a><a class="reading-toc-link level-3" href="#cache-break-检测">21.4.2 Cache Break 检测</a><a class="reading-toc-link level-3" href="#cachesafeparams">21.4.3 CacheSafeParams</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#token-预算-控制策略">21.5 Token 预算 —— 控制策略</a><a class="reading-toc-link level-3" href="#token-追踪">21.5.1 Token 追踪</a><a class="reading-toc-link level-3" href="#上下文窗口管理">21.5.2 上下文窗口管理</a><a class="reading-toc-link level-3" href="#成本控制">21.5.3 成本控制</a><a class="reading-toc-link level-3" href="#token-估算">21.5.4 Token 估算</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#渲染性能">21.6 渲染性能</a><a class="reading-toc-link level-3" href="#fps-追踪">21.6.1 FPS 追踪</a><a class="reading-toc-link level-3" href="#对象池">21.6.2 对象池</a><a class="reading-toc-link level-3" href="#usedeferredvalue">21.6.3 useDeferredValue</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-20-repl/"><small>← 上一篇</small><span>第 20 章：REPL 实现</span></a></div><div><a href="/2026/05/21/claude-code-22-testing/"><small>下一篇 →</small><span>第 22 章：测试策略</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#21-1">21.1 启动优化的核心是把工作移出关键路径</a><a class="reading-toc-link level-3" href="#21-1-1">并行之前先画依赖图</a><a class="reading-toc-link level-2" href="#21-2">21.2 缓存按一致性要求分层，不是所有 memoize 都叫缓存</a><a class="reading-toc-link level-3" href="#21-2-1">三层缓存解决的是三个粒度</a><a class="reading-toc-link level-2" href="#21-3">21.3 feature() 把运行时分支变成构建期事实</a><a class="reading-toc-link level-2" href="#21-4">21.4 Prompt Cache 和 Token 预算都在处理同一件事：别为同一段上下文付两次钱</a><a class="reading-toc-link level-3" href="#21-4-1">缓存检测要区分“变慢”和“变贵”</a><a class="reading-toc-link level-2" href="#21-5">21.5 渲染性能靠少画和复用，不靠更快的循环</a><a class="reading-toc-link level-2" href="#21-6">21.6 性能优化的代价，是让正确性和可读性都更难验证</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-20-repl/"><small>← 上一篇</small><span>第 20 章：REPL 实现</span></a></div><div><a href="/2026/05/21/claude-code-22-testing/"><small>下一篇 →</small><span>第 22 章：测试策略</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>

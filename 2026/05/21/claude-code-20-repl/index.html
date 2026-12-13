@@ -20,12 +20,12 @@
 
 
 
-  <meta name="description" content="第 20 章：REPL 实现“REPL —— Read-Eval-Print Loop，一个看似简单的概念，在 Agent 系统中却演化为一个包含查询循环、权限协商、推测执行、多 Agent 路由的复杂有机体。”src/screens/REPL.tsx 是 Claude Code 的主界面组件，5000+ 行代码使其成为整个代码库中最大的单个文件。它不仅仅是一个“输入-输出“界面，而是整个应用的中">
+  <meta name="description" content="看到 src/screens/REPL.tsx 有 5000 多行，第一反应通常是“为什么不拆”。这个判断太省事。">
 <meta property="og:type" content="article">
 <meta property="og:title" content="第 20 章：REPL 实现">
 <meta property="og:url" content="http://lianjifu.cn/2026/05/21/claude-code-20-repl/index.html">
 <meta property="og:site_name" content="LianJiFu'blogs">
-<meta property="og:description" content="第 20 章：REPL 实现“REPL —— Read-Eval-Print Loop，一个看似简单的概念，在 Agent 系统中却演化为一个包含查询循环、权限协商、推测执行、多 Agent 路由的复杂有机体。”src/screens/REPL.tsx 是 Claude Code 的主界面组件，5000+ 行代码使其成为整个代码库中最大的单个文件。它不仅仅是一个“输入-输出“界面，而是整个应用的中">
+<meta property="og:description" content="看到 src/screens/REPL.tsx 有 5000 多行，第一反应通常是“为什么不拆”。这个判断太省事。">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
 <meta property="article:published_time" content="2026-05-21T10:00:00.000Z">
@@ -240,258 +240,210 @@
 
         </div>
       </header><div class="article-reading-layout"><div class="post-body" itemprop="articleBody">
+<h1>第 20 章：REPL 实现</h1>
 
-        <h1>第 20 章：REPL 实现</h1>
-<blockquote>
-<p>“REPL —— Read-Eval-Print Loop，一个看似简单的概念，在 Agent 系统中却演化为一个包含查询循环、权限协商、推测执行、多 Agent 路由的复杂有机体。”<code>src/screens/REPL.tsx</code> 是 Claude Code 的主界面组件，5000+ 行代码使其成为整个代码库中最大的单个文件。它不仅仅是一个“输入-输出“界面，而是整个应用的中枢神经系统 —— 管理着消息流、工具调用、权限协商、会话恢复、多 Agent 协调等几乎所有核心功能。本章将解构这一巨型组件的内部结构。</p>
-</blockquote>
-<table class="guide-card collapsed">
-<thead>
-<tr>
-<th>思考维度</th>
-<th>内容</th>
-</tr>
-</thead>
-<tbody>
-<tr class="guide-card-header"><td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td></tr><tr>
-<td><strong>它为什么存在</strong></td>
-<td><ul><li>REPL 是 Claude Code 的主界面——5000+ 行代码让它成了整个代码库里最大的单文件</li><li>它不只是一个输入输出界面，是整个应用的中枢神经系统</li></ul></td>
-</tr>
-<tr>
-<td><strong>它解决什么问题</strong></td>
-<td><ul><li>管理消息流的双向管道：用户输入往下走、模型响应往上走、工具结果往侧边走——全得经过 REPL</li><li>权限确认可能来自本地 UI 也可能来自远程 Bridge——用 claim() 机制在两者间竞赛，先回的先得</li><li>推测执行：你在打字的时候系统已经在后台猜你要干啥了</li></ul></td>
-</tr>
-<tr>
-<td><strong>它在系统中的位置</strong></td>
-<td><ul><li>整个应用的门面——所有子组件（PromptInput、VirtualMessageList、PermissionRequest、TaskList）都由它协调</li><li>会话恢复、token 预算、推测执行——这些横切关注点都在 REPL 里集成</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何工作</strong></td>
-<td><ul><li>查询循环：用户输入 → 预解引用 → 构建上下文 → 调 API → 流式响应 → 执行工具 → 检查压缩</li><li>权限请求通过 claim() 机制在本地 UI 和远程通道间竞赛——就像分布式选举</li><li>推测执行在用户输入时后台预跑可能用到的工具</li></ul></td>
-</tr>
-<tr>
-<td><strong>它如何实现</strong></td>
-<td><ul><li>src/screens/REPL.tsx 5000+ 行，大量用 feature() 宏做条件编译</li><li>PromptInput 有 21 个文件，Vim 模式的状态机堪比嵌入式 mini-vim</li><li>会话恢复集成了一整套流程：加载历史 → 重建缓存 → 恢复 Agent 上下文</li></ul></td>
-</tr>
-<tr>
-<td><strong>不同平台如何做</strong></td>
-<td><ul><li><strong>Cursor Agent</strong>：用 VS Code WebView 面板当 Chat 界面，没有 TUI 渲染</li><li><strong>OpenClaw</strong>：REPL 大概 1000 行，功能简单不少——没有推测执行和 token 预算</li><li><strong>Harness Agent</strong>：纯 Web Dashboard + REST API，没有终端交互</li></ul></td>
-</tr>
-<tr>
-<td><strong>优势是什么？</strong></td>
-<td><ul><li><strong>优势</strong><ul><li>5000+ 行单文件集中体现 Agent 系统的完整复杂度</li><li>Vim 模式状态机媲美编辑器级输入体验</li><li>推测执行 + token 预算这些前沿特性都深度集成了</li></ul></li></ul></td>
-</tr>
-</tbody></table>
-<hr>
-<h2 id="repl-组件-5000-行主界面的结构">20.1 REPL 组件 —— 5000 行主界面的结构</h2>
-<h3 id="导入分析">20.1.1 导入分析</h3>
-<p>REPL 组件的导入列表本身就是一份架构文档。仅前 200 行就导入了超过 100 个模块：</p>
-<h3 id="条件导入与死代码消除">20.1.2 条件导入与死代码消除</h3>
-<p>REPL 大量使用 <code>feature()</code> 宏进行条件导入，确保内部特性不泄露到外部构建：<br>这种模式的精妙之处在于：当 <code>feature(&#39;VOICE_MODE&#39;)</code> 在编译时为 <code>false</code> 时，整个 <code>require</code> 分支被消除，相关模块根本不会进入产品包。替代的空实现保持了类型兼容性，调用方无需任何条件判断。</p>
-<h3 id="组件结构">20.1.3 组件结构</h3>
-<p>REPL 的渲染输出可以分解为以下布局结构：</p>
-<div class="thinking-note"><h3 id="思考笔记">思考笔记</h3>
-<ul>
-<li>5000+ 行的主 REPL 组件是真正的&quot;万法归宗&quot;——查询引擎、工具系统、权限模型、消息系统、渲染管线，所有子系统的最终输出都汇集到这里渲染给用户。</li>
-<li>单文件 vs 拆分：5000 行单文件集中体现了 Agent 系统的完整复杂度，优点是新人读完这个文件就对整体有了认知，缺点是协作困难。</li>
-<li>REPL 本质上是一个&quot;状态机 + 渲染循环&quot;：用户输入 → 状态变更 → 重新渲染。和 Web 应用的 React 渲染循环结构一致，只是输出目标从 DOM 变成了终端。</li>
-<li>批量更新和防抖是终端渲染的优化关键：不像 DOM 有虚拟 diff，终端每次输出都是真实 I/O，合并更新能显著减少闪烁和延迟。</li>
-</ul>
-</div><hr>
-<h2 id="输入处理-promptinput-组件">20.2 输入处理 —— PromptInput 组件</h2>
-<h3 id="输入组件体系">20.2.1 输入组件体系</h3>
-<p><code>src/components/PromptInput/</code> 目录包含 21 个文件，构成一个完整的输入子系统：</p>
-<h3 id="输入模式">20.2.2 输入模式</h3>
-<p>Claude Code 支持多种输入模式，每种模式改变输入的解释方式：<br>模式切换通过 <code>Shift+Tab</code>（或 Windows 上的 <code>Meta+M</code>）循环：</p>
-<h3 id="输入历史与搜索">20.2.3 输入历史与搜索</h3>
-<p>REPL 维护命令历史，支持 <code>Up</code>/<code>Down</code> 浏览和 <code>Ctrl+R</code> 反向搜索：<br><code>HistorySearchInput</code> 组件实现了类似 Bash 的 <code>Ctrl+R</code> 交互 —— 输入搜索词实时过滤历史记录，<code>Enter</code> 选择当前匹配项。</p>
-<h3 id="vim-模式">20.2.4 Vim 模式</h3>
-<p>Claude Code 内置了完整的 Vim 模式输入编辑器。状态机定义在 <code>src/vim/types.ts</code>：<br>Vim 模式支持完整的 motion（<code>h/j/k/l/w/b/e/0/$</code>）、operator（<code>d/c/y</code>）、text object（<code>iw/aw/i&quot;/a(</code>）和 dot repeat（<code>.</code>），堪比一个嵌入式的 mini-vim。</p>
-<div class="thinking-note"><h3 id="思考笔记-2">思考笔记</h3>
-<p>PromptInput 是 REPL 的用户交互前线——每一次按键都经过它处理。</p>
-<ul>
-<li>多行输入：回车是换行还是提交？Option+Enter 区分。</li>
-<li>输入历史 + 搜索 + 自动补全降低重复输入负担。</li>
-<li>Vim 模式的状态机确保不同模式下按键有不同语义。</li>
-<li>大文本输入的渲染防抖、历史的内存限制、搜索的增量索引——性能优化贯穿全部。</li>
-</ul>
-</div><hr>
-<h2 id="消息渲染-虚拟列表与-diff-可视化">20.3 消息渲染 —— 虚拟列表与 Diff 可视化</h2>
-<h3 id="消息类型">20.3.1 消息类型</h3>
-<p>REPL 需要渲染多种消息类型：</p>
-<h3 id="diff-可视化">20.3.2 Diff 可视化</h3>
-<p>文件编辑操作使用结构化 Diff 展示变更：<br>Diff 渲染使用 <code>HighlightedCode</code> 组件配合语法高亮，在终端中实现了类似 GitHub PR 页面的 diff 视图：</p>
-<h3 id="流式渲染">20.3.3 流式渲染</h3>
-<p>模型响应是流式到达的。<code>handleMessageFromStream</code> 处理每个流式块，增量更新消息列表：</p>
-<h3 id="消息选择器">20.3.4 消息选择器</h3>
-<p><code>MessageSelector</code> 组件允许用户通过 <code>Shift+Up</code> 导航历史消息并执行操作（编辑、重试、复制）：</p>
-<div class="thinking-note"><h3 id="思考笔记-3">思考笔记</h3>
-<p>REPL 的消息渲染是&quot;虚拟列表 + Diff 可视化&quot;的组合——不是简单地在终端中显示文本。</p>
-<ul>
-<li>虚拟列表只渲染可见区域的消息——几千条对话历史不会导致终端闪烁。</li>
-<li>Diff 可视化是消息渲染中最复杂的部分——新增的消息需要动画式地&quot;出现&quot;。</li>
-<li>不同类型的消息（用户输入、AI 回复、工具结果、错误）有不同的渲染模板。</li>
-<li>批量更新 + 防抖减少终端 I/O 次数——每次写终端都是真实的系统调用。</li>
-</ul>
-</div><hr>
-<h2 id="权限对话框-交互式权限确认">20.4 权限对话框 —— 交互式权限确认</h2>
-<h3 id="权限请求流程">20.4.1 权限请求流程</h3>
-<p>当模型请求使用工具时，REPL 需要决定是否需要用户确认。整个流程涉及多个异步参与者的竞争：</p>
-<h3 id="多通道权限竞争">20.4.2 多通道权限竞争</h3>
-<p>在连接了 Claude.ai Bridge 的场景下，权限确认可以来自多个通道：<br>第一个响应的通道“赢得“控制权，其他通道被取消。这通过 <code>claim()</code> 机制实现 —— 类似分布式系统中的“领导选举“。</p>
-<h3 id="权限更新持久化">20.4.3 权限更新持久化</h3>
-<p>用户的权限决定可以被持久化，避免反复确认相同的操作：</p>
-<div class="thinking-note"><h3 id="思考笔记-4">思考笔记</h3>
-<p>权限对话框是权限系统中用户交互的&quot;前台&quot;——规则的&quot;后台&quot;决策最终需要通过前台与用户沟通。</p>
-<ul>
-<li>对话框在终端中渲染为 UI 组件——不是简单的&quot;yes/no&quot;文本提示，而是包含上下文信息的交互面板。</li>
-<li>对话框的选项包括：允许一次、永久允许、拒绝一次、永久拒绝——覆盖了从&quot;临时&quot;到&quot;永久&quot;的所有粒度。</li>
-<li>对话框的交互设计目标：让用户快速理解风险并做出明智决策——不是骚扰用户。</li>
-<li>对话中的权限决策会反馈到规则系统中——&quot;允许一次&quot;可能被自动提升为&quot;总是允许&quot;。</li>
-</ul>
-</div><hr>
-<h2 id="全局快捷键-vim-模式命令快捷键">20.5 全局快捷键 —— Vim 模式、命令快捷键</h2>
-<h3 id="快捷键处理器层次">20.5.1 快捷键处理器层次</h3>
-<p>REPL 中有三层快捷键处理器：</p>
-<h3 id="transcript-搜索">20.5.2 Transcript 搜索</h3>
-<p>在查看转录时，REPL 支持 Vim 风格的搜索：</p>
-<ul>
-<li><code>/</code> —— 打开搜索框- <code>n</code> —— 下一个匹配- <code>N</code> —— 上一个匹配- <code>g</code>/<code>G</code> —— 跳到开头/结尾- <code>j</code>/<code>k</code> —— 上下滚动</li>
-</ul>
-<h3 id="特殊交互模式">20.5.3 特殊交互模式</h3>
-<p><strong>Stash</strong>。<code>Ctrl+S</code> 将当前输入“暂存“，允许用户临时输入其他内容后恢复：<br><strong>External Editor</strong>。<code>Ctrl+G</code> 或 <code>Ctrl+X Ctrl+E</code> 打开系统编辑器编辑当前输入，这对于编写长提示尤为有用：<br><strong>Image Paste</strong>。<code>Ctrl+V</code>（或 Windows 上 <code>Alt+V</code>）粘贴剪贴板中的图片：</p>
-<h3 id="token-预算系统">20.5.4 Token 预算系统</h3>
-<p>REPL 集成了 Token 预算追踪：<br>当用户设置了输出 Token 预算时，REPL 在每个轮次结束后检查累计输出是否超出预算。这是控制 Agent 成本的重要机制。</p>
-<h3 id="推测执行集成">20.5.5 推测执行集成</h3>
-<p>REPL 的底层集成了推测执行（Speculation）系统：<br>当用户输入时，系统可能已经在后台预测用户的意图并预执行。<code>ShimmeredInput</code> 以“闪烁“效果显示推测建议，用户按 Tab 接受。这类似于代码编辑器的自动补全，但作用于整个 Agent 操作序列。</p>
-<div class="thinking-note"><h3 id="思考笔记-5">思考笔记</h3>
-<ul>
-<li>Vim 模式在终端工具中的实现——不是简单的按键绑定，而是一个完整的状态机（normal/insert/visual 模式），和 Vim 保持行为一致。</li>
-<li>全局快捷键注册系统从 REPL 到所有子组件共享：终端层面的快捷键不会因为焦点在不同组件间切换而失效。</li>
-<li>斜杠命令（/skills、/plan、/review）的解析也是快捷键系统的一部分——一个 / 字符就切换到&quot;命令模式&quot;，和 Vim 的 : 如出一辙。</li>
-<li>快捷键设计的核心原则：常用操作（提交、中止、翻页）有快捷键，不常用的操作（配置、帮助）走斜杠命令——频率决定交互方式。</li>
-</ul>
-</div><hr>
-<h2 id="查询循环">20.6 查询循环</h2>
-<h3 id="核心循环">20.6.1 核心循环</h3>
-<p>REPL 的查询循环是整个应用的“心跳“。用户提交输入后，循环启动：</p>
-<h3 id="会话恢复集成">20.6.2 会话恢复集成</h3>
-<p>REPL 启动时可能需要恢复之前的会话：<br>恢复过程包括：加载消息历史、重建文件状态缓存、恢复 Agent 上下文（名称、颜色）、恢复 worktree 状态、重播 session hooks。</p>
-<div class="thinking-note"><h3 id="思考笔记-6">思考笔记</h3>
-<p>REPL 的查询循环是整个系统&quot;认知循环&quot;的体现——输入 → 查询 → 展示 → 再输入。</p>
-<ul>
-<li>REPL 是查询引擎的外壳——submitMessage 进入引擎，返回的消息流被渲染到终端。</li>
-<li>查询循环是&quot;无限&quot;的——用户不退出就一直在循环中，状态在每次迭代中累积。</li>
-<li>REPL 中的消息渲染和查询引擎的 Generator 流是&quot;生产者-消费者&quot;关系——引擎 yield 消息，REPL 消费并渲染。</li>
-<li>退出 REPL 不丢失状态——transcript 记录了所有消息，--resume 可以恢复。</li>
-</ul>
-</div><hr>
-<h2 id="本章小结">本章小结</h2>
-<p>5000 行的 REPL 组件是 Claude Code 的“大脑“。它不仅是一个用户界面，更是整个 Agent 系统的编排中心。从输入处理到消息渲染，从权限协商到推测执行，从会话恢复到多 Agent 路由 —— 所有这些功能在一个组件中交织运行。<br>React Compiler 的自动 memoization 使得这个巨型组件能够高效运行而无需手动优化。<code>feature()</code> 宏的条件导入确保了内部特性不泄露到外部构建。Vim 模式的完整状态机实现则体现了对开发者体验的极致追求。<br>下一章我们将从 UI 层上升到工程层面，探讨 Claude Code 的性能优化策略。</p>
-<div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-graph TD
-    REPL[REPL Component]
-    REPL --&gt; KBS[KeybindingSetup&lt;br/&gt;键绑定初始化]
-    REPL --&gt; GKH[GlobalKeybindingHandlers&lt;br/&gt;全局快捷键]
-    REPL --&gt; CKH[CommandKeybindingHandlers&lt;br/&gt;命令快捷键]
-    REPL --&gt; CRH[CancelRequestHandler&lt;br/&gt;取消请求处理]
+<p>看到 <code>src/screens/REPL.tsx</code> 有 5000 多行，第一反应通常是“为什么不拆”。这个判断太省事。REPL 超出了普通聊天界面的范围，它是查询引擎、输入编辑器、权限仲裁和会话恢复四条异步链路交汇的地方：查询引擎按生成器一条条吐消息，输入编辑器按按键维护自己的状态，权限请求可能同时来自本地和远程，恢复流程又要把历史、缓存和 Agent 上下文重新拼起来。任何一条链路都需要知道另外三条现在处于什么状态。</p>
 
-    REPL --&gt; Layout[主布局 Box]
-    Layout --&gt; Header[状态栏区域]
-    Layout --&gt; MsgArea[消息区域]
-    Layout --&gt; InputArea[输入区域]
+<p>读这个文件，重点不在于记住组件名。更值得看的是它如何让四条链路共享同一条主线程而不互相踩：先解释它为什么会膨胀，再按输入、消息、权限、快捷键与恢复的顺序走一遍，最后回到边界——哪些协调必须留在 REPL，哪些应该拆出去，这套结构又把成本转移到了哪里。</p>
 
-    MsgArea --&gt; VML[VirtualMessageList&lt;br/&gt;虚拟消息列表]
-    MsgArea --&gt; TaskList[TaskListV2&lt;br/&gt;任务面板]
-    MsgArea --&gt; TVH[TeammateViewHeader&lt;br/&gt;队友视图]
+<h2 id="20-1">20.1 5000 行的背后，是四套生命周期在这里汇合</h2>
 
-    InputArea --&gt; PI[PromptInput&lt;br/&gt;输入框]
-    InputArea --&gt; PIC[PromptInputQueuedCommands&lt;br/&gt;排队命令]
+<p>REPL 前 200 行导入了 100 多个模块，这份导入列表本身就是架构图。查询引擎、消息工厂、权限 hook、键绑定、转录、压缩、推测执行、Bridge 通信、Vim 编辑器、各种对话框，全都在这里出现。导入多本身不说明问题，说明问题的是这些模块的生命周期不同：查询引擎属于一次提交到下一次提交，输入框属于一次按键到下一次按键，权限请求属于一次工具调用，会话恢复属于进程启动。REPL 是它们唯一共同的宿主。</p>
 
-    REPL --&gt; Dialogs[对话框层]
-    Dialogs --&gt; PR[PermissionRequest&lt;br/&gt;权限请求]
-    Dialogs --&gt; ED[ElicitationDialog&lt;br/&gt;MCP 表单]
-    Dialogs --&gt; PD[PromptDialog&lt;br/&gt;Hook 提示]
-    Dialogs --&gt; CTD[CostThresholdDialog&lt;br/&gt;费用阈值]
-    Dialogs --&gt; IRD[IdleReturnDialog&lt;br/&gt;空闲返回]</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-stateDiagram-v2
-    [*] --&gt; Default: 启动
-    Default --&gt; Plan: Shift+Tab
-    Plan --&gt; Auto: Shift+Tab
-    Auto --&gt; Default: Shift+Tab
+<p>代码里大量使用 <code>feature()</code> 包住条件导入。编译时条件为假，整个 <code>require</code> 分支会被删掉，目标模块不会进入外部构建；同时保留一个类型兼容的空实现，调用方不需要在业务代码里到处判断“这个功能有没有编译进来”。这个做法同时解决了两件事：包体里不出现内部模块，源码里的调用形状又保持一致。代价是读代码时不能只看一个分支，必须知道当前构建打开了哪些 feature。</p>
 
-    Default: 默认模式（需确认工具使用）
-    Plan: 计划模式（只规划不执行）
-    Auto: 自动模式（自动确认所有工具）</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
-stateDiagram-v2
-    state NORMAL {
-        idle --&gt; count: 数字键
-        idle --&gt; operator: d/c/y
-        idle --&gt; find: f/F/t/T
-        idle --&gt; g: g
-        idle --&gt; replace: r
+<pre><code class="language-typescript">// 按本章描述的组件结构还原的骨架，不是逐字源码
+function REPL(props: REPLProps) {
+  return (
+    &lt;KeybindingSetup&gt;
+      &lt;GlobalKeybindingHandlers /&gt;
+      &lt;CommandKeybindingHandlers /&gt;
+      &lt;CancelRequestHandler /&gt;
+      &lt;Layout&gt;
+        &lt;Header /&gt;
+        &lt;MessageArea&gt;
+          &lt;VirtualMessageList /&gt;
+          &lt;TaskListV2 /&gt;
+        &lt;/MessageArea&gt;
+        &lt;PromptInput /&gt;
+      &lt;/Layout&gt;
+      &lt;Dialogs&gt;
+        &lt;PermissionRequest /&gt;
+        &lt;ElicitationDialog /&gt;
+        &lt;CostThresholdDialog /&gt;
+      &lt;/Dialogs&gt;
+    &lt;/KeybindingSetup&gt;
+  )
+}</code></pre>
 
-        operator --&gt; operatorCount: 数字键
-        operator --&gt; operatorFind: f/F/t/T
-        operator --&gt; operatorTextObj: i/a
-        operator --&gt; idle: motion 键 → 执行
+<p>从这段结构能看出 REPL 的职责超出“渲染一个页面”：它还要决定顺序和优先级。键绑定先于业务组件挂载，所以焦点在输入框、消息列表还是对话框之间切换时，全局快捷键仍然有效；对话框单独成层，所以权限请求能盖住主界面；消息区和输入区分开，所以流式输出不会把用户正在输入的内容顶掉。这些顺序如果交给各个子组件自己协商，就会变成一张互相监听的网。</p>
 
-        count --&gt; idle: motion 键 → 执行
-        count --&gt; operator: d/c/y
-    }
+<table>
+  <thead>
+    <tr><th>力量</th><th>状态归谁</th><th>失控时的表现</th></tr>
+  </thead>
+  <tbody>
+    <tr><td>查询引擎</td><td>生成器按轮次产出消息，REPL 只消费</td><td>消息重复、轮次错乱、中断后状态不干净</td></tr>
+    <tr><td>输入编辑器</td><td><code>PromptInput</code> 自己维护光标、历史、模式</td><td>按键被吞、光标跳动、提交内容与显示不一致</td></tr>
+    <tr><td>权限仲裁</td><td>权限 hook 与对话框共享一次请求的结论</td><td>重复弹窗、已拒绝的工具继续执行</td></tr>
+    <tr><td>会话恢复</td><td>启动时重建历史、缓存和 Agent 上下文</td><td>恢复后工具找不到文件、Agent 身份丢失</td></tr>
+  </tbody>
+</table>
 
-    INSERT --&gt; NORMAL: Escape
-    NORMAL --&gt; INSERT: i/a/o/I/A/O</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<p>这四套生命周期还有一个共同点：它们都不能靠“渲染完再说”来解决。权限请求是一个 Promise，查询循环在等它；输入模式切换会改变下一个按键的含义；恢复流程必须在第一帧之前把状态准备好。REPL 之所以大，是因为它必须在同一个组件里同时持有这些未完成的状态，并在正确的时机把控制权交出去。</p>
+
+<h3 id="20-1-1">条件导入既是包体策略，也是安全边界</h3>
+
+<p>把内部功能放在 <code>feature()</code> 分支里，最直接的效果是外部构建里根本没有这些模块。调用方拿到一个类型兼容的空壳：签名对得上，行为退化成无操作。这个设计比运行时开关更彻底：运行时开关只是把代码藏起来，编译期消除是让代码不存在。对内部特性来说，这既是体积优化，也是信息边界。读这段代码时要记住，源码里看到的完整功能集不等于发布产物里的功能集，讨论行为必须先确认构建配置。</p>
+
+<h2 id="20-2">20.2 输入框是一个小型编辑器，不是一行字符串</h2>
+
+<p><code>src/components/PromptInput/</code> 有 21 个文件，这个规模已经说明它不是 <code>&lt;input&gt;</code> 的终端翻版。它要处理多行文本、光标移动、选区、历史、自动补全、粘贴、图片附件、Vim 模式，还要在输入过程中响应快捷键和模式切换。终端没有浏览器提供的输入控件，所有这些行为都得自己实现。</p>
+
+<p>输入至少有两个互相独立的维度。一个是解释方式：普通文本、斜杠命令、搜索、Vim 编辑。另一个是权限模式：默认模式、计划模式、自动模式，用 <code>Shift+Tab</code> 循环，Windows 上是 <code>Meta+M</code>。这两个维度容易混在一起，因为都表现为“按键的含义变了”。区别在于，前者改变输入框如何理解这段文字，后者改变提交之后工具调用如何被审批。</p>
+
+<p>把两者分开看，才能理解为什么同一个 <code>Tab</code> 在不同状态下可能补全、可能切换模式、也可能在对话框里移动焦点。这也是输入框必须把按键分派给多个处理器、再由当前模式决定语义的原因。</p>
+
+<p>历史与搜索是输入框的另一半。<code>Up</code> 和 <code>Down</code> 浏览历史，<code>Ctrl+R</code> 打开反向搜索，<code>HistorySearchInput</code> 随着输入实时过滤，<code>Enter</code> 选中当前匹配项。这个交互和 Bash 的 <code>Ctrl+R</code> 接近，但在终端 UI 里还要处理渲染节流：每敲一个字符都重算匹配列表，如果历史很长，过滤本身会成为输入延迟。输入框必须把“按键回显”和“搜索结果更新”分开调度，前者立即，后者可以慢一拍。</p>
+
+<p>Vim 模式是更极端的例子。<code>src/vim/types.ts</code> 定义了一套状态机，支持 <code>h/j/k/l/w/b/e/0/$</code> 这类 motion，<code>d/c/y</code> 这类 operator，<code>iw/aw/i"/a(</code> 这类 text object，以及 <code>.</code> 重复。它把“数字 + operator + motion”组合成一条命令，而不只是把几个快捷键映射到编辑动作。<code>2d3w</code> 这种输入必须先在状态里累积计数和操作符，再等 motion 到达才执行。用一堆 <code>if</code> 判断当前按键，很快就会漏掉组合。</p>
+
+<pre><code class="language-typescript">// 按本章描述的 Vim 状态机还原的骨架，不是逐字源码
+type VimState =
+  | { mode: 'insert' }
+  | { mode: 'normal'; count?: number; operator?: 'd' | 'c' | 'y' }
+  | { mode: 'visual'; anchor: number }
+
+function handleKey(state: VimState, key: string): VimState {
+  if (state.mode === 'insert') {
+    return key === 'Escape' ? { mode: 'normal' } : state
+  }
+  if (isDigit(key)) return { ...state, count: appendCount(state, key) }
+  if (isOperator(key)) return { ...state, operator: key }
+  if (isMotion(key)) return executeMotion(state, key)
+  return state
+}</code></pre>
+
+<p>这段骨架省略了 text object、查找、替换和寄存器，但结构是对的：状态是一个可枚举的联合类型，每个按键只负责把状态推到下一步，执行发生在组合完整之后。这样测试也可以按状态转移写，不需要模拟整个终端。输入框复杂，但它复杂在一个可以被单独测试的边界里，这是 REPL 里少有的、拆分得比较干净的部分。</p>
+
+<h2 id="20-3">20.3 消息渲染的难点在增量到达，不在 Markdown</h2>
+
+<p>消息列表要渲染的类型很多：用户输入、助手回复、工具结果、错误、系统提示、Markdown、代码块、diff。<code>Message.tsx</code> 按类型分发到不同的子组件，<code>MessageRow.tsx</code> 负责缩进、图标和时间戳。类型分发本身不难，难的是消息不是一次性到齐的。模型响应流式到达，工具结果可能在中途插入，压缩可能一次性替换一大段历史，用户还可能滚动到中间去查看旧消息。</p>
+
+<p><code>VirtualMessageList</code> 用虚拟化解决数量问题，只渲染可见区间附近的消息。它要处理高度不固定的消息、滚动锚点、流式追加时的位置稳定。举个具体场景：用户正在看第 20 条消息，第 100 条消息的流式内容让高度变化，如果列表按总高度重新计算滚动位置，用户眼前的内容会突然跳走。列表必须把“当前视口锚定在哪条消息”作为独立状态维护，新增内容只影响锚点之后的高度。</p>
+
+<p>流式渲染是另一个压力点。<code>handleMessageFromStream</code> 每收到一个块就更新消息列表，但终端帧率有限，如果每个块都触发一次完整重排，界面会抖动，I/O 也会被放大。实际做法更可能是把块累积到一次批处理里，在一帧内合并成一次更新。这个判断是从“终端每次输出都是真实 I/O”推出来的，源码的具体批处理策略没有在这章展开。关键是渲染层必须允许“消息还在长”的中间状态，而不是等完整消息到了才显示。</p>
+
+<pre><code class="language-typescript">// 按本章描述的流式更新还原的骨架，不是逐字源码
+function reduceStream(messages: Message[], chunk: StreamChunk): Message[] {
+  const last = messages[messages.length - 1]
+  if (last?.id !== chunk.messageId) {
+    return [...messages, createPartialMessage(chunk)]
+  }
+  const next = appendChunk(last, chunk)
+  return [...messages.slice(0, -1), next]
+}</code></pre>
+
+<p>Diff 可视化是消息渲染里最费力的部分。文件编辑的结果是带语法高亮的行级差异，不再是一段纯文本，<code>HighlightedCode</code> 要在终端里画出类似代码评审界面的增删行。终端没有 HTML 的表格和背景色块，只能靠前缀字符、颜色和缩进表达。长行还要换行，换行之后行号和高亮范围都要跟着调整。这条链路一旦算错宽度，diff 的可读性会立刻崩掉。</p>
+
+<p><code>MessageSelector</code> 又给列表加了一个模式。<code>Shift+Up</code> 进入历史消息选择，用户可以对选中的消息执行编辑、重试、复制。选择模式一旦激活，方向键和回车就不再属于输入框，而属于列表。REPL 必须保证模式切换是显式的，否则用户在输入框里按方向键，结果滚动到了历史消息，会以为键盘坏了。</p>
+
+<h2 id="20-4">20.4 权限对话框是一个竞态，不是一个是非题</h2>
+
+<p>模型发起工具调用时，查询引擎并不知道这个调用会不会被允许。它把 <code>tool_use</code> 交给 REPL，REPL 再走权限检查：规则可以直接允许，可以直接拒绝，也可以返回“需要确认”。只有第三种情况才会显示 <code>PermissionRequest</code> 对话框。对话框不是简单的 yes/no，它要展示工具名、参数、命令内容或文件 diff，让用户在有上下文的情况下判断风险。选项通常覆盖四个粒度：允许一次、总是允许、拒绝一次、总是拒绝。</p>
+
+<div class="mermaid">
 sequenceDiagram
-    participant Model as AI Model
-    participant Query as Query Engine
-    participant REPL as REPL
-    participant Classifier as Permission Classifier
-    participant User as User
+  participant Model as AI Model
+  participant Query as Query Engine
+  participant REPL as REPL
+  participant User as User
+  Model->>Query: tool_use
+  Query->>REPL: onToolUse
+  alt 规则允许
+    REPL-->>Query: 执行
+  else 需要确认
+    REPL->>User: 显示权限对话框
+    User->>REPL: 允许或拒绝
+    REPL-->>Query: 返回结论
+  else 规则拒绝
+    REPL-->>Query: 拒绝
+  end
+</div>
 
-    Model-&gt;&gt;Query: tool_use (e.g., BashTool)
-    Query-&gt;&gt;REPL: onToolUse callback
-    REPL-&gt;&gt;Classifier: 评估权限规则
+<p>真正复杂的是多通道。用户可能在本地终端，也可能通过 Claude.ai Bridge 远程连接；同一个权限请求可能同时出现在两边。如果两边都弹窗，用户会被问两次；如果一边已经允许，另一边还停在对话框上，结论就不一致。REPL 用 <code>claim()</code> 让多个通道竞争同一个请求：第一个提交结论的通道赢得控制权，其他通道的待处理状态被取消。这个机制和分布式系统里的领导选举很像，核心在于“只能有一个结论生效”，而不在于“谁先按”。</p>
 
-    alt 已授权
-        Classifier--&gt;&gt;REPL: allow
-        REPL--&gt;&gt;Query: 执行
-    else 需要确认
-        Classifier--&gt;&gt;REPL: needs_confirm
-        REPL-&gt;&gt;User: 显示 PermissionRequest 对话框
-        User-&gt;&gt;REPL: Allow / Deny / Always Allow
-        REPL--&gt;&gt;Query: 执行 / 拒绝
-    else 拒绝
-        Classifier--&gt;&gt;REPL: deny
-        REPL--&gt;&gt;Query: 拒绝
-    end</div><div class="mermaid">%%{init: {"theme": "base", "themeVariables":{"primaryColor":"#3b82f6","primaryTextColor":"#1e293b","primaryBorderColor":"#60a5fa","lineColor":"#94a3b8","secondaryColor":"#f1f5f9","tertiaryColor":"#ffffff","fontFamily":"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif"}}}%%
+<pre><code class="language-typescript">// 按本章描述的 claim 竞争还原的骨架，不是逐字源码
+class PermissionRequest {
+  private claimed = false
+  private resolve!: (result: PermissionResult) =&gt; void
+
+  claim(channel: Channel, result: PermissionResult): boolean {
+    if (this.claimed) return false
+    this.claimed = true
+    this.resolve(result)
+    cancelOtherChannels(channel)
+    return true
+  }
+}</code></pre>
+
+<p><code>claim()</code> 要同时保证两件事：幂等和取消。幂等是说重复提交同一个结论不会产生第二次副作用；取消是说输掉竞争的通道要收到明确的撤销信号，把对话框收掉，而不是永远挂在那里。权限结论还会被持久化：选择“总是允许”或“总是拒绝”时，规则被写进配置，下一次同类调用不再询问。持久化把一次交互变成了长期策略，所以写入时必须区分作用域，不能把一次临时决定升级成全局放行。</p>
+
+<h3 id="20-4-1">权限对话框是安全边界的前台</h3>
+
+<p>对话框本身不决定权限，它只是把权限系统的结论呈现给用户。真正的规则匹配、命令分类、路径校验在更底层完成。这个分工很重要：如果对话框自己判断“这个命令看起来安全”，安全策略就会散落在 UI 里，无法审计。REPL 的职责是收集用户意图，把结论交回查询引擎，并把“总是”这类选择写回规则系统。前台可以复杂，但判断权必须留在后台。</p>
+
+<h2 id="20-5">20.5 快捷键、查询循环和恢复共享同一条主线程</h2>
+
+<p>REPL 里有三层快捷键处理器：全局处理器负责跨界面的按键，命令处理器负责斜杠命令和模式切换，取消处理器负责中断当前请求。它们和输入框共享同一条事件流，所以顺序必须明确。通常对话框和取消类处理器先拿到事件，输入框其次，全局处理器最后；否则用户在对话框里按 <code>Escape</code>，可能先被全局处理器解释成“关闭某个面板”，对话框反而没关。这个顺序从组件层级能看出来，但真正的优先级还要靠每一层在处理器里主动放行。</p>
+
+<p>转录搜索是另一套模式。查看历史时，<code>/</code> 打开搜索，<code>n</code> 和 <code>N</code> 跳转匹配，<code>g</code> 和 <code>G</code> 跳到开头结尾，<code>j</code> 和 <code>k</code> 滚动。它和 Vim 的搜索语义接近，但作用对象是消息列表，不是文本缓冲区。搜索状态必须和输入框的普通输入分开，否则用户想搜一个词，结果词被输进了待发送的消息。<code>Ctrl+S</code> 的 stash、<code>Ctrl+G</code> 或 <code>Ctrl+X Ctrl+E</code> 打开外部编辑器、<code>Ctrl+V</code> 粘贴图片，都是同一类“临时离开输入框又回来”的逃逸通道，状态保存和恢复必须完整。</p>
+
+<p>查询循环本身是一条固定的流水线：用户输入先预处理，解析引用、展开粘贴，然后构建上下文，调用 <code>query()</code> 发起流式请求。流式响应到达后，如果有工具调用，就走权限检查和执行；工具结果回到查询循环，继续下一轮；没有工具调用就结束这一轮，判断是否需要压缩，然后回到等待输入。REPL 在这条链里既是消费者也是调度者：它消费生成器产出的消息，同时决定什么时候弹权限、什么时候渲染、什么时候接受新的按键。</p>
+
+<div class="mermaid">
 flowchart TD
-    Input["用户输入"] --&gt; Preprocess["预处理&lt;br/&gt;解析引用、展开粘贴"]
-    Preprocess --&gt; BuildContext["构建上下文&lt;br/&gt;系统提示、工具集"]
-    BuildContext --&gt; Query["调用 query()&lt;br/&gt;流式 API 请求"]
-    Query --&gt; Stream["处理流式响应"]
-    Stream --&gt; ToolUse{"工具调用?"}
-    ToolUse --&gt;|"是"| Permission{"需要权限?"}
-    Permission --&gt;|"是"| Ask["显示权限对话框"]
-    Permission --&gt;|"否"| Execute["执行工具"]
-    Ask --&gt;|"允许"| Execute
-    Ask --&gt;|"拒绝"| Reject["返回拒绝结果"]
-    Execute --&gt; Result["工具结果"]
-    Result --&gt; Query
-    ToolUse --&gt;|"否 (end_turn)"| Done["轮次结束"]
-    Done --&gt; AutoCompact{"需要压缩?"}
-    AutoCompact --&gt;|"是"| Compact["执行压缩"]
-    AutoCompact --&gt;|"否"| Idle["等待下一次输入"]
-    Compact --&gt; Idle
-    Reject --&gt; Query</div>
+  A["用户输入"] --> B["预处理与上下文构建"]
+  B --> C["query 流式请求"]
+  C --> D{"有工具调用?"}
+  D -- "是" --> E{"需要权限?"}
+  E -- "是" --> F["权限对话框"]
+  E -- "否" --> G["执行工具"]
+  F -- "允许" --> G
+  F -- "拒绝" --> H["返回拒绝结果"]
+  G --> C
+  H --> C
+  D -- "否" --> I["轮次结束"]
+  I --> J{"需要压缩?"}
+  J -- "是" --> K["执行压缩"]
+  J -- "否" --> L["等待下一次输入"]
+  K --> L
+</div>
 
+<p>Token 预算和推测执行也挂在这条链上。状态栏把当前模型、token 用量和权限模式显示出来，每轮结束后，REPL 检查累计输出是否超过预算，成本达到阈值时用 <code>CostThresholdDialog</code> 暂停并让用户确认；推测执行则在用户还在输入时后台预跑可能的工具调用，用 <code>ShimmeredInput</code> 显示建议，用户按 <code>Tab</code> 接受。两者都要求 REPL 能在“用户还没提交”和“查询已经开跑”之间维持状态，这也是它难以拆成无状态组件的原因。</p>
+
+<h3 id="20-5-1">resume 要重建的不只是消息</h3>
+
+<p>会话恢复看起来是把历史消息读回来，实际要做的事多得多：加载消息历史，重建文件状态缓存，恢复 Agent 的名称和颜色，恢复 worktree 状态，重播 session hooks。少任何一项，恢复后的会话都会表现得很怪：工具读不到之前读过的文件，Agent 显示成默认身份，hook 没有重新注册。REPL 在启动时把这些状态拼回去，然后才把第一帧交给渲染器。恢复流程和查询循环的衔接点在这里：历史恢复了，查询引擎才能接着上一轮继续。</p>
+
+<h2 id="20-6">20.6 巨型组件靠边界和协议维持可维护性，但代价不会消失</h2>
+
+<p>这个文件能维持下去，靠的是几条明确的协议。写得很小心当然有用，但协议才是让大文件维持边界的东西。查询引擎只通过生成器消息和 REPL 通信，REPL 不直接改引擎内部状态；权限请求通过一次 <code>claim()</code> 收敛结论，通道之间不共享对话框状态；输入框把编辑状态关在自己的目录里，REPL 只接收提交结果；键绑定按上下文分层，业务组件不直接监听全局按键。协议清楚，组件再大也有边界；协议不清楚，拆成十个文件也只是把混乱分散开。</p>
+
+<p>有些部分其实应该继续拆出去。权限仲裁已经有好几个组件，但“多通道竞争、取消、持久化”更像一个独立服务，不该由界面组件承担；会话恢复是一段启动编排，和 REPL 的渲染职责关系不大；推测执行有自己的生命周期和取消语义，放在主组件里会让状态来源更难追踪；token 预算显示也可以独立成状态订阅。留在 REPL 里的，应该只有那些必须依赖模态优先级和跨子系统顺序的东西：谁先拿到按键、谁盖住谁、什么时候允许提交。</p>
+
+<p>代价也很具体。测试要挂载整棵组件树，任何一个小状态变化都可能让大量子组件重新渲染，性能定位只能靠 profiling 而不是读代码；全局快捷键和焦点管理容易互相踩，对话框打开时如果没有正确拦截，按键会漏到输入框；权限请求、流式响应、恢复流程都是异步的，竞态 bug 很难复现。<code>feature()</code> 条件导入还让不同构建的行为不同，读代码时必须先知道构建配置。React Compiler 能减少手写 memo 的负担，但它不会自动修复耦合。</p>
+
+<p>值得抄走的是“先定义生命周期，再决定拆不拆”。查询、输入、权限、恢复各自有明确的开始和结束，REPL 只负责在交汇点做调度；每个子系统通过协议暴露状态，而不是让主组件直接读它的内部字段；模态优先级写成显式顺序，而不是依赖组件挂载的偶然顺序。至于 5000 行本身，不值得当成目标。它是一次次把跨子系统协调塞进同一个宿主的结果，能拆的部分应该拆，拆不动的部分至少要把协议写清楚。</p>
+
+<p>你的主界面组件有多大？其中有多少行是在做渲染，多少行是在协调查询、权限、焦点和恢复？如果只能先拆一块，你会先拆权限仲裁，还是先拆会话恢复？我倾向于先拆权限，因为它的异步竞态最容易在生产里变成“偶尔弹两次窗”这种难复现的问题。</p>
     </div>
 
-  
+
     <div class="chapter-nav">
       <a href="/2026/05/21/claude-code-19-ink-react/" class="chapter-prev">← 第 19 章：React + Ink 终端 UI</a>
       <a href="/2026/05/21/claude-code-21-performance/" class="chapter-next">第 21 章：性能优化 →</a>
-    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#repl-组件-5000-行主界面的结构">20.1 REPL 组件 —— 5000 行主界面的结构</a><a class="reading-toc-link level-3" href="#导入分析">20.1.1 导入分析</a><a class="reading-toc-link level-3" href="#条件导入与死代码消除">20.1.2 条件导入与死代码消除</a><a class="reading-toc-link level-3" href="#组件结构">20.1.3 组件结构</a><a class="reading-toc-link level-3" href="#思考笔记">思考笔记</a><a class="reading-toc-link level-2" href="#输入处理-promptinput-组件">20.2 输入处理 —— PromptInput 组件</a><a class="reading-toc-link level-3" href="#输入组件体系">20.2.1 输入组件体系</a><a class="reading-toc-link level-3" href="#输入模式">20.2.2 输入模式</a><a class="reading-toc-link level-3" href="#输入历史与搜索">20.2.3 输入历史与搜索</a><a class="reading-toc-link level-3" href="#vim-模式">20.2.4 Vim 模式</a><a class="reading-toc-link level-3" href="#思考笔记-2">思考笔记</a><a class="reading-toc-link level-2" href="#消息渲染-虚拟列表与-diff-可视化">20.3 消息渲染 —— 虚拟列表与 Diff 可视化</a><a class="reading-toc-link level-3" href="#消息类型">20.3.1 消息类型</a><a class="reading-toc-link level-3" href="#diff-可视化">20.3.2 Diff 可视化</a><a class="reading-toc-link level-3" href="#流式渲染">20.3.3 流式渲染</a><a class="reading-toc-link level-3" href="#消息选择器">20.3.4 消息选择器</a><a class="reading-toc-link level-3" href="#思考笔记-3">思考笔记</a><a class="reading-toc-link level-2" href="#权限对话框-交互式权限确认">20.4 权限对话框 —— 交互式权限确认</a><a class="reading-toc-link level-3" href="#权限请求流程">20.4.1 权限请求流程</a><a class="reading-toc-link level-3" href="#多通道权限竞争">20.4.2 多通道权限竞争</a><a class="reading-toc-link level-3" href="#权限更新持久化">20.4.3 权限更新持久化</a><a class="reading-toc-link level-3" href="#思考笔记-4">思考笔记</a><a class="reading-toc-link level-2" href="#全局快捷键-vim-模式命令快捷键">20.5 全局快捷键 —— Vim 模式、命令快捷键</a><a class="reading-toc-link level-3" href="#快捷键处理器层次">20.5.1 快捷键处理器层次</a><a class="reading-toc-link level-3" href="#transcript-搜索">20.5.2 Transcript 搜索</a><a class="reading-toc-link level-3" href="#特殊交互模式">20.5.3 特殊交互模式</a><a class="reading-toc-link level-3" href="#token-预算系统">20.5.4 Token 预算系统</a><a class="reading-toc-link level-3" href="#推测执行集成">20.5.5 推测执行集成</a><a class="reading-toc-link level-3" href="#思考笔记-5">思考笔记</a><a class="reading-toc-link level-2" href="#查询循环">20.6 查询循环</a><a class="reading-toc-link level-3" href="#核心循环">20.6.1 核心循环</a><a class="reading-toc-link level-3" href="#会话恢复集成">20.6.2 会话恢复集成</a><a class="reading-toc-link level-3" href="#思考笔记-6">思考笔记</a><a class="reading-toc-link level-2" href="#本章小结">本章小结</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-19-ink-react/"><small>← 上一篇</small><span>第 19 章：React + Ink 终端 UI</span></a></div><div><a href="/2026/05/21/claude-code-21-performance/"><small>下一篇 →</small><span>第 21 章：性能优化</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
+    </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#20-1">20.1 5000 行的背后，是四套生命周期在这里汇合</a><a class="reading-toc-link level-3" href="#20-1-1">条件导入既是包体策略，也是安全边界</a><a class="reading-toc-link level-2" href="#20-2">20.2 输入框是一个小型编辑器，不是一行字符串</a><a class="reading-toc-link level-2" href="#20-3">20.3 消息渲染的难点在增量到达，不在 Markdown</a><a class="reading-toc-link level-2" href="#20-4">20.4 权限对话框是一个竞态，不是一个是非题</a><a class="reading-toc-link level-3" href="#20-4-1">权限对话框是安全边界的前台</a><a class="reading-toc-link level-2" href="#20-5">20.5 快捷键、查询循环和恢复共享同一条主线程</a><a class="reading-toc-link level-3" href="#20-5-1">resume 要重建的不只是消息</a><a class="reading-toc-link level-2" href="#20-6">20.6 巨型组件靠边界和协议维持可维护性，但代价不会消失</a></nav></details></aside></div><nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/05/21/claude-code-19-ink-react/"><small>← 上一篇</small><span>第 19 章：React + Ink 终端 UI</span></a></div><div><a href="/2026/05/21/claude-code-21-performance/"><small>下一篇 →</small><span>第 21 章：性能优化</span></a></div><a class="article-series-return" href="/categories/claude-code/">返回Claude Code 源码手记 ↗</a></nav></article></main><footer class="portal-footer">
       <div class="content-width">
         <div class="footer-main">
           <div>
