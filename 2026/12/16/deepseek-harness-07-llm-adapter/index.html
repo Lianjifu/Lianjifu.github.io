@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>源码手记 07 · 模型接入与流式协议 | DeepSeek Harness 源码手记</title>
-  <meta name="description" content="DeepSeek Harness 源码手记第 07 篇：请求从组装到流式回来要过几道关口：provider 抽象了什么与没抽象什么，七种流式词汇对应协议哪一段，工具增减为何要开 beta 通道，路由重试计量各归谁管。">
+  <meta name="description" content="DeepSeek Harness 源码手记第 07 篇：一次模型请求从组装到流式返回要过六道关口，provider 抽象了什么与没抽象什么，七种流式分片怎么折叠，动态工具为何要开 beta 通道，路由重试计量各归谁。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="源码手记 07 · 模型接入与流式协议">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/16/deepseek-harness-07-llm-adapter/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="DeepSeek Harness 源码手记第 07 篇：请求从组装到流式回来要过几道关口：provider 抽象了什么与没抽象什么，七种流式词汇对应协议哪一段，工具增减为何要开 beta 通道，路由重试计量各归谁管。">
+  <meta property="og:description" content="DeepSeek Harness 源码手记第 07 篇：一次模型请求从组装到流式返回要过六道关口，provider 抽象了什么与没抽象什么，七种流式分片怎么折叠，动态工具为何要开 beta 通道，路由重试计量各归谁。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-16T10:00:00.000Z">
@@ -207,123 +207,14 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
-<blockquote>
-  <p><strong>接哪条线</strong>：第 06 篇把第一辑六篇合成一次请求的完整链路，架构、流程、时序三个视图都画过。那条链路里有一块始终是黑盒——模型接入层。这一篇来打开这块黑盒：第一辑讲的是「运行时有哪些对象」，第二辑从「一次请求怎么走」开始，这一篇走的是最前面那一段，从组装到发出去，再从流式回应收到组装好的内容。</p>
-  <p><strong>读完能回答</strong>：provider 抽象到底抽象了什么、没抽象什么，为什么「统一成 OpenAI 格式」会把 provider 特有的能力削平；一次请求从 <code>GenerateOptions</code> 到 HTTP 报文要过哪六道关口，每道关口会改写请求的哪一处；provider 各不相同的流式事件怎么被统一成七种分片，失败又是从哪几个口子冒出来的。</p>
-  <p><strong>下一篇</strong>：第 08 篇讲沙箱与执行边界。请求送出去之后，模型让工具做的事在哪儿执行、能碰哪些文件。这一篇管「怎么把请求送出去」，下一篇管「送出去之后执行侧的安全边界」。</p>
-</blockquote>
+<p>模型接入层最容易写成一串按 provider 分支的 <code>if</code>。每家的请求格式、流式事件、错误分类、计费口径、工具声明都不一样，最省事的做法是统统转成 OpenAI 的 JSON。代价是 provider 特有的能力被削平：Anthropic 的 thinking 签名带不过去，DeepSeek 把缓存命中折进 <code>prompt_tokens</code> 之后拆不开，会话中途改工具列表这件事干脆没地方放。</p>
+<p>它在树里的位置很窄。上游是 agent loop，把会话日志投影成请求信封；下游是工具管线，消费模型吐回来的 <code>tool-call</code> 块。<code>ctx.llm</code> 夹在中间，只负责把「模型说了什么」和「这次请求要什么」翻成 provider 报文，再把回来的字节翻成中立分片。它不决定调不调工具，也不决定失败后重不重试。</p>
+<p>这套设计把两件事拆开：模型能表达什么用中立内容块，模型怎么表达交给适配器。三组矛盾压在这一层——统一词汇与保留私有能力、一次调用与失败重试、发出即定型与流中途可能断。它必须薄，薄到请求发出去之后，上层还能说清发了什么。</p>
+<p>全文追一条执行流：从 <code>LlmRuntime.prepareCall</code> 进去，路由、投影、连接绑定、序列化、扩展字段、发起 HTTP 六道关口，停在 SSE 分帧；再顺着七种分片回来，看 <code>BlockAssembler</code> 怎么把它们折成内容块。七种分片是消费方唯一认的形状；各家的事件名和分片方式不同，不统一的话，agent loop、工具管线和界面都得各写一套按 provider 分支的解析。失败路径也走：非 2xx、带内 <code>error</code>、流里 JSON 坏掉、空闲超时，各停在哪个判断点，下一次谁来收拾。</p>
 
-<h2 id="dsh-07-1-这一层解决什么问题-provider-抽象难在哪">一、这一层解决什么问题：provider 抽象难在哪</h2>
+<h2 id="dsh-07-1-一次请求从组装到流式返回要过六道关口">一、一次请求从组装到流式返回要过六道关口</h2>
 
-<p>模型接入是所有 agent 框架里最容易写成一坨 <code>if</code> 的地方。原因很直白：每家 provider 的请求格式不同、流式事件不同、错误分类不同、计费口径不同、工具声明方式也不同。</p>
-<p>常见的省事做法是「统一成 OpenAI 格式」。代价是 provider 特有的能力被削平：Anthropic 的 thinking 签名带不过去，DeepSeek 把缓存命中折进 <code>prompt_tokens</code> 之后没法拆开，某些 provider 在会话中途改工具列表这件事根本表达不了。</p>
-<p><code>dsh</code> 的解法是把两件事分开：<strong>模型能表达什么</strong>用一套 provider 中立的内容块表达，<strong>模型怎么表达</strong>交给适配器翻译。这一层要同时扛住三组矛盾。</p>
-<table>
-  <thead>
-    <tr><th scope="col">矛盾</th><th scope="col">一头</th><th scope="col">另一头</th><th scope="col">代价落在哪</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>统一与保真</td><td>一套中立词汇</td><td>provider 私有能力</td><td>每加一个 provider 特有能力，中立层就要开一个口子</td></tr>
-      <tr><td>一次与多次</td><td>一次调用一次尝试</td><td>失败后重试</td><td>重试必须有人负责，且不能被适配器偷偷做掉</td></tr>
-      <tr><td>请求与流</td><td>发出即定型</td><td>流中途可能断</td><td>失败有两条通道，形状不一样</td></tr>
-  </tbody>
-</table>
-<p>这一层的难处还有一层：<strong>它必须是薄的那一层</strong>。适配器一旦开始做决策（重试、降级、补字段），上层就再也管不住一次请求到底发了什么。</p>
-
-<h2 id="dsh-07-2-词汇-接入层的八个说法">二、词汇：接入层的八个说法</h2>
-
-<p>接入层要用的词列在下面；完整写法在<a href="/categories/deepseek-harness/glossary/">术语表</a>里。</p>
-<table>
-  <thead>
-    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>适配器</td><td>把中立请求翻译成某家 provider 报文的那一层；它唯一必须实现的方法是 <code>stream</code></td></tr>
-      <tr><td>中立结构</td><td>模型能表达什么、这次请求要什么；provider 私有的东西一律不进这里</td></tr>
-      <tr><td>投影</td><td>把日志里的消息变成这次请求该带的消息；文件换文本、图片按模态降级都发生在这一步</td></tr>
-      <tr><td>分片</td><td>流式过程中的一次事件，一共七种；<code>usage</code> 必须排在 <code>finish</code> 前面</td></tr>
-      <tr><td>规范码</td><td>provider 无关的错误分类；消费方按它路由，不看文案</td></tr>
-      <tr><td>能力声明</td><td>适配器说清这条线路支持什么，比如工具能不能在会话中途下线</td></tr>
-      <tr><td>降级</td><td>缺少某个可选能力时换一条更弱的路继续；接入层只在非必需的地方允许它</td></tr>
-      <tr><td>计量</td><td>从 provider 报上来的用量做投影；本地估算只是兜底</td></tr>
-  </tbody>
-</table>
-<p>这八个词里，<code>投影</code>、<code>能力声明</code> 与 <code>降级</code> 会在后面的篇章里反复出现。</p>
-
-<h2 id="dsh-07-3-它怎么工作-一次请求从组装到流式回来">三、它怎么工作：一次请求从组装到流式回来</h2>
-
-<h3 id="dsh-07-3-1-抽象了什么-没抽象什么">3.1 抽象了什么，没抽象什么</h3>
-
-<p>先看抽象的正面。<code>LlmAdapter</code> 是一个抽象类（<code>packages/llm/llm/src/index.ts:190</code>），<strong>唯一必须实现的方法是 `stream`</strong>（<code>packages/llm/llm/src/index.ts:284</code>）。其余全是可选钩子：<code>providerInfo</code>、<code>providerRetryPolicy</code>、<code>listModels</code>、<code>resolveModel</code>、<code>imageRequestPricing</code>、<code>imageRequestTarget</code>、<code>prepareCall</code>。</p>
-<p>一个最小的适配器只需要把 <code>GenerateOptions</code> 变成一个 <code>AsyncIterable&lt;StreamChunk&gt;</code>。别的什么都不用管。</p>
-<p>请求侧的中立结构是 <code>GenerateOptions</code>（<code>packages/llm/llm/src/types.ts:564</code>）：provider、model、messages、system、tools、toolHistory、temperature、maxTokens、stop、signal、sessionId、purpose。<strong>它是「一次模型请求的完整信封」</strong>，循环装配它，适配器消费它，中间的差异全部由适配器在最后一刻消化。</p>
-<p>内容侧的中立结构是 <code>ContentBlockMap</code>（<code>packages/llm/llm/src/types.ts:144</code>）：text、reasoning、image、file、tool-call、tool-addition、tool-removal。它是<strong>可合并扩展的</strong>——插件可以往 map 里加新块类型，消费方在 <code>switch</code> 的 default 分支放行未知块。</p>
-<p>再往上一层，两个「能力模式」也是中立词汇：</p>
-<ul>
-<li><code>SystemPromptUpdate</code>（<code>packages/llm/llm/src/types.ts:440</code>）：模型是否接受历史里的系统更新，缺省表示只读第一条系统消息。</li>
-<li><code>ToolUpdate</code>（<code>packages/llm/llm/src/types.ts:451</code>）：<code>in-history</code> 表示既认新增也认下线，<code>addition-only</code> 表示只认新增，缺省表示每次请求都带完整工具声明。</li>
-</ul>
-<p>这两个字段是这一层设计里最值钱的部分。它们让「工具集合会变」这件事从适配器的私有实现，变成了<strong>中立层的一条声明</strong>：适配器说清自己这条线路支持哪种模式，中立层据此决定往请求里放什么。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-seams.svg" alt="抽象边界：中立层、适配器层与 provider 报文" loading="lazy"><figcaption>抽象边界：中立层、适配器层与 provider 报文</figcaption></figure>
-
-<h4 id="dsh-07-3-1-1-没被抽象的四样东西">没被抽象的四样东西</h4>
-
-<p>第一，<strong>HTTP 细节</strong>。URL、请求头、重定向策略、SSE 分帧，全在适配器里。中立层只知道「这是一次流式调用」。</p>
-<p>第二，<strong>provider 的私有回放元数据</strong>。<code>ReplayEnvelope</code>（<code>packages/llm/llm/src/types.ts:474</code>）分成两半：<code>response</code> 是响应级私有元数据，<code>blocks</code> 是逐块的私有条目。两半对 harness 都不透明，<strong>只有「切分方式」是共享词汇</strong>——组装丢弃一个块时，同一位置的条目一并丢弃，所以存下来的元数据永远描述存下来的内容。</p>
-<p>第三，<strong>错误文案</strong>。中立层只有 <code>code</code>（<code>packages/llm/llm/src/types.ts:48</code>）：<code>AUTH</code>、<code>RATE_LIMIT</code>、<code>CONTEXT_WINDOW_EXCEEDED</code>、<code>EMPTY_RESPONSE</code> 这些是规范码，其余是 provider 自己挑的字符串。消费方按 <code>code</code> 路由。</p>
-<p>第四，<strong>token 计数口径</strong>。<code>TokenUsage</code>（<code>packages/llm/llm/src/types.ts:182</code>）里的计数<strong>互不重叠</strong>：<code>inputTokens</code> 只是未缓存输入，缓存输入另算。provider 若把缓存命中折进提示词总数，适配器要把它减出来。</p>
-<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
-<p>抽象的边界可以压成一句：<strong>中立层管「模型说了什么」和「这次请求要什么」，适配器管「怎么问」和「怎么听」。</strong> 凡是 provider 独有的细节，都留在适配器里；凡是要影响模型行为的东西，都在中立层里有名字。</p>
-</aside>
-<p>代价也有：<strong>中立层每加一个口子，就多一份所有适配器都要实现的东西</strong>。<code>ToolUpdate</code> 是个好例子——它只有两个值，但每个适配器都得判断自己的线路属于哪一种，判断错了不会报错，只会让工具在模型眼里凭空消失。</p>
-
-<h3 id="dsh-07-3-2-请求侧的六道关口">3.2 请求侧的六道关口</h3>
-
-<p>一次请求从 <code>GenerateOptions</code> 到 provider 收到 HTTP 报文，中间有六道关口。每一道都可能改写请求内容。</p>
-
-<h4 id="dsh-07-3-2-1-关口一-路由与能力解析">关口一：路由与能力解析</h4>
-
-<p>调用方给的是 provider 名和 model 名。<code>LlmRuntime</code> 先按名字找到注册（<code>packages/llm/llm/src/index.ts:1015</code>），找不到就抛 <code>NO_ADAPTER</code>——<strong>这一步不发任何网络请求</strong>。</p>
-<p>找到之后解析这个模型的元数据：上下文窗口、默认输出上限、支持的推理档位、输入模态、两个更新模式。解析结果还要校验一遍（<code>packages/llm/llm/src/index.ts:773</code>），非法元数据抛 <code>INVALID_MODEL_INFO</code>。接着是请求控制的默认值物化与校验（<code>packages/llm/llm/src/index.ts:907</code>）：调用方没给 <code>maxTokens</code> 就用模型声明的默认值；给了一个这个模型不支持的推理档位，直接抛 <code>UNSUPPORTED_REASONING_EFFORT</code>，<strong>不做夹取也不做别名</strong>。</p>
-<p>这一关口还有一条容易被忽略的规则：解析出的配置被 <code>deepFreeze</code> 冻结（<code>packages/llm/llm/src/index.ts:971</code>），派发前再比一次（<code>packages/llm/llm/src/index.ts:998</code>），不一致就抛 <code>INVALID_PREPARED_CALL</code>。<strong>这是防止「日志记的是一份配置，发出去的是另一份」。</strong></p>
-<p>代价：能力解析是一次额外的异步调用，模型目录来自适配器，目录一慢每一步都慢。</p>
-
-<h4 id="dsh-07-3-2-2-关口二-投影">关口二：投影</h4>
-
-<p>投影层把「日志里的消息」变成「这次请求该带的消息」，三件事：</p>
-<p><strong>文件永远不原生发送。</strong> 每个文件出现位置都被换成一段确定性文本（<code>packages/llm/llm/src/content.ts:188</code>），内容是文件名、字节数、摘要和只读路径。provider 看到的永远是文本，结构化引用留在日志里。</p>
-<p><strong>文本模型看不到图片。</strong> 如果这个模型声明的输入模态里没有 <code>image</code>，图片出现位置被换成占位文本（<code>packages/llm/llm/src/content.ts:281</code>）。</p>
-<p><strong>工具变更按线路能力投影。</strong> 这一步在 <code>packages/llm/llm/src/content.ts:366</code>，是整层里最绕的一段。</p>
-<p>投影完成后请求才真正成形（<code>packages/llm/llm/src/index.ts:1096</code>）。此时<strong>日志里的东西和模型收到的东西已经不是一回事了</strong>——这是设计上的选择，代价是排查时必须先想清楚「这一步会改写什么」。</p>
-
-<h4 id="dsh-07-3-2-3-关口三-适配器侧的连接准备">关口三：适配器侧的连接准备</h4>
-
-<p><code>LlmRuntime</code> 把请求交给适配器之前，还要过一道适配器自己的准备。DeepSeek 适配器的 <code>prepareCall</code>（<code>packages/llm/llm-deepseek/src/adapter.ts:50</code>）取一次连接（凭据、端点、模型目录、超时），并把它<strong>绑定到这一次调用</strong>。绑定是为了防住一件事：配置可以在请求飞行途中改掉，如果适配器到发请求那一刻才读配置，「解析能力时的配置」和「发请求时的配置」就可能不是同一份。</p>
-<p>代价：连接准备是一次 await，请求的首字节延迟被它挡住。</p>
-
-<h4 id="dsh-07-3-2-4-关口四-序列化">关口四：序列化</h4>
-
-<p>适配器把中立结构翻译成 provider 报文。DeepSeek 这条线路是 Anthropic Messages 兼容格式，翻译在 <code>packages/llm/llm-deepseek/src/serialize.ts:58</code>。</p>
-<p>这一步不只做字段改名，还做<strong>协议级的合法性检查</strong>：</p>
-<ul>
-<li>助手消息里的 reasoning 块被翻译成 <code>thinking</code>，并把回放元数据里的签名贴回去（<code>packages/llm/llm-deepseek/src/serialize.ts:32</code>）。</li>
-<li>工具结果消息被翻译成 <code>user</code> 角色（<code>packages/llm/llm-deepseek/src/serialize.ts:125</code>）——协议里没有 tool 角色。</li>
-<li>工具调用与工具结果必须配对：每个 <code>tool_use</code> 都要有紧随其后的 <code>tool_result</code>，否则抛 <code>INVALID_REQUEST</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:136</code>）。</li>
-<li>系统更新的位置被调整：harness 里它在用户输入之前，Messages 要求它跟在用户回合之后（<code>packages/llm/llm-deepseek/src/serialize.ts:86</code>）。</li>
-</ul>
-<p>代价：<strong>历史不干净时整个请求失败</strong>，而不是降级。工具结果缺失、调用 id 重复，一个都不放过。</p>
-
-<h4 id="dsh-07-3-2-5-关口五-扩展字段与-beta-通道">关口五：扩展字段与 beta 通道</h4>
-
-<p>报文序列化完之后，插件还能往里加字段。<code>prepareRequestExtensions</code>（<code>packages/llm/llm-deepseek/src/request-extensions.ts:21</code>）负责合并，并守住三条：扩展字段名不能撞基础字段（<code>packages/llm/llm-deepseek/src/request-extensions.ts:36</code>）；合并后序列化失败就回退成基础请求本身（<code>packages/llm/llm-deepseek/src/request-extensions.ts:45</code>）；扩展的「接受」动作<strong>只在 HTTP 2xx 之后才提交</strong>（<code>packages/llm/llm-deepseek/src/adapter.ts:177</code>）。</p>
-<p>beta 通道也在这一关口决定，见第四章。</p>
-
-<h4 id="dsh-07-3-2-6-关口六-发起-http-与分帧">关口六：发起 HTTP 与分帧</h4>
-
-<p><code>fetch</code> 发出请求（<code>packages/llm/llm-deepseek/src/adapter.ts:151</code>），请求头里有归属头、协议版本头、可能存在的 beta 头、用户 id、会话 id。</p>
-<p>响应回来先看状态码。非 2xx 就把响应体解析成失败事实（<code>packages/llm/llm-deepseek/src/adapter.ts:165</code>），其中 HTTP 状态是权威的——网关不返回 JSON 时尤其重要。2xx 就把字节流交给 SSE 分帧器（<code>packages/llm/llm-deepseek/src/sse.ts:13</code>）：JSON 解析失败抛 <code>MALFORMED_RESPONSE</code>，遇到 <code>type: 'error'</code> 的带内事件直接转成失败（<code>packages/llm/llm-deepseek/src/sse.ts:25</code>）。</p>
-<p>整条链路被一个空闲看门狗罩着（<code>packages/llm/llm-deepseek/src/adapter.ts:73</code>）：默认五分钟内没有任何字节到达就算超时（<code>packages/llm/llm-deepseek/src/defaults.ts:6</code>）。<strong>看门狗只覆盖「等下一块」的时间，不是整条请求的总时长。</strong></p>
-<p>下面这个交互台把六道关口排成一条线。<strong>点一关，左边换成那一关的实现。</strong></p>
+<p>六道关口是请求离开进程前的六个判断点，不是六个独立函数。依次是路由与能力解析、投影、连接绑定、序列化、扩展字段、发起 HTTP 与分帧。每一道都能改写内容或拦下请求；判断错时，症状往往出现在后面几层。下面的交互台把六道排成一条线，点一关换出那一关的实现。</p>
 <div class="dsh-lab" id="dsh-lab-llm">
 <div class="dsh-lab-head"><b>一次模型请求的六道关口</b><span>点节点，左边换成这一步的实现</span></div>
 <div class="dsh-lab-grid">
@@ -436,37 +327,72 @@ const response = await fetch(messagesURL, {
 <p class="dsh-lab-note">六道关口都可能在发出请求之前改写内容。点节点换出那一关的实现。</p>
 </div>
 
-<h3 id="dsh-07-3-3-动态增减工具要开一条-beta-通道">3.3 动态增减工具要开一条 beta 通道</h3>
+<h3 id="dsh-07-1-1-路由与能力解析-查不到就不发请求">1.1 路由与能力解析：查不到就不发请求</h3>
 
-<p>这一节单拎出来，因为它是这一层最具体的一个设计决定。</p>
-<p>问题从工具集合会变说起。harness 的日志里，工具集合是会变的：新插件装上，工具多一个；某个工具下线，工具少一个。模型下一轮看到的工具列表因此和上一轮不同。</p>
-<p>最直接的做法是每次都发完整的工具声明列表。这样做有两个后果：一是浪费——每个工具的 schema 都要重发；二是<strong>provider 的 prompt cache 全部失效</strong>，因为工具列表在请求前缀里。</p>
-<p>第二种做法是把工具变更写进历史，让模型从上下文里读出来。这需要 provider 侧支持：在历史消息里插一条「工具 X 从这里开始可用」或者「工具 Y 到此为止」的记录。</p>
-<p>Anthropic Messages 兼容线路默认不支持这种块。它认的只有 <code>tools</code> 数组。<strong>要表达这种动态变化，必须走一条专门的扩展通道。</strong></p>
-<p><code>dsh</code> 的做法是把它定义成一个 beta 能力（<code>packages/llm/llm-deepseek/src/messages-api.ts:7</code>）：</p>
-<pre><code class="language-ts">export const MESSAGES_TOOL_CHANGES_BETA = 'mid-conversation-tool-changes-2026-07-01'</code></pre>
-<p>报文里对应的块由序列化层产生（<code>packages/llm/llm-deepseek/src/serialize.ts:96</code>）：<code>tool_addition</code> 与 <code>tool_removal</code> 两个块类型，引用写法是 <code>{ type: 'tool_reference', name: ... }</code>。</p>
-<p>注意块里<strong>只有名字，没有 schema</strong>。schema 留在最初的声明里，变更块只做引用。这样历史消息本身才不会膨胀。</p>
-<p>还有两条硬规则。第一，变更块只能出现在 developer 消息里，出现在别处直接抛 <code>UNSUPPORTED_CONTENT</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:104</code>）。第二，beta 头是<strong>按需拼</strong>的（<code>packages/llm/llm-deepseek/src/adapter.ts:145</code>）：</p>
-<pre><code class="language-ts">const betas = [
-  ...fileIds !== undefined &amp;&amp; fileIds.size &gt; 0 ? [MESSAGES_FILES_BETA] : [],
-  ...body.messages.some(message =&gt; message.content.some(block =&gt;
-    block.type === 'tool_addition' || block.type === 'tool_removal'))
-    ? [MESSAGES_TOOL_CHANGES_BETA] : [],
-]</code></pre>
-<p>只有这一次请求里真的出现了工具变更块，才把 <code>mid-conversation-tool-changes-2026-07-01</code> 拼进 <code>anthropic-beta</code> 头。另一个 beta（<code>files-api-2025-04-14</code>，<code>packages/llm/llm-deepseek/src/messages-api.ts:4</code>）同理，只有真的解析出了文件 id 才加。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-toolbeta.svg" alt="工具动态增减的三条路径与 beta 通道" loading="lazy"><figcaption>工具动态增减的三条路径与 beta 通道</figcaption></figure>
-<p><strong>为什么按需加而不是常开。</strong> beta 头是请求级的，provider 看到它就会对整个请求按 beta 语义处理。常开的话，每个请求都多一个头，而且一旦 provider 收紧某个 beta 的行为，所有请求跟着受影响——包括那些根本用不到工具变更的请求。按需加的代价是：判断条件写错了，provider 会<strong>静默忽略</strong>那些块，工具就是不出现，没有任何报错。</p>
-<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
-<p>这条静默失败是最难查的一类。症状是「工具明明装了，模型就是不用」，日志里一切正常，请求头里少了 <code>anthropic-beta</code>。验证的办法只有一个：<strong>把实际发出的请求头打出来看</strong>。</p>
-</aside>
-<p>中立层还有一条约束。<code>projectToolUpdates</code>（<code>packages/llm/llm/src/content.ts:366</code>）按线路声明的模式决定发什么：声明 <code>addition-only</code> 的线路<strong>收不到</strong>下线块，因为这类协议没法表达下线；声明 <code>in-history</code> 的线路两者都收。声明不出来的线路（<code>toolUpdate</code> 缺省）走另一条路：每次都发完整声明，并把 developer 消息从请求里剔掉（<code>packages/llm/llm/src/content.ts:372</code>）。</p>
-<p>pi-ai 那条线路还有一处额外的坑。它走的也是 Anthropic 协议，但当请求里所有工具都是延迟加载的时候，pi-ai 会把工具更新悄悄丢掉。适配器的对策是先塞一个占位工具 <code>DeferredToolPlaceholder</code>（<code>packages/llm/llm-pi-ai/src/adapter.ts:75</code>），判断条件在 <code>packages/llm/llm-pi-ai/src/adapter.ts:442</code>。</p>
-<p>代价：<strong>一个协议特性要同时在三个地方对齐</strong>——中立层的能力声明、适配器的报文翻译、provider 侧的 beta 语义。少改一处，症状都是静默的。</p>
+<p>调用方给的是 provider 名和 model 名。<code>LlmRuntime</code> 先按名字找注册（<code>packages/llm/llm/src/index.ts:1015</code>），找不到就抛 <code>NO_ADAPTER</code>，这一步不会产生网络流量。找到之后解析模型元数据：上下文窗口、默认输出上限、推理档位、输入模态、两个更新模式。元数据不合法抛 <code>INVALID_MODEL_INFO</code>（<code>packages/llm/llm/src/index.ts:773</code>）。请求控制的默认值随后物化与校验（<code>packages/llm/llm/src/index.ts:907</code>）：没给 <code>maxTokens</code> 就用模型声明的默认值；给了一个模型不支持的推理档位，直接抛 <code>UNSUPPORTED_REASONING_EFFORT</code>，不夹取也不认别名。</p>
+<p>解析出的配置被 <code>deepFreeze</code> 冻结（<code>packages/llm/llm/src/index.ts:971</code>），派发前再比一次（<code>packages/llm/llm/src/index.ts:998</code>），对不上抛 <code>INVALID_PREPARED_CALL</code>。这条复查挡的是「日志里记的配置和真正发出去的配置不是同一份」。</p>
 
-<h3 id="dsh-07-3-4-七种流式词汇怎么统一">3.4 七种流式词汇怎么统一</h3>
+<h3 id="dsh-07-1-2-投影-日志里的消息和模型收到的不再是一回事">1.2 投影：日志里的消息和模型收到的不再是一回事</h3>
 
-<p>provider 的流式协议各不相同。harness 把它们统一成七种分片（<code>packages/llm/llm/src/types.ts:496</code>）：</p>
+<p>投影层把会话日志里的消息变成这次请求该带的消息，做三件事。文件不原生发送，每个出现位置换成确定性文本，内容是文件名、字节数、摘要和只读路径（<code>packages/llm/llm/src/content.ts:188</code>）。模型输入模态里没有 <code>image</code> 时，图片位置换成占位文本（<code>packages/llm/llm/src/content.ts:281</code>）。工具变更按线路能力投影（<code>packages/llm/llm/src/content.ts:366</code>），这一段最绕，具体规则放到 2.3。</p>
+<p>投影完成后请求才成形（<code>packages/llm/llm/src/index.ts:1096</code>）。从这里开始，日志和请求是两份东西。排查「模型为什么没看到某样东西」时，第一步要想投影改写了什么，而不是去翻日志原文。</p>
+
+<h3 id="dsh-07-1-3-连接绑定-配置改不掉在飞的请求">1.3 连接绑定：配置改不掉在飞的请求</h3>
+
+<p><code>LlmRuntime</code> 把请求交给适配器之前，适配器先做准备。DeepSeek 的 <code>prepareCall</code>（<code>packages/llm/llm-deepseek/src/adapter.ts:50</code>）取一次连接，拿到凭据、端点、模型目录和超时，并把这份连接绑定到本次调用。配置可以在请求飞行途中被改掉；如果适配器等到发请求那一刻才读配置，解析能力时的配置和发请求时的配置就可能不是同一份。</p>
+<p>绑定也有账单：首字节延迟里多了一次 await。连接准备越慢，第一块分片到得越晚。</p>
+
+<h3 id="dsh-07-1-4-序列化-历史不干净就整次失败">1.4 序列化：历史不干净就整次失败</h3>
+
+<p>适配器把中立结构翻成 provider 报文。DeepSeek 走 Anthropic Messages 兼容格式，翻译在 <code>packages/llm/llm-deepseek/src/serialize.ts:58</code>。字段改名之外，这一步还做协议级检查：reasoning 块变成 <code>thinking</code>，回放元数据里的签名贴回去（<code>packages/llm/llm-deepseek/src/serialize.ts:32</code>）；工具结果消息变成 <code>user</code> 角色（<code>packages/llm/llm-deepseek/src/serialize.ts:125</code>），因为协议里没有 tool 角色；每个 <code>tool_use</code> 必须有紧随其后的 <code>tool_result</code>，缺一个就抛 <code>INVALID_REQUEST</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:136</code>）；系统更新的位置从用户输入之前挪到用户回合之后（<code>packages/llm/llm-deepseek/src/serialize.ts:86</code>）。历史有一处对不上，整次请求失败。</p>
+
+<h3 id="dsh-07-1-5-扩展字段-beta-只在需要时拼上">1.5 扩展字段：beta 只在需要时拼上</h3>
+
+<p>报文序列化完，插件还能往里加顶层字段。<code>prepareRequestExtensions</code>（<code>packages/llm/llm-deepseek/src/request-extensions.ts:21</code>）合并扩展并守三条：字段名不能撞基础字段（<code>packages/llm/llm-deepseek/src/request-extensions.ts:36</code>）；合并后序列化失败就退回基础请求本身（<code>packages/llm/llm-deepseek/src/request-extensions.ts:45</code>）；扩展的「接受」动作只在 HTTP 2xx 之后才提交（<code>packages/llm/llm-deepseek/src/adapter.ts:177</code>）。beta 头也在这一关决定，判断逻辑在 2.3。</p>
+
+<h3 id="dsh-07-1-6-发起-http-状态码是权威-看门狗只管一块">1.6 发起 HTTP：状态码是权威，看门狗只管一块</h3>
+
+<p><code>fetch</code> 发出请求（<code>packages/llm/llm-deepseek/src/adapter.ts:151</code>），请求头带归属头、协议版本、可能存在的 beta 头、用户 id 和会话 id。响应先看状态码：非 2xx 把响应体解析成失败事实（<code>packages/llm/llm-deepseek/src/adapter.ts:165</code>），HTTP 状态是权威，网关不返回 JSON 时尤其重要；2xx 把字节流交给 SSE 分帧（<code>packages/llm/llm-deepseek/src/sse.ts:13</code>），JSON 解析失败抛 <code>MALFORMED_RESPONSE</code>，带内 <code>type: 'error'</code> 事件直接转成失败（<code>packages/llm/llm-deepseek/src/sse.ts:25</code>）。</p>
+<p>整条链路罩着一个空闲看门狗（<code>packages/llm/llm-deepseek/src/adapter.ts:73</code>），默认五分钟内没有任何字节到达就算超时（<code>packages/llm/llm-deepseek/src/defaults.ts:6</code>）。看门狗只覆盖「等下一块」的时间，不覆盖整个请求；一个持续吐字但从不空闲的流可以一直挂着。</p>
+
+<h2 id="dsh-07-2-凡是-provider-的差异-都留在适配器里">二、凡是 provider 的差异，都留在适配器里</h2>
+
+<p>六道关口里真正决定差异在哪一层被消化的，是四个设计点。它们朝同一个方向：中立层不猜 provider 的行为，适配器不替上层做决定。</p>
+
+<h3 id="dsh-07-2-1-provider-只抽象一次请求的边界">2.1 provider 只抽象一次请求的边界</h3>
+
+<p><code>LlmAdapter</code> 是抽象类（<code>packages/llm/llm/src/index.ts:190</code>），唯一必须实现的方法是 <code>stream</code>（<code>packages/llm/llm/src/index.ts:284</code>）。其余都是可选钩子：<code>providerInfo</code>、<code>providerRetryPolicy</code>、<code>listModels</code>、<code>resolveModel</code>、<code>imageRequestPricing</code>、<code>imageRequestTarget</code>、<code>prepareCall</code>。一个最小的适配器只做一件事：把 <code>GenerateOptions</code> 变成 <code>AsyncIterable&lt;StreamChunk&gt;</code>。</p>
+<p>请求侧的中立信封是 <code>GenerateOptions</code>（<code>packages/llm/llm/src/types.ts:564</code>）：provider、model、messages、system、tools、toolHistory、temperature、maxTokens、stop、signal、sessionId、purpose。循环装配它，适配器消费它，差异在最后一刻由适配器消化。内容侧是 <code>ContentBlockMap</code>（<code>packages/llm/llm/src/types.ts:144</code>）：text、reasoning、image、file、tool-call、tool-addition、tool-removal。它是可合并扩展的，插件可以往 map 里加块类型，消费方在 <code>switch</code> 的 default 分支放行未知块。</p>
+<p>两个能力模式也是中立词汇。<code>SystemPromptUpdate</code>（<code>packages/llm/llm/src/types.ts:440</code>）说明模型认不认历史里的系统更新，缺省表示只读第一条系统消息；<code>ToolUpdate</code>（<code>packages/llm/llm/src/types.ts:451</code>）分 <code>in-history</code>、<code>addition-only</code> 和缺省三档。这两个字段把「工具集合会变」从适配器的私有实现变成中立层的一条声明：适配器说清线路支持哪种模式，中立层据此决定往请求里放什么。</p>
+<table>
+  <thead>
+    <tr><th scope="col">矛盾</th><th scope="col">一头</th><th scope="col">另一头</th><th scope="col">代价落在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>统一与保真</td><td>一套中立词汇</td><td>provider 私有能力</td><td>每加一个特有能力，中立层就要开一个口子</td></tr>
+      <tr><td>一次与多次</td><td>一次调用一次尝试</td><td>失败后重试</td><td>重试必须有人负责，且不能被适配器偷偷做掉</td></tr>
+      <tr><td>请求与流</td><td>发出即定型</td><td>流中途可能断</td><td>失败有两条通道，形状不一样</td></tr>
+  </tbody>
+</table>
+<p>没被抽象的四样东西，各自留在适配器或中立层的边界上：</p>
+<table>
+  <thead>
+    <tr><th scope="col">没抽象的东西</th><th scope="col">留在哪</th><th scope="col">后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>HTTP 细节</td><td>适配器</td><td>URL、请求头、重定向、SSE 分帧都不进中立层</td></tr>
+      <tr><td>provider 私有回放元数据</td><td><code>ReplayEnvelope</code>（<code>packages/llm/llm/src/types.ts:474</code>）</td><td>两半对 harness 不透明，只有切分方式是共享词汇</td></tr>
+      <tr><td>错误文案</td><td>适配器</td><td>中立层只有 <code>code</code>（<code>packages/llm/llm/src/types.ts:48</code>）</td></tr>
+      <tr><td>token 计数口径</td><td>适配器</td><td><code>TokenUsage</code>（<code>packages/llm/llm/src/types.ts:182</code>）的计数互不重叠，缓存命中要减出来</td></tr>
+  </tbody>
+</table>
+<p><code>ReplayEnvelope</code> 的 <code>response</code> 是响应级私有元数据，<code>blocks</code> 是逐块的私有条目。组装丢弃一个块时，同一位置的条目一并丢弃，所以存下来的元数据永远描述存下来的内容。<code>TokenUsage</code> 里的 <code>inputTokens</code> 只是未缓存输入，缓存输入另算；provider 若把缓存命中折进提示词总数，适配器要把它减出来。消费方按 <code>code</code> 路由，不看 provider 的文案。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-seams.svg" alt="抽象边界：中立层、适配器层与 provider 报文" loading="lazy"><figcaption>抽象边界：中立层、适配器层与 provider 报文</figcaption></figure>
+<p>代价在这里：中立层每加一个口子，所有适配器都要跟上。<code>ToolUpdate</code> 只有三档，每个适配器都要判断自己属于哪一档；判断错了不报错，工具在模型眼里凭空消失。</p>
+
+<h3 id="dsh-07-2-2-七种流式事件折叠成一条流">2.2 七种流式事件折叠成一条流</h3>
+
+<p>Provider 的流式协议各不相同，harness 把它们折成七种分片（<code>packages/llm/llm/src/types.ts:496</code>）：</p>
 <pre><code class="language-ts">export type StreamChunk =
   | { type: 'block-start'; index: number; blockType: ContentBlockType }
   | { type: 'text-delta'; index: number; text: string }
@@ -475,7 +401,7 @@ const response = await fetch(messagesURL, {
   | { type: 'block-end'; index: number; block: ContentBlock }
   | { type: 'usage'; usage: TokenUsage }
   | { type: 'finish'; reason: FinishReason; replayState?: ReplayEnvelope }</code></pre>
-<p>七种分片对应 Messages 协议的那几段，一一对得上。翻译在 <code>packages/llm/llm-deepseek/src/translate.ts:127</code>：</p>
+<p>七种分片和 Messages 协议的事件一一对得上，翻译在 <code>packages/llm/llm-deepseek/src/translate.ts:127</code>：</p>
 <table>
   <thead>
     <tr><th scope="col">Messages 事件</th><th scope="col">harness 分片</th><th scope="col">说明</th></tr>
@@ -493,48 +419,82 @@ const response = await fetch(messagesURL, {
   </tbody>
 </table>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-chunks.svg" alt="七种流式词汇与协议事件的对应" loading="lazy"><figcaption>七种流式词汇与协议事件的对应</figcaption></figure>
-<p>这七种里藏着六条约定，每一条都有代价：</p>
-<p><strong>第一，`usage` 必须在 `finish` 之前，`finish` 之后没有任何分片。</strong> 顺序是硬的。代价是适配器不能在流尾再补点什么。</p>
-<p><strong>第二，工具参数全程是原始 JSON 字符串。</strong> pi-ai 交回来的是<strong>已解析的对象</strong>，所以适配器在 <code>block-end</code> 处重新序列化（<code>packages/llm/llm-pi-ai/src/stream.ts:318</code>）。代价是键顺序被这次序列化固定下来，回放时的字节和第一次不一定完全一致。</p>
-<p><strong>第三，失败有两条通道，共用一个失败结构。</strong> 适配器可以抛异常，也可以以 <code>finish</code> 里的 <code>error</code> / <code>aborted</code> 收尾。<code>LlmRuntime</code> 把抛出来的异常归一成一个终结分片（<code>packages/llm/llm/src/index.ts:1183</code>），消费方只需要处理一种形状。</p>
-<p><strong>第四，一次适配器调用就是一次 provider 尝试。</strong> 适配器禁用 SDK 自带的重试（<code>packages/llm/llm-pi-ai/src/adapter.ts:166</code> 写死 <code>maxRetries: 0</code>）。理由是重试要留下持久痕迹，而库内部的重试留不下。</p>
-<p><strong>第五，停顿有传输层的时限。</strong> 空闲看门狗只覆盖「等下一块」的时间，不覆盖整个请求。代价是一个慢慢吐字但从不空闲的流可以一直挂着。</p>
-<p><strong>第六，上下文溢出只有一个规范码。</strong> 无论失败是抛出来的还是带内送来的，都归一到 <code>CONTEXT_WINDOW_EXCEEDED</code>（<code>packages/llm/llm/src/error.ts:144</code>）。消费方按码路由，不看 provider 的文案。</p>
-<p>消费方拿到分片之后不自己拼。<code>BlockAssembler</code>（<code>packages/llm/llm/src/assembler.ts:38</code>）是唯一的组装实现，把分片折叠成内容块、用量、结束原因和回放状态。</p>
-<p>组装里有一条规则值得单独说：<strong>`max-tokens` 结束会丢掉所有工具调用</strong>（<code>packages/llm/llm/src/assembler.ts:137</code>）。被截断的 JSON 参数不能安全执行。与其执行一个半截的工具调用，不如不给模型看。同一份「丢不丢」的判断同时作用在内容和回放元数据上（<code>packages/llm/llm/src/assembler.ts:135</code>），所以两者永远不会对不上。</p>
-<p>代价：模型在输出上限处被截断时，它的最后一个动作会整个消失，模型只能看到自己的文本被截断，没看到自己「本来要调的那个工具」。下一轮它多半会重新调一遍。</p>
-
-<h3 id="dsh-07-3-5-两种适配器-两种失败形状">3.5 两种适配器，两种失败形状</h3>
-
-<p>仓库里有两个适配器实现，把同一套中立结构接到两个 provider 家族上。<code>llm-deepseek</code> 直连 <code>fetch</code>：自己发请求、自己分帧、自己翻译、自己分类错误。<code>llm-pi-ai</code> 库驱动：把请求交给 pi-ai 的 provider 实现，自己只做一层事件翻译。</p>
-<p>分歧集中在四件事上。</p>
-<p><strong>错误分类的输入不同。</strong> DeepSeek 那条线路有 HTTP 状态码和 <code>error.type</code>、<code>error.code</code>，可以直接映射成规范码（<code>packages/llm/llm-deepseek/src/transport.ts:34</code>）。pi-ai 把错误拍平成一段文本，<code>classifyPiAiError</code> 只能靠正则去猜（<code>packages/llm/llm-pi-ai/src/stream.ts:76</code>）——它要能从「stream ended without a terminal event」里认出传输截断，从「Throttling error:」里认出限流。</p>
-<p>代价：<strong>同一种故障在两条线路上的文案完全不同</strong>，写 provider 无关的错误处理只能按 <code>code</code> 分支。</p>
-<p><strong>错误交付的风格不同。</strong> DeepSeek 的 HTTP 错误在 <code>fetch</code> 返回后抛出（<code>packages/llm/llm-deepseek/src/adapter.ts:175</code>），流内的错误靠 SSE 的 <code>error</code> 事件转成失败（<code>packages/llm/llm-deepseek/src/sse.ts:25</code>）。pi-ai 从不中途抛，一律以 <code>error</code> 事件到达，翻译层把它转成 <code>finish</code> 里的错误（<code>packages/llm/llm-pi-ai/src/stream.ts:333</code>）。</p>
-<p><strong>配置的快照语义不同。</strong> pi-ai 的 provider 集合是惰性求值的：它在你第一次消费流的时候才解析 provider，而那已经在等凭据之后了。所以适配器在每次操作开始前先拍一张不可变快照（<code>packages/llm/llm-pi-ai/src/adapter.ts:316</code>），配置一变就建一张新的集合，正在飞的请求继续用老快照。DeepSeek 这边靠 <code>prepareCall</code> 绑定连接达到同样效果。</p>
-<p><strong>归属头的位置不同。</strong> DeepSeek 直接把 <code>attributionHeaders()</code> 铺进请求头（<code>packages/llm/llm-deepseek/src/adapter.ts:154</code>）；pi-ai 走专门的准备函数（<code>packages/llm/llm-pi-ai/src/adapter.ts:263</code>），归属头在最后覆盖，插件改不掉。</p>
+<p>这七种分片藏着六条约定，每一条都有代价：</p>
+<table>
+  <thead>
+    <tr><th scope="col">约定</th><th scope="col">硬在哪</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>usage</code> 必须在 <code>finish</code> 之前</td><td>顺序写死，<code>finish</code> 之后没有分片</td><td>适配器不能在流尾再补点什么</td></tr>
+      <tr><td>工具参数全程是原始 JSON 字符串</td><td>pi-ai 交回已解析对象，适配器在 <code>block-end</code> 重新序列化（<code>packages/llm/llm-pi-ai/src/stream.ts:318</code>）</td><td>键顺序被这次序列化固定，回放字节不一定和第一次一致</td></tr>
+      <tr><td>失败有两条通道，共用一个失败结构</td><td>抛异常，或以 <code>finish</code> 的 <code>error</code> / <code>aborted</code> 收尾，<code>LlmRuntime</code> 归一成终结分片（<code>packages/llm/llm/src/index.ts:1183</code>）</td><td>消费方只需处理一种形状</td></tr>
+      <tr><td>一次适配器调用就是一次 provider 尝试</td><td>适配器禁用 SDK 自带重试（<code>packages/llm/llm-pi-ai/src/adapter.ts:166</code> 写死 <code>maxRetries: 0</code>）</td><td>重试必须留持久痕迹，库内部重试留不下</td></tr>
+      <tr><td>停顿有传输层时限</td><td>空闲看门狗只覆盖「等下一块」</td><td>慢慢吐字但从不空闲的流可以一直挂着</td></tr>
+      <tr><td>上下文溢出只有一个规范码</td><td>抛出来的和带内送来的都归到 <code>CONTEXT_WINDOW_EXCEEDED</code>（<code>packages/llm/llm/src/error.ts:144</code>）</td><td>消费方按码路由，不看文案</td></tr>
+  </tbody>
+</table>
+<p>消费方拿到分片之后不自己拼。<code>BlockAssembler</code>（<code>packages/llm/llm/src/assembler.ts:38</code>）是唯一的组装实现，把分片折成内容块、用量、结束原因和回放状态。<code>max-tokens</code> 结束会丢掉所有工具调用（<code>packages/llm/llm/src/assembler.ts:137</code>），被截断的 JSON 参数不能安全执行；同一份「丢不丢」的判断同时作用在内容和回放元数据上（<code>packages/llm/llm/src/assembler.ts:135</code>），两者不会对不上。代价是模型在输出上限处被截断时，最后一个动作整个消失，下一轮多半会重新调一遍。</p>
+<p>仓库有两个适配器。<code>llm-deepseek</code> 直连 <code>fetch</code>，发请求、分帧、翻译、分类错误都自己做；<code>llm-pi-ai</code> 由库驱动，只做一层事件翻译。分歧集中在四件事：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">llm-deepseek</th><th scope="col">llm-pi-ai</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>错误分类输入</td><td>HTTP 状态码与 <code>error.type</code>、<code>error.code</code> 直接映射（<code>packages/llm/llm-deepseek/src/transport.ts:34</code>）</td><td>错误拍平成一段文本，<code>classifyPiAiError</code> 靠正则猜（<code>packages/llm/llm-pi-ai/src/stream.ts:76</code>）</td></tr>
+      <tr><td>错误交付</td><td>HTTP 错误在 <code>fetch</code> 返回后抛（<code>packages/llm/llm-deepseek/src/adapter.ts:175</code>），流内错误走 SSE <code>error</code> 事件（<code>packages/llm/llm-deepseek/src/sse.ts:25</code>）</td><td>从不中途抛，一律以 <code>error</code> 事件到达，翻译层转成 <code>finish</code> 里的错误（<code>packages/llm/llm-pi-ai/src/stream.ts:333</code>）</td></tr>
+      <tr><td>配置快照</td><td><code>prepareCall</code> 绑定连接</td><td>每次操作前拍一张不可变快照（<code>packages/llm/llm-pi-ai/src/adapter.ts:316</code>）</td></tr>
+      <tr><td>归属头</td><td>直接铺进请求头（<code>packages/llm/llm-deepseek/src/adapter.ts:154</code>）</td><td>走专门的准备函数，最后覆盖（<code>packages/llm/llm-pi-ai/src/adapter.ts:263</code>）</td></tr>
+  </tbody>
+</table>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-failure.svg" alt="失败的两条通道与代码归一" loading="lazy"><figcaption>失败的两条通道与代码归一</figcaption></figure>
-<p>代价：<strong>这一层没法「一次写好，两处通用」</strong>。两条线路的失败形状根本不同，能通用的只有 <code>GenerateOptions</code>、<code>StreamChunk</code> 和 <code>LlmFailure</code>。</p>
+<p>同一种故障在两条线路上的文案完全不同，写 provider 无关的错误处理只能按 <code>code</code> 分支。这一层做不到「一次写好、两处通用」，能通用的只有 <code>GenerateOptions</code>、<code>StreamChunk</code> 和 <code>LlmFailure</code>。</p>
 
-<h2 id="dsh-07-4-哪些地方故意不降级-三处硬停">四、哪些地方故意不降级：三处硬停</h2>
+<h3 id="dsh-07-2-3-动态工具表有一条-beta-通道">2.3 动态工具表有一条 beta 通道</h3>
 
-<p>接入层里有三处「拿不到就停住」的选择。每一处都有它要挡的具体故障——不挡的后果，是给出一个看起来能用、其实语义已经变了的结果。</p>
-<p><strong>路由表里查不到这个名字，就不再往下走。</strong> 按名字找不到注册就抛 <code>NO_ADAPTER</code>（<code>packages/llm/llm/src/index.ts:1015</code>），一个网络请求都不会发出去。返回 <code>undefined</code> 会让调用方写成 <code>ctx.llm?.stream()</code>，然后在别处炸掉；抛错则把「你写错了 provider 名」摆到栈顶。</p>
-<p><strong>模型目录里的那一份说明读不出来，就不再往下走。</strong> 这一步的校验失败抛 <code>INVALID_MODEL_INFO</code>（<code>packages/llm/llm/src/index.ts:773</code>）。调用方给了一个这个模型不支持的推理档位，直接抛 <code>UNSUPPORTED_REASONING_EFFORT</code>（<code>packages/llm/llm/src/index.ts:907</code>），既不夹取也不认别名。夹取会让模型拿到一个它并不支持的档位，而这种错误要等到输出质量下降才看得出来。</p>
-<p><strong>请求定型之后就不再改。</strong> 这一步的配置被冻结住（<code>packages/llm/llm/src/index.ts:971</code>），真要发出去之前再核一遍指纹，对不上就抛 <code>INVALID_PREPARED_CALL</code>（<code>packages/llm/llm/src/index.ts:998</code>）。要拦的是「记下来的和发出去的用了两份配置」这种情况。循环装配的请求另有一个标记（<code>packages/llm/llm/src/call-config.ts:83</code>），接入层据此分得出「循环装配的请求」与「手工拼的一次性请求」：前者不可改，后者由调用方自己负责改到流结束。这条区分是第 14 篇「上下文预算」与第 17 篇「前端网关」的地基。</p>
-<p>还有几处属于同一取向。序列化那一步，工具调用与工具结果必须成对出现，配不上抛 <code>INVALID_REQUEST</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:136</code>）——历史不干净就整次失败，不替模型猜哪一半是多余的。<strong>块的位置也是硬规定。</strong> 变更块落到别的消息类型里，序列化这一步就会抛 <code>UNSUPPORTED_CONTENT</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:104</code>）。流里的字节解析不了抛 <code>MALFORMED_RESPONSE</code>，带内的 <code>error</code> 事件直接转成失败（<code>packages/llm/llm-deepseek/src/sse.ts:13</code>）。上下文溢出只有一个码，抛出来的和带内送来的都归到 <code>CONTEXT_WINDOW_EXCEEDED</code>（<code>packages/llm/llm/src/error.ts:144</code>）。</p>
-<p>两条容易被当成「不降级」其实不是的对照。<strong>被截断的工具调用整个丢掉</strong>（<code>packages/llm/llm/src/assembler.ts:137</code>）——半截的 JSON 参数不能安全执行，与其给模型看一个不完整的调用，不如不给它看。<strong>适配器禁掉库自带的重试</strong>（<code>packages/llm/llm-pi-ai/src/adapter.ts:166</code>），重试交给 agent 层执行，因为重试要留下持久痕迹，而库内部的重试留不下。</p>
-<p>请求扩展是唯一允许降级的地方：字段的提供方一抛错，那个字段这一次就不带了，只留一条警告（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:139</code>）。被省掉的是一个可选字段，不是请求本身。</p>
+<p>harness 的日志里工具集合会变：新插件装上多一个，某个工具下线少一个，模型下一轮看到的列表和上一轮不同。最直接的做法是每次都发完整声明，代价有两层：每个 schema 都要重发；工具列表在请求前缀里，provider 的 prompt cache 全部失效。另一种做法是把变更写进历史，让模型从上下文里读出来，但这要求 provider 支持插入「工具 X 从这里开始可用」或「工具 Y 到此为止」的记录。</p>
+<p>Anthropic Messages 兼容线路默认不认这种块，只认 <code>tools</code> 数组。要表达动态变化，必须走一条专门的扩展通道。<code>dsh</code> 把它定义成一个 beta 能力（<code>packages/llm/llm-deepseek/src/messages-api.ts:7</code>）：</p>
+<pre><code class="language-ts">export const MESSAGES_TOOL_CHANGES_BETA = 'mid-conversation-tool-changes-2026-07-01'</code></pre>
+<p>报文里对应的块由序列化层产生（<code>packages/llm/llm-deepseek/src/serialize.ts:96</code>）：<code>tool_addition</code> 与 <code>tool_removal</code>，引用写法是 <code>{ type: 'tool_reference', name: ... }</code>。块里只有名字，没有 schema。schema 留在最初的声明里，变更块只做引用，历史消息才不会膨胀。</p>
+<p>两条硬规则。变更块只能出现在 developer 消息里，出现在别处直接抛 <code>UNSUPPORTED_CONTENT</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:104</code>）。beta 头按需拼（<code>packages/llm/llm-deepseek/src/adapter.ts:145</code>）：</p>
+<pre><code class="language-ts">const betas = [
+  ...fileIds !== undefined &amp;&amp; fileIds.size &gt; 0 ? [MESSAGES_FILES_BETA] : [],
+  ...body.messages.some(message =&gt; message.content.some(block =&gt;
+    block.type === 'tool_addition' || block.type === 'tool_removal'))
+    ? [MESSAGES_TOOL_CHANGES_BETA] : [],
+]</code></pre>
+<p>只有这一次请求里真的出现了工具变更块，才把 <code>mid-conversation-tool-changes-2026-07-01</code> 拼进 <code>anthropic-beta</code> 头。另一个 beta（<code>files-api-2025-04-14</code>，<code>packages/llm/llm-deepseek/src/messages-api.ts:4</code>）同理，只有真的解析出了文件 id 才加。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-toolbeta.svg" alt="工具动态增减的三条路径与 beta 通道" loading="lazy"><figcaption>工具动态增减的三条路径与 beta 通道</figcaption></figure>
+<p>按需加而不是常开，因为 beta 头是请求级的。provider 看到它就会对整个请求按 beta 语义处理；常开的话每个请求都多一个头，provider 收紧某个 beta 时，用不到工具变更的请求也跟着受影响。代价是判断条件写错了，provider 会静默忽略那些块，工具就是不出现，没有报错。</p>
+<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
+<p>症状是「工具明明装了，模型就是不用」，日志里一切正常，请求头里少了 <code>anthropic-beta</code>。验证只有一个办法：把实际发出的请求头打出来看。</p>
+</aside>
+<p>中立层还有一条约束。<code>projectToolUpdates</code>（<code>packages/llm/llm/src/content.ts:366</code>）按线路声明的模式决定发什么：声明 <code>addition-only</code> 的线路收不到下线块，因为这类协议没法表达下线；声明 <code>in-history</code> 的线路两者都收；声明不出来的线路（<code>toolUpdate</code> 缺省）每次都发完整声明，并把 developer 消息从请求里剔掉（<code>packages/llm/llm/src/content.ts:372</code>）。pi-ai 那条线路还有一处额外的坑：请求里所有工具都是延迟加载时，pi-ai 会把工具更新悄悄丢掉，适配器的对策是先塞一个占位工具 <code>DeferredToolPlaceholder</code>（<code>packages/llm/llm-pi-ai/src/adapter.ts:75</code>），判断条件在 <code>packages/llm/llm-pi-ai/src/adapter.ts:442</code>。</p>
+<p>一个协议特性要同时在三个地方对齐：中立层的能力声明、适配器的报文翻译、provider 侧的 beta 语义。少改一处，症状都是静默的。</p>
 
-<h2 id="dsh-07-5-代价-接入层的账单">五、代价：接入层的账单</h2>
+<h3 id="dsh-07-2-4-路由-重试-计量不归适配器管">2.4 路由、重试、计量不归适配器管</h3>
 
+<p>这三件事常被混在一起谈，实际分属三个不同的包、三个不同的层。</p>
+<p>路由由注册表说了算。<code>LlmRuntime.registerAdapter</code>（<code>packages/llm/llm/src/index.ts:383</code>）决定谁服务哪个 provider，规则三条。全有或全无：候选路由集先整体校验，一个都不先写（<code>packages/llm/llm/src/index.ts:419</code>），任何名字为空或 provider 已经有主，全部候选作废。换路由是一个同步段：释放旧的、写入新的、广播 <code>llm/adapters-updated</code>，中间不留空窗（<code>packages/llm/llm/src/index.ts:450</code>），观察者看不到「这个 provider 暂时没人服务」。注册句柄带原子替换，已释放的句柄调 replace 抛 <code>REGISTRATION_DISPOSED</code>。另有一份目录 <code>registerConfigurableProviders</code>（<code>packages/llm/llm/src/index.ts:477</code>），登记「配置里写了但可能还没注册」的线路；目录是「可以配」，注册表是「现在能服务」。广播是非否决的，某个监听器抛错不会连带注册失败（<code>packages/llm/llm/src/index.ts:349</code>）。</p>
+<p>重试策略归 provider，执行归 agent。适配器通过 <code>providerRetryPolicy</code> 声明线路策略（<code>packages/llm/llm/src/index.ts:205</code>），注册时解析成不可变对象（<code>packages/llm/llm/src/retry-policy.ts:156</code>）并跟注册一起存下。默认普通模式：最多五次，退避 500 毫秒起步、上限 10 秒、10% 抖动（<code>packages/llm/llm/src/retry-policy.ts:15</code>）；可重试的码固定：空响应、非法工具参数、限流、服务端错误、超时、传输错误（<code>packages/llm/llm/src/retry-policy.ts:19</code>）。执行在 agent 层，<code>dsh-llm-retry</code> 挂在 <code>agent/request-error</code> 事件上（<code>packages/llm/llm-retry/src/index.ts:241</code>），先看失败码在不在集合里（<code>packages/llm/llm-retry/src/index.ts:213</code>），再看次数有没有超上限（<code>packages/llm/llm-retry/src/index.ts:221</code>），然后决定等多久。provider 要求的延迟优先，但太长就放弃——普通模式下 provider 要 60 秒而上限 10 秒，这一路不重试（<code>packages/llm/llm-retry/src/index.ts:228</code>）。每次重试先落盘再等待：<code>llm/retry</code> 记下失败事实，延迟结束记 <code>llm/retry-started</code>（<code>packages/llm/llm-retry/src/index.ts:185</code>）。重试是一次新的持久轮次，不是把上一次抹掉。</p>
+<p>计量是纯投影。<code>tokenUsageProjectionDefinition</code>（<code>packages/llm/token-meter/src/usage-projection.ts:111</code>）从会话事件里读 provider 报的用量，累加成未缓存输入、输出、缓存读、缓存写四桶。重试会让同一个 step 报两次，投影靠 <code>llm/retry-started</code> 清空上一份再记新的（<code>packages/llm/token-meter/src/usage-projection.ts:117</code>），重试后的用量顶掉重试前的，不重复累加。本地估算（<code>packages/llm/token-meter/src/estimate.ts:13</code>）用四个字符一个 token 加每块结构开销，只在 provider 报 usage 之前给个量级。<code>pressureTokens</code> 是提示词侧占用，输入加缓存流量，不含输出（<code>packages/llm/token-meter/src/usage-projection.ts:78</code>），是第 14 篇的地基。</p>
+<p>请求扩展是给插件的一条窄缝。插件可以往官方请求里加顶层字段和 <code>x-deepseek-harness-</code> 请求头（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:83</code>）。约束三条：字段名不能撞基础字段；请求头名必须是小写连字符的 <code>x-deepseek-harness-</code> 前缀（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:39</code>）；不能占用适配器保留的三个头（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:40</code>）。某个字段的提供方抛错时，这个字段在这次请求里被整个省略掉，只记一次警告（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:139</code>），请求照发。代价是字段的缺失是静默的。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-owners.svg" alt="路由、重试与计量的归属" loading="lazy"><figcaption>路由、重试与计量的归属</figcaption></figure>
+
+<h2 id="dsh-07-3-薄层不出错-但它有账单">三、薄层不出错，但它有账单</h2>
+
+<p>接入层有几处拿不到保证就停住的选择，也有几处看起来像降级其实不是。它们在设计上都是同一个取向：不替 provider 猜，也不替上层猜。</p>
+<p>名字对不上注册表时，异常在发请求之前就抛出来，调用方不会拿到一个空的流。返回 <code>undefined</code> 会让调用方写成 <code>ctx.llm?.stream()</code>，然后在别处炸掉；抛错则把「provider 名写错了」直接摆到栈顶。</p>
+<p>模型元数据读不出来时，校验失败抛 <code>INVALID_MODEL_INFO</code>（<code>packages/llm/llm/src/index.ts:773</code>）。调用方给了一个这个模型不支持的推理档位，直接抛 <code>UNSUPPORTED_REASONING_EFFORT</code>（<code>packages/llm/llm/src/index.ts:907</code>），既不夹取也不认别名。夹取会让模型拿到一个它并不支持的档位，而这种错误要等到输出质量下降才看得出来。</p>
+<p>请求定型之后就不再改。配置被冻结（<code>packages/llm/llm/src/index.ts:971</code>），发送前再核一遍指纹，对不上抛 <code>INVALID_PREPARED_CALL</code>（<code>packages/llm/llm/src/index.ts:998</code>），拦的是「记下来的和发出去的用了两份配置」。循环装配的请求另有一个标记（<code>packages/llm/llm/src/call-config.ts:83</code>），接入层据此分出「循环装配的请求」与「手工拼的一次性请求」：前者不可改，后者由调用方负责改到流结束。这条区分是第 14 篇与第 17 篇的地基。</p>
+<p>其余几处属于同一取向。序列化要求每一对工具调用和结果都能对上号，对不上就整次失败（<code>packages/llm/llm-deepseek/src/serialize.ts:136</code>），不替模型猜哪一半是多余的。变更块落到别的消息类型，序列化这一步抛 <code>UNSUPPORTED_CONTENT</code>（<code>packages/llm/llm-deepseek/src/serialize.ts:104</code>）。流里的字节解析不了抛 <code>MALFORMED_RESPONSE</code>，带内的 <code>error</code> 事件直接转成失败（<code>packages/llm/llm-deepseek/src/sse.ts:25</code>）。上下文溢出只有一个码，抛出来的和带内送来的都归到 <code>CONTEXT_WINDOW_EXCEEDED</code>（<code>packages/llm/llm/src/error.ts:144</code>）。</p>
+<p>两处容易被当成「不降级」其实不是。输出在上限处被截断时，工具调用不会进入下一轮（<code>packages/llm/llm/src/assembler.ts:137</code>）；这不是降级，是拒绝执行参数不完整的调用。适配器禁掉库自带重试（<code>packages/llm/llm-pi-ai/src/adapter.ts:166</code>），重试交给 agent 层，因为重试要留持久痕迹，库内部的重试留不下。请求扩展是唯一允许降级的地方：字段提供方一抛错，那个字段这次不带，只留警告（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:139</code>）；省掉的是可选字段，不是请求本身。</p>
 <table>
   <thead>
     <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
   </thead>
   <tbody>
       <tr><td>中立层每加一个口子，所有适配器都要跟上</td><td>新模式只有一个适配器实现了</td><td>第一次加 provider 特有能力</td></tr>
-      <tr><td>七种流式词汇是封闭的</td><td>加一种分片要改所有 switch</td><td>第一次想扩展流协议</td></tr>
+      <tr><td>七种流式词汇是封闭的</td><td>加一种分片要改所有 <code>switch</code></td><td>第一次想扩展流协议</td></tr>
       <tr><td>投影层看不见</td><td>线上看到的消息和模型收到的不一样</td><td>第一次怀疑「模型没看到图片」</td></tr>
       <tr><td>beta 通道按需开</td><td>工具装了却不被调用，日志一切正常</td><td>第一次动态增删工具</td></tr>
       <tr><td>库重试被禁用</td><td>provider 抖动直接冒到 agent 层</td><td>第一次遇到 429</td></tr>
@@ -544,16 +504,17 @@ const response = await fetch(messagesURL, {
       <tr><td>失败形状两样</td><td>同一种故障文案完全不同</td><td>第一次写 provider 无关的错误处理</td></tr>
   </tbody>
 </table>
-<p><strong>中立层的每一条新词汇都是一笔预付款。</strong> <code>ToolUpdate</code> 只有两个值，但每个适配器都要判断自己属于哪一种，判断错了不报错——工具就是不出现。</p>
-<p><strong>投影层是排查盲区。</strong> 文件永远变成文本，图片按模态降级，工具变更按能力裁剪，而日志里记的是投影<strong>之前</strong>的内容。想知道模型到底看见了什么，得看请求，不是看日志。</p>
-<p><strong>beta 通道的失败也是静默的。</strong> 判断条件写错了，provider 收到一个它不认识的块，忽略掉，工具不出现。唯一可靠的验证是把请求头打出来。</p>
-<p><strong>重试不在接入层。</strong> 接入层只知道这一次尝试花了多久，整个会话的代价要到 agent 层和计量层才拼得出来。</p>
-<p><strong>快照让配置改动晚一拍生效。</strong> 改完配置，正在飞的请求还按老配置跑完，下一个请求才用新的。这是对的，但对「我改了配置为什么没生效」这种问题，需要先确认那个请求是不是在改之前发出去的。</p>
-<p><strong>最后是最贵的一条：这一层是薄层，所以薄层里不能藏决策。</strong> 一旦某个适配器开始自己做重试、自己降级、自己补字段，上层就再也说不清一次请求实际发了什么。<strong>保持薄层是有代价的——所有麻烦的策略都得放到别处去。</strong></p>
+<p>中立层每开一个口子，适配器就多一份判断债。投影层是排查盲区：文件永远变成文本，图片按模态降级，工具变更按能力裁剪，而日志里记的是投影之前的内容。想知道模型到底看见了什么，得看请求，不是看日志。</p>
+<p>beta 通道的失败也是静默的。判断条件写错了，provider 收到一个它不认识的块，忽略掉，工具不出现。唯一可靠的验证是把请求头打出来。重试不在接入层：接入层只知道这一次尝试花了多久，整个会话的代价要到 agent 层和计量层才拼得出来，provider 那边会看到一次会话里连着好几次一样的请求。</p>
+<p>快照让配置改动晚一拍生效。改完配置，正在飞的请求还按老配置跑完，下一个请求才用新的。这是对的，但对「我改了配置为什么没生效」这种问题，需要先确认那个请求是不是在改之前发出去的。</p>
+<p>薄层里不能藏决策。一旦某个适配器开始自己做重试、自己降级、自己补字段，上层就再也说不清一次请求实际发了什么。保持薄层是有代价的——所有麻烦的策略都得放到别处去。</p>
 
-<h2 id="dsh-07-6-怎么验证-接入层的性质">六、怎么验证：接入层的性质</h2>
+<h2 id="dsh-07-4-先用假适配器验收-再核对请求头">四、先用假适配器验收，再核对请求头</h2>
 
-<p>这一层的问题大多不报错，所以验证手段要选「能看见的东西」。</p>
+<p>这一层的问题大多不报错，验证手段要选「能看见的东西」。</p>
+<p>第一件，最小接口只留一个必选方法。适配器只实现 <code>stream</code>，输入 <code>GenerateOptions</code>，输出 <code>AsyncIterable&lt;StreamChunk&gt;</code>；其余能力用可选钩子声明。抄的时候要改的入口是适配器基类与注册表：新增 provider 只写翻译，不改上层。</p>
+<p>第二件，把线路支持什么写成中立声明。<code>ToolUpdate</code> 与 <code>SystemPromptUpdate</code> 不是适配器的私有开关，而是中立层能读到的字段。抄的时候要改的是能力声明与投影函数；声明错了，工具会凭空消失或者重复出现。</p>
+<p>第三件，把重试、降级、计量挡在适配器外面。适配器只负责一次尝试；重试留痕、降级取舍、用量投影都在别的层。抄的时候要改的是调用方与事件接线，别让适配器偷偷补字段或重发请求。</p>
 <table>
   <thead>
     <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
@@ -569,68 +530,15 @@ const response = await fetch(messagesURL, {
       <tr><td>beta 缺失是静默的</td><td>把上一条的 beta 摘掉</td><td>请求成功，工具不出现，日志无异常</td></tr>
   </tbody>
 </table>
-<p>最值得做的一个实验，是自己写一个假适配器。它只需要实现 <code>stream</code>，往里塞五个分片：一个 <code>block-start</code>、两个 <code>text-delta</code>、一个 <code>block-end</code>、一个 <code>finish</code>。然后用 <code>BlockAssembler</code> 收下，断言两件事：<code>blocks()</code> 里是一个文本块，<code>finish</code> 是 <code>stop</code>。</p>
-<p>这个实验能一次验证三件事：分片协议长什么样、组装器怎么折叠、以及「适配器只需要实现一个方法」是不是真的。<strong>它不需要网络，也不需要任何 provider 凭据</strong>，应该是接手这套接入层时跑的第一个测试。</p>
-<p>其次是把请求头打出来。beta 通道、归属头、会话 id、压缩标记这四样只在请求头里，日志里一个字都没有。<strong>要排查「模型为什么没用这个工具」，唯一可靠的办法是看这一行。</strong></p>
+<p>接手这一层时先写一个假适配器。它只实现 <code>stream</code>，往里塞五个分片：一个 <code>block-start</code>、两个 <code>text-delta</code>、一个 <code>block-end</code>、一个 <code>finish</code>。然后用 <code>BlockAssembler</code> 收下，断言两件事：<code>blocks()</code> 里是一个文本块，<code>finish</code> 是 <code>stop</code>。它一次验证三件事：分片协议长什么样、组装器怎么折叠、以及「适配器只需要实现一个方法」是不是真的。不需要网络，也不需要 provider 凭据。</p>
+<p>其次是把请求头打出来。beta 通道、归属头、会话 id、压缩标记这四样只在请求头里，日志里一个字都没有。要排查「模型为什么没用这个工具」，唯一可靠的办法是看这一行。投影层同理：要知道模型实际收到什么，看请求，不看日志。</p>
 
-<h2 id="dsh-07-7-还能接什么-路由-重试与计量各归谁">七、还能接什么：路由、重试与计量各归谁</h2>
+<h2 id="dsh-07-5-结语-把差异锁在边界里">五、结语：把差异锁在边界里</h2>
 
-<h3 id="dsh-07-7-1-三件事分属三个不同的包">7.1 三件事分属三个不同的包</h3>
-
-<p>这三件事常被混在一起谈，但它们<strong>分属三个不同的包，分属三个不同的层</strong>。</p>
-
-<h4 id="dsh-07-7-1-1-路由-注册表说了算">路由：注册表说了算</h4>
-
-<p>谁服务哪个 provider，由 <code>LlmRuntime.registerAdapter</code>（<code>packages/llm/llm/src/index.ts:383</code>）决定。规则有三条：</p>
-<p><strong>全有或全无。</strong> 候选路由集先整体校验，一个都不先写（<code>packages/llm/llm/src/index.ts:419</code>）。任何一个名字为空、任何一个 provider 已经有主，全部候选作废。</p>
-<p><strong>换路由是一个同步段。</strong> 释放旧的、写入新的、广播 <code>llm/adapters-updated</code>，中间不留空窗（<code>packages/llm/llm/src/index.ts:450</code>）。<strong>任何观察者都看不到「这个 provider 暂时没人服务」的状态。</strong></p>
-<p><strong>注册句柄带原子替换。</strong> <code>handle.replace(providers)</code> 是给「路由集合由用户配置决定」的插件用的。已释放的句柄调用替换会抛 <code>REGISTRATION_DISPOSED</code>。</p>
-<p>另外还有一份<strong>目录</strong>：<code>registerConfigurableProviders</code>（<code>packages/llm/llm/src/index.ts:477</code>）登记那些「配置里写了但可能还没注册」的 provider 路线。目录和注册表是两份数据，前者是「可以配」，后者是「现在能服务」。</p>
-<p>广播事件本身是非否决的：某个监听器抛错，不会连带把这次注册搞失败（<code>packages/llm/llm/src/index.ts:349</code>）。</p>
-
-<h4 id="dsh-07-7-1-2-重试-策略归-provider-执行归-agent">重试：策略归 provider，执行归 agent</h4>
-
-<p>这是这一层最容易被误解的一处分工。</p>
-<p><strong>策略是 provider 的。</strong> 适配器通过 <code>providerRetryPolicy</code> 声明这条线路的重试策略（<code>packages/llm/llm/src/index.ts:205</code>），在<strong>注册的时候</strong>解析成不可变对象（<code>packages/llm/llm/src/retry-policy.ts:156</code>）并跟注册一起存下来。默认是普通模式：最多五次，退避 500 毫秒起步，上限 10 秒，带 10% 抖动（<code>packages/llm/llm/src/retry-policy.ts:15</code>）。可重试的码是固定的一份：空响应、非法工具参数、限流、服务端错误、超时、传输错误（<code>packages/llm/llm/src/retry-policy.ts:19</code>）。</p>
-<p><strong>执行是 agent 层的。</strong> <code>dsh-llm-retry</code> 挂在 <code>agent/request-error</code> 事件上（<code>packages/llm/llm-retry/src/index.ts:241</code>）。它先看失败码在不在可重试集合里（<code>packages/llm/llm-retry/src/index.ts:213</code>），再看累计次数有没有超上限（<code>packages/llm/llm-retry/src/index.ts:221</code>），然后决定等多久。</p>
-<p>等待时长有个优先级：provider 明确要求的延迟优先，但<strong>要求得太长就放弃</strong>——普通模式下 provider 要等 60 秒而上限是 10 秒，这一路就不重试（<code>packages/llm/llm-retry/src/index.ts:228</code>）。always 模式改用本地退避。</p>
-<p>每一次重试都先落盘再等待：<code>llm/retry</code> 记下失败事实，延迟结束记 <code>llm/retry-started</code>（<code>packages/llm/llm-retry/src/index.ts:185</code>）。<strong>重试是一次新的持久轮次，不是把上一次悄悄抹掉。</strong></p>
-<p>代价：重试延迟落在 agent 层，模型接入层完全不知道。<strong>从 provider 的角度看，一次会话里可能连着发好几次一样的请求</strong>，而每次请求都有独立的重试计数。</p>
-
-<h4 id="dsh-07-7-1-3-计量-provider-说了算-启发式只兜底">计量：provider 说了算，启发式只兜底</h4>
-
-<p>计量是纯投影。<code>tokenUsageProjectionDefinition</code>（<code>packages/llm/token-meter/src/usage-projection.ts:111</code>）从会话事件里读出 provider 报上来的用量，累加成分桶的总量：未缓存输入、输出、缓存读、缓存写。</p>
-<p>重试会让同一个 step 报两次用量。投影靠 <code>llm/retry-started</code> 把上一份清空再记新的（<code>packages/llm/token-meter/src/usage-projection.ts:117</code>），所以<strong>重试后的用量顶掉重试前的，不重复累加</strong>。</p>
-<p>本地估算（<code>packages/llm/token-meter/src/estimate.ts:13</code>）用固定密度——四个字符一个 token——加上每块的结构开销。<strong>它只是兜底</strong>，在 provider 还没报 usage 之前给个量级。</p>
-<p>上下文压力另有一份投影：<code>pressureTokens</code> 是提示词侧的占用，输入加缓存流量，不含输出（<code>packages/llm/token-meter/src/usage-projection.ts:78</code>）。这一份是第 14 篇「上下文预算」的地基。</p>
-
-<h4 id="dsh-07-7-1-4-请求扩展-一条给插件的窄缝">请求扩展：一条给插件的窄缝</h4>
-
-<p>插件可以往官方请求里加顶层字段和 <code>x-deepseek-harness-</code> 请求头（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:83</code>）。约束三条：字段名不能撞基础字段；请求头名必须是小写连字符的 <code>x-deepseek-harness-</code> 前缀（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:39</code>）；不能占用适配器保留的三个头（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:40</code>）。</p>
-<p>有一个行为要留意：<strong>某个字段的提供方抛错，这个字段在这次请求里被整个省略掉，只记一次警告</strong>（<code>packages/llm/deepseek-llm-api-extensions/src/index.ts:139</code>），请求照发。代价是<strong>字段的缺失是静默的</strong>。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-llm-owners.svg" alt="路由、重试与计量的归属" loading="lazy"><figcaption>路由、重试与计量的归属</figcaption></figure>
-
-<h2 id="dsh-07-8-自检清单">自检清单</h2>
-
-<ul class="dsh-checklist">
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的适配器只实现了 <code>stream</code> 吗？如果它开始自己做重试或降级，说明这一层变厚了。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的适配器声明了 <code>toolUpdate</code> 吗？不声明等于每次都发完整工具声明，provider 的缓存全部失效。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的线路支持动态下线工具吗？只支持新增的线路必须声明 <code>addition-only</code>，否则模型会看到已经下线的工具。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你在请求头里带上了需要的 beta 吗？这个通道按需开，漏了不会报错。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的错误分类是按 <code>code</code> 分支的吗？还是在匹配 provider 的错误文案？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的库适配器把 SDK 自带重试关掉了吗？没关的话重试不落盘，会话账目对不上。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你确认过 provider 报上来的用量和你的本地估算差多少吗？估算只是兜底。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你知道模型实际收到的是什么吗？日志里记的是投影之前的内容。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的适配器尊重 <code>options.signal</code> 吗？中途取消必须真的断掉连接。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>空响应、非法工具参数、流中途断开这三种失败，你都测过吗？它们都不会抛到调用方。</li>
-</ul>
-
-<h2 id="dsh-07-9-小结">小结</h2>
-
-<p>这一篇做了三件事：<strong>把一次模型请求拆成六道关口，说明每道关口会改写什么</strong>；<strong>把七种流式词汇和 provider 协议的每一段对上，并说清两条失败通道</strong>；<strong>把路由、重试、计量三件事的归属拆开</strong>——注册表决定谁能服务谁，provider 决定重试策略但由 agent 层执行，计量只信 provider 报的数。</p>
-<p>最值得学的是<strong>中立层与适配器的分工方式</strong>：中立层只管「模型说了什么、这次请求要什么」，provider 独有的东西全留在适配器里。这样加一个 provider 只需要写一个翻译函数，不用碰上层。<code>ToolUpdate</code> 和 <code>SystemPromptUpdate</code> 这两个能力声明，是这个分工能成立的关键——<strong>把「这条线路支持什么」变成中立层的一条声明，而不是散落在各处的一个 if</strong>。</p>
-<p>最贵的地方在<strong>静默失败</strong>：beta 通道漏了、工具更新模式判错了、投影改写了内容，这三样都不报错。要排查只能看请求头，不能看日志。<strong>薄层的设计把复杂度推给了上层，但同时也把可观测性推给了上层。</strong></p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-07-1-这一层解决什么问题-provider-抽象难在哪">一、这一层解决什么问题：provider 抽象难在哪</a><a class="reading-toc-link level-2" href="#dsh-07-2-词汇-接入层的八个说法">二、词汇：接入层的八个说法</a><a class="reading-toc-link level-2" href="#dsh-07-3-它怎么工作-一次请求从组装到流式回来">三、它怎么工作：一次请求从组装到流式回来</a><a class="reading-toc-link level-3" href="#dsh-07-3-1-抽象了什么-没抽象什么">3.1 抽象了什么，没抽象什么</a><a class="reading-toc-link level-4" href="#dsh-07-3-1-1-没被抽象的四样东西">没被抽象的四样东西</a><a class="reading-toc-link level-3" href="#dsh-07-3-2-请求侧的六道关口">3.2 请求侧的六道关口</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-1-关口一-路由与能力解析">关口一：路由与能力解析</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-2-关口二-投影">关口二：投影</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-3-关口三-适配器侧的连接准备">关口三：适配器侧的连接准备</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-4-关口四-序列化">关口四：序列化</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-5-关口五-扩展字段与-beta-通道">关口五：扩展字段与 beta 通道</a><a class="reading-toc-link level-4" href="#dsh-07-3-2-6-关口六-发起-http-与分帧">关口六：发起 HTTP 与分帧</a><a class="reading-toc-link level-3" href="#dsh-07-3-3-动态增减工具要开一条-beta-通道">3.3 动态增减工具要开一条 beta 通道</a><a class="reading-toc-link level-3" href="#dsh-07-3-4-七种流式词汇怎么统一">3.4 七种流式词汇怎么统一</a><a class="reading-toc-link level-3" href="#dsh-07-3-5-两种适配器-两种失败形状">3.5 两种适配器，两种失败形状</a><a class="reading-toc-link level-2" href="#dsh-07-4-哪些地方故意不降级-三处硬停">四、哪些地方故意不降级：三处硬停</a><a class="reading-toc-link level-2" href="#dsh-07-5-代价-接入层的账单">五、代价：接入层的账单</a><a class="reading-toc-link level-2" href="#dsh-07-6-怎么验证-接入层的性质">六、怎么验证：接入层的性质</a><a class="reading-toc-link level-2" href="#dsh-07-7-还能接什么-路由-重试与计量各归谁">七、还能接什么：路由、重试与计量各归谁</a><a class="reading-toc-link level-3" href="#dsh-07-7-1-三件事分属三个不同的包">7.1 三件事分属三个不同的包</a><a class="reading-toc-link level-4" href="#dsh-07-7-1-1-路由-注册表说了算">路由：注册表说了算</a><a class="reading-toc-link level-4" href="#dsh-07-7-1-2-重试-策略归-provider-执行归-agent">重试：策略归 provider，执行归 agent</a><a class="reading-toc-link level-4" href="#dsh-07-7-1-3-计量-provider-说了算-启发式只兜底">计量：provider 说了算，启发式只兜底</a><a class="reading-toc-link level-4" href="#dsh-07-7-1-4-请求扩展-一条给插件的窄缝">请求扩展：一条给插件的窄缝</a><a class="reading-toc-link level-2" href="#dsh-07-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-07-9-小结">小结</a></nav></details></aside>
+<p>这一层收束成一条规则：中立层管「模型说了什么」和「这次请求要什么」，适配器管「怎么问」和「怎么听」。provider 的报文、错误文案、计数口径、beta 语义全部留在适配器里；凡是会影响模型行为的东西，在中立层里有名字。</p>
+<p>设计哲学落在拒绝猜测上。路由查不到就抛，元数据不对就抛，历史不配对就整次失败，beta 判断错宁可不加也不常开。代价是这一层把复杂度和可观测性都推给了上层：静默失败不报错，重试与计量不在这里，投影改写了什么只能看请求。薄层让一次请求更容易解释，也让排查必须往后走几层。</p>
+<p>如果你的项目也在做 provider 抽象，有一个问题值得先回答：你的抽象里最容易被漏掉的是哪一层——是能力声明（<code>ToolUpdate</code> 这种「线路支持什么」的字段），是投影（日志与请求之间的改写），还是请求头（beta、归属、会话 id）？三者都不报错，漏掉哪一个，症状都会在别处出现。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-07-1-一次请求从组装到流式返回要过六道关口">一、一次请求从组装到流式返回要过六道关口</a><a class="reading-toc-link level-3" href="#dsh-07-1-1-路由与能力解析-查不到就不发请求">1.1 路由与能力解析：查不到就不发请求</a><a class="reading-toc-link level-3" href="#dsh-07-1-2-投影-日志里的消息和模型收到的不再是一回事">1.2 投影：日志里的消息和模型收到的不再是一回事</a><a class="reading-toc-link level-3" href="#dsh-07-1-3-连接绑定-配置改不掉在飞的请求">1.3 连接绑定：配置改不掉在飞的请求</a><a class="reading-toc-link level-3" href="#dsh-07-1-4-序列化-历史不干净就整次失败">1.4 序列化：历史不干净就整次失败</a><a class="reading-toc-link level-3" href="#dsh-07-1-5-扩展字段-beta-只在需要时拼上">1.5 扩展字段：beta 只在需要时拼上</a><a class="reading-toc-link level-3" href="#dsh-07-1-6-发起-http-状态码是权威-看门狗只管一块">1.6 发起 HTTP：状态码是权威，看门狗只管一块</a><a class="reading-toc-link level-2" href="#dsh-07-2-凡是-provider-的差异-都留在适配器里">二、凡是 provider 的差异，都留在适配器里</a><a class="reading-toc-link level-3" href="#dsh-07-2-1-provider-只抽象一次请求的边界">2.1 provider 只抽象一次请求的边界</a><a class="reading-toc-link level-3" href="#dsh-07-2-2-七种流式事件折叠成一条流">2.2 七种流式事件折叠成一条流</a><a class="reading-toc-link level-3" href="#dsh-07-2-3-动态工具表有一条-beta-通道">2.3 动态工具表有一条 beta 通道</a><a class="reading-toc-link level-3" href="#dsh-07-2-4-路由-重试-计量不归适配器管">2.4 路由、重试、计量不归适配器管</a><a class="reading-toc-link level-2" href="#dsh-07-3-薄层不出错-但它有账单">三、薄层不出错，但它有账单</a><a class="reading-toc-link level-2" href="#dsh-07-4-先用假适配器验收-再核对请求头">四、先用假适配器验收，再核对请求头</a><a class="reading-toc-link level-2" href="#dsh-07-5-结语-把差异锁在边界里">五、结语：把差异锁在边界里</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/15/deepseek-harness-06-runtime-walkthrough/"><small>← 上一篇</small><span>一次请求的完整链路</span></a></div><div><a href="/2026/12/17/deepseek-harness-08-sandbox/"><small>下一篇 →</small><span>沙箱与执行边界</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>

@@ -207,47 +207,16 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
-<blockquote>
-  <p><strong>接哪条线</strong>：第 20 篇讲协议层的词汇表，这一篇讲这些词汇在运行时<strong>被谁保管</strong>。保管它们的是一个注册表：<code>packages/typert/registry/</code>，两个源文件、不到一千行。它不定义任何类型，也不生成 schema——它只做两件事：把生成出来的产物收进运行时，以及在收的人不在了的时候把它们准确地还回去。</p>
-  <p><strong>读完能回答</strong>：一次注册为什么必须是原子的，半落地为什么是最糟的状态；撤销为什么靠对象身份比较而不是按 key 删；lookup 声明为什么比它的 provider 活得更久，而 Context 声明不用；<code>hasSeen</code> 这个只增不减的历史挡住了哪一次降级。</p>
-  <p><strong>下一篇</strong>：第 22 篇讲装载器——产物是怎么被找到的。这一篇讲收进去之后怎么保管，第 22 篇讲怎么把产物从磁盘搬进这一层的收件箱。</p>
-</blockquote>
+<p>生成物进运行时的难点不在生成，而在保管。第 19 篇的生成器把 TypeScript 类型编成反射模型、Zod 工厂与调用描述符，这些文件落到磁盘之后，要在运行期被找到、被查询、被撤销。撤销尤其麻烦：插件会热插拔，包卸载了要把这个包贡献的东西摘掉，而且不能碰别人的。一个 key 被两个包先后贡献过，按 key 删就会连带删掉先注册的那份。</p>
+<p>第二个难点是原子。一个包贡献的是一揽子东西，schema、反射模型、调用描述符捆在一起。其中一项冲突，整批都不该落地。半落地最糟：schema 在了、描述符没在，网关派发时找得到描述符、找不到 schema，端点存在却校验不了，日志里几乎看不出来。</p>
+<p>第三个难点最不显然。有些声明不该跟着 provider 一起消失。lookup 把 Host 对象映射成 wire 上的身份，provider 是个会卸载的插件，但「这个字段是身份、不是普通字符串」这条声明由业务包的类型决定，比 provider 活得久。声明一并抹掉，SRC 弱解析会把 <code>agentId: "xxx"</code> 当普通字符串收下，类型混淆静默发生。</p>
+<p><code>packages/typert/registry/</code> 两个源文件、不到一千行，专门回答这三个问题。它不定义任何类型，也不生成 schema，只做保管：把生成物原子地收进运行时，在收的人不在了的时候准确还回去。它是生成物在运行期的户口本，loader 往里写，网关从里读。</p>
+<p>这一篇追一条贡献的完整路径：从 loader 调用 <code>ctx.typert.register()</code> 进去，经过三个校验器、一个 <code>ctx.effect</code>、若干张 Map，再走一次网关查找与一次卸载撤销。失败路径写得比成功路径细，因为半落地、错删、声明丢失都发生在失败那一步。产物怎么被找到是下一篇的事，这里停在注册表边界。</p>
 
-<h2 id="dsh-21-1-这一层解决什么问题-生成物进运行时难在哪">一、这一层解决什么问题：生成物进运行时难在哪</h2>
+<h2 id="dsh-21-1-注册表是-typert-服务-七张表各管一段">一、注册表是 typert 服务，七张表各管一段</h2>
 
-<p>先说清问题。</p>
-<p>第 19 篇那套生成器产出三样东西：每个包的反射模型、每个包的 Zod schema 工厂、以及 Host 侧的调用描述符。这些产物要在<strong>运行期</strong>被找到、被查询、被撤销。</p>
-<p>难点有三个，一个比一个不显然。</p>
-<p><strong>第一，撤销必须精确。</strong></p>
-<p>产物不是一次性挂上去就完事的。插件会热插拔：包卸载了、配置改了、开发时改一行代码重载了。卸载时要把这个包贡献的东西撤掉，<strong>而且不能撤掉别人的</strong>。</p>
-<p>如果撤销的实现是「按 key 删」，那么两个包贡献了同一个 key 时，后挂上去的那个卸载，会把先挂的那个也带走。这在开发时表现为「我明明没动 A，A 怎么不见了」。</p>
-<p><strong>第二，注册必须原子。</strong></p>
-<p>一个包贡献的东西是<strong>一揽子</strong>的：schema、反射、调用描述符。如果其中一项冲突了，整揽都不该落地。</p>
-<p>半落地是最糟的状态：schema 在了但描述符没在，网关派发时找到描述符、找不到 schema，于是「这个端点存在但校验不了」。而这种状态在日志里几乎看不出来。</p>
-<p><strong>第三，有些东西不该跟着卸载。</strong></p>
-<p>这是最不显然的一条。</p>
-<p>想象一个 lookup provider：它把「Agent 对象」映射到「agentId 字符串」。这个 provider 是个插件，会被卸载。但<strong>「这个参数是身份不是普通值」这条声明</strong>，是业务包的类型决定的，不该跟着 provider 一起消失。</p>
-<p>如果它消失了，第 19 篇讲过的那个故障就会发生：SRC 弱解析把 <code>agentId: "xxx"</code> 当成一个普通字符串业务对象接受——一个静默的类型混淆。</p>
-<p>所以注册表必须能区分两件事：<strong>这个 provider 现在活着吗</strong>（会变），和<strong>这条 wire 声明是什么</strong>（不变）。</p>
-
-<h2 id="dsh-21-2-词汇-注册表的七张表">二、词汇：注册表的七张表</h2>
-
-<p>服务、effect、lookup、资源各有一张表；完整版在<a href="/categories/deepseek-harness/glossary/">术语表</a>。</p>
-<table>
-  <thead>
-    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>服务</td><td>可注册、可撤销的能力单元；<code>ctx.typert</code> 就是这样一个服务</td></tr>
-      <tr><td>effect</td><td>登记在 ctx 上、随 fiber 一起撤销的一段注册；注册与撤销在同一个 effect 里成对出现</td></tr>
-      <tr><td>调用描述符</td><td>一个方法被开放之后本地反射出来的全部信息；注册表按 endpoint 索引它们</td></tr>
-      <tr><td>lookup</td><td>Host 对象在 wire 上的一层身份；声明与 provider 分开存放</td></tr>
-      <tr><td>资源</td><td>一次调用碰到的、可以被授权的东西；注册表保管它的默认提取规则</td></tr>
-      <tr><td>降级</td><td>缺少某个可选能力时换一条更弱的路继续；见过严格定义的端点不许退回宽松路径</td></tr>
-  </tbody>
-</table>
-<p>这七张表分三组：装产物的（schemas、packages）、装调用的（local、remotes）、装边界的（lookups、contexts、resources）。</p>
-<p><code>TypertRegistry</code> 是个 Cordis 服务，服务键是 <code>typert</code>（<code>packages/typert/registry/src/service.ts:508</code>）。它内部有六个存储：</p>
+<p>注册表在 Cordis 树里是一个普通服务。<code>TypertRegistry</code> extends <code>Service</code>，服务键是 <code>typert</code>（<code>packages/typert/registry/src/service.ts:508</code>），所有写入都走 <code>ctx.effect</code>，所有撤销都由 effect 的 disposer 负责。这是第 01 篇那套可回滚注册的标准应用，注册表没有另造一套生命周期。</p>
+<p>它内部不是一张表，而是七张：</p>
 <table>
   <thead>
     <tr><th scope="col">子注册表</th><th scope="col">存什么</th><th scope="col">访问入口</th></tr>
@@ -262,74 +231,39 @@
       <tr><td><code>resourceStore</code></td><td>资源种类的默认提取规则</td><td><code>ctx.typert.resources</code></td></tr>
   </tbody>
 </table>
-<p>严格说是七个——<code>schemas</code> 与 <code>packages</code> 是两个平级的 Map，加五个 store。</p>
+<p>严格说是七个，<code>schemas</code> 与 <code>packages</code> 是两个平级的 Map，加五个 store。七张表分三组：装产物的 <code>schemas</code>、<code>packages</code>，装调用的 <code>local</code>、<code>remotes</code>，装边界的 <code>lookups</code>、<code>contexts</code>、<code>resources</code>。</p>
+<p>每个 store 都有三样共同的东西：一个 <code>Map</code>、一个 <code>ChangeSource</code>、一个 <code>view(ctx)</code> 方法。<code>view(ctx)</code> 返回受 ctx 约束的视图，把 ctx 绑定进注册和订阅，调用方不用自己传。第 01 篇的服务模式落到这里就是这个形状。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-stores.svg" alt="七个存储与它们的访问入口" loading="lazy"><figcaption>七个存储与它们的访问入口</figcaption></figure>
-<p>每个 store 都有三样共同的东西：一个 <code>Map</code>、一个 <code>ChangeSource</code>、一个 <code>view(ctx)</code> 方法。</p>
-<p><code>view(ctx)</code> 返回的是一个<strong>受 ctx 约束的视图</strong>——它把 <code>ctx</code> 绑定进注册与订阅操作，所以调用方不需要自己传 ctx。这是第 01 篇讲过的 Cordis 服务模式在这套代码里的落法。</p>
-
-<h3 id="dsh-21-2-1-两种-remote-注册">2.1 两种 Remote 注册</h3>
-
-<p><code>local</code> 与 <code>remotes</code> 装的东西不同。</p>
-<p><code>ctx.typert.local</code> 装的是<strong>当前环境</strong>的调用定义——由 loader 从挂载的包里注册进来。它只有读接口（<code>get</code>/<code>hasSeen</code>/<code>list</code>/<code>subscribe</code>），<strong>没有 register</strong>。</p>
-<p><code>ctx.typert.remotes</code> 装的是<strong>消费方选定</strong>的 Remote 贡献——离线集成场景下，一个已经建立了连接但没挂载实际 Service 的环境，仍然需要知道有哪些 Remote 方法可用。</p>
-<p>两者的底层都是 <code>DescriptorStore</code>，区别只在 <code>kind</code> 字段：</p>
+<p><code>local</code> 与 <code>remotes</code> 装的东西不同。<code>ctx.typert.local</code> 是当前环境的调用定义，由 loader 从挂载的包里注册进来，只有读接口 <code>get</code>/<code>hasSeen</code>/<code>list</code>/<code>subscribe</code>，没有 register。<code>ctx.typert.remotes</code> 是消费方选定的 Remote 贡献：离线集成时，一个建立了连接但没挂载实际 Service 的环境，仍然要知道有哪些 Remote 方法可用。两者底层都是 <code>DescriptorStore</code>，区别只在 <code>kind</code> 字段。</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:111
 class DescriptorStore {
   private readonly entries = new Map&lt;string, DescriptorEntry&gt;()
   private readonly ids = new Map&lt;string, DescriptorEntry&gt;()
   private readonly history = new Set&lt;string&gt;()</code></pre>
-<p>三个 Map 承担三件事：<code>entries</code> 按 endpoint 索引，<code>ids</code> 按生成 id 索引，<code>history</code> 记「这个 endpoint 曾经存在过」。</p>
-<p><code>history</code> 是最特别的一个。它<strong>只加不删</strong>：</p>
+<p>三个 Map 各管一件事：<code>entries</code> 按 endpoint 索引，<code>ids</code> 按生成 id 索引，<code>history</code> 记这个 endpoint 曾经存在过。</p>
+<p><code>history</code> 只加不删：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:147
 this.history.add(endpoint)</code></pre>
-<p>撤销时只从 <code>entries</code> 与 <code>ids</code> 里删，<code>history</code> 不动。所以 <code>hasSeen()</code> 在端点被撤销之后仍然返回 <code>true</code>：</p>
+<p>撤销时只从 <code>entries</code> 与 <code>ids</code> 删，<code>history</code> 不动，所以 <code>hasSeen()</code> 在端点撤销之后仍然返回 <code>true</code>：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:174
 return this.history.has(endpoint)</code></pre>
-<p><strong>这个设计的用途是防止降级。</strong> 严格定义见过的端点，即使后来撤销了，也不允许退回到「无描述符的源码兜底」那条路。网关那边的 <code>collectSrcClaims</code> 扫活的服务类找 <code>@Remote</code> 标记——如果一个端点曾经有过严格定义，那么在严格定义撤销之后继续用宽松路径兜底，就是一次静默的类型降级。</p>
-<p><code>history</code> 让这种情况能被挡住。</p>
-
-<h3 id="dsh-21-2-2-schema-是惰性的-而且只有-schema-实例被缓存">2.2 schema 是惰性的，而且只有 schema 实例被缓存</h3>
-
-<p><code>ctx.typert.get(key)</code>、<code>resolve(key)</code>、<code>list(filter)</code> 读 schema。key 的形状是 <code>&lt;package&gt;#&lt;name&gt;</code>。</p>
-<p><strong>注册时不会物化 schema。</strong> 注册进去的是工厂：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/types.ts:75
-export interface TypertSchemaFactory {
-  readonly name: string
-  /** Materialize and return the process-realm schema on first use. */
-  readonly create: () =&gt; z.ZodType
+<p>这个设计的用途是防降级。严格定义见过的端点，后来撤销了，也不许退回「无描述符的源码兜底」。网关那边的 <code>collectSrcClaims</code> 扫活的服务类找 <code>@Remote</code> 标记；一个端点曾经有过严格定义，严格定义撤销之后继续走宽松路径，就是一次静默的类型降级。<code>history</code> 让这种回退被挡住。</p>
+<p>注册表与上下游的分工很窄。loader 是主要写入方，第 22 篇细讲。生成器产出的 <code>./typert</code> 里有一个 <code>TYPERT</code> 导出，形状就是 <code>TypertContribution</code>（<code>packages/typert/registry/src/types.ts:82</code>）：</p>
+<pre><code class="language-ts">export interface TypertContribution {
+  readonly package: string
+  readonly face: TypertFace
+  readonly schemas: readonly TypertSchemaFactory[]
+  readonly model: TypertPackageModel
+  /** Host invocation definitions, empty when the package exports no Remote methods. */
+  readonly invocations: readonly InvocationDescriptor[]
 }</code></pre>
-<p>物化发生在第一次读取：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:710
-function materializeSchema(record: TypertSchemaFactoryRecord): TypertSchemaRecord {
-  const schema = record.value ??= record.create()</code></pre>
-<p><code>record.value</code> 是可选字段，第一次物化后被写回，之后复用同一实例。这条很重要：<strong>同一进程里，同一个 schema 只有一份实例</strong>。Zod schema 带内部状态，重复物化会让引用比较失效。</p>
-<p><code>resolve()</code> 与 <code>get()</code> 的区别在错误信息上。<code>resolve()</code> 给三种不同的情况三种不同的错误：</p>
-<table>
-  <thead>
-    <tr><th scope="col">情况</th><th scope="col">错误</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>key 格式不对</td><td><code>invalid schema key "…" — expected "&lt;package&gt;#&lt;name&gt;"</code>（<code>packages/typert/registry/src/service.ts:612</code>）</td></tr>
-      <tr><td>包在，但没贡献这个 schema</td><td><code>package "…" is registered but contributes no schema named "…"</code>（<code>packages/typert/registry/src/service.ts:617</code>）</td></tr>
-      <tr><td>包根本不在</td><td><code>package "…" has no registered contribution</code>（<code>packages/typert/registry/src/service.ts:621</code>）</td></tr>
-  </tbody>
-</table>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-resolve.svg" alt="resolve 的三种错误" loading="lazy"><figcaption>resolve 的三种错误</figcaption></figure>
-<p>三种分开是刻意的。「包在但没这个 schema」和「包不在」是完全不同的运维状况——前者说明生成物不完整，后者说明包没挂上。</p>
-<p>而 <code>toJSONSchema()</code> <strong>不缓存</strong>：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:657
-toJSONSchema(key: string, params?: z.core.ToJSONSchemaParams): z.core.JSONSchema.BaseSchema {
-  return z.toJSONSchema(this.resolve(key).schema, params)
-}</code></pre>
-<p>每次调用重新投影。为什么？JSON Schema 投影可以有参数（<code>params</code>），缓存的话就得按参数分组缓存。而它通常只在「要把这个 schema 投影给模型看」时才调用——那是一次性用途，不值得占缓存。</p>
+<p>注册表不定义这个形状，只消费。网关是它的读者：从 <code>local</code> 读调用描述符，从 <code>lookups</code> 读 provider，从 <code>contexts</code> 读适配器，从 <code>resources</code> 读资源规则。注册表自己不发起网络调用，上游 README 里「注册和查询都不会打开连接」那句话是准确的。它也不跨进程共享，状态归所属 Context 与进程所有，做不了跨进程的服务发现。</p>
 
-<h2 id="dsh-21-3-它怎么工作-原子注册与-lookup-的两层">三、它怎么工作：原子注册与 lookup 的两层</h2>
+<h2 id="dsh-21-2-注册全验后写-查找分三种错-卸载只认自己的对象">二、注册全验后写，查找分三种错，卸载只认自己的对象</h2>
 
-<h3 id="dsh-21-3-1-原子注册-先验后写">3.1 原子注册：先验后写</h3>
+<h3 id="dsh-21-2-1-注册-三个校验器跑完-才开-effect">2.1 注册：三个校验器跑完，才开 effect</h3>
 
-<h4 id="dsh-21-3-1-1-先验后写">先验后写</h4>
-
-<p><code>register(contribution)</code> 的结构是<strong>先全验，后全写</strong>：</p>
+<p>一条贡献进注册表的第一站是 <code>register(contribution)</code>（<code>packages/typert/registry/src/service.ts:568</code>）。函数体先跑三个校验器，再打开 <code>ctx.effect</code>：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:568
 register(contribution: TypertContribution): TypertDisposer {
   const packageRecord = this.validatePackage(contribution)
@@ -343,15 +277,72 @@ register(contribution: TypertContribution): TypertDisposer {
     for (const record of schemaRecords) schemas.set(record.key, record)
     localStore.commit(owner, invocations)</code></pre>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-atomic.svg" alt="注册是一次原子提交" loading="lazy"><figcaption>注册是一次原子提交</figcaption></figure>
-<p>三个校验器全部跑完，才开 <code>ctx.effect</code>。<strong>校验器抛错时，`ctx.effect` 根本没被打开过</strong>——所以没有任何状态被改变。</p>
-<p>这就是「原子」的准确含义：<strong>失败时状态停在校验之前，一行都没写。</strong></p>
-<p>校验的内容：</p>
-<ul>
-<li><code>validatePackage</code>（<code>packages/typert/registry/src/service.ts:661</code>）——包名与 face 组合键不能重复</li>
-<li><code>validateSchemas</code>（<code>packages/typert/registry/src/service.ts:679</code>）——schema 键不能重复，且批次内部也不能重复</li>
-<li><code>localStore.validate</code>（<code>packages/typert/registry/src/service.ts:124</code>）——endpoint 与调用 id 不能重复，且不能撞上已有的</li>
-</ul>
-<p>四种重复身份，各自的报错点：</p>
+<p>三个校验器全部跑完，才进 effect。校验器抛错时 effect 根本没打开，于是没有任何状态被改变。这就是原子在这里的准确含义：失败时状态停在校验之前，一行都没写。</p>
+<p>校验的内容：<code>validatePackage</code>（<code>packages/typert/registry/src/service.ts:661</code>）检查包名与 face 的组合键不重复；<code>validateSchemas</code>（<code>packages/typert/registry/src/service.ts:679</code>）检查 schema 键不重复，批次内部也不重复；<code>localStore.validate</code>（<code>packages/typert/registry/src/service.ts:124</code>）检查 endpoint 与调用 id 不重复，且不撞已有条目。</p>
+<p>提交之后，每个 store 的 <code>ChangeSource</code> 把变更广播出去。广播遍历的是监听器快照：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:100
+emit(change: TypertRegistryChange): void {
+  for (const listener of [...this.listeners]) {
+    try {
+      listener(change)
+    } catch (error) {
+      this.report(change, error)
+    }
+  }
+}</code></pre>
+<p>快照让观察者能在回调里退订自己。单个观察者抛错不会打断后面的观察者，也不会让 <code>emit</code> 抛出，注册本身照常成功。错误上报是两条 warn 日志（<code>packages/typert/registry/src/service.ts:519</code>）：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:519
+ctx.logger.warn(`typert: ${change.kind} observer for "${change.key}" failed`)
+ctx.logger.warn(error)</code></pre>
+<p>变更事件的形状是六种 kind 对应六个子注册表（<code>packages/typert/protocol/src/types.ts:725</code>）：</p>
+<pre><code class="language-ts">// packages/typert/protocol/src/types.ts:725
+export interface TypertRegistryChange {
+  readonly kind: 'local' | 'remote' | 'lookup' | 'host-context' | 'client-context' | 'resource'
+  readonly key: string
+}</code></pre>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-changes.svg" alt="变更事件的六个来源" loading="lazy"><figcaption>变更事件的六个来源</figcaption></figure>
+<p>订阅本身也是 fiber 作用域的（<code>packages/typert/registry/src/service.ts:92</code>）：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:92
+subscribe(ctx: Context, listener: TypertRegistryListener): TypertDisposer {
+  const { listeners } = this
+  return ctx.effect(function* () {
+    listeners.add(listener)
+    yield () =&gt; { listeners.delete(listener) }
+  }, 'typert registry subscription')
+}</code></pre>
+<p>订阅者不用自己退订，fiber 一卸载 disposer 就跑。<code>register</code> 的 effect 名字是 <code>'typert.register()'</code>：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:588
+}, 'typert.register()')</code></pre>
+<p>lookup 的 effect 名字把 key 拼进去：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:327
+}, `typert.lookups.register(${JSON.stringify(key)})`)</code></pre>
+<p>排查谁注册了这个，effect 名字比堆栈有用。</p>
+
+<h3 id="dsh-21-2-2-查找-命中-没贡献-包不在">2.2 查找：命中、没贡献、包不在</h3>
+
+<p>一次调用进来，网关先认 endpoint。<code>ctx.typert.local.get(endpoint)</code> 要么返回 <code>DescriptorEntry</code>，要么返回 <code>undefined</code>。它不抛错，因为网关下一步可以用 <code>hasSeen(endpoint)</code> 区分「从来没见过」与「见过但已经撤销」。后者意味着这个端点曾经有过严格定义，不能退回源码兜底。</p>
+<p>schema 的查找走另一条路。<code>ctx.typert.get(key)</code>、<code>resolve(key)</code>、<code>list(filter)</code> 读 schema，key 的形状是 <code>&lt;package&gt;#&lt;name&gt;</code>。<code>resolve()</code> 把三种情况分成三种错误，放到 3.4 展开。</p>
+<p>lookup 与 Context 的查找发生在解析参数时。<code>ctx.typert.lookups.get(key)</code> 读 provider，<code>ctx.typert.contexts.getHost(key)</code> 读 Host 适配器，<code>ctx.typert.resources</code> 读资源提取规则。网关是这些表的读者，它不写。</p>
+
+<h3 id="dsh-21-2-3-卸载-identity-不符就跳过">2.3 卸载：identity 不符就跳过</h3>
+
+<p>disposer 跑起来时，每个 store 做同一件事：确认当前位置上的对象就是自己当初放进去的那一个，再删。</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:581
+if (packages.get(packageRecord.key) === packageRecord) packages.delete(packageRecord.key)</code></pre>
+<p><code>DescriptorStore.withdraw</code> 比对的是 owner：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:160
+if (entry?.owner !== owner) continue</code></pre>
+<p>owner 是注册时随手造的一个空对象（<code>packages/typert/registry/src/service.ts:574</code>），唯一作用是当身份令牌。这套写法在所有 store 里一致，源码注释写得很直接：duplicate registration is rejected, so this effect remains the key's unique owner.</p>
+<p>卸载之后，<code>history</code> 还在，<code>definitions</code> 也还在。前者让 <code>hasSeen</code> 继续返回 <code>true</code>，后者让 lookup 的 wire 声明不随 provider 消失。两处保留都是刻意的，代价放在第四章。</p>
+
+<h2 id="dsh-21-3-原子-身份-两层寿命-惰性物化">三、原子、身份、两层寿命、惰性物化</h2>
+
+<p>原子注册挡的是半落地，身份比较挡的是错删，两层寿命挡的是声明丢失，惰性物化挡的是重复构造。四个机制各处理一类故障，下面逐个拆开。</p>
+
+<h3 id="dsh-21-3-1-原子注册-四种重复身份都在-owner-边界上失败">3.1 原子注册：四种重复身份都在 owner 边界上失败</h3>
+
+<p>半落地为什么难查，先把它具体化。假设注册不是先全验后全写，而是边写边验：<code>packages.set</code> 和 <code>schemas.set</code> 已经跑了，轮到 <code>localStore.commit</code> 时发现 endpoint 撞了。这时候包记录和 schema 都在，只有调用描述符没进去。网关按 endpoint 找不到描述符，但 schema 查询能查到；或者反过来，描述符进去了、schema 没进去，网关认领了端点，校验时才发现没有 schema。两种半落地都不会在注册时抛错，只会在某次调用时表现成「这个端点存在但用不了」。</p>
+<p>四种重复身份，各自在校验器里报错：</p>
 <table>
   <thead>
     <tr><th scope="col">重复的东西</th><th scope="col">报错位置</th></tr>
@@ -363,78 +354,25 @@ register(contribution: TypertContribution): TypertDisposer {
       <tr><td>调用 id</td><td><code>packages/typert/registry/src/service.ts:134</code></td></tr>
   </tbody>
 </table>
-<p><strong>报错全部发生在 owner 边界上。</strong> 每个 store 的注册都开自己的 <code>ctx.effect</code>，重复检查在 effect 打开之前做，所以冲突是在「谁拥有这个操作」这个边界上失败的，不是在「先到先得」的手气上。</p>
+<p>报错全部发生在 owner 边界上。每个 store 的注册都开自己的 <code>ctx.effect</code>，重复检查在 effect 打开之前做，所以冲突是在「谁拥有这个操作」这个边界上失败的，不是在「先到先得」的手气上。先到的那个没被写进去，后到的那个也没写，两边都干净。</p>
+<p>代价是一次坏贡献让整批失败。一个包里有一处 schema 冲突，包里本来能用的方法也一起进不来。这个代价是选出来的：让整批失败，故障停在注册那一刻；让半批成功，故障漂到某次调用里。</p>
 
-<h4 id="dsh-21-3-1-2-撤销靠身份比较-不靠-key">撤销靠身份比较，不靠 key</h4>
+<h3 id="dsh-21-3-2-身份比较-先拒绝重复-才有唯一-owner">3.2 身份比较：先拒绝重复，才有唯一 owner</h3>
 
-<p>撤销的代码看着朴素，但每个 store 都有一处相同的手法：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:581
-if (packages.get(packageRecord.key) === packageRecord) packages.delete(packageRecord.key)</code></pre>
-<p><strong>比较的是对象身份，不是 key。</strong> 只有当 Map 里存的那个对象<strong>就是</strong>我当初放进去的那一个，才删。</p>
-<p>为什么？因为 key 可能已经被别人占了。设想：包 A 注册了 endpoint <code>goal/create</code>，A 卸载，A 的撤销函数跑掉——如果这期间有别的包注册了同名 endpoint，按 key 删就会删掉别人的。</p>
-<p>用身份比较，A 的撤销发现「现在这个位置上的不是我的东西」，就跳过。</p>
-<p>同样的手法出现在 <code>DescriptorStore.withdraw</code>：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:160
-if (entry?.owner !== owner) continue</code></pre>
-<p>每个条目都带一个 <code>owner</code> 对象，撤销时比对 owner。owner 是注册时随手造的一个空对象（<code>packages/typert/registry/src/service.ts:574</code>）——它的唯一作用就是当身份令牌。</p>
-<p>这套「唯一 owner」的约定在所有 store 里是同一套写法，源码注释也标了：</p>
-<blockquote>
-  <p>duplicate registration is rejected, so this effect remains the key's unique owner.</p>
-</blockquote>
-<p><strong>重复注册被拒绝</strong>这件事，是后面这个假设成立的前提。这也是为什么重复检查必须在 effect 打开之前做——否则两个注册者都认为自己能撤销。</p>
+<p>按 key 删是最自然的写法，也是错的。key 可能已经被别人占了：包 A 注册了 endpoint <code>goal/create</code>，A 的 disposer 在一次热重载里晚跑了一会儿，这期间新一代替换上去的同名 endpoint 已经写进了 <code>entries</code>。A 的撤销如果按 key 删，删掉的就是新那一代的东西。用身份比较，A 的 disposer 发现「现在这个位置上的不是我的对象」，直接跳过。</p>
+<p>owner 令牌的作用就是这个。注册时造一个空对象，条目上带着它；撤销时比 <code>owner</code>，不是比 key。对比两处写法，<code>packages</code> 比的是整个 <code>packageRecord</code> 对象，<code>DescriptorStore</code> 比的是 <code>entry.owner</code>，本质相同：认对象，不认名字。</p>
+<p>这套保证有一个前提：重复注册必须被拒绝。两个注册者都写进了同一个 key，却都认为自己拥有撤销权，身份比较就失效了。所以重复检查必须在 effect 打开之前做，不能放在写入之后。顺序反了，唯一 owner 的假设就不成立。</p>
+<p>代价是每个 store 都要维护 owner 令牌，自己写新 store 时忘了这一层，保护就没了。这类遗漏不会让测试变红，只会在一次重叠卸载时表现为「我明明没动 A，A 怎么不见了」。</p>
 
-<h4 id="dsh-21-3-1-3-变更事件-观察者抛错不会打断广播">变更事件：观察者抛错不会打断广播</h4>
+<h3 id="dsh-21-3-3-lookup-有两层寿命-context-只有一层">3.3 lookup 有两层寿命，Context 只有一层</h3>
 
-<p>每个 store 有一个 <code>ChangeSource</code>：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:100
-emit(change: TypertRegistryChange): void {
-  for (const listener of [...this.listeners]) {
-    try {
-      listener(change)
-    } catch (error) {
-      this.report(change, error)
-    }
-  }
-}</code></pre>
-<p>三处细节：</p>
-<p><strong>第一，遍历的是快照。</strong> <code>[...this.listeners]</code> 而不是直接遍历 Set。观察者可以在回调里退订自己——如果遍历的是活 Set，这会出问题。</p>
-<p><strong>第二，异常被捕获并上报。</strong> 一个抛错的观察者不会打断后面的观察者，也不会让 emit 抛出。</p>
-<p><strong>第三，上报方式是两条 warn 日志：</strong></p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:519
-ctx.logger.warn(`typert: ${change.kind} observer for "${change.key}" failed`)
-ctx.logger.warn(error)</code></pre>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-changes.svg" alt="变更事件的六个来源" loading="lazy"><figcaption>变更事件的六个来源</figcaption></figure>
-<p>变更事件的类型是：</p>
-<pre><code class="language-ts">// packages/typert/protocol/src/types.ts:725
-export interface TypertRegistryChange {
-  readonly kind: 'local' | 'remote' | 'lookup' | 'host-context' | 'client-context' | 'resource'
-  readonly key: string
-}</code></pre>
-<p>六种 kind 对应六个子注册表。</p>
-<p>订阅本身也是 fiber 作用域的：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:92
-subscribe(ctx: Context, listener: TypertRegistryListener): TypertDisposer {
-  const { listeners } = this
-  return ctx.effect(function* () {
-    listeners.add(listener)
-    yield () =&gt; { listeners.delete(listener) }
-  }, 'typert registry subscription')
-}</code></pre>
-<p><strong>订阅者不需要自己退订</strong>——它的 fiber 一卸载，effect 的 disposer 就跑，把监听器摘掉。这是第 01 篇那套「可回滚注册」的标准用法。</p>
-
-<h3 id="dsh-21-3-2-lookup-与-context-的两层寿命">3.2 lookup 与 Context 的两层寿命</h3>
-
-<h4 id="dsh-21-3-2-1-lookup-有两层-context-只有一层">lookup 有两层，Context 只有一层</h4>
-
-<p>第 19 篇讲过同一条规则的两个方向：lookup 那边留着声明，Context 这边整条删掉。</p>
-<p>现在能看清代码层面的原因了。<code>LookupStore</code> 有三个 Map：</p>
+<p><code>LookupStore</code> 有三个 Map，比另外几个 store 多一个：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:220
 class LookupStore {
   private readonly providers = new Map&lt;string, ProviderEntry&lt;TypertLookupProvider&gt;&gt;()
   private readonly resolvers = new Map&lt;string, ProviderEntry&lt;LookupResolverEntry&gt;&gt;()
   private readonly definitions = new Map&lt;string, TypertLookupDefinition&gt;()</code></pre>
-<p><code>definitions</code> 是<strong>第三个</strong>，而且它<strong>从不删除</strong>。</p>
-<p>注册时两样都写：</p>
+<p><code>definitions</code> 是第三个，而且从不删除。注册时两样都写：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:317
 return ctx.effect(function* () {
   definitions.set(key, definition)
@@ -445,8 +383,8 @@ return ctx.effect(function* () {
     providers.delete(key)
     changes.emit({ kind: 'lookup', key })
   }</code></pre>
-<p><strong>disposer 只删 `providers`。`definitions` 留在原地。</strong></p>
-<p>而 <code>ContextStore</code> 只有两个 Map（hosts、clients）加一个 resolvers，<strong>没有 definitions</strong>：</p>
+<p>disposer 只删 <code>providers</code>，<code>definitions</code> 留在原地。</p>
+<p><code>ContextStore</code> 只有两个 Map 加一个 resolvers，没有 definitions：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:342
 class ContextStore {
   private readonly hosts = new Map&lt;string, ProviderEntry&lt;TypertHostContextAdapter&gt;&gt;()
@@ -457,32 +395,15 @@ class ContextStore {
 table.delete(key)</code></pre>
 <p>连 <code>wire</code>、<code>wireTypeSymbol</code>、<code>resource</code> 一起没了。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-lookup-lifetime.svg" alt="lookup 与 Context 的两层与一层" loading="lazy"><figcaption>lookup 与 Context 的两层与一层</figcaption></figure>
-<p><strong>为什么这个差别是对的？</strong></p>
-<p>lookup 声明回答的是「<strong>这个字段在类型上是什么</strong>」——它由业务包的类型决定，属于业务包，不属于 provider。provider 只是「现在谁能解析它」的答案。</p>
-<p>Context 声明回答的是「<strong>这个作用域身份怎么找到活的 Context</strong>」——wire 字段名与类型符号都由适配器自己拥有。适配器没了，声明就没有意义了。</p>
-<p>第 20 篇讲协议层时说过，Context 声明的 wire identity 由 Host adapter 自己拥有，所以不需要保留层。这里是它的代码对应。</p>
-
-<h4 id="dsh-21-3-2-2-声明不能中途改">声明不能中途改</h4>
-
-<p>lookup 的定义被单独存一份，是为了让「同一 key 改声明」这件事能被检测：</p>
+<p>这个差别是对的。lookup 声明回答「这个字段在类型上是什么」，由业务包的类型决定，属于业务包，不属于 provider；provider 只是「现在谁能解析它」的答案。Context 声明回答「这个作用域身份怎么找到活的 Context」，wire 字段名与类型符号都由适配器自己拥有。适配器没了，声明就没有意义。</p>
+<p>声明被单独存一份，还为了检测中途改声明：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:311
 throw new Error(`typert: lookup "${key}" changed its wire declaration during this registry lifetime`)</code></pre>
-<p>判定靠 <code>lookupDefinitionEquals</code>（<code>packages/typert/registry/src/service.ts:334</code>），比四个字段：<code>parameter</code>、<code>wire</code>、<code>hostTypeSymbol</code>、<code>wireTypeSymbol</code>。</p>
-<p><strong>注册表生命周期内，一个 key 的 wire 声明不可变。</strong> 哪怕 provider 已经卸载了、key 现在是空的，重新注册一个 wire 字段不同的 provider 也会被拒。</p>
-<p>这条规则的必要性：注册表里可能已经有一份产物是按旧声明生成的（<code>.d.ts</code>、schema、客户端的调用代码）。中途改声明会让那些产物与运行时对不上——而它们是<strong>已经编译进别的包的静态文件</strong>，注册表管不着。</p>
-<p>所以注册表只能自己拒绝。</p>
-
-<h4 id="dsh-21-3-2-3-configure-与-register-是两件事">configure 与 register 是两件事</h4>
-
-<p><code>ctx.typert.lookups</code> 有两个写入口：</p>
-<ul>
-<li><code>register(key, provider)</code>——装一个完整的 provider，包含声明</li>
-<li><code>configure(key, resolver)</code>——只替换解析策略，声明不动</li>
-</ul>
-<p><code>configure</code> 的实现把 resolver 单独存：</p>
+<p>判定靠 <code>lookupDefinitionEquals</code>（<code>packages/typert/registry/src/service.ts:334</code>），比四个字段：<code>parameter</code>、<code>wire</code>、<code>hostTypeSymbol</code>、<code>wireTypeSymbol</code>。注册表生命周期内，一个 key 的 wire 声明不可变。哪怕 provider 已经卸载、key 现在是空的，重新注册一个 wire 字段不同的 provider 也会被拒。理由在注册表之外：别的包里可能已经有按旧声明生成的 <code>.d.ts</code>、schema 和客户端调用代码，那些是编译进静态文件的，注册表管不着，只能自己拒绝。</p>
+<p>lookup 有两个写入口。<code>register(key, provider)</code> 装完整 provider，带声明；<code>configure(key, resolver)</code> 只替换解析策略，声明不动。<code>configure</code> 把 resolver 单独存：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:269
 private configure&lt;Host, Wire&gt;(...)</code></pre>
-<p>读的时候才把两者组合：</p>
+<p>读的时候才组合：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:253
 const provider = this.providers.get(key)?.provider
 if (provider === undefined) return undefined
@@ -496,30 +417,50 @@ return {
   wireTypeSymbol: provider.wireTypeSymbol,
   resolve: id =&gt; resolver.resolve(id),
 }</code></pre>
-<p><strong>注意这个组合是读时发生的，不是写时。</strong> <code>register</code> 存的是原始 provider，<code>configure</code> 存的是 resolver，<code>get</code> 时才合成一个「解析时用 resolver、声明用 provider」的对象。</p>
-<p>这个分层让「换一个查找策略」不需要重新声明 wire 形状——组合包可以替换默认策略，而业务包的类型声明一个字都不用改。</p>
-<p><code>ContextStore</code> 的 <code>configureHost</code> 是同一套思路。</p>
-
-<h4 id="dsh-21-3-2-4-resource-声明是可选的">resource 声明是可选的</h4>
-
-<p><code>TypertLookupProvider</code> 上的 <code>resource</code> 字段（<code>packages/typert/protocol/src/types.ts:654</code>）回答的是另一件事：这条 wire 身份算哪一类资源。<code>TypertHostContextAdapter</code> 也有（<code>packages/typert/protocol/src/types.ts:688</code>）。</p>
-<p><strong>这两个字段都是可选的。</strong> 组合时是条件展开：</p>
+<p>组合发生在读时，不是写时。<code>register</code> 存原始 provider，<code>configure</code> 存 resolver，<code>get</code> 才合成一个「解析用 resolver、声明用 provider」的对象。换一种查找策略不需要重新声明 wire 形状，组合包可以替换默认策略，业务包的类型声明一个字不用改。<code>ContextStore</code> 的 <code>configureHost</code> 是同一套思路。</p>
+<p><code>TypertLookupProvider</code> 上的 <code>resource</code> 字段（<code>packages/typert/protocol/src/types.ts:654</code>）回答这条 wire 身份算哪一类资源，<code>TypertHostContextAdapter</code> 也有同样一个字段（<code>packages/typert/protocol/src/types.ts:688</code>）。它在组合时条件展开：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:262
 ...provider.resource === undefined ? {} : { resource: provider.resource },</code></pre>
-<p>展开而不是直接写 <code>resource: provider.resource</code>，是因为 <code>resource</code> 的类型依赖 <code>TypertResourceMap</code> 的声明合并——在这个包里它是空的，类型是 <code>never</code>。源码里那行 lint 豁免注释解释了：</p>
-<blockquote>
-  <p>domain packages merge resource kinds into TypertResourceMap.</p>
-</blockquote>
-<p><strong>协议包自己不知道有哪些资源种类</strong>，它只提供机制。知道种类的是业务包——它们往 <code>TypertResourceMap</code> 里合并声明。</p>
+<p>展开而不是直接写 <code>resource: provider.resource</code>，是因为 <code>resource</code> 的类型依赖 <code>TypertResourceMap</code> 的声明合并。在这个包里它是空的，类型是 <code>never</code>。源码那行 lint 豁免注释说明了原因：domain packages merge resource kinds into TypertResourceMap. 协议包自己不知道有哪些资源种类，只提供机制；知道种类的是业务包，它们往 <code>TypertResourceMap</code> 里合并声明。</p>
 
-<h2 id="dsh-21-4-哪些地方故意不降级-五处刻意的收窄">四、哪些地方故意不降级：五处刻意的收窄</h2>
+<h3 id="dsh-21-3-4-schema-第一次查才物化-json-schema-不缓存">3.4 schema 第一次查才物化，JSON Schema 不缓存</h3>
 
-<h3 id="dsh-21-4-1-五处不肯退让的设计">4.1 五处不肯退让的设计</h3>
+<p>注册时不会物化 schema，注册进去的是工厂：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/types.ts:75
+export interface TypertSchemaFactory {
+  readonly name: string
+  /** Materialize and return the process-realm schema on first use. */
+  readonly create: () =&gt; z.ZodType
+}</code></pre>
+<p>物化发生在第一次读取：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:710
+function materializeSchema(record: TypertSchemaFactoryRecord): TypertSchemaRecord {
+  const schema = record.value ??= record.create()</code></pre>
+<p><code>record.value</code> 是可选字段，第一次物化后写回，之后复用同一实例。同一进程里同一个 schema 只有一份实例。Zod schema 带内部状态，重复物化会让引用比较失效，所以这个缓存不是性能优化，是正确性要求。</p>
+<p><code>resolve()</code> 与 <code>get()</code> 的区别在错误信息上。<code>resolve()</code> 给三种情况三种错误：</p>
+<table>
+  <thead>
+    <tr><th scope="col">情况</th><th scope="col">错误</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>key 格式不对</td><td><code>invalid schema key "…" — expected "&lt;package&gt;#&lt;name&gt;"</code>（<code>packages/typert/registry/src/service.ts:612</code>）</td></tr>
+      <tr><td>包在，但没贡献这个 schema</td><td><code>package "…" is registered but contributes no schema named "…"</code>（<code>packages/typert/registry/src/service.ts:617</code>）</td></tr>
+      <tr><td>包根本不在</td><td><code>package "…" has no registered contribution</code>（<code>packages/typert/registry/src/service.ts:621</code>）</td></tr>
+  </tbody>
+</table>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-typert-registry-resolve.svg" alt="resolve 的三种错误" loading="lazy"><figcaption>resolve 的三种错误</figcaption></figure>
+<p>三种分开是刻意的。「包在但没这个 schema」和「包不在」是完全不同的运维状况：前者说明生成物不完整，后者说明包没挂上。合成一条「找不到」，排障时还得再猜一次。</p>
+<p><code>toJSONSchema()</code> 不缓存：</p>
+<pre><code class="language-ts">// packages/typert/registry/src/service.ts:657
+toJSONSchema(key: string, params?: z.core.ToJSONSchemaParams): z.core.JSONSchema.BaseSchema {
+  return z.toJSONSchema(this.resolve(key).schema, params)
+}</code></pre>
+<p>每次调用重新投影。JSON Schema 投影可以带参数，缓存就得按参数分组；而它通常只在「把 schema 投影给模型看」时调用，一次性用途，不值得占缓存。</p>
+<p>代价是第一个读 schema 的人承担构造成本，冷启动时一次性物化很多 schema 会集中在这里。JSON Schema 高频投影同一个 schema 时，每次都要重算。</p>
 
-<h4 id="dsh-21-4-1-1-资源规则-同时给-field-和-resolve-不会报错">资源规则：同时给 field 和 resolve 不会报错</h4>
+<h2 id="dsh-21-4-资源规则留的暗门-与单向历史的账单">四、资源规则留的暗门，与单向历史的账单</h2>
 
-<p>资源提取规则的登记有两条路：<code>{ field }</code> 或 <code>{ resolve }</code>。</p>
-<p>登记时的判定：</p>
+<p>资源提取规则的登记有两条路：<code>{ field }</code> 或 <code>{ resolve }</code>。登记时的判定：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:477
 const resolve = declaration.resolve
 const field = declaration.field
@@ -532,45 +473,26 @@ if (resolve !== undefined) {
 } else {
   throw new Error(`typert: resource kind "${kind}" declares neither a field nor a resolve function`)
 }</code></pre>
-<p><strong>两个都给，不报错</strong>——<code>resolve</code> 优先，<code>field</code> 被静默丢弃。</p>
-<p>「不能同时给」这条是<strong>类型层</strong>的规则（协议包里 <code>TypertResourceDeclaration</code> 的两个分支是互斥的），不是运行时的保证。运行时只是「resolve 优先」。</p>
-<p><strong>一个都不给会报错。</strong> 这一条有运行时检查，因为「什么都不给」意味着这类资源的身份永远解析不出来——那等于让所有这类调用都静默落到 <code>global</code> 上。</p>
-
-<h4 id="dsh-21-4-1-2-资源种类叫-global-是非法的">资源种类叫 global 是非法的</h4>
-
+<p>两个都给不报错，<code>resolve</code> 优先，<code>field</code> 被静默丢弃。「不能同时给」是类型层的规则，协议包里 <code>TypertResourceDeclaration</code> 的两个分支互斥，运行时只保证 resolve 优先。一个都不给会报错，因为那意味着这类资源的身份永远解析不出来，所有这类调用都会静默落到 <code>global</code> 上。</p>
+<p><code>global</code> 这个名字被保留：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:471
 if (kind === GLOBAL_RESOURCE_KIND) {
   throw new Error(`typert: resource kind "${GLOBAL_RESOURCE_KIND}" is reserved for the built-in global resource`)
 }</code></pre>
-<p><code>global</code> 是内置的无身份资源。<strong>领域不能声明自己的资源种类叫这个名字</strong>——否则「无身份」这个语义就被覆盖了。</p>
-<p>而这条规则的缺失会造成什么？第 20 篇讲过：访问控制<strong>从不检查被遗漏的资源</strong>，遗漏的资源按 <code>global</code> 处理。如果一个领域能声明一个叫 <code>global</code> 的资源种类，那它就能「假装」自己是无身份的——policy 对它的判定会走 global 分支。</p>
-
-<h4 id="dsh-21-4-1-3-resource-字段的-wire-名要合法">resource 字段的 wire 名要合法</h4>
-
-<p><code>{ field }</code> 那条路上有 <code>validateWireName('resource field', field)</code>（<code>packages/typert/registry/src/service.ts:483</code>）。</p>
-<p>wire 字段名是<strong>直接在参数表里按名字查的</strong>——它必须是参数表里的某个 wire 名。所以它得符合 wire 名的规则（不能是保留字、不能有非法字符）。这一条挡住的是「配了一个根本不存在的字段名」这种配置错误：它会在登记时就失败，而不是等到某次调用时静默读出 <code>undefined</code>。</p>
-
-<h4 id="dsh-21-4-1-4-同一-key-重复配置-resolver-会报错">同一 key 重复配置 resolver 会报错</h4>
-
-<p><code>configure</code> 有自己的重复检查：</p>
+<p><code>global</code> 是内置的无身份资源，领域不能声明自己的资源种类叫这个名字，否则「无身份」这个语义就被覆盖。访问控制从不检查被遗漏的资源，遗漏的资源按 <code>global</code> 处理；一个领域如果能声明叫 <code>global</code> 的种类，它就能假装自己是无身份的，policy 对它的判定会走 global 分支。</p>
+<p><code>{ field }</code> 那条路上有 <code>validateWireName('resource field', field)</code>（<code>packages/typert/registry/src/service.ts:483</code>）。wire 字段名直接在参数表里按名字查，必须是参数表里的某个 wire 名，所以得符合 wire 名的规则。这一条挡住的是「配了一个根本不存在的字段名」：它在登记时就失败，而不是等到某次调用时静默读出 <code>undefined</code>。</p>
+<p>同一 key 重复配置 resolver 会报错：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:275
 if (this.resolvers.has(key)) throw new Error(`typert: lookup "${key}" resolver is already configured`)</code></pre>
-<p>而 <code>register</code> 的重复检查是 <code>this.providers.has(key)</code>（<code>packages/typert/registry/src/service.ts:302</code>）。</p>
-<p><strong>两个检查是分开的</strong>，因为 <code>providers</code> 与 <code>resolvers</code> 是两个 Map。所以「注册了 provider 又 configure 了 resolver」是合法的——那正是 <code>configure</code> 的用途。</p>
-
-<h4 id="dsh-21-4-1-5-client-侧适配器不需要声明">Client 侧适配器不需要声明</h4>
-
-<p><code>registerClient</code> 只校验 key：</p>
+<p><code>register</code> 的重复检查是 <code>this.providers.has(key)</code>（<code>packages/typert/registry/src/service.ts:302</code>）。两个检查分开，因为 <code>providers</code> 与 <code>resolvers</code> 是两个 Map。所以「注册了 provider 又 configure 了 resolver」合法，那正是 <code>configure</code> 的用途。</p>
+<p>Client 侧适配器不需要声明（<code>packages/typert/registry/src/service.ts:417</code>）：</p>
 <pre><code class="language-ts">// packages/typert/registry/src/service.ts:417
 private registerClient&lt;Wire&gt;(ctx: Context, key: K, adapter: TypertClientContextAdapter&lt;Wire&gt;): TypertDisposer {
   validateSegment('Context key', key)
   return this.registerProvider(ctx, this.clients, 'client-context', key, adapter)
 }</code></pre>
-<p>没有 wire 名校验，没有类型符号校验。<strong>因为 Client 适配器不定义 wire 形状</strong>——它只做双向映射：读一个活 Context 的身份、把 wire 身份解回 Context。</p>
-<p>Host 适配器要校验 wire 名与类型符号（<code>packages/typert/registry/src/service.ts:410</code>），因为它<strong>参与 strict 生成</strong>——那两样要写进生成的描述符里。</p>
-
-<h2 id="dsh-21-5-代价-七张表的九笔账">五、代价：七张表的九笔账</h2>
-
+<p>没有 wire 名校验，没有类型符号校验。Client 适配器不定义 wire 形状，只做双向映射：读一个活 Context 的身份，把 wire 身份解回 Context。Host 适配器要校验 wire 名与类型符号（<code>packages/typert/registry/src/service.ts:410</code>），因为它参与 strict 生成，那两样要写进生成的描述符里。</p>
+<p>这些收窄各有代价：</p>
 <table>
   <thead>
     <tr><th scope="col">机制</th><th scope="col">代价</th><th scope="col">什么时候开始咬人</th></tr>
@@ -588,36 +510,41 @@ private registerClient&lt;Wire&gt;(ctx: Context, key: K, adapter: TypertClientCo
       <tr><td><code>global</code> 名字被保留</td><td>领域不能自定义无身份资源</td><td>想声明一个叫 global 的资源种类</td></tr>
   </tbody>
 </table>
-<p>有两笔账特别值得说。</p>
-<p><strong>第一笔：lookup 声明永久保留的代价。</strong></p>
-<p><code>definitions</code> 只增不减，意味着<strong>注册表生命周期内，一个 lookup key 的 wire 形状是冻结的</strong>。</p>
-<p>这在正常运行时没问题——wire 形状本来就是编译期定死的。但<strong>热重载</strong>会撞上：改了业务包里 <code>TypertLookup</code> 的 wire 字段名，重载后新的 provider 想注册，发现旧声明还在，且与新的不一致——直接抛错。</p>
-<p>这个报错是<strong>正确</strong>的（上一节的论证：已经编译进别的包的静态文件管不着），但它的表现是「热重载失败」而不是「热重载后行为不一致」。后者危险得多。</p>
-<p><strong>第二笔：`hasSeen` 的单向性。</strong></p>
-<p><code>history</code> 只增不减。它的用途是防降级——严格定义见过的端点不许退回宽松路径。</p>
-<p>但它没有反向：一旦某个 endpoint 进了 <code>history</code>，<strong>这个进程里它就再也回不到「无严格定义」的状态</strong>。哪怕那个严格定义来自一个后来被卸载的、临时的开发插件。</p>
-<p>后果是：开发时临时挂一个带 <code>@Remote</code> 的插件、调用一次、卸载——那个端点从此不能降级了。生产环境与开发环境的这个端点行为会不同。</p>
+<p>有两笔账要单独说。</p>
+<p>第一笔是 lookup 声明永久保留。<code>definitions</code> 只增不减，注册表生命周期内一个 lookup key 的 wire 形状是冻结的。正常运行时没问题，wire 形状本来就由编译期定死。热重载会撞上：改了业务包里 <code>TypertLookup</code> 的 wire 字段名，重载后新 provider 想注册，发现旧声明还在且不一致，直接抛错。这个报错是正确的，理由在 3.3 说过；它的表现是「热重载失败」，不是「热重载后行为不一致」。前者吵，后者危险。</p>
+<p>第二笔是 <code>hasSeen</code> 的单向性。<code>history</code> 只增不减，用途是防降级。它没有反向：一个 endpoint 进了 <code>history</code>，这个进程里就再也回不到「无严格定义」的状态，哪怕那个严格定义来自一个后来被卸载的临时开发插件。开发时临时挂一个带 <code>@Remote</code> 的插件、调用一次、卸载，这个端点从此不能降级。生产环境与开发环境的这个端点行为会不同。这类差异在顺利时看不出来，只在「同一段代码在两个环境跑出不同结果」时才现形。</p>
 
-<h2 id="dsh-21-6-怎么验证-注册表的八条故障注入">六、怎么验证：注册表的八条故障注入</h2>
+<h2 id="dsh-21-5-换到自己的注册表-三个入口与八条注入">五、换到自己的注册表：三个入口与八条注入</h2>
 
-<h3 id="dsh-21-6-1-注册表的八条注入">6.1 注册表的八条注入</h3>
-
-<h4 id="dsh-21-6-1-1-验证-注册是原子的">验证「注册是原子的」</h4>
-
-<p>构造一个贡献，让其中一项冲突：</p>
+<p>要把这套做法搬走，先抄三件事。</p>
+<p>第一件，所有校验跑完再开 effect。入口是 <code>register</code> 和每个 store 的 <code>validate</code>：把重复检查、名字检查、形状检查全部放在写入之前，任何一项失败都不打开 <code>ctx.effect</code>。这样失败时状态停在校验之前，而不是停在写到一半。</p>
+<p>第二件，撤销比对象身份，并且在 effect 打开之前拒绝重复。入口是每个 store 的 disposer 与注册函数：条目带 owner 令牌，撤销时比对令牌；重复检查放在写入之前，保证「唯一 owner」这个前提成立。按 key 删的写法在单注册者场景下看不出问题，在两个包先后贡献同一个 key 时才会咬人。</p>
+<p>第三件，把声明和 provider 分开，schema 惰性物化。入口是 <code>LookupStore.definitions</code> 与 <code>materializeSchema</code>：由类型系统决定、比活对象活得久的声明单独存；schema 工厂注册时只存不建，第一次读取才 <code>create()</code>，并把实例写回。前者的判据是「这条声明属于业务包还是属于当前 provider」，后者的判据是「有没有带内部状态的实例需要唯一」。</p>
+<p>加一个自己的子注册表，写一个新的 store 类，遵循三条约定：用 <code>ctx.effect</code> 包裹写入，disposer 做撤销；撤销时用身份比较而不是按 key 删；重复检查在 effect 打开之前做。然后在 <code>TypertRegistry</code> 里挂一个 <code>view(ctx)</code>。</p>
+<p>换掉默认查找策略，用 <code>configure(key, resolver)</code>。它只替换解析逻辑，声明不动，组合包可以用它覆盖某个 lookup 的默认查找方式，而业务包的类型声明一个字不用改。</p>
+<p>加一种资源种类分两步。业务包那边往 <code>TypertResourceMap</code> 合并声明 <code>TypertResource&lt;Id&gt;</code>；拥有该种类的领域在 <code>ctx.typert.resources</code> 登记提取规则，规则可以是 <code>{ field: 'sessionId' }</code>，也可以是 <code>{ resolve: ({ args }) =&gt; ... }</code>。登记 <code>global</code> 会抛错，它是内置的无身份资源，领域不能占这个名。</p>
+<p>注册表的不变量靠注入故障来验，比通读七张表更快：</p>
+<table>
+  <thead>
+    <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>注册是原子的</td><td>构造一个有 schema 冲突的贡献</td><td>抛错，注册表里什么都没多</td></tr>
+      <tr><td>撤销不伤别人</td><td>注册 A、卸载 A、再查 endpoint</td><td><code>undefined</code>；再注册 B 卸载 B 后仍是 <code>undefined</code></td></tr>
+      <tr><td>lookup 声明活得更久</td><td>注册 lookup provider 后卸载</td><td><code>definitions()</code> 还有声明，<code>keys()</code> 为空</td></tr>
+      <tr><td>声明改了会被拒</td><td>同一 key 换 wire 字段重注册</td><td>抛 <code>changed its wire declaration</code></td></tr>
+      <tr><td>schema 是惰性的</td><td>注册贡献但不读 schema</td><td>工厂计数为 0；读一次变 1，再读仍是 1</td></tr>
+      <tr><td>重复配置 resolver 会报错</td><td>同一 key configure 两次</td><td>第二次抛 <code>resolver is already configured</code></td></tr>
+      <tr><td><code>global</code> 是保留名</td><td>登记 <code>global</code> 资源种类</td><td>抛 <code>reserved for the built-in global resource</code></td></tr>
+      <tr><td>观察者抛错不打断广播</td><td>第一个订阅者抛错，第二个置标志</td><td>标志为 <code>true</code>，日志两条 warn，注册不失败</td></tr>
+  </tbody>
+</table>
+<p>八条注入里，七条有现成写法。构造一个有 schema 冲突的贡献：</p>
 <pre><code class="language-ts">const bad = { ...good, schemas: [good.schemas[0], conflictingSchema] }</code></pre>
-<p>期望现象：<strong>抛错，而且注册表里什么都没多</strong>。验证方式是注册之后再查一遍 <code>ctx.typert.list()</code>，条目数与注册前一致。</p>
-<p>关键是查「状态停在哪」——不是「报了什么错」，而是「半个东西有没有落地」。</p>
-
-<h4 id="dsh-21-6-1-2-验证-撤销不伤别人">验证「撤销不伤别人」</h4>
-
+<p>撤销不伤别人：</p>
 <pre><code class="language-ts">const disposeA = ctx.typert.register(contributionA)
 // 注册一个 endpoint 相同但 id 不同的贡献？不行——重复会被拒</code></pre>
-<p>换个做法：注册 A，卸载 A，<strong>在 A 的 disposer 跑之前</strong>让 B 挂上同一个 key（需要先让 A 的注册失效再让 B 注册）。</p>
-<p>更直接的验证：注册 A → 卸载 A → 查 <code>ctx.typert.local.get(endpoint)</code>，期望 <code>undefined</code>；再注册 B → 卸载 B → 查，期望仍然 <code>undefined</code>。</p>
-
-<h4 id="dsh-21-6-1-3-验证-lookup-声明活得更久">验证「lookup 声明活得更久」</h4>
-
+<p>lookup 声明活得更久：</p>
 <pre><code class="language-ts">// 1. 注册 lookup provider
 const dispose = ctx.typert.lookups.register('agent', provider)
 // 2. 卸载
@@ -625,126 +552,29 @@ await dispose()
 // 3. 查声明
 ctx.typert.lookups.definitions()   // 期望：还有 agent 的声明
 ctx.typert.lookups.keys()          // 期望：空</code></pre>
-<p>对照实验：注册一个 Host Context adapter → 卸载 → <code>ctx.typert.contexts.getHost(key)</code>，期望 <code>undefined</code>。</p>
-
-<h4 id="dsh-21-6-1-4-验证-声明改了会被拒">验证「声明改了会被拒」</h4>
-
+<p>声明改了会被拒：</p>
 <pre><code class="language-ts">ctx.typert.lookups.register('agent', provider)   // wire: 'agentId'
 await dispose()
 // 再注册一个 wire: 'agentId2' 的 provider</code></pre>
-<p>注册失败，错误消息是 <code>changed its wire declaration during this registry lifetime</code>。</p>
-
-<h4 id="dsh-21-6-1-5-验证-schema-是惰性的">验证「schema 是惰性的」</h4>
-
-<p>注册一个贡献，<strong>不读</strong>它的 schema，然后检查 factory 有没有被调用过。可以在 <code>create()</code> 里放一个计数器。</p>
-<p>期望现象：计数为 0。读一次 <code>ctx.typert.get(key)</code> 之后，计数为 1；再读一次，仍为 1。</p>
-
-<h4 id="dsh-21-6-1-6-验证-重复配置-resolver-会报错">验证「重复配置 resolver 会报错」</h4>
-
+<p>重复配置 resolver：</p>
 <pre><code class="language-ts">ctx.typert.lookups.configure('agent', resolverA)
 ctx.typert.lookups.configure('agent', resolverB)</code></pre>
-<p>期望现象：第二次抛 <code>resolver is already configured</code>。</p>
-
-<h4 id="dsh-21-6-1-7-验证-global-是保留名">验证「global 是保留名」</h4>
-
+<p><code>global</code> 是保留名：</p>
 <pre><code class="language-ts">ctx.typert.resources.register('global', { field: 'id' })</code></pre>
-<p>登记失败：<code>resource kind "global" is reserved for the built-in global resource</code>。</p>
-
-<h4 id="dsh-21-6-1-8-验证-观察者抛错不打断广播">验证「观察者抛错不打断广播」</h4>
-
+<p>观察者抛错不打断广播：</p>
 <pre><code class="language-ts">ctx.typert.local.subscribe(() =&gt; { throw new Error('boom') })
 let reached = false
 ctx.typert.local.subscribe(() =&gt; { reached = true })
 ctx.typert.register(contribution)</code></pre>
-<p>期望现象：<code>reached</code> 是 <code>true</code>，而日志里有两条 warn。<strong>注册本身不失败。</strong></p>
+<p>验证「注册是原子的」时，查的是「半个东西有没有落地」，不是「报了什么错」。注册之后重新 <code>ctx.typert.list()</code> 一遍，条目数与注册前一致，这比匹配错误消息更接近不变量本身。撤销那条也一样：注册 A、卸载 A、查 <code>ctx.typert.local.get(endpoint)</code> 得到 <code>undefined</code>，再注册 B、卸载 B、再查仍是 <code>undefined</code>，才算把「不伤别人」验到。</p>
+<p>这套注册表的适用边界也要说清。它不跨进程共享，管的是本进程内「生成物 ↔ 运行时」这一层，不适合做跨进程服务发现。它也不做 TypeScript 分析，不生成 schema，那两件事在生成器那边。这里只负责保管。</p>
 
-<h2 id="dsh-21-7-还能接什么-注册表与-loader-网关的关系">七、还能接什么：注册表与 loader、网关的关系</h2>
+<h2 id="dsh-21-6-结语-把-撤销谁的-做成结构-而不是约定">六、结语：把「撤销谁的」做成结构，而不是约定</h2>
 
-<h3 id="dsh-21-7-1-注册表与-loader-生成器-网关的关系">7.1 注册表与 loader、生成器、网关的关系</h3>
-
-<h4 id="dsh-21-7-1-1-与-loader-的关系">与 loader 的关系</h4>
-
-<p>loader 是注册表的主要写入方。第 22 篇会细讲。</p>
-
-<h4 id="dsh-21-7-1-2-与生成器的关系">与生成器的关系</h4>
-
-<p>生成器产出的 <code>./typert</code> 产物里有一个 <code>TYPERT</code> 导出，它的形状就是 <code>TypertContribution</code>（<code>packages/typert/registry/src/types.ts:82</code>）：</p>
-<pre><code class="language-ts">export interface TypertContribution {
-  readonly package: string
-  readonly face: TypertFace
-  readonly schemas: readonly TypertSchemaFactory[]
-  readonly model: TypertPackageModel
-  /** Host invocation definitions, empty when the package exports no Remote methods. */
-  readonly invocations: readonly InvocationDescriptor[]
-}</code></pre>
-<p><strong>注册表不定义这个形状，它消费这个形状。</strong></p>
-
-<h4 id="dsh-21-7-1-3-与网关的关系">与网关的关系</h4>
-
-<p>网关从 <code>ctx.typert.local</code> 读调用描述符，从 <code>ctx.typert.lookups</code> 读 provider，从 <code>ctx.typert.contexts</code> 读适配器，从 <code>ctx.typert.resources</code> 读资源规则。</p>
-<p><strong>网关是注册表的读者，不是它的写入方。</strong> 注册表自己不发起任何网络调用——上游 README 里那句「注册和查询都不会打开连接」是准确的。</p>
-
-<h4 id="dsh-21-7-1-4-与-cordis-的关系">与 Cordis 的关系</h4>
-
-<p>注册表是第 01 篇那套模式的标准应用：它 extends <code>Service</code>，所有写入都走 <code>ctx.effect</code>，所有撤销都由 effect 的 disposer 负责。</p>
-<p><code>ctx.effect</code> 的第二个参数是调试用的名字：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:588
-}, 'typert.register()')</code></pre>
-<p>以及更具体的那些：</p>
-<pre><code class="language-ts">// packages/typert/registry/src/service.ts:327
-}, `typert.lookups.register(${JSON.stringify(key)})`)</code></pre>
-<p><strong>把 key 写进 effect 名字里</strong>，在 Cordis 的插件树里就能直接看出是哪个 lookup 的注册。这在排查「谁注册了这个」时省事。</p>
-
-<h3 id="dsh-21-7-2-这套注册表还能接什么">7.2 这套注册表还能接什么</h3>
-
-<h4 id="dsh-21-7-2-1-加一个自己的子注册表">加一个自己的子注册表</h4>
-
-<p>写一个新的 store 类，遵循三条约定：</p>
-<ol>
-<li>用 <code>ctx.effect</code> 包裹写入，disposer 做撤销</li>
-<li>撤销时用身份比较而不是按 key 删</li>
-<li>重复检查在 effect 打开之前做</li>
-</ol>
-<p>然后在 <code>TypertRegistry</code> 里挂一个 <code>view(ctx)</code>。</p>
-
-<h4 id="dsh-21-7-2-2-换掉默认查找策略">换掉默认查找策略</h4>
-
-<p><code>configure(key, resolver)</code> 替换解析逻辑，声明不动。组合包可以用它覆盖某个 lookup 的默认查找方式，而业务包的类型声明一个字都不用改。</p>
-
-<h4 id="dsh-21-7-2-3-加一种资源种类">加一种资源种类</h4>
-
-<p>分两步。第一步在业务包那边：往 <code>TypertResourceMap</code> 合并声明 <code>TypertResource&lt;Id&gt;</code>（第 20 篇讲这个声明）。第二步在这里：拥有该种类的领域在 <code>ctx.typert.resources</code> 登记提取规则。</p>
-<p>规则可以是 <code>{ field: 'sessionId' }</code>（按 wire 参数名取），也可以是 <code>{ resolve: ({ args }) =&gt; ... }</code>（自己从参数表里推）。</p>
-<p>登记 <code>global</code> 会抛错——它是内置的无身份资源，领域不能占这个名。</p>
-
-<h4 id="dsh-21-7-2-4-这套注册表的适用边界">这套注册表的适用边界</h4>
-
-<p>注册表<strong>不跨进程共享</strong>。上游 README 明确说了：「注册表状态归所属 Context 与进程所有，不跨进程共享」。</p>
-<p>所以它不适合做「跨进程的服务发现」。它管的是<strong>本进程内</strong>「生成物 ↔ 运行时」这一层。</p>
-<p>而且它<strong>不做 TypeScript 分析，也不生成 schema</strong>。这两件事都在生成器那边。这里的角色只是保管。</p>
-
-<h2 id="dsh-21-8-自检清单">自检清单</h2>
-
-<ul class="dsh-checklist">
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的注册表，一次贡献里的多项是原子落地的，还是可能落一半？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>撤销是按 key 删的，还是按身份比对？两个包贡献同一个 key 时会怎样？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>重复注册在哪一步被拒——在写入之前还是之后？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的注册表有没有「见过就不再忘记」的历史？它挡住了什么降级？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>schema 是注册时物化还是首次读取时物化？同一个 schema 会不会有多个实例？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的 JSON Schema 投影缓存了吗？参数不同的时候缓存会怎样？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>lookup 声明与 provider 的存活期一样吗？该留的留下了吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>资源提取规则配错时（两个都不给 / 给了不存在的字段名），是报错还是静默？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>有没有保留名被领域占用了？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>观察者抛错时，广播会不会断？</li>
-</ul>
-
-<h2 id="dsh-21-9-小结">小结</h2>
-
-<p>这一层做的就两件事：<strong>把生成物原子地收进运行时</strong>，以及<strong>在收的人不在了的时候，把它们准确地还回去</strong>。</p>
-<p>最值得学的地方是<strong>「撤销靠身份比较」这条朴素但关键的约定</strong>。按 key 删是最自然的写法，也是错的——它会让后卸载的包带走先注册的那个。每份条目带一个 owner 令牌，撤销时比对 owner 而不是比对 key，配合「重复注册被拒绝」这个前提，让「谁撤销谁的那份」成为结构性保证而不是约定俗成。</p>
-<p>另一个值得学的是<strong>lookup 声明与 provider 存活的错位</strong>。<code>LookupStore</code> 多出一个从不删除的 <code>definitions</code> Map，让「这个字段在类型上是什么」与「现在谁能解析它」分成两件事。这不是冗余存储，是一条类型安全边界——没有它，一次插件卸载就会把一个身份字段静默降级成普通字符串。</p>
-<p>最贵的地方在<strong>几处单向性与单向承诺</strong>。lookup 声明永久保留，注册表生命周期内不可改；<code>hasSeen</code> 只增不减，一个端点见过就再也回不到宽松路径。这两条都在防降级，都正确，代价是<strong>开发态与生产态可能不一致</strong>——开发时临时挂的插件一旦调过一次，就永久改变了那个端点的行为。这类差异在顺利时完全看不出来，只在「同一段代码在两个环境跑出不同结果」时才现形，而现形时没有人会想到是注册表的历史在起作用。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-21-1-这一层解决什么问题-生成物进运行时难在哪">一、这一层解决什么问题：生成物进运行时难在哪</a><a class="reading-toc-link level-2" href="#dsh-21-2-词汇-注册表的七张表">二、词汇：注册表的七张表</a><a class="reading-toc-link level-3" href="#dsh-21-2-1-两种-remote-注册">2.1 两种 Remote 注册</a><a class="reading-toc-link level-3" href="#dsh-21-2-2-schema-是惰性的-而且只有-schema-实例被缓存">2.2 schema 是惰性的，而且只有 schema 实例被缓存</a><a class="reading-toc-link level-2" href="#dsh-21-3-它怎么工作-原子注册与-lookup-的两层">三、它怎么工作：原子注册与 lookup 的两层</a><a class="reading-toc-link level-3" href="#dsh-21-3-1-原子注册-先验后写">3.1 原子注册：先验后写</a><a class="reading-toc-link level-4" href="#dsh-21-3-1-1-先验后写">先验后写</a><a class="reading-toc-link level-4" href="#dsh-21-3-1-2-撤销靠身份比较-不靠-key">撤销靠身份比较，不靠 key</a><a class="reading-toc-link level-4" href="#dsh-21-3-1-3-变更事件-观察者抛错不会打断广播">变更事件：观察者抛错不会打断广播</a><a class="reading-toc-link level-3" href="#dsh-21-3-2-lookup-与-context-的两层寿命">3.2 lookup 与 Context 的两层寿命</a><a class="reading-toc-link level-4" href="#dsh-21-3-2-1-lookup-有两层-context-只有一层">lookup 有两层，Context 只有一层</a><a class="reading-toc-link level-4" href="#dsh-21-3-2-2-声明不能中途改">声明不能中途改</a><a class="reading-toc-link level-4" href="#dsh-21-3-2-3-configure-与-register-是两件事">configure 与 register 是两件事</a><a class="reading-toc-link level-4" href="#dsh-21-3-2-4-resource-声明是可选的">resource 声明是可选的</a><a class="reading-toc-link level-2" href="#dsh-21-4-哪些地方故意不降级-五处刻意的收窄">四、哪些地方故意不降级：五处刻意的收窄</a><a class="reading-toc-link level-3" href="#dsh-21-4-1-五处不肯退让的设计">4.1 五处不肯退让的设计</a><a class="reading-toc-link level-4" href="#dsh-21-4-1-1-资源规则-同时给-field-和-resolve-不会报错">资源规则：同时给 field 和 resolve 不会报错</a><a class="reading-toc-link level-4" href="#dsh-21-4-1-2-资源种类叫-global-是非法的">资源种类叫 global 是非法的</a><a class="reading-toc-link level-4" href="#dsh-21-4-1-3-resource-字段的-wire-名要合法">resource 字段的 wire 名要合法</a><a class="reading-toc-link level-4" href="#dsh-21-4-1-4-同一-key-重复配置-resolver-会报错">同一 key 重复配置 resolver 会报错</a><a class="reading-toc-link level-4" href="#dsh-21-4-1-5-client-侧适配器不需要声明">Client 侧适配器不需要声明</a><a class="reading-toc-link level-2" href="#dsh-21-5-代价-七张表的九笔账">五、代价：七张表的九笔账</a><a class="reading-toc-link level-2" href="#dsh-21-6-怎么验证-注册表的八条故障注入">六、怎么验证：注册表的八条故障注入</a><a class="reading-toc-link level-3" href="#dsh-21-6-1-注册表的八条注入">6.1 注册表的八条注入</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-1-验证-注册是原子的">验证「注册是原子的」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-2-验证-撤销不伤别人">验证「撤销不伤别人」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-3-验证-lookup-声明活得更久">验证「lookup 声明活得更久」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-4-验证-声明改了会被拒">验证「声明改了会被拒」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-5-验证-schema-是惰性的">验证「schema 是惰性的」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-6-验证-重复配置-resolver-会报错">验证「重复配置 resolver 会报错」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-7-验证-global-是保留名">验证「global 是保留名」</a><a class="reading-toc-link level-4" href="#dsh-21-6-1-8-验证-观察者抛错不打断广播">验证「观察者抛错不打断广播」</a><a class="reading-toc-link level-2" href="#dsh-21-7-还能接什么-注册表与-loader-网关的关系">七、还能接什么：注册表与 loader、网关的关系</a><a class="reading-toc-link level-3" href="#dsh-21-7-1-注册表与-loader-生成器-网关的关系">7.1 注册表与 loader、生成器、网关的关系</a><a class="reading-toc-link level-4" href="#dsh-21-7-1-1-与-loader-的关系">与 loader 的关系</a><a class="reading-toc-link level-4" href="#dsh-21-7-1-2-与生成器的关系">与生成器的关系</a><a class="reading-toc-link level-4" href="#dsh-21-7-1-3-与网关的关系">与网关的关系</a><a class="reading-toc-link level-4" href="#dsh-21-7-1-4-与-cordis-的关系">与 Cordis 的关系</a><a class="reading-toc-link level-3" href="#dsh-21-7-2-这套注册表还能接什么">7.2 这套注册表还能接什么</a><a class="reading-toc-link level-4" href="#dsh-21-7-2-1-加一个自己的子注册表">加一个自己的子注册表</a><a class="reading-toc-link level-4" href="#dsh-21-7-2-2-换掉默认查找策略">换掉默认查找策略</a><a class="reading-toc-link level-4" href="#dsh-21-7-2-3-加一种资源种类">加一种资源种类</a><a class="reading-toc-link level-4" href="#dsh-21-7-2-4-这套注册表的适用边界">这套注册表的适用边界</a><a class="reading-toc-link level-2" href="#dsh-21-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-21-9-小结">小结</a></nav></details></aside>
+<p>注册表这一层只做两件事：把生成物原子地收进运行时，在收的人不在了的时候准确还回去。原子靠先验后写，还回去靠身份比较，声明与 provider 分层靠一个从不删除的 Map。</p>
+<p>注册表的取舍是把撤销做成结构。每次写入都是一段可以撤销的 effect；哪些端点见过、哪个 lookup 声明是什么，都从注册过的对象推导，不靠人记；拿不到 wire 声明就不许降级，资源身份解析不出来就报错。代价落在单向性上：lookup 声明冻结在注册表生命周期里，<code>hasSeen</code> 只增不减，开发态与生产态因此可能分叉。</p>
+<p>如果你的运行时里也有一个注册表，有一个问题值得先回答：插件卸载时，你怎么保证只撤掉自己注册的东西？是按 key 删，还是比对象身份？如果两个包先后贡献过同一个 key，你的撤销会带走谁的东西？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-21-1-注册表是-typert-服务-七张表各管一段">一、注册表是 typert 服务，七张表各管一段</a><a class="reading-toc-link level-2" href="#dsh-21-2-注册全验后写-查找分三种错-卸载只认自己的对象">二、注册全验后写，查找分三种错，卸载只认自己的对象</a><a class="reading-toc-link level-3" href="#dsh-21-2-1-注册-三个校验器跑完-才开-effect">2.1 注册：三个校验器跑完，才开 effect</a><a class="reading-toc-link level-3" href="#dsh-21-2-2-查找-命中-没贡献-包不在">2.2 查找：命中、没贡献、包不在</a><a class="reading-toc-link level-3" href="#dsh-21-2-3-卸载-identity-不符就跳过">2.3 卸载：identity 不符就跳过</a><a class="reading-toc-link level-2" href="#dsh-21-3-原子-身份-两层寿命-惰性物化">三、原子、身份、两层寿命、惰性物化</a><a class="reading-toc-link level-3" href="#dsh-21-3-1-原子注册-四种重复身份都在-owner-边界上失败">3.1 原子注册：四种重复身份都在 owner 边界上失败</a><a class="reading-toc-link level-3" href="#dsh-21-3-2-身份比较-先拒绝重复-才有唯一-owner">3.2 身份比较：先拒绝重复，才有唯一 owner</a><a class="reading-toc-link level-3" href="#dsh-21-3-3-lookup-有两层寿命-context-只有一层">3.3 lookup 有两层寿命，Context 只有一层</a><a class="reading-toc-link level-3" href="#dsh-21-3-4-schema-第一次查才物化-json-schema-不缓存">3.4 schema 第一次查才物化，JSON Schema 不缓存</a><a class="reading-toc-link level-2" href="#dsh-21-4-资源规则留的暗门-与单向历史的账单">四、资源规则留的暗门，与单向历史的账单</a><a class="reading-toc-link level-2" href="#dsh-21-5-换到自己的注册表-三个入口与八条注入">五、换到自己的注册表：三个入口与八条注入</a><a class="reading-toc-link level-2" href="#dsh-21-6-结语-把-撤销谁的-做成结构-而不是约定">六、结语：把「撤销谁的」做成结构，而不是约定</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/deepseek-harness-20-typert-protocol/"><small>← 上一篇</small><span>契约层的词汇表</span></a></div><div><a href="/2026/12/31/deepseek-harness-22-typert-loader/"><small>下一篇 →</small><span>装载器：产物怎么被收养</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>

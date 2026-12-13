@@ -99,8 +99,12 @@ series.CHAPTERS.forEach((c) => {
     labs++;
   });
 
-  /* 5. 自检清单要渲染成勾选列表 */
-  if (!html.includes('dsh-checklist')) fail(where + ' 没有自检清单');
+  /* 5. 正文按新的推演链写：不再有勾选清单，必须有结语与可执行的验证段 */
+  if (html.includes('dsh-checklist')) fail(where + ' 还留着旧的自检清单');
+  const h2 = [...html.matchAll(/<h2 id="[^"]+">([^<]*)<\/h2>/g)].map((m) => m[1]);
+  if (h2.length < 4 || h2.length > 8) fail(where + ' 的 H2 数量是 ' + h2.length + '，应在 4–8 之间');
+  if (!h2.some((t) => /结语/.test(t))) fail(where + ' 没有结语');
+  if (!/验证|注入|故障/.test(html)) fail(where + ' 没有验证段');
 });
 
 if (failures) {

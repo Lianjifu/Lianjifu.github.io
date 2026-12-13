@@ -207,50 +207,20 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
-<blockquote>
-  <p><strong>接哪条线</strong>：第 01 篇给了插件这套积木——ctx 代理、服务、可回滚注册、epoch、作用域。这一篇讲这些积木怎么被装配成一台能启动的运行时：配置树怎么算出来，补丁按什么规则结算，热重载失败时整棵树怎么退回去。</p>
-  <p><strong>读完能回答</strong>：一份配置怎么变成一棵运行时拓扑图，四层补丁摊平之后谁说了算；行模型的六个字段各管一件事，<code>disabled</code> 为什么要每次挂载决策都重新求值；一行配置变成一个 fiber 要过哪三道关，热重载失败时整棵树怎么退回去。</p>
-  <p><strong>下一篇</strong>：第 03 篇讲状态。装配讲完，接下来要回答的是那些发生过的事存在哪一份数据里，以及谁能改它、谁只能读它。</p>
-</blockquote>
+<p><code>dsh</code> 启动时只认一个词：profile 的名字。名字背后没有一份写死的启动脚本，只有四层补丁和一张空配置表。运行时拓扑是启动时算出来的，算完就变成一棵 fiber 树；算错了不会有编译错误，只会在启动末尾亮出一串带 id 的告警。</p>
+<p>上一层的 Cordis 内核提供了 ctx 代理、服务、可回滚 effect 与 epoch。这一层把那些原语装到一台具体的机器上：profile 决定装什么，bundle 决定代码从哪来，patch 决定某一行长什么样，行模型决定每一行挂成哪个 fiber。读之前只需要记住一件事——配置写完不等于拓扑定了，真正的拓扑要等结算函数跑完。</p>
+<p>这一篇追一次真实的装配：从 <code>dsh --profile web</code> 进去，经过 <code>boot()</code>、四层补丁摊平、<code>composeEntries()</code> 逐行结算、<code>mountRootInclude()</code> 挂根 include、Loader 的 <code>Entry._init()</code> 导入并校验，最后停在 <code>auditStartupEntries()</code> 的审计上。失败路径也走一遍：热重载一份写坏的补丁，看停掉的行怎么按原索引插回去，以及哪些错误会让进程干脆不进运行态。</p>
+<p>后面那些模块解析、根配置重写、<code>--dump-config</code>，都挂在这条链的某个判断点上。下一篇转到会话日志：拓扑稳定之后，第一件被写下来的事是模型看见了什么。</p>
 
-<h2 id="dsh-02-1-这一层解决什么问题-拓扑是算出来的-不是写死的">一、这一层解决什么问题：拓扑是算出来的，不是写死的</h2>
+<h2 id="dsh-02-1-一个-profile-名撑起五种运行时">一、一个 profile 名撑起五种运行时</h2>
 
-<p>源码手记系列的第二篇。上一篇讲的是内核怎么提供「注册可回滚、实现可替换、依赖可推导」这三件事；这一篇讲这些机制落到一台具体机器上是什么样子。</p>
-<p><code>dsh</code> 的命令行只接受一个名字：<code>dsh --profile web</code>、<code>dsh headless</code>、<code>dsh sdk</code>。名字背后是一整套组合——哪些插件、哪些配置、哪些行级覆盖——运行时拓扑全靠启动时算出来。</p>
-<p>算出来的东西有四层，从下到上：<strong>profile 的有序 bundle</strong> → <strong>profile 自己的补丁</strong> → <strong>home 的补丁</strong> → <strong>命令行 `--patch` 覆盖层</strong>。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-profile-tree.svg" alt="从一个 profile 名到一棵插件树" loading="lazy"><figcaption>从一个 profile 名到一棵插件树</figcaption></figure>
-<p>这个选择解决了一个具体问题：同一个产品要同时跑成 Web 服务、一次性命令行、SDK 服务器、自动化用的 ACP 服务，外加一个刻意做小的 SDK 最小集。如果拓扑写死在代码里，这五种形态就要五份代码；如果拓扑写死在配置里，它就变成「一份配置 + 五处覆盖」。</p>
-<p>代价是配置层成了新的故障面。补丁写错不会编译报错，只会在启动时抛出一串带来源标注的警告——排查这些警告需要知道刚才那棵树是怎么算出来的。</p>
-
-<h2 id="dsh-02-2-词汇-装配这一层的四个词">二、词汇：装配这一层的四个词</h2>
-
-<p>这一层反复出现四个词。完整定义在<a href="/categories/deepseek-harness/glossary/">术语表</a>，这里各压成一句。</p>
-<table>
-  <thead>
-    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>profile</td><td>一次运行的命名组合，指向一份有序的 bundle 列表</td></tr>
-      <tr><td>bundle</td><td>行与代码的发行单位；配置行与它挂载的代码绑在同一个包里</td></tr>
-      <tr><td>patch</td><td>行级覆盖；带 id 的补丁整块替换目标行的 config</td></tr>
-      <tr><td>行模型</td><td>配置解析出来的一行；六个字段，装配才有副作用</td></tr>
-  </tbody>
-</table>
-<p>第三章按「装配 → 结算 → 启动 → 热重载」的顺序走一遍。</p>
-
-<h2 id="dsh-02-3-它怎么工作-从一行配置到一棵插件树">三、它怎么工作：从一行配置到一棵插件树</h2>
-
-<h3 id="dsh-02-3-1-三个装配词汇-profile-bundle-patch">3.1 三个装配词汇：profile、bundle、patch</h3>
-
-<h4 id="dsh-02-3-1-1-profile-一次运行的命名组合">profile：一次运行的命名组合</h4>
-
-<p><strong>profile</strong> 是 Harness home 里的一个目录（<code>$DSH_HOME/profiles/&lt;name&gt;</code>，常量在 <code>packages/boot/app-boot/src/profile.ts:40</code>），里面装三样东西：有序的 bundle 列表、自己安装的插件依赖、以及一份 <code>cordis.patch.yml</code>。目录的语义写在源码注释里（<code>packages/boot/app-boot/src/profile.ts:5</code>）：</p>
+<p>profile 是 Harness home 下的一个目录（<code>packages/boot/app-boot/src/profile.ts:40</code>），路径是 <code>$DSH_HOME/profiles/&lt;name&gt;</code>。目录里放三样东西：一份 <code>package.json</code>，用 <code>dsh.profile.bundles</code> 列出有序的 bundle；一份 <code>cordis.patch.yml</code>，是这份 profile 自己的补丁层；一份 <code>pnpm-workspace.yaml</code>，决定依赖怎么装。源码注释专门提醒，安装设置从 <code>pnpm-workspace.yaml</code> 读，不是 <code>.npmrc</code>（<code>packages/boot/app-boot/src/profile.ts:212</code>）。</p>
+<p>目录的语义也写在源码注释里（<code>packages/boot/app-boot/src/profile.ts:5</code>）：</p>
 <blockquote>
   <p>A profile is a directory under <code>$DSH_HOME/profiles/&lt;name&gt;</code> holding a …</p>
 </blockquote>
-<p>具体到文件：<code>package.json</code> 里用 <code>dsh.profile.bundles</code> 列出有序 bundle，<code>cordis.patch.yml</code> 是这一份 profile 专属的补丁层，<code>pnpm-workspace.yaml</code> 决定自己的依赖怎么装——源码注释里特别提示「设置从 pnpm-workspace.yaml 读，不是 .npmrc」（<code>packages/boot/app-boot/src/profile.ts:212</code>）。三份文件各管一层：装什么、按什么顺序叠、怎么改。</p>
-<p>profile 的运行时上下文是一份 <code>ProfileContext</code>（<code>packages/boot/app-boot/src/profile-context.ts:15</code>），里面装着 home 路径、补丁路径、overlay 路径这些位置信息。它是宿主与插件树之间的唯一接口。</p>
-<p>出厂模板有五个（<code>packages/util/official-bundles/src/bundles.ts:11</code>）：<code>web</code>、<code>headless</code>、<code>sdk</code>、<code>acp</code> 都是「<code>dsh-base</code> 打底 + 各自的应用 bundle」；<code>sdk-minimal</code> 是唯一例外，一个 bundle 自己拥有整棵显式 SDK 树，<strong>不套 `dsh-base`</strong>。</p>
+<p>运行时拿到的不是这个目录，而是一份 <code>ProfileContext</code>（<code>packages/boot/app-boot/src/profile-context.ts:15</code>），里面是 home 路径、补丁路径、overlay 路径这些位置信息。宿主与插件树之间的接口只有这一份。</p>
+<p>出厂模板有五个（<code>packages/util/official-bundles/src/bundles.ts:11</code>）。<code>web</code>、<code>headless</code>、<code>sdk</code>、<code>acp</code> 都是 <code>dsh-base</code> 打底再叠各自的应用 bundle；<code>sdk-minimal</code> 是例外，一个 bundle 自己拥有整棵显式 SDK 树，不套 <code>dsh-base</code>。</p>
 <table>
   <thead>
     <tr><th scope="col">profile</th><th scope="col">组成</th><th scope="col">形态</th><th scope="col">配置热重载</th></tr>
@@ -263,22 +233,14 @@
       <tr><td>acp</td><td><code>dsh-base</code> + <code>dsh-acp-app</code></td><td>自动化用的 ACP 服务器</td><td>关</td></tr>
   </tbody>
 </table>
-<p>这张表能看出取舍：<strong>只有 Web 形态开着配置热重载</strong>，因为它是唯一面向人、配置改得频繁的形态。其它形态要么一次跑完，要么由外部程序驱动，改配置的下一次运行自然就生效了。</p>
-
-<h4 id="dsh-02-3-1-2-bundle-行与代码的发行单位">bundle：行与代码的发行单位</h4>
-
-<p><strong>bundle</strong> 是一份 Cordis 配置行加上它挂载的代码的发行格式。它在自己的 <code>package.json</code> 里声明自己是谁（<code>packages/util/package-manifest/src/types.ts:71</code> 的 <code>DshBundleManifest</code>）：</p>
+<p>表里最后一列是取舍所在：只有 Web 形态开着配置热重载。它是唯一面向人、配置改得频繁的形态；headless 一次跑完就退出，SDK 与 ACP 由外部程序驱动，改配置下一次运行自然生效。</p>
+<p>bundle 是行与代码的发行单位。它在自己的 <code>package.json</code> 里声明自己是谁（<code>packages/util/package-manifest/src/types.ts:71</code> 的 <code>DshBundleManifest</code>）：</p>
 <pre><code class="language-json">{
   "name": "@deepseek-ai/dsh-base",
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } }
 }</code></pre>
-<p><code>dsh.bundle</code> 指向补丁文件（可以是多个文件的有序数组），<code>dsh.profile</code> 则列出这个 profile 要叠哪些 bundle。</p>
-<p>bundle 的意义在于<strong>行与代码一起发</strong>。配置行说「我要挂这个插件」，代码说「这个插件是哪个包」。两者分开发就会出现版本错配——配置指向的包和实际安装的包不是同一个。bundle 把两者绑死在一个 npm 包里。</p>
-
-<h4 id="dsh-02-3-1-3-patch-行级覆盖">patch：行级覆盖</h4>
-
-<p><strong>patch</strong> 是一份 YAML 补丁，作用于「行」。它有两个动作：<code>insert</code>（追加新行）与「按 id 替换整块 config」。第三篇讲的工具、模型这些插件，多数就是以 patch 的形式被 bundle 引入的。</p>
-<p>三个词汇的分工可以这样记：</p>
+<p><code>dsh.bundle</code> 指向补丁文件，可以是一个文件，也可以是有序数组；<code>dsh.profile</code> 列出这个 profile 要叠哪些 bundle。两者绑在同一个 npm 包里，配置行说「挂这个插件」，代码说「这个插件是哪个包」。分开发就会出现版本错配，配置指向的包和实际安装的包不是同一个。</p>
+<p>patch 是行级覆盖，只有两个动作：<code>insert</code> 追加新行，带 id 的补丁整块替换目标行的 <code>config</code>。它的选项很克制（<code>vendor/include/src/patch.ts:5</code>），<code>id</code>、<code>insert</code>、<code>name</code>、<code>config</code>、<code>group</code>、<code>disabled</code>、<code>inject</code>，没有「合并」这个概念。工具、模型这些插件，多数就是以 patch 的形式被 bundle 引入的。</p>
 <table>
   <thead>
     <tr><th scope="col">词汇</th><th scope="col">它是什么</th><th scope="col">谁改它</th><th scope="col">改完要不要重启</th></tr>
@@ -289,80 +251,16 @@
       <tr><td>patch</td><td>行级覆盖，替换某一行的整块 config</td><td>用户或插件管理器</td><td>配置类可热重载</td></tr>
   </tbody>
 </table>
+<p>四层补丁从下到上叠：profile 的有序 bundle、profile 自己的补丁、home 的补丁、命令行的 <code>--patch</code> 覆盖层。摊平顺序写在 <code>readProfilePatches()</code> 里（<code>packages/boot/app-boot/src/profile-context.ts:75</code>），最后还会追加一层遥测禁用补丁。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-profile-tree.svg" alt="从一个 profile 名到一棵插件树" loading="lazy"><figcaption>从一个 profile 名到一棵插件树</figcaption></figure>
+<p>这套结构换来的是五种运行时形态不需要五份代码，只需要一份配置加五处覆盖。代价是配置层成了新的故障面：补丁写错不会编译报错，只会在启动时冒出一串带来源标注的告警，而读懂告警的前提是知道那棵树是怎么算出来的。</p>
 
-<h3 id="dsh-02-3-2-行模型-六个字段各管一件事">3.2 行模型：六个字段各管一件事</h3>
+<h2 id="dsh-02-2-一次-dsh-profile-web-的装配顺序">二、一次 dsh --profile web 的装配顺序</h2>
 
-<p>配置树的基本单位是<strong>行</strong>（entry）。一行由六个字段定义（<code>vendor/loader/src/config/entry.ts:10</code> 的 <code>EntryOptions</code>）：<code>id</code>、<code>name</code>、<code>config</code>、<code>group</code>、<code>disabled</code>、<code>inject</code>。</p>
-<p><strong>id 是行在树里的稳定身份</strong>，所有补丁都靠 id 定位目标。<strong>name 是它挂载的包名</strong>。<strong>config 是传给这个插件的配置</strong>，可以是一段任意结构，由插件自己的 <code>Config</code> schema 校验。</p>
-<p><strong>disabled 决定这一行这次是否挂载</strong>，而且它可以在每次挂载决策时求值——表达式写在 YAML 里，运行时算。<strong>inject 声明这一行依赖哪些服务</strong>，这正是上一篇说的 epoch 推导的输入。</p>
-<p><code>disabled</code> 的求值规则值得单独看一眼（<code>vendor/loader/src/config/entry.ts:105</code>）：</p>
-<pre><code class="language-ts">private _resolveDisabled(options: EntryOptions): boolean {
-  return isJsExpr(options.disabled)
-    ? Boolean(this.evaluate(options.disabled.__jsExpr))
-    : Boolean(options.disabled)
-}</code></pre>
-<p><code>!!js</code> 表达式在<strong>加载器上下文</strong>里求值，原始节点保留在 options 里，所以写回配置时还是原来的表达式形态（<code>vendor/include/src/index.ts:46</code>）。这意味着 <code>disabled: !!js "!ctx.get('profileContext')"</code> 这类写法<strong>每次挂载决策都会重新算一次</strong>——同一个 profile 在不同环境下，某一行的启用状态可以不同。</p>
-<p>这是配置层少有的「可编程」能力，也是它最容易出岔子的地方：表达式的求值环境是加载器上下文，不是插件自己的上下文。</p>
-<table>
-  <thead>
-    <tr><th scope="col">字段</th><th scope="col">作用</th><th scope="col">配错的后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>id</code></td><td>补丁的定位键</td><td>补丁静默找不到目标，或误伤别的行</td></tr>
-      <tr><td><code>name</code></td><td>挂哪个包</td><td>导入失败，报错发生在启动最早期</td></tr>
-      <tr><td><code>config</code></td><td>传给插件的配置</td><td>schema 校验不过，插件不启动</td></tr>
-      <tr><td><code>group</code></td><td>带一组子行</td><td>组内子行一起挂载或一起撤销</td></tr>
-      <tr><td><code>disabled</code></td><td>本次是否挂载</td><td>表达式求值环境不对时行为诡异</td></tr>
-      <tr><td><code>inject</code></td><td>依赖哪些服务</td><td>依赖没齐时行停在未激活，不报错</td></tr>
-  </tbody>
-</table>
-<p>行还可以是<strong>组</strong>：一个 group 行不带包名，只带一组子行。组是「把若干行绑成一个单元」的手段，用在两处：一是 <code>isolate</code> 隔离域——把一个 provider 和它的消费者放进同一个域，它们才看得见彼此；二是 agent preset——一整套工具与策略的整体替换。</p>
-<aside class="dsh-callout dsh-callout--note"><p class="dsh-callout-label">说明</p>
-<p>「组」这个概念容易被当成纯粹的 YAML 便利，其实它是<strong>隔离域的载体</strong>。一个 provider 放在哪个域，决定了谁能拿到它；消费者和 provider 不在同一个域，查找会直接失败。这比「服务名冲突时谁覆盖谁」的旧思路更严格，也更难配错——配错时报的是找不到服务，而不是悄悄拿到别人的实现。</p>
-</aside>
-<p>行的更新也不是全量重挂。<code>Entry.update()</code>（<code>vendor/loader/src/config/entry.ts:138</code>）对比新旧选项：<strong>只有 volatile 字段变了才原地提交引用，不重挂载</strong>；其余情况走重新解析依赖加 <code>fiber.update(config)</code>。这条区分很关键——「引用变了但对象没变」的字段（比如一个服务句柄）如果每次都重挂载，插件会被反复重启。</p>
-
-<h3 id="dsh-02-3-3-补丁怎么结算-整块替换-摊平计算-后写入者胜">3.3 补丁怎么结算：整块替换，摊平计算，后写入者胜</h3>
-
-<p>补丁的选项很克制（<code>vendor/include/src/patch.ts:5</code>）：<code>id</code>、<code>insert</code>、<code>name</code>、<code>config</code>、<code>group</code>、<code>disabled</code>、<code>inject</code>。没有「合并」这个概念。</p>
-<p>结算规则三条（<code>vendor/include/src/patch.ts:136</code>）：</p>
-<p><strong>一，`insert` 追加新行。</strong> 把新行追加到目标组的 <code>config</code> 数组末尾；目标不存在或不是组就跳过并告警。</p>
-<p><strong>二，带 id 的补丁替换整块 config，不做深合并。</strong> 命中的行的 <code>config</code> 被整体换掉；<code>name</code> 与目标不符则跳过并告警。</p>
-<p><strong>三，组的子行跟着换。</strong> 如果目标是组且补丁给了 <code>config</code>，旧的子行先 unmount，新的子行带着补丁自带的 id 重新挂载。</p>
-<p>真正决定结果的不是「层」，而是<strong>计算方式</strong>。四层补丁先摊平，再一次性结算（<code>packages/boot/app-boot/src/profile.ts:857</code>）：</p>
-<pre><code class="language-ts">export function composeEntries(layers, warn = () =&gt; {}) {
-  const flat = structuredClone(layers.flat())
-  return applyEntryPatches([], flat, (message, ...args) =&gt; {...}).data
-}</code></pre>
-<p>摊平的顺序来自 <code>readProfilePatches()</code>（<code>packages/boot/app-boot/src/profile-context.ts:75</code>）：profile 的有序 bundle → profile 自己的补丁 → home 的补丁 → <code>--patch</code> 覆盖层（按命令行顺序），最后追加一层遥测禁用补丁。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-patch-layers.svg" alt="patch 的四层叠加与最终行树" loading="lazy"><figcaption>patch 的四层叠加与最终行树</figcaption></figure>
-<p>告警也有讲究：<code>patch insert: entry %C not found</code>、<code>patch: name mismatch for %C</code> 这类消息都带着目标 id 和期望值（<code>vendor/include/src/patch.ts:136</code>）。<strong>补丁写错时是有明确提示的</strong>，不会静默失效——前提是你没把告警淹在一堆日志里。</p>
-<aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
-<p>摊平计算有两个反直觉的后果。第一，<strong>「用户层压过 bundle 层」不是一条通则</strong>——真正的规则是「同一条 id 上谁最后写」，而 home 的补丁排在 profile 的补丁之后，优先级反而比 profile 高。第二，<strong>「替换整块 config」意味着你改一个开关就得重写那一行的完整配置</strong>，漏掉一个字段等于把它重置成默认值。写补丁时按「整行替换」而不是「改一个键」来想，能避开大部分事故。</p>
-</aside>
-<p>结算完成之后，配置树就定了。启动时它被转成运行时拓扑：每一行挂成一个 fiber，fiber 之间的依赖关系来自各行的 <code>inject</code>。</p>
-<aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
-<p>这一层最值得记住的其实只有一句：<strong>层没有意义，只有「谁最后写」有意义</strong>。四层补丁摊平之后逐行结算，同一个 id 上最后落笔的那份赢。把补丁当成「叠在一起的覆盖层」来想，就会得出错误的优先级预期；把它当成「一次函数调用，参数是行配置」来想，就对了。</p>
-</aside>
-
-<h3 id="dsh-02-3-4-根配置恒为空列表">3.4 根配置恒为空列表</h3>
-
-<p>有一件事反直觉到值得单独讲：<strong>profile 目录里的根配置文件内容固定是空列表 `[]`</strong>，而且每次启动都被强制重写（<code>apps/cli/src/profile-boot.ts:178</code>）。</p>
-<p>原因在源码注释里：Loader 的 tree write-back 会把已组合的行烘焙回配置文件。如果根配置留着上次的内容，每次启动都会把各 bundle 的行<strong>再插一遍</strong>——插件重复挂载，或者 id 冲突。</p>
-<p>所以整棵树完全由补丁拼出来，没有任何「出厂默认值」需要维护。这带来两个后果：好的一面是，用户改过的配置不会被框架悄悄覆盖；坏的一面是，<strong>想知道系统当前长什么样，只能问运行时，不能看文件</strong>。</p>
-<p><code>dsh --profile web --dump-config</code> 就是为此存在的。它用<strong>和启动完全相同的</strong>补丁计算函数合成，只是不启动任何插件，然后按层做前缀 diff，给每段连续行标出来源（<code>packages/boot/app-boot/src/index.ts:720</code> 的 <code>groupedDump</code>）。于是「我这一行配置到底被谁改过」有了确定答案。<code>--dump-default-config</code> 只出 bundle 层、连用户层的文件都不解析——那是用户补丁写坏时的抢救诊断。</p>
-<p>读这份 dump 的顺序建议是这样：<strong>先看每段行前面的来源注释，再看行本身的 id，最后才看 config</strong>。反过来读——先读 config 再去找它从哪来——多数时候会卡在某个字段为什么是这个值上，因为字段值里已经混进了四层覆盖的结果。</p>
-
-<h3 id="dsh-02-3-5-启动时序-从命令行到服务就位">3.5 启动时序：从命令行到服务就位</h3>
-
-<p>启动的主体是 <code>boot()</code>（<code>packages/boot/app-boot/src/index.ts:1353</code>），顺序固定：</p>
+<p>启动主体是 <code>boot()</code>（<code>packages/boot/app-boot/src/index.ts:1353</code>），顺序基本是一条直线。<code>new Context()</code> 建主上下文，另建一个 <code>diagnostics</code> 上下文专门收启动期的 warn 与 error；它必须活到根 dispose 之后，否则异步清理阶段的错误会丢。</p>
+<p>然后是宿主前置：设置 <code>ctx.baseUrl</code>，<code>provide</code> 出 <code>dshHomePath</code>、<code>dshPath</code>，挂上 Loader 插件，再调用宿主给的 <code>prepare</code> 钩子。CLI 在钩子里注入 <code>profileContext</code>、插件包信息、命令行参数与启动环境快照。接着 <code>mountRootInclude()</code> 把根配置行连同四层补丁挂上去，<code>await ctx.get('loader')?.await()</code> 等整棵树稳定，最后 <code>auditStartupEntries()</code> 复查每条必需行是否真的活着。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-boot-sequence.svg" alt="一次启动：从命令行到服务就位" loading="lazy"><figcaption>一次启动：从命令行到服务就位</figcaption></figure>
-<p><strong>一，建上下文。</strong> <code>new Context()</code>，另外建一个 <code>diagnostics</code> 上下文收集启动期的 warn 与 error——它必须活到根 dispose 之后，否则异步清理阶段的错误会丢。</p>
-<p><strong>二，宿主前置。</strong> 设置 <code>ctx.baseUrl</code>，<code>ctx.provide('dshHomePath')</code>、<code>ctx.provide('dshPath')</code>，挂上 Loader 插件，然后调用宿主给的 <code>prepare</code> 钩子。CLI 在这个钩子里注入 <code>profileContext</code>、插件包信息、命令行参数和启动环境快照。</p>
-<p><strong>三，挂根 Include。</strong> <code>mountRootInclude()</code> 把根配置行连同四层补丁一起挂上去。</p>
-<p><strong>四，等就绪。</strong> <code>await ctx.get('loader')?.await()</code>，等整棵树稳定。</p>
-<p><strong>五，审计。</strong> <code>auditStartupEntries()</code> 复查每一条必需的行是否真的活着。</p>
-<p>这七步在 <code>boot()</code> 里是一条直线。下面的交互台把每一步对应的实现摆出来——<strong>点任意一步，左边换成那一步的代码</strong>；排查启动失败时，从它停在哪一步往回找最省事。</p>
+<p>这五步在 <code>boot()</code> 里是一条直线，拆到实现上对应下面交互台的七个子步骤。点任意一步，左边换成那一步的代码；排查启动失败时，先看它停在哪一步最省事。</p>
 <div class="dsh-lab" id="dsh-lab-boot">
 <div class="dsh-lab-head"><b>一次启动的七个环节</b><span>点节点，左边换成这一步的实现</span><button class="dsh-lab-play" type="button" data-paused="0">暂停动画</button></div>
 <div class="dsh-lab-grid">
@@ -475,25 +373,7 @@ try {
 </div>
 <p class="dsh-lab-note">光点走完是七步；点节点换出那一步的实现。启动失败时先看它停在哪一步。</p>
 </div>
-
-<h4 id="dsh-02-3-5-1-启动失败分两类">启动失败分两类</h4>
-
-<p>出错时的归因是两段式的（<code>packages/boot/app-boot/src/index.ts:1373</code> 的 <code>stage</code> 变量）：宿主前置失败（<code>prepare</code> 钩子抛错）与插件树装载失败是两回事——前者是宿主环境没配好，后者是配置或插件的问题。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-boot-errors.svg" alt="启动失败分两类，排查路径不同" loading="lazy"><figcaption>启动失败分两类，排查路径不同</figcaption></figure>
-<p>这两类的排查路径完全不同：<strong>宿主前置失败</strong>去查环境变量与路径；<strong>插件树装载失败</strong>去查补丁与包。混在一起查会浪费时间，因为它们的症状都能表现为「某条行为没生效」。</p>
-<p>出错时还会抓一份<strong>启动组合快照</strong>（<code>captureStartupComposition(ctx)</code>）附在错误上——这解决了一个老问题：启动失败时，最需要知道的就是「当时那棵树长什么样」，而此时树已经半塌了，快照能在报错里保留现场。</p>
-<p>审计也分两档（<code>packages/boot/app-boot/src/index.ts:1305</code>）：失活的行里，<strong>必需的那些</strong>（引导 include 本身，或被列入必需集合的行）直接抛 <code>StartupError</code>，带上完整的启动诊断；其余的只告警。这条分档决定了一件很实际的事——<strong>装了个可选插件但它没起来，不会挡住启动</strong>；而某个必需插件没起来，启动就带着一份能直接读的诊断失败。</p>
-
-<h4 id="dsh-02-3-5-2-模块解析与安装锚点">模块解析与安装锚点</h4>
-
-<p>第二步里有一处实现值得留意：根 Include 覆写了模块解析。裸包名交给安装侧解析（<code>ctx.loader.internal.import(specifier, bareModuleBaseUrl)</code>），只有 <code>.</code> 或 <code>cordis:</code> 前缀走相对路径（<code>packages/boot/app-boot/src/index.ts:769</code>）。<strong>这正是 profile 目录里的插件能拿到安装侧依赖的实现点</strong>——profile 自己 <code>node_modules</code> 里那份包不会被误用。</p>
-<p>解析顺序还有一条硬规则：bundle 的依赖<strong>安装锚点优先、profile 目录其次</strong>（<code>packages/boot/app-boot/src/profile.ts:753</code> 的 <code>resolveBundleDir</code>）。这样 <code>@deepseek-ai/dsh-base</code> 永远来自同一个 dsh 安装，不会被 profile 里的副本顶替。两个 bundle 对同名包声明了不同版本范围、解析到不同副本时，会产出告警。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-resolution.svg" alt="bundle 从名字到行树的两段解析" loading="lazy"><figcaption>bundle 从名字到行树的两段解析</figcaption></figure>
-<p>运行时解析本身是一次<strong>依赖图 BFS</strong>（<code>packages/boot/app-boot/src/profile.ts:415</code> 的 <code>createRuntimeResolution</code>），沿 <code>dependencies</code>、<code>peerDependencies</code>、<code>optionalDependencies</code> 一起走，算出来的结果分成 installation 与 profile 两个 scope。<code>--patch</code> 覆盖层是这一节最后一块拼图，也是最好用的一块：它由命令行给出，可以只覆盖一行的某项配置，不必先改文件。排查「某个配置项改成什么会出问题」时，最快的办法就是拿它试一次——<strong>覆盖层只在这次运行里生效，不留痕迹</strong>，试验成本接近零。</p>
-
-<h4 id="dsh-02-3-5-3-一行怎么变成一个-fiber">一行怎么变成一个 fiber</h4>
-
-<p>配置树与运行时拓扑之间只有一道桥：Loader 的 <code>Entry._init()</code>（<code>vendor/loader/src/config/entry.ts:262</code>）。</p>
+<p>树稳定之前，每一行都要过 Loader 的 <code>Entry._init()</code>（<code>vendor/loader/src/config/entry.ts:262</code>）：</p>
 <pre><code class="language-ts">private async _init() {
   let moduleNamespace: unknown
   try {
@@ -510,32 +390,85 @@ try {
     plugin, this.options.config, this.getOuterStack)
   this.moduleNamespace = moduleNamespace
 }</code></pre>
-<p>六行代码，顺序很讲究：<strong>先导入模块</strong>（导入失败在这里就被抓住并上报，不会走到挂载）；<strong>再解析配置</strong>（<code>_patchContext([])</code> 把这一行的 config 交给插件的 <code>Config</code> schema 校验）；<strong>最后才挂成 fiber</strong>。一行配置到运行时之间隔着三道关：包在不在、配置合不合法、依赖齐不齐。</p>
-<p><code>_patchContext</code> 这一步尤其关键：它把行里的配置与上下文里的隔离域、intercept 元数据合成一份，再交给插件。<strong>配置不只是数据，它还参与决定「这一行活在哪、能看到什么」</strong>。</p>
+<p>顺序很讲究：先 <code>import</code> 模块，导入失败在这一步就被抓住并上报，不会走到挂载；再 <code>_patchContext([])</code> 把行里的 <code>config</code> 交给插件的 <code>Config</code> schema 校验；最后才 <code>registry.plugin()</code> 挂成 fiber。一行配置到运行时之间隔着三道关，包在不在、配置合不合法、依赖齐不齐。</p>
+<p><code>_patchContext</code> 还顺手把行配置与上下文里的隔离域、intercept 元数据合成一份再交给插件。所以 config 不只是数据，它参与决定这一行活在哪、能看到什么。</p>
+<p>裸包名与相对路径在这一步分开处理。根 Include 覆写了模块解析，裸包名交给安装侧 <code>ctx.loader.internal.import(specifier, bareModuleBaseUrl)</code>，只有 <code>.</code> 或 <code>cordis:</code> 开头的说明符走相对路径（<code>packages/boot/app-boot/src/index.ts:769</code>）。profile 自己 <code>node_modules</code> 里的副本不会被误用。</p>
+<p>解析顺序还有一条硬规则：bundle 的依赖安装锚点优先、profile 目录其次（<code>packages/boot/app-boot/src/profile.ts:753</code> 的 <code>resolveBundleDir</code>）。<code>@deepseek-ai/dsh-base</code> 永远来自同一个 dsh 安装。两个 bundle 对同名包声明了不同版本范围、解析到不同副本时，会产出告警。运行时解析本身是一次依赖图 BFS（<code>packages/boot/app-boot/src/profile.ts:415</code> 的 <code>createRuntimeResolution</code>），沿 <code>dependencies</code>、<code>peerDependencies</code>、<code>optionalDependencies</code> 一起走，结果分成 installation 与 profile 两个 scope。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-resolution.svg" alt="bundle 从名字到行树的两段解析" loading="lazy"><figcaption>bundle 从名字到行树的两段解析</figcaption></figure>
+<p><code>--patch</code> 是这一节最好用的一块：命令行给出，只覆盖这次运行，不必先改文件。试探某个配置项改成什么会出问题，用它的成本接近零，因为不留痕迹。</p>
+<p>出错时的归因是两段式的。<code>boot()</code> 里用 <code>stage</code> 变量记录阶段（<code>packages/boot/app-boot/src/index.ts:1373</code>），默认是 <code>host preparation failed</code>，挂上 Loader 与跑完 <code>prepare</code> 之后改成 <code>plugin tree failed to load</code>。宿主前置失败去查环境变量与路径；插件树装载失败去查补丁与包。两类症状都能表现成「某条行为没生效」，混在一起查会浪费很多时间。</p>
+<p>审计也分两档（<code>packages/boot/app-boot/src/index.ts:1305</code>）：失活的行里，列入必需集合的那些直接抛 <code>StartupError</code>，带上完整启动诊断；其余只告警。装了个可选插件但它没起来，不会挡住启动；某个必需插件没起来，进程就不进运行态。</p>
+<p>出错时还会抓一份启动组合快照 <code>captureStartupComposition(ctx)</code> 附在错误上。启动失败时最需要知道的就是当时那棵树长什么样，而那时树已经半塌了，快照把现场留在报错里。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-boot-errors.svg" alt="启动失败分两类，排查路径不同" loading="lazy"><figcaption>启动失败分两类，排查路径不同</figcaption></figure>
 
-<h3 id="dsh-02-3-6-运行期改配置-热重载与整体回滚">3.6 运行期改配置：热重载与整体回滚</h3>
+<h2 id="dsh-02-3-树是逐行结算出来的-不是层层叠出来的">三、树是逐行结算出来的，不是层层叠出来的</h2>
 
-<p>既然配置树就是运行时拓扑，它就得能在运行中被改。<code>dsh</code> 的做法很克制：<strong>只热重载配置，不监听模块源码</strong>——base bundle 里那行 HMR 是 <code>disabled: !!js "!ctx.get('profileContext')"</code>，headless、SDK、ACP 直接关掉它，<code>sdk-minimal</code> 干脆不挂（<code>packages/bundle/base/cordis.patch.yml:28</code>）。</p>
-<p>配置监听走精确路径监听，只订阅目标文件本身与父链，不订阅兄弟文件（<code>packages/boot/hmr/src/watch-config.ts:38</code>）。</p>
-<p>重组合的语义很硬，四步：</p>
-<p><strong>一，停掉这一代不再列出的行</strong>，并等它 dispose 完成——趁包还映射着，卸载才不会失败。</p>
-<p><strong>二，发布新的运行时解析</strong>，失败则整体回滚：把停掉的行按原索引插回去并重新启动。</p>
-<p><strong>三，应用新的补丁世代</strong>，重启失效的行、重试导入失败的行。</p>
-<p><strong>四，判定激活</strong>：出现新失败、或必需行失活就抛错，否则发 <code>app-boot/config-reload</code>（<code>packages/boot/hmr/src/index.ts:937</code>）。</p>
-<p>这一步之所以敢做得这么硬，是因为上一篇讲的 effect 机制兜住了底：<strong>回滚时插回去的行会重新挂载，之前收集的 effect 也随卸载被逆序撤销</strong>，不会留下半配置状态。</p>
-<p>热重载的边界要说清楚：<strong>只重载配置，不重载代码</strong>。改了插件的源码，要重启进程；改了插件的配置，热重载会接手。所以「我改了配置没生效」有两种可能——补丁写错了（dump 一下就知道），或者你改的其实是别的东西（源码）。</p>
+<p>装配看起来像叠层，实际是一次函数调用。四层补丁先摊平，再由 <code>composeEntries()</code> 一次性逐行结算（<code>packages/boot/app-boot/src/profile.ts:857</code>）：</p>
+<pre><code class="language-ts">export function composeEntries(layers, warn = () =&gt; {}) {
+  const flat = structuredClone(layers.flat())
+  return applyEntryPatches([], flat, (message, ...args) =&gt; {...}).data
+}</code></pre>
+<p>摊平的顺序由 <code>readProfilePatches()</code> 决定，最后一层是遥测禁用补丁。结算完成后，配置树被转成运行时拓扑，每一行挂成一个 fiber。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-patch-layers.svg" alt="patch 的四层叠加与最终行树" loading="lazy"><figcaption>patch 的四层叠加与最终行树</figcaption></figure>
 
-<h2 id="dsh-02-4-哪些地方故意不降级-拿不准就停下来">四、哪些地方故意不降级：拿不准就停下来</h2>
+<h3 id="dsh-02-3-1-摊平之后-层不再有任何语义">3.1 摊平之后，层不再有任何语义</h3>
 
-<p>装配这一层有五处「拿不准就停下来」的地方。它们不是保守，是各有各的故障要挡——一旦放过去，系统会给出一个看起来能用、其实已经走偏的运行时。</p>
-<p><strong>必需的那一行没起来，进程就不进运行态。</strong> 审计把失活的行分成两档：列入必需集合的那些直接抛 <code>StartupError</code>，其余的才只告警（<code>packages/boot/app-boot/src/index.ts:1305</code>）。两档合成一档，进程会在缺一条必需服务的情况下照常收请求，故障要漂到几层之外才显形。</p>
-<p><strong>bundle 的依赖只认安装侧那份。</strong> 解析顺序是安装锚点优先、profile 目录其次（<code>packages/boot/app-boot/src/profile.ts:753</code>）。允许回落，profile 里的同名副本会顶上来，同一份配置在不同机器上跑出不同版本。</p>
-<p><strong>根配置每次启动被清空重写。</strong> 重写发生在每次启动（<code>apps/cli/src/profile-boot.ts:178</code>），写在根文件里的手改一律不保留。留着更友好，代价是插件挂载两次——而重复挂载的现象往往被当成别的 bug。</p>
-<p><strong>热重载发布新解析失败，整棵树退回去。</strong> 停掉的行按原索引插回去并重新启动（<code>packages/boot/hmr/src/index.ts:937</code>）。停在半配置状态上，运行时里会同时存在两代插件，下一次请求读到哪一代取决于时序。</p>
-<p><strong>补丁打歪了不会悄悄生效。</strong> 目标 id 找不到、或者包名与目标对不上，这次覆盖就不算数，日志里写明是哪一个 id 没对上（<code>vendor/include/src/patch.ts:136</code>）。让它生效比让它失败糟得多——一个没被应用的补丁看起来和被应用了一样。</p>
+<p>结算规则三条（<code>vendor/include/src/patch.ts:136</code>）。<code>insert</code> 把新行追加到目标组的 <code>config</code> 数组末尾，目标不存在或不是组就跳过并告警。带 id 的补丁把命中行的 <code>config</code> 整块换掉，不做深合并，<code>name</code> 与目标不符也跳过并告警。目标是组且补丁给了 <code>config</code> 时，旧子行先 unmount，新子行带着补丁自带的 id 重新挂载。</p>
+<p>真正决定结果的不是「层」，是「同一条 id 上谁最后写」。home 的补丁排在 profile 的补丁之后，优先级反而比 profile 高。这不是「用户层压过 bundle 层」的通则，只是写入顺序的结果。把补丁当成「一次函数调用，参数是行配置」来想，预期就对了。</p>
+<p>整块替换还有一个直接后果：改一个开关也得重写那一行的完整配置，漏掉一个字段等于把它重置成默认值。写补丁时按整行替换来想，能避开大部分事故。</p>
+<p>告警带着 id 和期望值，<code>patch insert: entry %C not found</code>、<code>patch: name mismatch for %C</code>（<code>vendor/include/src/patch.ts:136</code>）。补丁打歪了不会悄悄生效，前提是别把告警淹在一堆日志里。</p>
 
-<h2 id="dsh-02-5-代价-配置层多出来的故障面">五、代价：配置层多出来的故障面</h2>
+<h3 id="dsh-02-3-2-disabled-的求值每次都重来">3.2 disabled 的求值每次都重来</h3>
 
+<p>行由六个字段定义（<code>vendor/loader/src/config/entry.ts:10</code> 的 <code>EntryOptions</code>）：<code>id</code>、<code>name</code>、<code>config</code>、<code>group</code>、<code>disabled</code>、<code>inject</code>。<code>id</code> 是补丁定位的稳定身份，<code>name</code> 是挂载的包名，<code>config</code> 交给插件的 schema 校验，<code>inject</code> 是 epoch 推导的输入。</p>
+<table>
+  <thead>
+    <tr><th scope="col">字段</th><th scope="col">作用</th><th scope="col">配错的后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>id</code></td><td>补丁的定位键</td><td>补丁静默找不到目标，或误伤别的行</td></tr>
+      <tr><td><code>name</code></td><td>挂哪个包</td><td>导入失败，报错发生在启动最早期</td></tr>
+      <tr><td><code>config</code></td><td>传给插件的配置</td><td>schema 校验不过，插件不启动</td></tr>
+      <tr><td><code>group</code></td><td>带一组子行</td><td>组内子行一起挂载或一起撤销</td></tr>
+      <tr><td><code>disabled</code></td><td>本次是否挂载</td><td>表达式求值环境不对时行为诡异</td></tr>
+      <tr><td><code>inject</code></td><td>依赖哪些服务</td><td>依赖没齐时行停在未激活，不报错</td></tr>
+  </tbody>
+</table>
+<p><code>group</code> 容易被当成纯 YAML 便利，其实它是隔离域的载体。一个 provider 和它的消费者放进同一个组，它们才看得见彼此；不在同一个域，查找直接失败。这比「重名时谁覆盖谁」更严格，配错时报的是找不到服务，而不是悄悄拿到别人的实现。组的另一个用处是 agent preset，一整套工具与策略作为单元被替换。</p>
+<p><code>disabled</code> 的求值规则值得单独看（<code>vendor/loader/src/config/entry.ts:105</code>）：</p>
+<pre><code class="language-ts">private _resolveDisabled(options: EntryOptions): boolean {
+  return isJsExpr(options.disabled)
+    ? Boolean(this.evaluate(options.disabled.__jsExpr))
+    : Boolean(options.disabled)
+}</code></pre>
+<p><code>!!js</code> 表达式在加载器上下文里求值，原始节点保留在 options 里，写回配置时还是表达式形态（<code>vendor/include/src/index.ts:46</code>）。于是 <code>disabled: !!js "!ctx.get('profileContext')"</code> 这类写法每次挂载决策都会重新算一次。同一个 profile 在不同环境下，某一行的启用状态可以不同。</p>
+<p>这是配置层少有的可编程能力，也是它最容易出岔子的地方：求值环境是加载器上下文，不是插件自己的上下文。写表达式时以为能拿到插件里的变量，结果会是一个很难查的 undefined。</p>
+<p>行的更新也不是全量重挂。<code>Entry.update()</code>（<code>vendor/loader/src/config/entry.ts:138</code>）对比新旧选项，只有 volatile 字段变了才原地提交引用；其余情况重新解析依赖再加 <code>fiber.update(config)</code>。引用变了但对象没变的字段如果每次都重挂载，插件会被反复重启。</p>
+
+<h3 id="dsh-02-3-3-根配置恒为空-树只能向运行时要">3.3 根配置恒为空，树只能向运行时要</h3>
+
+<p>profile 目录里的根配置文件内容固定是空列表 <code>[]</code>，而且每次启动都被强制重写（<code>apps/cli/src/profile-boot.ts:178</code>）。原因在源码注释里：Loader 的 tree write-back 会把已组合的行烘焙回配置文件；根配置留着上次的内容，每次启动都会把各 bundle 的行再插一遍，插件重复挂载或者 id 冲突。</p>
+<p>所以整棵树完全由补丁拼出来，没有任何出厂默认值需要维护。好处是用户改过的配置不会被框架悄悄覆盖；坏处是想知道系统当前长什么样，只能问运行时，不能看文件。</p>
+<p><code>dsh --profile web --dump-config</code> 为此存在。它用和启动完全相同的补丁计算函数合成，只是不启动任何插件，然后按层做前缀 diff，给每段连续行标出来源（<code>packages/boot/app-boot/src/index.ts:720</code> 的 <code>groupedDump</code>）。<code>--dump-default-config</code> 只出 bundle 层，连用户层的文件都不解析，是用户补丁写坏时的抢救诊断。</p>
+<p>读 dump 的顺序是先看每段行前面的来源注释，再看行 id，最后才看 config。反过来读，先读 config 再去找它从哪来，多数时候会卡在某个字段为什么是这个值上——字段值里已经混进了四层覆盖的结果。</p>
+
+<h3 id="dsh-02-3-4-热重载失败-按原索引把行插回去">3.4 热重载失败，按原索引把行插回去</h3>
+
+<p>配置树就是运行时拓扑，所以它得能在运行中被改。<code>dsh</code> 只热重载配置，不监听模块源码。base bundle 里那行 HMR 是 <code>disabled: !!js "!ctx.get('profileContext')"</code>（<code>packages/bundle/base/cordis.patch.yml:28</code>），headless、SDK、ACP 直接关掉，<code>sdk-minimal</code> 干脆不挂。</p>
+<p>配置监听走精确路径，只订阅目标文件本身与父链，不订阅兄弟文件（<code>packages/boot/hmr/src/watch-config.ts:38</code>）。</p>
+<p>重组合的语义很硬，四步：停掉这一代不再列出的行，并等 dispose 完成，趁包还映射着，卸载才不会失败；发布新的运行时解析，失败则整体回滚，把停掉的行按原索引插回去并重新启动；应用新的补丁世代，重启失效的行、重试导入失败的行；最后判定激活，出现新失败或必需行失活就抛错，否则发 <code>app-boot/config-reload</code>（<code>packages/boot/hmr/src/index.ts:937</code>）。</p>
+<p>这套回滚敢做，是因为上一层的 effect 兜底：插回去的行会重新挂载，之前收集的 effect 也随卸载被逆序撤销，不会留下半配置状态。</p>
+<p>边界也说清楚：只重载配置，不重载代码。改了插件源码要重启进程；改了插件配置，热重载会接手。所以「改了配置没生效」只有两种可能，补丁写错了，或者你改的其实是别的东西。前一种 dump 一下就知道。</p>
+
+<h2 id="dsh-02-4-停下来是设计-但停下来有账单">四、停下来是设计，但停下来有账单</h2>
+
+<p>这一层有几处拿不准就停住的选择。它们各有具体的故障要挡，不是保守。</p>
+<p>必需行没起来，进程就不进运行态。审计把失活行分两档，必需集合里的直接抛 <code>StartupError</code>，其余只告警。两档合成一档，进程会在缺一条必需服务时照常收请求，故障漂到几层之外才显形。</p>
+<p>bundle 依赖只认安装侧那份。允许回落，profile 里的同名副本会顶上来，同一份配置在不同机器上跑出不同版本。</p>
+<p>根配置每次启动清空重写。留着更友好，代价是插件挂载两次，而重复挂载的现象往往被当成别的 bug。</p>
+<p>热重载发布新解析失败，整棵树退回去。停在半配置状态，运行时里会同时存在两代插件，下一次请求读到哪一代取决于时序。</p>
+<p>补丁打歪了不会悄悄生效。目标 id 找不到或者包名对不上，这次覆盖就不算数，日志写明是哪一个 id 没对上。让它生效比让它失败糟得多——一个没被应用的补丁看起来和被应用了一样。</p>
+<p>这些选择不是没有账单。</p>
 <table>
   <thead>
     <tr><th scope="col">代价</th><th scope="col">表面症状</th><th scope="col">触发的时刻</th></tr>
@@ -548,10 +481,19 @@ try {
       <tr><td>重复启动会累积行</td><td>插件挂载两次</td><td>根配置没被重写时</td></tr>
   </tbody>
 </table>
-<p>配置错误有三种表现形态，排查顺序也该跟着变：<strong>行根本挂不上</strong>（包没装或名字写错，报错发生在导入阶段）、<strong>行挂上了但服务读不到</strong>（多半是隔离域放错了位置）、<strong>服务读到了但行为不对</strong>（多半是 config 被某一层覆盖了）。前两种在启动时就会暴露，第三种最难，因为它看起来「正常启动了，只是行为不对」——这种情况第一件事应该是 dump 配置，而不是读代码。</p>
+<p>配置错误有三种表现形态，排查顺序跟着变：行根本挂不上，是包没装或名字写错，报错在导入阶段；行挂上了但服务读不到，多半是隔离域放错了位置；服务读到了但行为不对，多半是 config 被某一层覆盖了。前两种启动时就暴露，第三种最难，它看起来「正常启动了，只是行为不对」。这种情况第一件事是 dump 配置，不是读代码。</p>
 
-<h2 id="dsh-02-6-怎么验证-装配层能注入的故障">六、怎么验证：装配层能注入的故障</h2>
+<h2 id="dsh-02-5-换到自己的项目-一个结算函数-一份可回滚的行表-一个-dump-入口">五、换到自己的项目：一个结算函数、一份可回滚的行表、一个 dump 入口</h2>
 
+<p>第一件，把补丁结算收成一个纯函数。输入是若干层行数组和一个告警回调，输出是一份新的行表；不要在每一层上做合并，也不要让层携带语义。抄的时候要改的入口是配置加载与启动装配之间的那个函数，所有来源都先摊平成数组再进来。</p>
+<p>第二件，给每一行一个稳定 id，并把「最后写入者胜」写进测试。行的更新要区分 volatile 字段与需要重挂载的字段，否则引用变了但对象没变的配置会把插件反复重启。<code>disabled</code> 这类表达式求值要明确求值环境，别让插件上下文和加载器上下文混着用。</p>
+<p>第三件，回滚要按原索引插回，而不是重建整棵树。重建会丢掉行与行之间的顺序语义，也会让已经在跑的行重新走一遍启动。配合可回滚注册，停掉的行插回去后能恢复原状。</p>
+<p>再给运维留一个 dump 入口。<code>--dump-config</code> 用同一个结算函数生成，只是不启动插件；没有它，配置覆盖出问题时只能靠猜。</p>
+<p>启用与禁用不需要另一套机制，也是改同一份补丁。插件管理器用 YAML 的 <code>parseDocument</code> 做保留注释的原地编辑（<code>packages/boot/plugin-manager/src/patch.ts:25</code>），当一个「仅含 id + disabled」的覆盖项在 bundle 层已经给出同样结果时，直接把冗余覆盖删掉，不让无效覆盖在文件里越积越多。</p>
+<p>安装走 pnpm，之后按清单对账：每个 bundle 声明自己依赖哪些插件包，插件管理器检查这些包在 profile 里是否已安装、版本范围是否满足。对账不过不是不报错，而是把缺的几行补进 profile 的补丁文件，安装状态和启用状态落在同一处。插件管理器和 npm CLI 各有自己的包与锁文件，互不干扰；桌面版自带一份自包含的 pnpm，插件管理不依赖用户 PATH 上有没有 pnpm。</p>
+<p>插件市场是另一个命名空间：索引源支持 http(s) 与 <code>git+</code>（<code>packages/boot/plugin-market/src/index-url.ts:13</code>），索引是 format-1 JSON，安装走 <code>plugin_manager</code>。它的错误码与接入流程归第 10 篇，这里只把它记作配置层的一条扩展面。</p>
+<p>命令行这侧有一条讲究：<code>dsh</code> 只认自己的 flag，第一个它不认识的 token 就是应用参数的起点（<code>apps/cli/src/args.ts:156</code>）。<code>dsh &lt;name&gt;</code> 等价于 <code>dsh --profile &lt;name&gt;</code>（<code>apps/cli/src/args.ts:216</code>），<code>dsh plugin --profile &lt;name&gt; &lt;pnpm 参数&gt;</code> 把剩下的参数原样转给 profile 目录里的 pnpm（<code>apps/cli/src/plugin.ts:71</code>）。桌面版占用的 profile 默认拒绝被命令行操作（<code>apps/cli/src/args.ts:93</code>），只有带着 <code>manageDesktopProfile</code> 标志的宿主才放行。</p>
+<p>装配层的不变量，用故障注入验一遍，比通读补丁结算代码更快。</p>
 <table>
   <thead>
     <tr><th scope="col">要验的不变量</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
@@ -566,41 +508,14 @@ try {
       <tr><td>bundle 永远来自安装侧</td><td>在 profile 里放一份同名 bundle</td><td>报解析不到，而不是悄悄用 profile 的那份</td></tr>
   </tbody>
 </table>
-<p>其中「根配置不重复累积」是最容易被忽略、也最值得自动化的一条：它错了不会立刻报错，只会让插件挂载两次，而重复挂载的表现往往被当成别的 bug。</p>
+<p>其中「根配置不重复累积」最容易被忽略，也最值得自动化：它错了不会立刻报错，只会让插件挂载两次，而重复挂载的表现往往被当成别的 bug。验证顺序也建议照装配链来，先验结算，再验挂载，最后验回滚。结算错了，后面的现象都会跟着错位。</p>
 
-<h2 id="dsh-02-7-还能接什么-装-启-禁用与发现">七、还能接什么：装、启、禁用与发现</h2>
+<h2 id="dsh-02-6-结语-可逆来自行-不来自层">六、结语：可逆来自行，不来自层</h2>
 
-<p>插件的启用与禁用不走另一套机制，也是改那份补丁。插件管理器用 YAML 的 <code>parseDocument</code> 做<strong>保留注释的原地编辑</strong>（<code>packages/boot/plugin-manager/src/patch.ts:25</code>），并且当一个「仅含 id + disabled」的覆盖项在 bundle 层已经给出同样结果时，直接把这条冗余覆盖删掉——不让无效覆盖在文件里越积越多。</p>
-<p>安装走 pnpm，之后按清单对账各 bundle 的激活状态。插件市场是另一个命名空间，索引源支持 http(s) 与 <code>git+</code> 两种协议（<code>packages/boot/plugin-market/src/index-url.ts:13</code>），索引是 format-1 JSON，错误码表把失败分得很细（<code>packages/boot/plugin-market/src/types.ts:11</code>）：<code>invalid-index-url</code>（URL 本身不合法）、<code>fetch-failed</code>（取不到）、<code>invalid-index</code>（取到了但不是合法索引，<code>path</code> 字段还会指出 JSON 里出问题的那一处）、<code>unknown-plugin</code>（索引里没有这个插件）。</p>
-<p>分得细的价值在于：安装失败时用户看到的是「索引里的哪个字段不对」，而不是一句「安装失败」。</p>
-<p>安装之后有一道<strong>对账</strong>：每个 bundle 声明自己依赖哪些插件包，插件管理器据此检查这些包在 profile 里是否已安装、版本范围是否满足。对账不过，不是不报错，而是把缺的那几行补进 profile 的补丁文件——<strong>安装状态和启用状态落在同一处</strong>，都在补丁里。</p>
-<p>插件管理器和 npm CLI 各有自己的包与锁文件，互不干扰；桌面版自带一份自包含的 pnpm 发行版，因此插件管理不依赖用户 PATH 上有没有 pnpm。</p>
-<p>命令行这侧有一条讲究：<code>dsh</code> 只认自己的 flag，<strong>第一个它不认识的 token 就是应用参数的起点</strong>（<code>apps/cli/src/args.ts:156</code>）。所以 <code>dsh --profile tui --resume abc</code> 里的 <code>--resume</code> 属于被启动的应用，不属于 dsh 自己。<code>dsh &lt;name&gt;</code> 等价于 <code>dsh --profile &lt;name&gt;</code>（<code>apps/cli/src/args.ts:216</code>）。<code>dsh plugin --profile &lt;name&gt; &lt;pnpm 参数&gt;</code> 则把剩下的参数原样转给 profile 目录里的 pnpm（<code>apps/cli/src/plugin.ts:71</code>）。</p>
-<p>还有一条保护规则：桌面版占用的 profile（<code>$DSH_HOME/profiles/desktop</code>）默认<strong>拒绝被命令行操作</strong>（<code>apps/cli/src/args.ts:93</code>），只有桌面版自带的宿主带着 <code>manageDesktopProfile</code> 标志才放行。</p>
-<aside class="dsh-callout dsh-callout--tip"><p class="dsh-callout-label">提示</p>
-<p>这套「层 + 行 + 补丁」的模型有一个很实用的副产品：<strong>任何时刻都能问出「现在这台机器上跑的是什么」</strong>。<code>--dump-config</code> 给出静态答案，<code>app-boot/config-reload</code> 给出变更事件，配合启动审计，能完整还原一棵本来只存在于内存里的插件树。对多形态部署来说，这比多写一份部署文档管用。</p>
-</aside>
-
-<h2 id="dsh-02-8-自检清单">自检清单</h2>
-
-<ul class="dsh-checklist">
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的配置改动是「替换一整块」还是「改一个键」？后者在按行替换的模型里会静默丢字段。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>同一个 id 被两层补丁命中时，你确认过谁最后写吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>配置行里有没有依赖表达式？它的求值时机对不对？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的 provider 和它的消费者在同一个隔离域里吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>热重载失败时，系统会回到上一代配置，还是停在半配置状态？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>改动配置后不重启进程，你验过新配置真的生效吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你能随时回答「这台机器现在跑的是哪一棵树」吗？答不上来就缺一个 dump 工具。</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>插件被禁用时，依赖它的插件会明确失败，还是安静地降级？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>重复启动两次，行数会变吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的插件清单里，有没有任何一个是你说不清它提供什么服务的？</li>
-</ul>
-
-<h2 id="dsh-02-9-小结">小结</h2>
-
-<p>这套装配的核心是三句话：<strong>配置树就是运行时拓扑</strong>、<strong>四层补丁摊平后逐行结算</strong>、<strong>根配置恒为空所以整棵树由补丁拼出来</strong>。前两句决定了配置能表达什么，第三句决定了配置不会被悄悄改回去。</p>
-<p>它最聪明的地方是让「层」失去意义——摊平之后只有「谁最后写」，规则简单到能背下来；它最麻烦的地方也是这里：<strong>规则简单，但配置行多起来之后，补丁文件本身变成了新的复杂来源</strong>，而这些复杂度没有任何编译期检查兜着。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-02-1-这一层解决什么问题-拓扑是算出来的-不是写死的">一、这一层解决什么问题：拓扑是算出来的，不是写死的</a><a class="reading-toc-link level-2" href="#dsh-02-2-词汇-装配这一层的四个词">二、词汇：装配这一层的四个词</a><a class="reading-toc-link level-2" href="#dsh-02-3-它怎么工作-从一行配置到一棵插件树">三、它怎么工作：从一行配置到一棵插件树</a><a class="reading-toc-link level-3" href="#dsh-02-3-1-三个装配词汇-profile-bundle-patch">3.1 三个装配词汇：profile、bundle、patch</a><a class="reading-toc-link level-4" href="#dsh-02-3-1-1-profile-一次运行的命名组合">profile：一次运行的命名组合</a><a class="reading-toc-link level-4" href="#dsh-02-3-1-2-bundle-行与代码的发行单位">bundle：行与代码的发行单位</a><a class="reading-toc-link level-4" href="#dsh-02-3-1-3-patch-行级覆盖">patch：行级覆盖</a><a class="reading-toc-link level-3" href="#dsh-02-3-2-行模型-六个字段各管一件事">3.2 行模型：六个字段各管一件事</a><a class="reading-toc-link level-3" href="#dsh-02-3-3-补丁怎么结算-整块替换-摊平计算-后写入者胜">3.3 补丁怎么结算：整块替换，摊平计算，后写入者胜</a><a class="reading-toc-link level-3" href="#dsh-02-3-4-根配置恒为空列表">3.4 根配置恒为空列表</a><a class="reading-toc-link level-3" href="#dsh-02-3-5-启动时序-从命令行到服务就位">3.5 启动时序：从命令行到服务就位</a><a class="reading-toc-link level-4" href="#dsh-02-3-5-1-启动失败分两类">启动失败分两类</a><a class="reading-toc-link level-4" href="#dsh-02-3-5-2-模块解析与安装锚点">模块解析与安装锚点</a><a class="reading-toc-link level-4" href="#dsh-02-3-5-3-一行怎么变成一个-fiber">一行怎么变成一个 fiber</a><a class="reading-toc-link level-3" href="#dsh-02-3-6-运行期改配置-热重载与整体回滚">3.6 运行期改配置：热重载与整体回滚</a><a class="reading-toc-link level-2" href="#dsh-02-4-哪些地方故意不降级-拿不准就停下来">四、哪些地方故意不降级：拿不准就停下来</a><a class="reading-toc-link level-2" href="#dsh-02-5-代价-配置层多出来的故障面">五、代价：配置层多出来的故障面</a><a class="reading-toc-link level-2" href="#dsh-02-6-怎么验证-装配层能注入的故障">六、怎么验证：装配层能注入的故障</a><a class="reading-toc-link level-2" href="#dsh-02-7-还能接什么-装-启-禁用与发现">七、还能接什么：装、启、禁用与发现</a><a class="reading-toc-link level-2" href="#dsh-02-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-02-9-小结">小结</a></nav></details></aside>
+<p>这套装配收束成一条规则：配置树是四层补丁逐行结算的结果，不是层层叠加的产物。层只是来源标注，真正决定一行长什么样的是最后写它的那份补丁；真正决定它能不能活的是导入、schema 与依赖三道关。</p>
+<p>这套装配的取舍很明确：拿不到确定的配置，就停。缺依赖停在未激活，必需行失活就不进运行态，补丁打歪就不生效，热重载失败就整棵退回去。这些选择都会让进程更早停下，也都会让错误信息更接近现场。代价是配置行多起来之后，补丁文件本身成了新的复杂来源，而且没有编译期检查兜着；能读的只有 <code>--dump-config</code> 和启动诊断。</p>
+<p>如果你的运行时也在做配置装配，有一个问题值得先回答：回滚时你是把整棵树重建，还是像这里一样按原索引把停掉的行插回去？前者实现简单，但会让还在跑的行重新启动；后者要维护行的顺序与身份，却能把影响面压在一代补丁之内。你们的装配层现在选的是哪一边？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-02-1-一个-profile-名撑起五种运行时">一、一个 profile 名撑起五种运行时</a><a class="reading-toc-link level-2" href="#dsh-02-2-一次-dsh-profile-web-的装配顺序">二、一次 dsh --profile web 的装配顺序</a><a class="reading-toc-link level-2" href="#dsh-02-3-树是逐行结算出来的-不是层层叠出来的">三、树是逐行结算出来的，不是层层叠出来的</a><a class="reading-toc-link level-3" href="#dsh-02-3-1-摊平之后-层不再有任何语义">3.1 摊平之后，层不再有任何语义</a><a class="reading-toc-link level-3" href="#dsh-02-3-2-disabled-的求值每次都重来">3.2 disabled 的求值每次都重来</a><a class="reading-toc-link level-3" href="#dsh-02-3-3-根配置恒为空-树只能向运行时要">3.3 根配置恒为空，树只能向运行时要</a><a class="reading-toc-link level-3" href="#dsh-02-3-4-热重载失败-按原索引把行插回去">3.4 热重载失败，按原索引把行插回去</a><a class="reading-toc-link level-2" href="#dsh-02-4-停下来是设计-但停下来有账单">四、停下来是设计，但停下来有账单</a><a class="reading-toc-link level-2" href="#dsh-02-5-换到自己的项目-一个结算函数-一份可回滚的行表-一个-dump-入口">五、换到自己的项目：一个结算函数、一份可回滚的行表、一个 dump 入口</a><a class="reading-toc-link level-2" href="#dsh-02-6-结语-可逆来自行-不来自层">六、结语：可逆来自行，不来自层</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/10/deepseek-harness-01-cordis-kernel/"><small>← 上一篇</small><span>插件内核与上下文代理</span></a></div><div><a href="/2026/12/12/deepseek-harness-03-session-log/"><small>下一篇 →</small><span>会话日志与事件流</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>

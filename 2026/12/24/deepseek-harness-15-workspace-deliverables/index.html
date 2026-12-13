@@ -207,82 +207,39 @@
     </header>
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
-<blockquote>
-  <p><strong>接哪条线</strong>：第 14 篇讲上下文预算，算的是「带进请求的东西」有多重。这一篇接着算「落在磁盘上的东西」：一轮跑完之后，Agent 改了几个文件、产出了什么，这两件事必须能被机器算出来，而不是靠模型在最后一段话里自己说。这一层有两个独立的机制：<strong>工作区</strong>是「哪几个会话属于同一个目录」的持久记录，<strong>产出物</strong>是「这一轮到底动了什么」的实测。两者都不在 agent loop 主干里，都是宿主侧的可选能力，但它们是第 17 篇要讲的前端与第 18 篇要讲的会话检索能落地的前提——没有工作区就没有会话的分组，没有变更记录就没有「这一轮做了什么」的答案。</p>
-  <p><strong>读完能回答</strong>：工作区为什么比目录多一层身份，成员资格为什么不从会话的工作目录推导；目录被移走之后，已有的归属与新的准入分别怎么处理；模型声明的交付与系统实测的变更为什么分成两条路而不是合成一条；变更检测为什么要 git 快照与整文件捕获两套来源；diff 算不完时为什么给粗结果而不是半个结果。</p>
-  <p><strong>下一篇</strong>：第 16 篇讲存储与后端。产出物要落到介质上，落盘这件事本身也有讲究：名字、语义与介质分成三个角色各管一段，<code>append</code> 与 <code>flush</code> 的差别，以及句柄与写租约怎么保证一个会话只有一个写者。</p>
-</blockquote>
+<p>一轮对话结束，磁盘上留下两件事要回答：这一轮改过哪些文件，模型最后说交付的那个东西在不在。两件事都不能拿模型的收尾话当答案。工作区这一层把归属写进一份显式账本，把变更交给机器实测，把模型想交付什么单独记成一条声明。三条记录各回答一个问题，互不覆盖。</p>
+<p>目录只是路径。路径会被移动、改名，会被符号链接指向另一个位置。工作区在规范路径上多留了一层身份：路径可以变，指向它的引用不动。成员资格也不从会话的当前工作目录推导。cwd 会随会话变化，账本是写下来的事实。这两条合起来，才让「这个会话属于哪个目录」有一个不随外部变动漂移的答案。</p>
+<p>这层能力是宿主侧的可选装配，不参与 agent loop 的主干。<code>packages/workspace/workspace</code> 管归属，<code>packages/deliverables/tool-present</code> 管声明，<code>packages/deliverables/workspace-changes</code> 管实测，都是宿主侧可选装配。不装它们，模型照样跑，只是没人能回答一个会话归谁、一轮动了什么。装了之后，它们又是第 17 篇前端分组的输入、第 18 篇会话检索的前提。没有工作区，会话列表就没有稳定的分组键。这些记录是持久事实，不随一次进程结束而消失，这也是它们能当分组键而不是临时缓存的原因。</p>
+<p>这篇追一次轮次的执行流。会话从 <code>attachSession</code> 进账本，<code>TurnRecorder</code> 在轮开始和轮结束各取一次 git 快照，文件工具每次编辑前后各取一次整文件捕获，轮末把这些来源合成一份摘要；另一条独立的 <code>present</code> 工具调用只写声明，不搬文件。走完这条流会停在三处最容易混的地方：账本记得住什么，实测算得出什么，声明承诺了什么。</p>
+<p>三件事一旦合成一条记录，最有用的一类信息就消失了：模型说交付了 A，磁盘上却没有 A；或者模型说改了 A，实测显示动的是 B。这类不一致正好暴露模型对自己动作的误判。保留两条路，差距本身就是诊断信号。下一篇转到存储：这些记录要落盘，落盘本身还有句柄与租约的讲究。</p>
 
-<h2 id="dsh-15-1-这一层解决什么问题-归属-变更与交付三件事">一、这一层解决什么问题：归属、变更与交付三件事</h2>
+<h2 id="dsh-15-1-工作区是身份-不是路径">一、工作区是身份，不是路径</h2>
 
-<p>先说清问题。一轮对话结束后，有三件事需要落地：</p>
-<ul>
-<li><strong>归属</strong>：这次会话在哪个目录里工作？它和上一次在同一个目录里的会话是什么关系？</li>
-<li><strong>变更</strong>：这一轮改了哪些文件？加了几行、删了几行？</li>
-<li><strong>交付</strong>：模型说「我把报告写在 <code>report.md</code>」——它真的写了吗？写在哪？</li>
-</ul>
-<p>三件事的共同难点是<strong>不能相信模型的自我陈述</strong>。模型说改了三个文件，这是模型的措辞；真相在文件系统里。</p>
-<p>所以这一层的分工是：</p>
-<table>
-  <thead>
-    <tr><th scope="col">机制</th><th scope="col">回答什么</th><th scope="col">真源</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>工作区</td><td>会话与目录的归属关系</td><td>持久记录里的会话账本</td></tr>
-      <tr><td>变更记录</td><td>这一轮动了哪些文件</td><td>git 树快照 + 文件工具前后的整文件捕获</td></tr>
-      <tr><td>交付声明</td><td>模型想交付什么</td><td>模型调用 <code>present</code> 工具的记录</td></tr>
-  </tbody>
-</table>
-<p>第二条最有意思，因为它用<strong>两套来源</strong>把真相拼出来，一套管 git 管得到的路径，一套管 git 管不到的路径。</p>
+<p><code>Workspace</code> 接口在 <code>packages/workspace/workspace/src/types.ts:69</code>，六个字段：<code>id</code>、<code>path</code>、<code>title</code>、<code>createdAt</code>、<code>updatedAt</code>、<code>sessionIds</code>。第一眼看上去 <code>id</code> 和 <code>path</code> 重复，两个都能标识一个工作区。源码注释解释了为什么留两个：路径规范化会改写路径，引用锚点必须稳定。</p>
 
-<h2 id="dsh-15-2-词汇-工作区这一层反复出现的四个词">二、词汇：工作区这一层反复出现的四个词</h2>
+<h3 id="dsh-15-1-1-id-是-uuid-路径才是路径">1.1 id 是 uuid，路径才是路径</h3>
 
-<p>工作区、账本、交付物、变更记录这四个词互相咬合，<a href="/categories/deepseek-harness/glossary/">术语表</a>里给的是完整版本，这一篇只取它们跟工作区有关的那一面。</p>
-<table>
-  <thead>
-    <tr><th scope="col">词</th><th scope="col">一句话</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>工作区</td><td>一个规范路径上的稳定身份；比目录多一层身份</td></tr>
-      <tr><td>账本</td><td>显式写下来的有序会话名单，成员资格以它为准</td></tr>
-      <tr><td>交付物</td><td>一轮工作产出的、可以被检视的东西；分声明与实测两条路</td></tr>
-      <tr><td>变更记录</td><td>这一轮动了哪些文件的实测结果，由两套来源合成</td></tr>
-  </tbody>
-</table>
-
-<h2 id="dsh-15-3-它怎么工作-从目录账本到轮次摘要">三、它怎么工作：从目录账本到轮次摘要</h2>
-
-<h3 id="dsh-15-3-1-工作区-规范路径上的稳定身份">3.1 工作区：规范路径上的稳定身份</h3>
-
-<h4 id="dsh-15-3-1-1-id-与路径分离">id 与路径分离</h4>
-
-<p><code>Workspace</code> 接口在 <code>packages/workspace/workspace/src/types.ts:69</code>。它有六个字段：<code>id</code>、<code>path</code>、<code>title</code>、<code>createdAt</code>、<code>updatedAt</code>、<code>sessionIds</code>。</p>
-<p><code>id</code> 是<strong>生成的 uuid，不是路径</strong>。这一点是刻意的，注释写得很清楚：路径规范化会改写路径，而一个引用锚点必须保持稳定。</p>
-<p>如果 id 就是路径，那么把工作目录从 <code>/tmp/proj</code> 移到 <code>/srv/proj</code>，或者把一个符号链接换成真实目录，所有引用都要跟着改。id 与路径分离之后，路径可以规范化、可以校验、可以随时变，而引用锚点不动。</p>
+<p><code>id</code> 是生成的 uuid，不是路径。把工作目录从 <code>/tmp/proj</code> 移到 <code>/srv/proj</code>，或者把一个符号链接换成真实目录，路径都变了，id 不动。所有引用——会话归属、前端分组、检索记录——锚在 id 上，不必跟着路径迁移改一遍。</p>
+<p>如果 id 就是路径，一次改名要把所有引用放进同一个事务里改完。改到一半崩掉，账本上会同时存在旧路径与新路径两种归属，而这两种归属指向同一个目录。uuid 把这次迁移变成一次路径字段更新，引用一侧不需要参与。</p>
+<p>路径字段存的是创建时 <code>fs.realpath</code> 的结果，入口在 <code>packages/workspace/workspace/src/paths.ts:16</code>。尾部斜杠、<code>..</code>、符号链接全部解析掉。规范化之后路径永不重写，哪怕那个目录后来消失。消失是 <code>status()</code> 返回的 <code>'missing-dir'</code>，不是一条新路径。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-identity.svg" alt="工作区：一个规范路径上的稳定身份" loading="lazy"><figcaption>工作区：一个规范路径上的稳定身份</figcaption></figure>
 
-<h4 id="dsh-15-3-1-2-规范路径是唯一性判据">规范路径是唯一性判据</h4>
+<h3 id="dsh-15-1-2-唯一性等于规范路径字符串相等">1.2 唯一性等于规范路径字符串相等</h3>
 
-<p>路径字段存的是创建时 <code>fs.realpath</code> 的结果（<code>packages/workspace/workspace/src/paths.ts:16</code>）：尾部斜杠、<code>..</code> 与符号链接全部解析掉。</p>
-<p>唯一性就等于<strong>规范路径的字符串相等</strong>。这带来一个反直觉的后果：<strong>指向已被拥有目录的符号链接会与之冲突</strong>。符号链接不是另一个工作区，它是同一个目录的另一个名字。</p>
-<p>路径规范化之后<strong>永不重写</strong>，哪怕那个目录后来消失了。消失是一个状态（<code>status()</code> 返回 <code>'missing-dir'</code>），不是一个新的路径。</p>
+<p>两个工作区是否同一个，判据不是 id，而是规范路径的字符串相等。这带来一个反直觉的后果：指向已被拥有目录的符号链接会冲突。符号链接不是另一个工作区，它是同一个目录的另一个名字。</p>
+<p>如果拿路径当 id，这个冲突就会变成两个 id 指向同一份目录，或者一次移动把所有引用撕成两半。id 与路径分离，唯一性判据才能只发生在创建与校验那两个点上。</p>
+<p>拒绝符号链接冲突，也不是为了严格而严格。两个名字如果都能建账，账本就要回答「哪一本才是这个目录的成员名单」，而路径相等这个判据已经失效。冲突在这里是唯一能把歧义挡在写入之前的机会。</p>
 
-<h4 id="dsh-15-3-1-3-成员资格-账本为准">成员资格：账本为准</h4>
+<h3 id="dsh-15-1-3-成员资格只认账本">1.3 成员资格只认账本</h3>
 
-<p>最容易搞错的一条：<strong>工作区的成员不是从会话的 cwd 推出来的</strong>。</p>
-<p>真源是记录里那条有序的 <code>sessionIds</code> 账本。cwd 只在<strong>入会的时候</strong>被校验一次——会话的 header 里那个 cwd 必须解析成一个现存目录，并且等于工作区路径。</p>
-<p>这条设计的理由在第 03 篇讲会话日志时已经出现：cwd 是可以变的，而账本是显式写下来的。用 cwd 推导成员，等于让「这个会话属于哪个工作区」变成一个每次都要重算、结果还会变的推论。</p>
+<p>最容易搞错的一条：工作区的成员不从会话的 cwd 推出来。真源是记录里那条有序的 <code>sessionIds</code> 账本，成员资格以它为准。</p>
+<p>cwd 只在入会时校验一次。会话 header 里的 cwd 必须解析成一个现存目录，并且等于工作区路径。之后 cwd 怎么变，都不影响账本。第 03 篇已经铺垫过这个选择：cwd 是可变的，账本是显式写下来的。用 cwd 推导成员，等于让归属变成一个每次打开都要重算、结果还可能变的推论。</p>
+<p>会话可能换一个目录继续。如果成员资格靠 cwd 推导，一次目录切换就会让会话从一个工作区漂到另一个，历史归属跟着重写。账本不参与这场漂移，它只在 attach 那一刻记下结论。</p>
 
-<h3 id="dsh-15-3-2-账本的四条写操作">3.2 账本的四条写操作</h3>
+<h3 id="dsh-15-1-4-四条写操作-各有各的失败语义">1.4 四条写操作，各有各的失败语义</h3>
 
-<p><code>WorkspaceEntity</code>（<code>packages/workspace/workspace/src/entity.ts:78</code>）实现了这个接口。四条写操作各有各的失败语义。</p>
-
-<h4 id="dsh-15-3-2-1-attach-新会话进账">attach：新会话进账</h4>
-
-<p><code>attachSession(sessionId)</code>（<code>packages/workspace/workspace/src/entity.ts:123</code>）把一个会话记到账本头部。</p>
-<p>新会话的 header cwd 必须解析到一个现存目录，且等于工作区路径。未知 id、缺失或非法的 cwd 值、不匹配，全部<strong>拒绝且不写入</strong>。</p>
-<p>已经记在账上的 id 再 attach 一次，<strong>解析成功但不写入</strong>——除了每次被接受的变更都要做的那一次「剪掉过滤掉的候选」。</p>
-<p>这条「已记过就跳过校验」的规则有前提，代码注释写得很清楚：<strong>cwd 事实是在它第一次 attach 时查过的，而两个输入（存下来的 header cwd 与工作区路径）都是不可变的</strong>。所以第二次 attach 没有新事实可查，查了也是查同样的东西。</p>
+<p><code>WorkspaceEntity</code>（<code>packages/workspace/workspace/src/entity.ts:78</code>）实现接口，四条写操作处理四种边界。</p>
+<p><code>attachSession(sessionId)</code> 在 <code>packages/workspace/workspace/src/entity.ts:123</code>，把新会话记到账本头部。header cwd 缺失、解析不到现存目录、或与工作区路径不匹配，全部拒绝且不写入。错误消息里带的是工作区路径，不只是 id。排查「为什么这个会话进不去」时，光看 id 不知道是哪个工作区在拒绝。</p>
 <pre><code class="language-ts">// packages/workspace/workspace/src/entity.ts:123
 async attachSession(sessionId: SessionId): Promise&lt;void&gt; {
   if (!this.record.sessionIds.includes(sessionId)) {
@@ -297,46 +254,55 @@ async attachSession(sessionId: SessionId): Promise&lt;void&gt; {
   }
   ...
 }</code></pre>
-<p>注意错误消息里带了<strong>工作区路径</strong>而不只是 id。排查「为什么这个会话进不去」时，光看 id 不知道是哪个工作区在拒绝。</p>
-
-<h4 id="dsh-15-3-2-2-insertsessionbefore-显式排序">insertSessionBefore：显式排序</h4>
-
-<p><code>insertSessionBefore(sessionId, beforeSessionId?)</code>（<code>packages/workspace/workspace/src/entity.ts:165</code>）是一个 DOM 风格的插入：给了锚点就插到锚点前面，不给就追加到末尾。</p>
-<p>只有被移动的那一个 id 改变位置。会话或锚点不在账本上，<strong>拒绝且不写入</strong>，报 <code>WorkspaceMoveInvalidError</code>（<code>packages/workspace/workspace/src/entity.ts:19</code>）。</p>
-
-<h4 id="dsh-15-3-2-3-detach-移出账本">detach：移出账本</h4>
-
-<p><code>detachSession(sessionId)</code>（<code>packages/workspace/workspace/src/entity.ts:188</code>）是<strong>幂等</strong>的：不在账上的 id 解析成功但不写入。</p>
-<p>它<strong>从不碰会话自己的日志</strong>。把会话移出工作区，只是账本不再记它，日志还在那里，第 18 篇讲的检索照样能找回来。</p>
+<p>已经记在账上的 id 再 attach，解析成功但不写入，除了每次被接受的变更都要做的一次剪枝。这条跳过校验的规则有个前提：cwd 事实在第一次 attach 时查过，存下来的 header cwd 与工作区路径都不可变，第二次没有新事实可查。</p>
+<p>拒绝路径也有讲究。attach 失败时账本一个字节都不写，下一次目录恢复后可以原样重试。不会出现「会话记了一半、header 没校验完」的中间态。</p>
+<p><code>insertSessionBefore(sessionId, beforeSessionId?)</code> 在 <code>packages/workspace/workspace/src/entity.ts:165</code>，是 DOM 风格的插入。给锚点就插到锚点前，不给就追加到末尾。只有被移动的那个 id 换位置。会话或锚点不在账本上，拒绝且不写入，报 <code>WorkspaceMoveInvalidError</code>（<code>packages/workspace/workspace/src/entity.ts:19</code>）。</p>
+<p>插入失败同样不写。账本顺序没变，调用方拿到 <code>WorkspaceMoveInvalidError</code> 后可以重新读一遍账本再决定插到哪里。失败不会把顺序改成一半。</p>
+<p><code>detachSession(sessionId)</code> 在 <code>packages/workspace/workspace/src/entity.ts:188</code>，是幂等的。不在账上的 id 解析成功但不写入。它从不碰会话自己的日志。把会话移出工作区，只是账本不再记它；日志还在，第 18 篇的检索照样能把它找回来。</p>
+<p>日志不动这一条，决定了 detach 可以当撤销操作使用。用户把会话从工作区里拿掉，过几天又想放回来，attach 回去即可，对话历史没有缺口。</p>
 <aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
-<p>「工作区」和「会话」是两回事。</p>
-<p>工作区是<strong>目录的账本</strong>，会话是<strong>对话的账本</strong>。detach 只是把一条会话从目录账本上摘下来，对话本身一个字都没少。</p>
-<p>这条区分让「换一个目录继续」和「这个会话不存在了」变成两件互不相关的事——前者是一次 detach，后者是一次日志删除。</p>
+<p>「工作区」和「会话」是两本账。</p>
+<p>工作区记的是目录的成员名单，会话记的是对话本身。<code>detach</code> 只把一条会话从目录账本上摘下来，对话一个字都没少。</p>
+<p>这条区分让「换一个目录继续」和「这个会话不存在了」变成两件事：前者是一次 detach，后者是一次日志删除。</p>
 </aside>
-
-<h4 id="dsh-15-3-2-4-顺序由谁决定">顺序由谁决定</h4>
-
-<p>账本顺序是<strong>手工维护</strong>的：新建的会话插在前面，重排走 <code>insertSessionBefore</code>，而<strong>活动不会重排</strong>。</p>
-<p>这一条容易被忽略。翻过几次会话之后，你希望它还是你排的那个顺序，而不是「最近用过的在最前」。后者会让工作区里的会话列表每次打开都不一样。</p>
+<p>顺序是手工维护的。新会话插在前面，重排走 <code>insertSessionBefore</code>，活动不会重排。翻过几次会话之后，列表还是你排的那个顺序，而不是「最近用过的在最前」。后者会让同一个工作区每次打开都不一样。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-ledger.svg" alt="账本的四条写操作与各自的失败语义" loading="lazy"><figcaption>账本的四条写操作与各自的失败语义</figcaption></figure>
+<p><code>WorkspaceRegistry</code>（<code>packages/workspace/workspace/src/index.ts:254</code>）上挂着一组专门的错误类型：<code>WorkspaceUnknownSessionError</code>、<code>WorkspaceActiveSessionError</code>、<code>WorkspaceArchivedSessionPinError</code>、<code>WorkspaceActiveSessionsError</code>、<code>WorkspaceOrderInvalidError</code>，从 <code>packages/workspace/workspace/src/index.ts:50</code> 起。它们对应的是产品规则：归档的会话能不能置顶、活动中的会话能不能移走、归档时能不能有活动会话。规则是产品语义，不是实现细节，所以给专门的错误类型，而不是笼统的「操作失败」。</p>
+<p>专门的错误类型还让前端能给出不同的修复动作。未知会话要重新选，活动会话要先停，归档会话要先取消置顶；都报「操作失败」的话，用户只能猜。</p>
 
-<h4 id="dsh-15-3-2-5-几条不写日志的门槛">几条不写日志的门槛</h4>
+<h2 id="dsh-15-2-一轮改了哪些文件-由两套来源算出来">二、一轮改了哪些文件，由两套来源算出来</h2>
 
-<p><code>WorkspaceRegistry</code>（<code>packages/workspace/workspace/src/index.ts:254</code>）上挂着几个专门的错误类型：<code>WorkspaceUnknownSessionError</code>、<code>WorkspaceActiveSessionError</code>、<code>WorkspaceArchivedSessionPinError</code>、<code>WorkspaceActiveSessionsError</code>、<code>WorkspaceOrderInvalidError</code>（<code>packages/workspace/workspace/src/index.ts:50</code> 起）。</p>
-<p>它们各有各的门槛：归档的会话能不能被置顶、活动中的会话能不能被移走、归档时能不能有活动会话。这类门槛是<strong>产品规则</strong>，不是实现细节，所以它们有专门的错误类型，而不是笼统的「操作失败」。</p>
+<p><code>TurnRecorder</code>（<code>packages/deliverables/workspace-changes/src/recorder.ts:116</code>）挂在会话上，轮开始和轮结束各做一次快照。它要回答的是「这一轮到底动了什么」，答案不能只来自一个来源。</p>
+<p>记录器不是全局扫描器，它只知道自己看得见的两个窗口：轮边界与文件工具。理解这两个窗口，才能理解后面的缺口。</p>
+<p>把这一轮拆成时间线：轮开始取一次快照；模型调用文件工具改 <code>src/a.ts</code>，工具在写入前后各捕获一次；随后跑了一次构建，产物写进 <code>dist/</code>；轮结束再取一次快照。合并时，<code>src/a.ts</code> 有 git 差异也有捕获，以 git 为准；<code>dist/</code> 只有在 git 覆盖得到时才会出现，构建过程本身不触发捕获。</p>
 
-<h3 id="dsh-15-3-3-交付的两条路-声明与实测">3.3 交付的两条路：声明与实测</h3>
+<h3 id="dsh-15-2-1-git-快照管得到的那一半">2.1 git 快照管得到的那一半</h3>
 
-<h4 id="dsh-15-3-3-1-presentedfile-模型声明的交付">PresentedFile：模型声明的交付</h4>
+<p>轮开始与轮结束各取一次 git 工作树快照，入口是 <code>packages/deliverables/workspace-changes/src/git.ts:127</code> 的 <code>locateGitWorkspace</code>。两次快照之间的树差异，加上 numstat 给的增删行数，就是 git 覆盖得到的路径上发生了什么。</p>
+<p>快照取在轮边界，而不是拿工作树直接和 HEAD 比。后者会把轮开始之前就存在的未提交改动一起算进这一轮，用户看到的数字会比模型实际做的多。两次快照的差把这段历史挡在外面。</p>
+<p>这一半的前提是工作目录在 git 仓库里。不是所有目录都是。即使在仓库里，<code>.gitignore</code> 里的文件、构建产物、临时文件也不在 git 的视野里。这些路径上的编辑，快照一个都看不见。</p>
 
-<p><code>PresentedFile</code>（<code>packages/deliverables/tool-present/src/types.ts:5</code>）只有两个字段：<code>path</code> 和可选的 <code>description</code>。</p>
-<p>它是<strong>模型通过 `present` 工具声明</strong>的。<code>tool-present</code> 这个包注册一个工具（<code>packages/deliverables/tool-present/src/index.ts:33</code>），模型调用它就是「我要把这个文件交给你」。</p>
-<p>注意它的注释措辞：<strong>「当前内容仍然留在源路径上」</strong>。<code>present</code> 不搬文件、不复制文件，它只是声明一个交付物，文件还在原地。</p>
+<h3 id="dsh-15-2-2-整文件捕获补上另一半">2.2 整文件捕获补上另一半</h3>
 
-<h4 id="dsh-15-3-3-2-workspacechangedfile-一个改动的文件">WorkspaceChangedFile：一个改动的文件</h4>
+<p>另一半来自文件工具：每次编辑前后各取一次整文件捕获。改之前把这个文件的内容读下来，改之后再读一次，两份一比就知道变了没有。git 覆盖不到的路径，靠这条兜底。</p>
+<p>捕获有代价，一次要读整个文件。所以它只在文件工具编辑这条路径上触发，不是每轮全量扫描整个目录。</p>
+<p>这条兜底也有看不见的地方。不是经过文件工具的改动，捕获不会触发。脚本重定向、构建过程、外部编辑器写的文件，只有在 git 覆盖得到的时候才会进快照。一个非 git 目录里的 shell 写入，两套来源都看不到。这不是实现疏忽，是捕获成本决定的取舍：要覆盖所有写入，就得在轮末全量扫描目录。</p>
+<p><code>sameCapture(a, b)</code>（<code>packages/deliverables/workspace-changes/src/capture.ts:81</code>）判断两份捕获是否相同。这一步不是可有可无。一次「编辑」如果目标内容本来就等于要写的内容，文件系统上什么都没变。不做等价判断，这次编辑会留下一条「改了一个文件，加了 0 行删了 0 行」的假记录。假记录的危害是稀释：本来改了三个文件，摘要显示四个。行数加起来可能还对，文件数已经错了，而文件数恰恰是用户最先看的那个数字。</p>
 
-<p><code>WorkspaceChangedFile</code>（<code>packages/deliverables/workspace-changes/src/types.ts:5</code>）是实测的结果：路径、显示名、增删行数，可能带 <code>binary</code> 或 <code>oversized</code> 标记。</p>
-<p><code>display</code> 这个字段值得单说。它是一个<strong>排序键兼标签</strong>，按位置分四种写法：</p>
+<h3 id="dsh-15-2-3-合并规则按-谁更权威-划">2.3 合并规则按「谁更权威」划</h3>
+
+<p>两套来源合成一份变更记录，规则大致是：git 覆盖到的路径用 git 的树差异与 numstat 给行数；git 覆盖不到的路径用整文件捕获前后对比，移动按「源删除 + 目标新增」处理；中途停下的提交只贡献实际留下的净变化。</p>
+<p>移动记两条：源路径一条删除、目标路径一条新增，而不是压成一条含糊的「重命名」。两条都留着，读记录的人能看出这是一次移动，而不是一次删除加一次创建。</p>
+<p>同一个路径如果两套来源都记了，以 git 为准，捕获那条不重复计数。合并结果里一个路径只出现一次，来源标注说明它是怎么被算出来的。</p>
+<p>合并顺序有讲究。git 覆盖到的路径以 git 为准，整文件捕获只补 git 覆盖不到的那些。反过来的话，在 git 仓库里一次 <code>git checkout</code> 造成的批量回滚，会被捕获误判成「模型改了一百个文件」。捕获看到的确实是改前改后内容不同，但它不知道那是 git 干的。</p>
+<p>两套来源的分工按「谁更权威」划，不是按「谁先看到」划。</p>
+<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-changes.svg" alt="变更的两套来源：git 快照与整文件捕获" loading="lazy"><figcaption>变更的两套来源：git 快照与整文件捕获</figcaption></figure>
+
+<h3 id="dsh-15-2-4-摘要-列表可以截断-账不能截断">2.4 摘要：列表可以截断，账不能截断</h3>
+
+<p><code>WorkspaceChangesSummary</code>（<code>packages/deliverables/workspace-changes/src/types.ts:25</code>）是一轮的改动摘要：轮号、这一轮开始时的工作目录、文件列表、完整文件总数、全量的增删行数。列表按 <code>display</code> 排序，有上限，<code>maxFiles</code> 在 <code>packages/deliverables/workspace-changes/src/index.ts:41</code>。</p>
+<p>关键在几个数字的关系：<code>files</code> 列表有上限，<code>total</code>、<code>added</code>、<code>deleted</code> 是全量的，包含被上限砍掉的文件。用户看到的列表可能只有 20 个文件，摘要说的是这一轮一共动了 340 个文件、加了 1.2 万行。显示可以截断，账不能截断。</p>
+<p><code>WorkspaceChangedFile</code>（<code>packages/deliverables/workspace-changes/src/types.ts:5</code>）的 <code>display</code> 字段是排序键兼标签，按位置分四种写法：</p>
 <table>
   <thead>
     <tr><th scope="col">情况</th><th scope="col">display 写法</th></tr>
@@ -348,93 +314,63 @@ async attachSession(sessionId: SessionId): Promise&lt;void&gt; {
       <tr><td>其余情况</td><td>绝对路径</td></tr>
   </tbody>
 </table>
-<p>无论哪种，都用斜杠分隔。为什么要这么麻烦？因为<strong>同一个文件在不同会话里应该长得一样</strong>。如果只给绝对路径，用户在两台机器上看同一个工作区，显示就不一致。</p>
-<p>增删行数对二进制文件和超限文件是 0——不是「没改」，是<strong>数不出来</strong>。这两种文件会带上 <code>binary</code> 或 <code>oversized</code> 标记，标记存在时行数没有意义。</p>
+<p>无论哪种都用斜杠分隔。同一个文件在不同会话、不同机器上应该长得一样；只给绝对路径，两台机器上看同一个工作区，显示就不一致。</p>
+<p><code>display</code> 同时是排序键。文件按它排，同一目录下的文件会聚在一起，列表被截断时用户看到的是一段连续的目录，而不是随机抽出的几个路径。排序稳定，两次打开同一轮摘要，顺序一致。</p>
+<p>增删行数对二进制文件和超限文件是 0。不是「没改」，是数不出来。这两种文件带 <code>binary</code> 或 <code>oversized</code> 标记，标记存在时行数没有意义。</p>
 
-<h4 id="dsh-15-3-3-3-一轮结束时的摘要">一轮结束时的摘要</h4>
+<h2 id="dsh-15-3-声明与实测之间隔着一次-stat">三、声明与实测之间隔着一次 stat</h2>
 
-<p><code>WorkspaceChangesSummary</code>（<code>packages/deliverables/workspace-changes/src/types.ts:25</code>）是「一轮的改动摘要」：轮号、这一轮开始时的工作目录、文件列表（按 <code>display</code> 排序，有上限）、<strong>完整</strong>的文件总数、以及全量的增删行数。</p>
-<p>注意这几个数字的关系：列表有上限（<code>maxFiles</code>，<code>packages/deliverables/workspace-changes/src/index.ts:41</code>），但 <code>total</code>、<code>added</code>、<code>deleted</code> 是<strong>全量的</strong>，包含被上限砍掉的文件。</p>
-<p>这个设计解决了一个很实际的问题：显示可以截断，账不能截断。用户看到的列表可能只有 20 个文件，但摘要说的是「这一轮一共动了 340 个文件，加了 1.2 万行」。</p>
+<p><code>present</code> 是模型唯一能主动声明交付的入口。<code>PresentedFile</code>（<code>packages/deliverables/tool-present/src/types.ts:5</code>）只有两个字段：<code>path</code> 和可选的 <code>description</code>。<code>tool-present</code> 注册一个工具（<code>packages/deliverables/tool-present/src/index.ts:33</code>），模型调用它，意思是「我要把这个文件交给你」。</p>
 
-<h4 id="dsh-15-3-3-4-声明与实测怎么对">声明与实测怎么对</h4>
+<h3 id="dsh-15-3-1-presentedfile-不等于交付">3.1 PresentedFile 不等于交付</h3>
 
-<p>两条路互相独立：<code>present</code> 是模型说的，变更记录是系统测的。两者都会进日志，也都由客户端读取——Web 端的产出物插件在轮末渲染它们。</p>
-<p>这个「两个来源都留着」的选择很关键。如果只留实测，那么模型声明「我改好了」但实际没写文件这件事就消失了，用户看到的是一个「没改过」的列表，没有任何线索。如果只留声明，那么模型说改了十个文件用户就得信。</p>
+<p>注释的措辞很克制：当前内容仍然留在源路径上。<code>present</code> 不搬文件、不复制文件，它只声明一个交付物，文件还在原地。声明记录里没有内容、没有大小，也没有文件是否存在的结论。文件在不在，不由这条记录回答。</p>
+<p>于是声明与实测之间隔着一次 stat。模型说「报告写在 <code>report.md</code>」，<code>PresentedFile</code> 只记下这个路径；<code>report.md</code> 到底存不存在、是不是这一轮写的，要去看变更记录。把 <code>PresentedFile</code> 当成交付本身，等于把模型的收尾话当成磁盘的事实。</p>
+<p><code>description</code> 是模型自己写的说明，和路径一样属于声明侧，不参与实测。它可以解释「这是什么」，不能证明「它在那里」。</p>
+
+<h3 id="dsh-15-3-2-两条路都留着-差距才是信号">3.2 两条路都留着，差距才是信号</h3>
+
+<p>两条路互相独立：<code>present</code> 是模型说的，变更记录是系统测的。两者都进日志，都由客户端读取；Web 端的产出物插件在轮末渲染它们。</p>
+<p>只留实测，模型声明「我改好了」但实际没写文件这件事就消失了。用户看到一个「没改过」的列表，没有任何线索说明模型以为自己做过了。只留声明，模型说改了十个文件，用户就得信十个。</p>
+<p>三种不一致都能读：</p>
+<table>
+  <thead>
+    <tr><th scope="col">声明</th><th scope="col">实测</th><th scope="col">读法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>有</td><td>无</td><td>模型以为写了，实际没写</td></tr>
+      <tr><td>无</td><td>有</td><td>模型改了文件，但没意识到这是交付物</td></tr>
+      <tr><td>A</td><td>B</td><td>模型交付错了目标，或者改错了路径</td></tr>
+  </tbody>
+</table>
+<p>这三行不需要额外机制，把两条记录并排放在轮末就能看出来。合成一条，三行都塌成一行「已完成」。</p>
 <aside class="dsh-callout dsh-callout--key"><p class="dsh-callout-label">要点</p>
-<p><strong>声明是模型的意图，实测是系统的事实。</strong></p>
-<p>两条记录不合并、不互相覆盖，因为它们回答的是两个不同的问题。「模型想交付什么」和「实际动了什么」可以不一致——而<strong>不一致本身就是最有用的信息</strong>：模型说要交付 A 却没写 A，说明它以为自己做过了；模型说交付 A 而实测显示改的是 B，说明它搞错了目标。</p>
-<p>把这两条合成一条，就丢掉了这个信号。</p>
+<p>声明是模型的意图，实测是系统的事实。</p>
+<p>两条记录不合并、不互相覆盖，因为它们回答两个不同的问题。「模型想交付什么」和「实际动了什么」可以不一致，而不一致本身就是有用的信息：模型说要交付 A 却没写 A，说明它以为自己做过了；模型说交付 A 而实测显示改的是 B，说明它搞错了目标。</p>
+<p>合成一条，这个信号就丢了。</p>
 </aside>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-deliver.svg" alt="交付的两条路：声明与实测" loading="lazy"><figcaption>交付的两条路：声明与实测</figcaption></figure>
 
-<h3 id="dsh-15-3-4-快照与对比-git-覆盖不到的路">3.4 快照与对比：git 覆盖不到的路</h3>
+<h2 id="dsh-15-4-目录没了-账本还在-退让的边界">四、目录没了，账本还在：退让的边界</h2>
 
-<h4 id="dsh-15-3-4-1-两套来源">两套来源</h4>
+<p>一个候选会话的 cwd 在解析路径或 <code>stat</code> 时返回 <code>ENOENT</code>，候选仍然保留。哪怕它是一个断了的符号链接。目录可能只是被临时移走了，不是被删了。</p>
 
-<p><code>TurnRecorder</code>（<code>packages/deliverables/workspace-changes/src/recorder.ts:116</code>）是每会话的轮次记录器，它同时做两件事：</p>
-<ul>
-<li>在轮开始和轮结束时各取一次 <strong>git 工作树快照</strong>（<code>packages/deliverables/workspace-changes/src/git.ts:127</code> 的 <code>locateGitWorkspace</code>）；</li>
-<li>在<strong>每次文件工具编辑前后</strong>各取一次<strong>整文件捕获</strong>。</li>
-</ul>
-<p>git 快照管的是 git 覆盖得到的路径；整文件捕获管的是 git 覆盖不到的路径。</p>
+<h3 id="dsh-15-4-1-候选保留-准入收紧">4.1 候选保留，准入收紧</h3>
 
-<h4 id="dsh-15-3-4-2-为什么需要整文件捕获">为什么需要整文件捕获</h4>
-
-<p>不是所有工作目录都是 git 仓库。而且即使在 git 仓库里，<code>.gitignore</code> 里的文件、构建产物、临时文件都不在 git 的视野里。</p>
-<p>这些路径上的编辑，git 快照一个都看不见。整文件捕获是兜底：文件工具改之前把这个文件的内容读下来，改之后再读一次，两份一比就知道变了没有。</p>
-<p>捕获本身有代价——一次读整个文件。所以它只在<strong>文件工具编辑</strong>这条路径上触发，不是每轮都全量扫描。</p>
-
-<h4 id="dsh-15-3-4-3-两套来源怎么合">两套来源怎么合</h4>
-
-<p>合并规则写在包的采集规则里，大致是：</p>
-<ul>
-<li><strong>git 覆盖到的路径</strong>：用 git 的树差异与 numstat 给行数。</li>
-<li><strong>git 覆盖不到的路径</strong>：用整文件捕获前后对比得出变化，必要时按「源删除 + 目标新增」处理移动。</li>
-<li><strong>停止的提交</strong>：只贡献实际的文件净变化。</li>
-</ul>
-<p>移动形成源删除与目标新增——这两条都记，模型或用户能看出这是一个移动而不是一次删除加一次创建。</p>
-<p>合并的顺序也有讲究：<strong>git 覆盖到的路径以 git 为准</strong>，整文件捕获只补 git 覆盖不到的那些。反过来的话，在 git 仓库里一次 <code>git checkout</code> 造成的批量回滚会被整文件捕获误判成「模型改了一百个文件」——因为捕获看到的确实是改前改后内容不同，但它不知道那是 git 干的。</p>
-<p><strong>两套来源的分工就是按「谁更权威」划的</strong>，不是按「谁先看到」划的。</p>
-<figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-changes.svg" alt="变更的两套来源：git 快照与整文件捕获" loading="lazy"><figcaption>变更的两套来源：git 快照与整文件捕获</figcaption></figure>
-
-<h2 id="dsh-15-4-哪些地方故意不降级-目录没了与算不完时的退让">四、哪些地方故意不降级：目录没了与算不完时的退让</h2>
-
-<h3 id="dsh-15-4-1-目录没了-候选保留-准入收紧">4.1 目录没了：候选保留，准入收紧</h3>
-
-<p>这是这一层最讲究的一条。</p>
-<p>一个候选会话的 cwd 在解析路径或 <code>stat</code> 时返回 <code>ENOENT</code>，<strong>这个候选仍然保留</strong>——哪怕它是一个断了的符号链接。目录可能只是被临时移走了，不是被删了。</p>
-<p>但<strong>新的会话进不来</strong>：目录不在了，新会话的 cwd 校验必然失败。</p>
-<p>两条规则合起来是一个明确的区分：</p>
-<ul>
-<li><strong>已有的归属关系不因为外部世界的变动而丢失</strong>（目录被移走、会话还在）。</li>
-<li><strong>新的归属关系不能凭空建立</strong>（目录不在，谁也进不来）。</li>
-</ul>
-<p>「后续的一次变更会剪掉过滤掉的候选，但不会剪掉目录缺失的候选」——这一句在类型注释里写得很长，但意思是：<strong>剪枝只剪那些本来就无效的候选，不剪那些暂时找不到目录的候选</strong>。</p>
-<p><code>status()</code>（<code>packages/workspace/workspace/src/entity.ts:194</code>）做的是<strong>不缓存的</strong>实时检查：目录现在还在不在。这是一个「目录可能只是被临时移走了」这个假设的配套——记录不改，状态现查。</p>
+<p>已有的归属不因为外部世界的变动而丢失；新的归属不能凭空建立。目录不在了，新会话的 cwd 校验必然失败，进不来。两条规则合起来是一个明确的区分。</p>
+<p>后续的一次变更会剪掉被过滤掉的候选，但不会剪掉目录缺失的候选。剪枝只剪那些本来就无效的候选，不剪那些暂时找不到目录的候选。</p>
+<p><code>status()</code>（<code>packages/workspace/workspace/src/entity.ts:194</code>）做的是不缓存的实时检查：目录现在还在不在。这条和「目录可能只是被临时移走」的假设配套。记录不改，状态现查。</p>
+<p>目录回来之后，<code>status()</code> 重新报可用，候选不需要重新 attach。记录一直在账上，状态只是一次实时查询。新的会话这时也能通过 cwd 校验进账。</p>
 <figure class="dsh-figure"><img src="/images/deepseek-harness/dsh-workspace-missing.svg" alt="目录没了：候选保留，准入收紧" loading="lazy"><figcaption>目录没了：候选保留，准入收紧</figcaption></figure>
 
-<h3 id="dsh-15-4-2-对比的三个形态与两个降级">4.2 对比的三个形态与两个降级</h3>
+<h3 id="dsh-15-4-2-算不完就退到粗结果">4.2 算不完就退到粗结果</h3>
 
-<p><code>WorkspaceFileDiff</code>（<code>packages/deliverables/workspace-changes/src/types.ts:57</code>）是一个判别联合，三种形态：</p>
-<ul>
-<li><code>text</code>：正常文本对比，带 hunks。</li>
-<li><code>binary</code>：有一侧是 git 报告的二进制文件，或含 NUL 字节。<strong>不提供任何行</strong>。</li>
-<li><code>oversized</code>：有一侧超过 <code>maxFileBytes</code>（<code>packages/deliverables/workspace-changes/src/index.ts:46</code>）。<strong>不提供任何行</strong>。</li>
-</ul>
-<p>对比是<strong>按需算的</strong>——<code>WorkspaceChanges</code> 这个 Host 服务在有人问的时候才计算 diff，不预先把所有文件的对比都算好存着。</p>
-<p>hunk 是标准 unified diff 的形状：三个上下文行，每行保留 <code>+</code>、<code>-</code> 或空格前缀（<code>WorkspaceDiffHunk</code>，<code>packages/deliverables/workspace-changes/src/types.ts:43</code>）。</p>
-
-<h4 id="dsh-15-4-2-1-超时降级-粗对比">超时降级：粗对比</h4>
-
-<p><code>compareText(before, after, timeoutMs)</code>（<code>packages/deliverables/workspace-changes/src/compare.ts:38</code>）有一个超时参数 <code>diffTimeoutMs</code>（<code>packages/deliverables/workspace-changes/src/index.ts:48</code>）。</p>
-<p>超时了怎么办？<strong>每一行都当成被替换</strong>，同时把结果标成 <code>coarse</code>。</p>
-<p>这是一种诚实的降级：不给一个可能算了一半的正确结果，而是给一个明确标注为粗糙的结果。「我算不完，但整个文件都变了」这个结论，比一个算到一半的行级对比有用得多，也不容易误导。</p>
-<p>实现是借标准 diff 的能力，但把超时当成了一个正常分支：</p>
+<p>对比是按需算的。<code>WorkspaceChanges</code> 这个 Host 服务在有人问的时候才计算 diff，不预先把所有文件的对比都算好存着。</p>
+<p><code>WorkspaceFileDiff</code>（<code>packages/deliverables/workspace-changes/src/types.ts:57</code>）是一个判别联合，三种形态。<code>text</code> 正常文本对比，带 hunks；<code>binary</code> 有一侧是 git 报告的二进制文件，或含 NUL 字节，不提供任何行；<code>oversized</code> 有一侧超过 <code>maxFileBytes</code>，上限在 <code>packages/deliverables/workspace-changes/src/index.ts:46</code>，同样不提供任何行。hunk 是标准 unified diff 的形状：三个上下文行，每行保留 <code>+</code>、<code>-</code> 或空格前缀（<code>WorkspaceDiffHunk</code>，<code>packages/deliverables/workspace-changes/src/types.ts:43</code>）。</p>
+<p><code>compareText(before, after, timeoutMs)</code>（<code>packages/deliverables/workspace-changes/src/compare.ts:38</code>）有一个超时参数，配置项叫 <code>diffTimeoutMs</code>（<code>packages/deliverables/workspace-changes/src/index.ts:48</code>）。超时了，每一行都当成被替换，同时把结果标成 <code>coarse</code>。</p>
 <pre><code class="language-ts">// packages/deliverables/workspace-changes/src/compare.ts:38
 export function compareText(before: string | null, after: string | null, timeoutMs: number): Comparison {
-  const oldText = terminated(before ?? '')
-  const newText = terminated(after ?? '')
+  ...
   const patch = structuredPatch('', '', oldText, newText, undefined, undefined,
     { context: CONTEXT_LINES, timeout: timeoutMs })
   let hunks: WorkspaceDiffHunk[]
@@ -454,16 +390,11 @@ export function compareText(before: string | null, after: string | null, timeout
   }
   ...
 }</code></pre>
-<p><code>structuredPatch</code> 返回 <code>undefined</code> 就是超时了（它不是抛错，是「没算出来」）。于是降级路径只有一条：<strong>整个文件算成一个 hunk</strong>。</p>
+<p><code>structuredPatch</code> 返回 <code>undefined</code> 就是超时。它不是抛错，是「没算出来」。降级路径只有一条：整个文件算成一个 hunk。给一个明确标注为粗糙的结果，比给一个可能算到一半的行级对比有用，也不容易误导。</p>
+<p>为什么不给半个结果。行级对比算到一半，前半段是精确的，后半段没算；调用方拿到的 hunks 看起来完整，实际上缺了一截。用户会以为没列出来的部分没变。整文件替换至少把「我没算完」写在了结果形状里。</p>
+<p><code>binary</code> 与 <code>oversized</code> 是两种不同的数不出来。前者是内容不可按行比，后者是代价太高不比；两者在展示上都归到「有变更、行数未知」。</p>
 
-<h4 id="dsh-15-4-2-2-捕获的等价判断">捕获的等价判断</h4>
-
-<p><code>sameCapture(a, b)</code>（<code>packages/deliverables/workspace-changes/src/capture.ts:81</code>）判断两份捕获是否相同，用来避免「编辑前后内容其实一样」时产生一条假的变更记录。</p>
-<p>这一步不是可有可无的。文件工具的一次「编辑」如果目标内容本来就等于要写的内容，文件系统上<strong>什么都没变</strong>；如果不做等价判断，这次编辑会留下一条「改了一个文件，加了 0 行删了 0 行」的记录。</p>
-<p>这类假记录的危害是<strong>稀释</strong>。一次会话改了三个文件，其中一个是空操作，摘要就会显示四个。行数加起来可能对，但文件数不对——而文件数恰恰是用户最先看的那一个数字。</p>
-<p><code>sameCapture(a, b)</code>（<code>packages/deliverables/workspace-changes/src/capture.ts:81</code>）判断两份捕获是否相同，用来避免「编辑前后内容其实一样」时产生一条假的变更记录。</p>
-
-<h2 id="dsh-15-5-代价-产出物这一层的表面症状">五、代价：产出物这一层的表面症状</h2>
+<h3 id="dsh-15-4-3-三处刻意不一致与代价">4.3 三处刻意不一致与代价</h3>
 
 <table>
   <thead>
@@ -478,19 +409,54 @@ export function compareText(before: string | null, after: string | null, timeout
       <tr><td>账本与现实可能脱节</td><td>目录没了，账还留着</td><td>工作目录被移走或删除</td></tr>
   </tbody>
 </table>
-<p>其中「账本与现实可能脱节」是刻意保留的：目录消失时保留候选，是为了不因为外部世界的临时变动而丢掉归属关系。代价是账本会记住一些已经不存在的东西。</p>
+<p>其中「账本与现实可能脱节」是刻意保留的。目录消失时保留候选，是为了不因为外部世界的临时变动而丢掉归属关系。代价是账本会记住一些已经不存在的东西。</p>
+<p>另外两处代价更容易在线上被当成 bug。整文件捕获让编辑几 MB 的文件明显变慢，用户第一反应是工具卡了；粗对比让整个文件显示成替换，用户第一反应是 diff 坏了。这两条都不是随机故障，是上限与降级策略在大文件上按设计生效。排障时先看文件大小和 <code>diffTimeoutMs</code>，比读代码快。</p>
+<p>三层存储的代价则出现在查询侧。工作区、变更、交付各存一份，想统一查「这个会话干了什么」，得把三份记录按会话 id 拼起来。拼的时候任何一份缺失，答案都不完整。</p>
 <aside class="dsh-callout dsh-callout--warn"><p class="dsh-callout-label">注意</p>
 <p>三处「刻意不一致」要记下来，它们不是 bug：</p>
 <ul>
-<li><strong>账本记得，目录没了</strong>：候选保留，新的进不来。</li>
-<li><strong>列表截断，数字全量</strong>：<code>files</code> 有上限，<code>total</code> / <code>added</code> / <code>deleted</code> 不截。</li>
-<li><strong>算不完就不给</strong>：diff 超时给粗粒度，不给半个结果。</li>
+<li>账本记得，目录没了：候选保留，新的进不来。</li>
+<li>列表截断，数字全量：<code>files</code> 有上限，<code>total</code> / <code>added</code> / <code>deleted</code> 不截。</li>
+<li>算不完就不给：diff 超时给粗粒度，不给半个结果。</li>
 </ul>
 <p>每一处都是「宁可少给信息，不给可能错的信息」。写自己的实现时，如果这三处选了另一边，就要在别处补上代价。</p>
 </aside>
 
-<h2 id="dsh-15-6-怎么验证-归属-变更与交付各验一遍">六、怎么验证：归属、变更与交付各验一遍</h2>
+<h2 id="dsh-15-5-三个上限与一张故障注入表">五、三个上限与一张故障注入表</h2>
 
+<p>产出物这一层由 <code>packages/deliverables</code> 下的四个包组成：</p>
+<table>
+  <thead>
+    <tr><th scope="col">包</th><th scope="col">装什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>tool-present</code></td><td>模型声明交付的工具与事件</td></tr>
+      <tr><td><code>workspace-changes</code></td><td>快照、捕获、对比与摘要</td></tr>
+      <tr><td><code>deliverable-file-references</code></td><td>把产出物变成文件引用（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）</td></tr>
+      <tr><td>客户端 <code>ui-deliverables</code></td><td>轮末渲染</td></tr>
+  </tbody>
+</table>
+
+<h3 id="dsh-15-5-1-三个上限划的是算力-不是账本">5.1 三个上限划的是算力，不是账本</h3>
+
+<p><code>workspace-changes</code> 的入口是 <code>apply(ctx, config)</code>（<code>packages/deliverables/workspace-changes/src/index.ts:97</code>），配置项就是三个上限：<code>maxFiles</code>、<code>maxFileBytes</code>、<code>diffTimeoutMs</code>。</p>
+<p>三个上限划的是「算」的边界，不是「记」的边界。文件列表可以截断，摘要总数永远全量；二进制文件不给行，但一定出现在列表里；diff 算不完给粗粒度，但文件一定在。第 03 篇那条不变式在这里换了个说法：写下的是全部事实，露出去的是其中一层。三个上限裁的是露出去的那层，写下去的那层一件没少。</p>
+<p>代价是算力。<code>maxFiles</code> 决定要算多少个文件的 diff，<code>maxFileBytes</code> 决定多大的文件放弃行级对比，<code>diffTimeoutMs</code> 决定单次 diff 能算多久。三个数一起构成这一层的算力预算。</p>
+<p>三个数没有通用值。<code>maxFiles</code> 跟着列表 UI 能展示多少行走，<code>maxFileBytes</code> 跟着一次捕获能承受多少内存走，<code>diffTimeoutMs</code> 跟着交互能等多久走。把它们当成一组预算一起调，单独调一个只会把压力推到另一个上限上。</p>
+
+<h3 id="dsh-15-5-2-把交付物的定义前移到系统提示词">5.2 把交付物的定义前移到系统提示词</h3>
+
+<p><code>deliverable-file-references</code>（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）不产出任何数据，它只往系统提示词里注册一段指引。</p>
+<p>这段指引同时规定了该做什么和不该做什么。图片用 <code>![说明](&lt;/绝对路径&gt;)</code>，普通文件用 <code>[说明](&lt;/绝对路径&gt;)</code>，路径含空格时用尖括号包起来。不要为了列出改过的源文件而调用 <code>present</code>，那是变更摘要的活。<code>present</code> 留给完整的交付物：图片、Office 文档、表格、幻灯片。提到一个已存在的文件时都链到绝对路径，已知行号可以加 <code>#L24</code> 或 <code>#L24-L30</code>。</p>
+<p>标签的写法也被规定：用文件名或清楚的别名，只在需要区分时补几个父目录，完整路径不进标签；默认只给名字，需要精确位置时在后面加 <code>:24</code> 或 <code>:24–30</code>，不加 <code>#</code> 或 <code>L</code>。</p>
+<p>这段指引把「交付物」这件事前移到模型的行为规范里。系统提示词是模型唯一能看到的规则来源，与其事后从输出里猜哪些是交付物，不如一开始就说清楚哪些是。</p>
+<p>把改过的源文件排除在 <code>present</code> 之外，是为了让两条记录各管一段。源文件的变动由变更摘要回答，交付物由 <code>present</code> 回答。模型如果拿 <code>present</code> 列一遍改动，声明与实测会大面积重合，不一致的信号反而被淹没。</p>
+<p><code>retirement</code> 字段（<code>packages/deliverables/deliverable-file-references/src/index.ts:29</code>）是个好细节。这段指引有名字、有顺序、也有退役文案。宿主换掉了呈现方式，指引就该被明确撤掉，而不是留着一份已经不适用的规则让模型继续照做。退役不是删一段文字，是让模型不再看到一条已经不成立的规则。</p>
+
+<h3 id="dsh-15-5-3-故障注入表">5.3 故障注入表</h3>
+
+<p>验证顺序：先验归属，看账本与规范的边界；再验变更，看两套来源与降级；最后验交付，看声明与实测的一致性。归属错了后面全错，变更错了数字不对，交付错了是呈现问题。</p>
+<p>故障注入的顺序也照这条链来。先让归属失败，确认账本不写；再让变更来源缺一条，确认数字还全；最后让声明指向不存在的文件，确认两条记录都还在。反过来先验交付，归属错了会把后面的现象全带偏。这一层的很多错误是静默的，注入故障比读代码快。</p>
 <table>
   <thead>
     <tr><th scope="col">要验的性质</th><th scope="col">注入方式</th><th scope="col">期望现象</th></tr>
@@ -511,70 +477,19 @@ export function compareText(before: string | null, after: string | null, timeout
       <tr><td>移动算两次</td><td>移动一个文件</td><td>源删除 + 目标新增各一条</td></tr>
   </tbody>
 </table>
-<p>验证顺序：先验<strong>归属</strong>（账本与规范的边界），再验<strong>变更</strong>（两套来源与降级），最后验<strong>交付</strong>（声明与实测的一致性）。归属错了后面全错，变更错了数字不对，交付错了是呈现问题。</p>
-<p>其中两条最好做成自动化回归，因为它们是<strong>静默失败</strong>：</p>
+<p>其中两条最好做成自动化回归，因为它们是静默失败：</p>
 <ul>
-<li><strong>空操作不产生记录</strong>：文件工具写一遍相同内容，摘要里的文件数必须不变。</li>
-<li><strong>声明与实测可以不一致</strong>：模型 <code>present</code> 一个不存在的文件，两条记录都必须还在。</li>
+<li>空操作不产生记录：文件工具写一遍相同内容，摘要里的文件数必须不变。</li>
+<li>声明与实测可以不一致：模型 <code>present</code> 一个不存在的文件，两条记录都必须还在。</li>
 </ul>
-<p>这两条坏了不会报错，只会<strong>给你一个看起来正常的数字</strong>。别的性质坏了会抛异常，这两条坏了只会让人相信一个假账。</p>
+<p>这两条坏了不会报错，只会给你一个看起来正常的数字。别的性质坏了会抛异常，这两条坏了只会让人相信一个假账。</p>
 
-<h2 id="dsh-15-7-还能接什么-产出物可以挂在哪儿">七、还能接什么：产出物可以挂在哪儿</h2>
+<h2 id="dsh-15-6-结语-信模型说的-还是信磁盘上算出来的">六、结语：信模型说的，还是信磁盘上算出来的</h2>
 
-<h3 id="dsh-15-7-1-包-入口与三个上限">7.1 包、入口与三个上限</h3>
-
-<p>产出物这一层由 <code>packages/deliverables</code> 下的四个包组成：</p>
-<table>
-  <thead>
-    <tr><th scope="col">包</th><th scope="col">装什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>tool-present</code></td><td>模型声明交付的工具与事件</td></tr>
-      <tr><td><code>workspace-changes</code></td><td>快照、捕获、对比与摘要</td></tr>
-      <tr><td><code>deliverable-file-references</code></td><td>把产出物变成文件引用（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）</td></tr>
-      <tr><td>客户端 <code>ui-deliverables</code></td><td>轮末渲染</td></tr>
-  </tbody>
-</table>
-<p><code>workspace-changes</code> 的入口是 <code>apply(ctx, config)</code>（<code>packages/deliverables/workspace-changes/src/index.ts:97</code>），配置项就是前面提到的三个上限：<code>maxFiles</code>、<code>maxFileBytes</code>、<code>diffTimeoutMs</code>。</p>
-
-<h4 id="dsh-15-7-1-1-交付物怎么变成文件引用">交付物怎么变成文件引用</h4>
-
-<p><code>deliverable-file-references</code>（<code>packages/deliverables/deliverable-file-references/src/index.ts:24</code>）不产出任何数据，它只是<strong>往系统提示词里注册一段指引</strong>。</p>
-<p>这段指引有意思的地方在于它同时规定了<strong>该做什么和不该做什么</strong>：</p>
-<ul>
-<li>图片用 <code>![说明](&lt;/绝对路径&gt;)</code>，普通文件用 <code>[说明](&lt;/绝对路径&gt;)</code>，路径含空格时用尖括号包起来。</li>
-<li><strong>不要为了列出改过的源文件而调用 `present`</strong>——那是变更摘要的活。</li>
-<li><code>present</code> 留给<strong>完整的交付物</strong>：图片、Office 文档、表格、幻灯片。</li>
-<li>提到一个已存在的文件时都要链到绝对路径，已知行号可以加 <code>#L24</code> 或 <code>#L24-L30</code>。</li>
-</ul>
-<p>它还规定<strong>标签的写法</strong>：用文件名或清楚的别名，只在需要区分时补几个父目录，完整路径不进标签；默认只给名字，需要精确位置时在后面加 <code>:24</code> 或 <code>:24–30</code>，<strong>不加 `#` 或 `L`</strong>。</p>
-<p>这一段的价值在于它把「交付物」这件事<strong>前移到了模型的行为规范里</strong>。系统提示词是模型唯一能看到的规则来源，与其事后从它的输出里猜哪些是交付物，不如一开始就说清楚哪些是。</p>
-<p><code>retirement</code> 字段（<code>packages/deliverables/deliverable-file-references/src/index.ts:29</code>）是这一套提示词注册机制的一个好细节：这段指引有名字、有顺序、也有<strong>退役文案</strong>。宿主换掉了呈现方式，这段指引就该被明确地撤掉，而不是留着一份已经不适用的规则让模型继续照做。</p>
-<p>三个上限的共同点是<strong>它们划的是「算」的边界，不是「记」的边界</strong>。文件列表可以截断，摘要的总数永远是全量的；二进制文件不给行，但一定出现在列表里；diff 算不完就给粗粒度，但文件一定在。</p>
-<p>第 03 篇那条不变式在这里换了个说法：写下的是全部事实，露出去的是其中一层。三个上限裁的是露出去的那层，写下去的那层一件没少——想看全部，重算一次即可。</p>
-<p>代价是<strong>算力</strong>：<code>maxFiles</code> 决定要算多少个文件的 diff，<code>maxFileBytes</code> 决定多大的文件要放弃行级对比，<code>diffTimeoutMs</code> 决定单次 diff 能算多久。三个数一起构成这一层的算力预算。</p>
-
-<h2 id="dsh-15-8-自检清单">自检清单</h2>
-
-<ul class="dsh-checklist">
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的会话归属是显式记账的，还是从工作目录推出来的？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>用户改了工作目录的名字，你的历史引用还指得对吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个指向已拥有目录的符号链接，你会不会当成另一个工作区？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>工作目录被移走之后，历史会话还在账上吗？新的会话进得来吗？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的会话列表顺序是手工排的，还是「最近用的在前」这种会变的？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一轮改了几十个文件，你的摘要给的是全量还是显示上限？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的变更检测覆盖非 git 的路径吗？那条路靠什么？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>一个二进制文件改了，你的统计是「没改」还是「数不出来」？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>你的 diff 算超时了，输出是半个结果还是一个明确标注的粗结果？</li>
-<li class="dsh-check"><span class="dsh-check-box" aria-hidden="true"></span>模型说「我改好了」而实际没改，你的系统能看出来吗？</li>
-</ul>
-
-<h2 id="dsh-15-9-小结">小结</h2>
-
-<p>这一层做的就两件事：把「哪几个会话属于同一个目录」写成一条显式的账本，把「这一轮到底动了什么」写成机器算出来的数字。</p>
-<p>最值得学的地方是<strong>归属与实测分离</strong>。归属是显式记账的，成员资格只在写入时校验一次；变更是实测的，两套来源各管一段；交付声明则独立留着，不与实测混为一谈。三者互不覆盖，所以任何一处出问题都看得见。</p>
-<p>最贵的地方是<strong>代价落在看不见的地方</strong>：整文件捕获、轮边界快照、粗对比降级，每一个都是为了「数字可信」付的钱。生产环境里最常见的抱怨——「为什么改个大文件这么慢」「为什么整个文件都显示成改了」——答案都在这一层。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-15-1-这一层解决什么问题-归属-变更与交付三件事">一、这一层解决什么问题：归属、变更与交付三件事</a><a class="reading-toc-link level-2" href="#dsh-15-2-词汇-工作区这一层反复出现的四个词">二、词汇：工作区这一层反复出现的四个词</a><a class="reading-toc-link level-2" href="#dsh-15-3-它怎么工作-从目录账本到轮次摘要">三、它怎么工作：从目录账本到轮次摘要</a><a class="reading-toc-link level-3" href="#dsh-15-3-1-工作区-规范路径上的稳定身份">3.1 工作区：规范路径上的稳定身份</a><a class="reading-toc-link level-4" href="#dsh-15-3-1-1-id-与路径分离">id 与路径分离</a><a class="reading-toc-link level-4" href="#dsh-15-3-1-2-规范路径是唯一性判据">规范路径是唯一性判据</a><a class="reading-toc-link level-4" href="#dsh-15-3-1-3-成员资格-账本为准">成员资格：账本为准</a><a class="reading-toc-link level-3" href="#dsh-15-3-2-账本的四条写操作">3.2 账本的四条写操作</a><a class="reading-toc-link level-4" href="#dsh-15-3-2-1-attach-新会话进账">attach：新会话进账</a><a class="reading-toc-link level-4" href="#dsh-15-3-2-2-insertsessionbefore-显式排序">insertSessionBefore：显式排序</a><a class="reading-toc-link level-4" href="#dsh-15-3-2-3-detach-移出账本">detach：移出账本</a><a class="reading-toc-link level-4" href="#dsh-15-3-2-4-顺序由谁决定">顺序由谁决定</a><a class="reading-toc-link level-4" href="#dsh-15-3-2-5-几条不写日志的门槛">几条不写日志的门槛</a><a class="reading-toc-link level-3" href="#dsh-15-3-3-交付的两条路-声明与实测">3.3 交付的两条路：声明与实测</a><a class="reading-toc-link level-4" href="#dsh-15-3-3-1-presentedfile-模型声明的交付">PresentedFile：模型声明的交付</a><a class="reading-toc-link level-4" href="#dsh-15-3-3-2-workspacechangedfile-一个改动的文件">WorkspaceChangedFile：一个改动的文件</a><a class="reading-toc-link level-4" href="#dsh-15-3-3-3-一轮结束时的摘要">一轮结束时的摘要</a><a class="reading-toc-link level-4" href="#dsh-15-3-3-4-声明与实测怎么对">声明与实测怎么对</a><a class="reading-toc-link level-3" href="#dsh-15-3-4-快照与对比-git-覆盖不到的路">3.4 快照与对比：git 覆盖不到的路</a><a class="reading-toc-link level-4" href="#dsh-15-3-4-1-两套来源">两套来源</a><a class="reading-toc-link level-4" href="#dsh-15-3-4-2-为什么需要整文件捕获">为什么需要整文件捕获</a><a class="reading-toc-link level-4" href="#dsh-15-3-4-3-两套来源怎么合">两套来源怎么合</a><a class="reading-toc-link level-2" href="#dsh-15-4-哪些地方故意不降级-目录没了与算不完时的退让">四、哪些地方故意不降级：目录没了与算不完时的退让</a><a class="reading-toc-link level-3" href="#dsh-15-4-1-目录没了-候选保留-准入收紧">4.1 目录没了：候选保留，准入收紧</a><a class="reading-toc-link level-3" href="#dsh-15-4-2-对比的三个形态与两个降级">4.2 对比的三个形态与两个降级</a><a class="reading-toc-link level-4" href="#dsh-15-4-2-1-超时降级-粗对比">超时降级：粗对比</a><a class="reading-toc-link level-4" href="#dsh-15-4-2-2-捕获的等价判断">捕获的等价判断</a><a class="reading-toc-link level-2" href="#dsh-15-5-代价-产出物这一层的表面症状">五、代价：产出物这一层的表面症状</a><a class="reading-toc-link level-2" href="#dsh-15-6-怎么验证-归属-变更与交付各验一遍">六、怎么验证：归属、变更与交付各验一遍</a><a class="reading-toc-link level-2" href="#dsh-15-7-还能接什么-产出物可以挂在哪儿">七、还能接什么：产出物可以挂在哪儿</a><a class="reading-toc-link level-3" href="#dsh-15-7-1-包-入口与三个上限">7.1 包、入口与三个上限</a><a class="reading-toc-link level-4" href="#dsh-15-7-1-1-交付物怎么变成文件引用">交付物怎么变成文件引用</a><a class="reading-toc-link level-2" href="#dsh-15-8-自检清单">自检清单</a><a class="reading-toc-link level-2" href="#dsh-15-9-小结">小结</a></nav></details></aside>
+<p>这一层收束成三条记录。归属是显式账本，成员资格只在写入时校验一次；变更是实测，两套来源按权威分工；交付声明独立留着，不与实测合并。三者互不覆盖，任何一处出问题都看得见。三条记录都能在轮末被单独查询，也能各自追溯来源。</p>
+<p>工作区的取舍是把身份和路径分开。路径可以规范化、可以消失，身份不能跟着漂；变更可以由 git 和整文件捕获拼出来，但不允许把模型的自我陈述当成其中一套来源；算不完就退到粗结果，不装成精确。可逆体现在 detach 不删日志、目录消失不剪候选、粗对比不伪装精确，这三处都给下一次操作留了回头路。代价落在看不见的地方：整文件捕获、轮边界快照、粗对比降级，每一个都是为了数字可信付的钱。生产环境里「为什么改个大文件这么慢」「为什么整个文件都显示成改了」，答案都在这一层。</p>
+<p>换到自己的 Agent 运行时，有一个问题值得先回答：你的交付物判定，是信模型说的，还是信磁盘上算出来的？模型在最后一段话里说「报告已写入 <code>report.md</code>」，你的系统会不会真的去 <code>stat</code> 一次，或者用一条独立的变更记录回答它？如果两条路只剩一条，你丢掉的是哪一种失败信号？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#dsh-15-1-工作区是身份-不是路径">一、工作区是身份，不是路径</a><a class="reading-toc-link level-3" href="#dsh-15-1-1-id-是-uuid-路径才是路径">1.1 id 是 uuid，路径才是路径</a><a class="reading-toc-link level-3" href="#dsh-15-1-2-唯一性等于规范路径字符串相等">1.2 唯一性等于规范路径字符串相等</a><a class="reading-toc-link level-3" href="#dsh-15-1-3-成员资格只认账本">1.3 成员资格只认账本</a><a class="reading-toc-link level-3" href="#dsh-15-1-4-四条写操作-各有各的失败语义">1.4 四条写操作，各有各的失败语义</a><a class="reading-toc-link level-2" href="#dsh-15-2-一轮改了哪些文件-由两套来源算出来">二、一轮改了哪些文件，由两套来源算出来</a><a class="reading-toc-link level-3" href="#dsh-15-2-1-git-快照管得到的那一半">2.1 git 快照管得到的那一半</a><a class="reading-toc-link level-3" href="#dsh-15-2-2-整文件捕获补上另一半">2.2 整文件捕获补上另一半</a><a class="reading-toc-link level-3" href="#dsh-15-2-3-合并规则按-谁更权威-划">2.3 合并规则按「谁更权威」划</a><a class="reading-toc-link level-3" href="#dsh-15-2-4-摘要-列表可以截断-账不能截断">2.4 摘要：列表可以截断，账不能截断</a><a class="reading-toc-link level-2" href="#dsh-15-3-声明与实测之间隔着一次-stat">三、声明与实测之间隔着一次 stat</a><a class="reading-toc-link level-3" href="#dsh-15-3-1-presentedfile-不等于交付">3.1 PresentedFile 不等于交付</a><a class="reading-toc-link level-3" href="#dsh-15-3-2-两条路都留着-差距才是信号">3.2 两条路都留着，差距才是信号</a><a class="reading-toc-link level-2" href="#dsh-15-4-目录没了-账本还在-退让的边界">四、目录没了，账本还在：退让的边界</a><a class="reading-toc-link level-3" href="#dsh-15-4-1-候选保留-准入收紧">4.1 候选保留，准入收紧</a><a class="reading-toc-link level-3" href="#dsh-15-4-2-算不完就退到粗结果">4.2 算不完就退到粗结果</a><a class="reading-toc-link level-3" href="#dsh-15-4-3-三处刻意不一致与代价">4.3 三处刻意不一致与代价</a><a class="reading-toc-link level-2" href="#dsh-15-5-三个上限与一张故障注入表">五、三个上限与一张故障注入表</a><a class="reading-toc-link level-3" href="#dsh-15-5-1-三个上限划的是算力-不是账本">5.1 三个上限划的是算力，不是账本</a><a class="reading-toc-link level-3" href="#dsh-15-5-2-把交付物的定义前移到系统提示词">5.2 把交付物的定义前移到系统提示词</a><a class="reading-toc-link level-3" href="#dsh-15-5-3-故障注入表">5.3 故障注入表</a><a class="reading-toc-link level-2" href="#dsh-15-6-结语-信模型说的-还是信磁盘上算出来的">六、结语：信模型说的，还是信磁盘上算出来的</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/deepseek-harness-14-context-budget/"><small>← 上一篇</small><span>上下文预算与压缩</span></a></div><div><a href="/2026/12/25/deepseek-harness-16-persistence-backends/"><small>下一篇 →</small><span>存储与后端</span></a></div><a class="article-series-return" href="/categories/deepseek-harness/">返回DeepSeek Harness 源码手记 ↗</a><a class="article-series-return article-series-glossary" href="/categories/deepseek-harness/glossary/">查术语表 ↗</a></nav>
   </article>

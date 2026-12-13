@@ -1,112 +1,62 @@
 ---
 title: 一次远程调用的九道闸门
-desc: DeepSeek Harness 源码手记第 23 篇：Typert 网关怎么把一个类型化调用从 Client 送到 Host——描述符解析、参数校验、访问控制、身份解析、方法派发、结果编码，每一道闸门各拦什么。
+desc: DeepSeek Harness 源码手记第 23 篇：一次类型化调用从 Client 到 Host 要过九道闸门——描述符从哪来，参数怎么校验，访问控制为什么排在身份解析之前，流与一元、上行与取消各自守哪条边界。
 date: 2027-01-01
 section: 源码手记
 slug: remote-call
 ---
 
-> **接哪条线**：这一辑前三篇分别讲了契约层的词汇、注册表的保管、装载器的收养。这一篇把它们合起来：**一个调用从浏览器发出到 Host 业务方法返回，中间经过哪几道闸门，每道闸门各拦什么。** 对象是 `packages/api/gateway/`，核心文件一千七百多行，它是整套类型系统的兑现点。
->
-> **读完能回答**：九道闸门的顺序为什么是这个顺序，访问控制为什么必须排在身份解析之前；严格定义被撤销之后为什么不许退回宽松路径；资源是怎么从参数里算出来的，算不出来时为什么必须拒绝；provider 自己抛的业务错误码为什么能原样过到客户端。
->
-> **下一篇**：全系列到这里收尾。第四辑五篇合起来给的是一套完整的方法——**把类型当契约，在编译期固化，在运行期逐层守住**：契约怎么生成（19）、契约由什么词组成（20）、产物怎么保管（21）、产物怎么被发现（22）、一次调用怎么走完（23）。读完这一辑，你能在 `packages/typert/` 下的任何一个包里指出它属于哪一层，也能说出它拒绝了什么。
+远程调用的麻烦不在把对象变成 JSON。一个请求从 Client 发出，可能因为四种互不相干的原因失败：参数不合法、provider 没部署、调用方没有权限、方法根本不存在。这四种失败属于四个维度，处置方式也不同。参数错误要能定位到字段，部署问题要指向缺失的服务，权限问题要给出被拒的资源，代码问题要指向过期的描述符。把它们压成一个 `internal error`，排障就从看错误码变成读堆栈。
 
-## 一、这一层解决什么问题：一次远程调用难在哪
+九道检查因此排成一条线，顺序本身就是规则。挪动任意两道，放行与拒绝的结果就会变。最典型的一处是访问控制与身份解析。`agentId` 在 wire 上是一个字符串，在 Host 侧要经 lookup 变成活的 Agent。先解析再判权限，一次注定被拒的调用已经碰过 provider；先判权限，用的是原始 `agentId`，被拒时什么都没激活。
 
-先说清问题。
+网关在 `packages/api/gateway/`，核心文件一千七百多行，是整套类型系统的兑现点。它以 Cordis 服务 `ctx.typertGateway` 存在，读注册表的四张表：`ctx.typert.local` 里的描述符、`lookups` 里的 provider、`contexts` 里的适配器、`resources` 里的默认规则。它只读，不写。判定委托给 `ctx.remoteAccess.decide`，资源解析留在网关这一侧。Client 侧的代码在 `packages/api/gateway/src/client/`，两边通过一条不假设物理载体的调用面连接。
 
-一次类型化调用要过九道闸门：
+这一篇追一次类型化调用的完整执行流：从描述符解析进去，经过参数精确匹配、JSON 解码、访问控制、接收者 Context、服务实例、参数解析，最后停在方法派发与结果编码。失败路径写得比成功路径细，因为九道闸门的价值都体现在它们拒绝什么、拒绝时留下什么。
+
+## 一、九道闸门各自拦什么
+
+网关手里的第一样东西是调用描述符。它不走 wire，wire 上只有 endpoint 与具名 args；描述符留在两端本地，描述方法被开放之后的全部信息：参数、codec、接收者模式、取消槽位。描述符从哪来，决定了这次调用能有多强的校验。
 
 ![一次远程调用的九道闸门](figs/dsh-typert-gateway-gates.svg)
 
-每一道都可能在某个维度上失败，而**不同维度需要不同的处置**。参数不合法是可预期的客户端错误；provider 不可用是部署问题；访问被拒是权限问题；方法不存在是代码问题。
+### 1.1 描述符只有两个来源
 
-难点在于：**这些检查的顺序不能随便排。** 顺序错了，症状就会跑到不该出现的地方。
-
-举两个具体的例子。
-
-**第一个：访问控制必须排在身份解析之前。**
-
-一次调用带一个 `agentId` 参数，它是个 lookup——需要查 provider 才能变成活的 Agent 对象。这个 Agent 对象属于某个 session，而访问控制要判「这个调用方能不能碰这个 session」。
-
-那么顺序该怎样？
-
-- **先解析身份，再判访问**：查 provider 拿到 Agent 对象 → 读出它属于哪个 session → 判定。结果是：一次**注定被拒**的调用，仍然触发了 provider 的查找。
-- **先判访问，再解析身份**：从原始 wire 值读出 session 身份（`agentId` 本身就是 session 身份）→ 判定 → 拒绝。**被拒的调用没有激活任何东西。**
-
-源码的注释写得很直白：
-
-```ts
-// packages/api/gateway/src/index.ts:779
-// Access precedes lookup resolution, so a refused call activates nothing.
-```
-
-**第二个：严格定义被撤销之后，不许降级。**
-
-第 21 篇讲过 `hasSeen()` 这个只增不减的历史集。网关这里是它的用武之地：
-
-```ts
-// packages/api/gateway/src/index.ts:855
-private resolveDescriptor(namespace: string, method: string, endpoint: string): InvocationDescriptor {
-  const strict = this.ctx.typert.local.get(endpoint)
-  if (strict !== undefined) return strict
-  if (this.ctx.typert.local.hasSeen(endpoint)) {
-    throw new TypertGatewayError(
-      'gateway/definition-unavailable',
-      endpoint,
-      'its strict definition was withdrawn and SRC fallback is forbidden',
-    )
-  }
-  return this.resolveSrcDescriptor(namespace, method, endpoint)
-}
-```
-
-**端点曾经有过严格定义，就永远不许退回宽松路径。** 否则一次热重载就会把类型化调用悄悄降级成只保证 JSON 安全的调用——而且没有任何地方会报。
-
-## 二、词汇：闸门、调用描述符与端点
-
-闸门、描述符、Principal、资源、lookup、codec 是同一批词，先看它们在这条链路上各管哪一段（完整定义见[术语表](/categories/deepseek-harness/glossary/)）。
-
-| 词 | 一句话 |
-| --- | --- |
-| 闸门 | 一次调用通过的一道检查；九道闸门的顺序不能随便排 |
-| 调用描述符 | 一个方法被开放之后本地反射出来的全部信息；它留在两端本地，不过 wire |
-| Principal | 调用方的身份；由连接层在 Peer 创建时固定，任何 wire 字段都设置不了它 |
-| 资源 | 一次调用碰到的、可以被授权的东西；算不出来时必须拒绝 |
-| lookup | Host 对象在 wire 上的一层身份；身份在访问控制之后才解析 |
-| codec | 一个边界值怎么被校验与转换的契约；`strict` 与 `src-json` 是两条路径的分界 |
-
-九道闸门都在 `prepareInvocation` 里排成一条直线。顺序本身是一条规则——挪动任何两道，拒绝与放行的结果就会变。
-
-## 三、它怎么工作：从描述符到方法派发
-
-### 3.1 描述符的两个来源与三道锁
-
-#### 严格定义与 SRC 兜底
-
-网关找描述符有两条路。
-
-**第一条是严格定义**——第 22 篇那套装载器注册进来的产物。它来自编译期固化的类型，带完整的参数描述、codec、scope、取消槽位。
-
-**第二条是源码兜底**（SRC）。有些包没有走完整的生成流程——比如手写了一个 `@Remote` 标记的方法，但没产出 `./typert` 产物。网关扫一遍所有活的服务类，找上面挂的 `typertRemote` 绑定：
+一条来自装载器注册的生成产物。它由编译期固化的类型生成，带完整的参数描述、codec、scope 与取消槽位。另一条是源码兜底，简称 SRC。有些包挂了 `@Remote` 标记，却没产出 `./typert`。网关扫一遍所有活的服务类，从 `ctx.reflect.props` 里取类型为 `service` 的项，再读它们身上的 `typertRemote` 绑定：
 
 ```ts
 // packages/api/gateway/src/index.ts:378
 private collectSrcClaims(): ReadonlySet<string> {
 ```
 
-扫的是 `ctx.reflect.props` 里类型为 `service` 的服务，取出它们的 `typertRemote` 绑定。
+SRC 的描述符是弱的。它从 JavaScript 签名里读参数名，编译之后可选性已经消失，所以它只能保证输入是 JSON 安全值，恢复不了结构类型。
+
+参数匹配按描述符的字段集精确比对（`packages/api/gateway/src/index.ts:1607`）。多一个字段、少一个字段、args 不是 plain object，都报 `gateway/arguments-invalid`。少字段有一个例外：
+
+```ts
+// packages/api/gateway/src/index.ts:1623
+const acceptsMissing = new Set(descriptor.parameters
+  .filter(parameter => parameter.source === 'json'
+    && (parameter.acceptsUndefined === true || parameter.codec.mode === 'src-json'))
+  .map(parameter => parameter.wire))
+```
+
+能省的只有两种：显式声明了 `T | undefined` 的 JSON 参数，以及 SRC 路径的全部 JSON 参数。第二种是必须的，SRC 看不出哪个参数可选，只能全放。lookup 身份永远不可省，它没有 `acceptsUndefined` 这一条。
+
+SRC 的描述符还固定带一个 codec：
+
+```ts
+// packages/api/gateway/src/index.ts:155
+const SRC_JSON_CODEC: TypertCodec = { mode: 'src-json' }
+```
+
+整个网关里只有这个常量是 `src-json`。装载器的 manifest 校验只接受 strict codec，所以 `src-json` 只能从 SRC 这条路进来。这是两条路径在类型上的分界。
 
 ![两个描述符来源与三道锁](figs/dsh-typert-descriptor-sources.svg)
 
-**这条路的产物是弱的。** SRC 的描述符从 JavaScript 签名里读参数名——它看不到哪些参数是可选的，因为编译后可选性信息已经没了。所以它只能保证输入是 JSON 安全值，恢复不了结构类型。
+### 1.2 兜底路径有三道锁
 
-#### 兜底路径的三道锁
-
-SRC 路径不是随便就能走的。
-
-**第一道：端点必须唯一。**
+SRC 不是想走就能走。第一道锁是端点唯一：
 
 ```ts
 // packages/api/gateway/src/index.ts:888
@@ -119,46 +69,25 @@ if (candidates.length > 1) {
 }
 ```
 
-**多个活服务导出同一个端点 → 拒绝。** 错误信息把冲突的服务名都列出来。
+两个活服务导出同一个端点，直接拒绝，错误信息把冲突的服务名都列出来。第二道锁是历史集：端点见过严格定义之后，SRC 兜底被永久关闭，细节放在 2.3。第三道锁就是上面那个 codec，SRC 只能产出 `src-json`，而类型化注册表不收 `src-json`。三道锁合起来的意思是：兜底路径存在，但它进不了 strict 的世界。
 
-**第二道：见过严格定义就不许降级。** 就是上面那段 `hasSeen` 检查。
+### 1.3 九道闸门按顺序走
 
-**第三道：SRC 描述符的 codec 是 `src-json`。**
+`prepareInvocation`（`packages/api/gateway/src/index.ts:770`）把一次请求变成一份可以直接调的调用。九道闸门依次是：
 
-```ts
-// packages/api/gateway/src/index.ts:155
-const SRC_JSON_CODEC: TypertCodec = { mode: 'src-json' }
-```
+| # | 闸门 | 入口 | 拒绝时 |
+| --- | --- | --- | --- |
+| 1 | peer 还活着 | `assertPeerLive`（`packages/api/gateway/src/index.ts:1283`） | peer 已 dispose |
+| 2 | 找到描述符 | `resolveDescriptor`（`packages/api/gateway/src/index.ts:855`） | 定义不可用、端点歧义 |
+| 3 | args 精确匹配 | `assertExactArguments`（`packages/api/gateway/src/index.ts:1607`） | 多字段、少字段、非 plain object |
+| 4 | JSON 参数解码 | `decode`（`packages/api/gateway/src/index.ts:1657`） | 边界校验失败 |
+| 5 | 访问控制 | `packages/api/gateway/src/index.ts:783` | `remote-access/denied`、`resource-invalid` |
+| 6 | 接收者 Context | `resolveReceiverContext`（`packages/api/gateway/src/index.ts:991`） | context 不可用、provider 不匹配 |
+| 7 | 服务实例 | `packages/api/gateway/src/index.ts:807` | 服务不可用、绑定不合法 |
+| 8 | 参数解析 | `resolveParameter`（`packages/api/gateway/src/index.ts:1039`） | lookup 不可用、查不到、provider 抛错 |
+| 9 | 方法与派发 | `packages/api/gateway/src/index.ts:836` | 方法不存在 |
 
-整个网关里只有这一个常量是 `src-json` 的 codec，它专供 SRC 路径使用。第 22 篇讲过：装载器只接受 strict codec。**所以 `src-json` 只能从 SRC 这条路进来**——这是两条路径在类型上的分界。
-
-#### 参数的省略规则
-
-`assertExactArguments`（`packages/api/gateway/src/index.ts:1607`）检查 args 与描述符的字段集是否精确匹配。多一个字段、少一个字段，都报 `gateway/arguments-invalid`。
-
-但「少一个字段」有个例外：
-
-```ts
-// packages/api/gateway/src/index.ts:1623
-const acceptsMissing = new Set(descriptor.parameters
-  .filter(parameter => parameter.source === 'json'
-    && (parameter.acceptsUndefined === true || parameter.codec.mode === 'src-json'))
-  .map(parameter => parameter.wire))
-```
-
-**两种参数可以省**：显式声明了 `T | undefined` 的 JSON 参数，以及 SRC 路径的全部 JSON 参数。
-
-第二个是必须的——SRC 从 JavaScript 签名里读参数名，看不出哪个可选，所以只能全放。注释说得很清楚：
-
-> A JSON field may be omitted when the strict descriptor declares absence, and always under SRC.
-
-而 **lookup 身份永远不可省**——它没有 `acceptsUndefined` 这一条。
-
-### 3.2 九道闸门：从 peer 存活到方法派发
-
-网关的核心是 `prepareInvocation`（`packages/api/gateway/src/index.ts:770`）。它把一次请求变成一份「可以直接调」的调用。
-
-#### 第一步：peer 还活着吗
+第一道在最前面，理由很朴素：
 
 ```ts
 // packages/api/gateway/src/index.ts:775
@@ -166,17 +95,9 @@ const endpoint = endpointOf(request.namespace, request.method)
 assertPeerLive(request.peer, endpoint)
 ```
 
-`assertPeerLive`（`packages/api/gateway/src/index.ts:1283`）检查 peer 有没有被 dispose。**这一步在最前面**——对一个已经断开的连接做后面的检查全是浪费。
+对一个已经断开的连接做后面八道检查全是浪费。`assertPeerLive`（`packages/api/gateway/src/index.ts:1283`）只查 peer 有没有被 dispose。
 
-#### 第二步：描述符
-
-就是 2.1 节的 `resolveDescriptor`。
-
-#### 第三步：args 与描述符精确匹配
-
-`assertExactArguments`。多字段、少字段、args 不是 plain object，都在这一步被拒。
-
-#### 第四步：JSON 参数解码
+第四道的解码顺序有讲究：
 
 ```ts
 // packages/api/gateway/src/index.ts:1657
@@ -198,26 +119,161 @@ function decode(codec: TypertCodec, value: unknown, endpoint: string, field: str
 }
 ```
 
-**strict codec 先 parse，再做 JSON 安全检查。** 顺序有讲究：parse 之后的对象是 Zod 构造出来的，天然是 plain 的；反过来先查 JSON 安全再 parse，等于让 Zod 收到一个可能有原型的对象。
+strict codec 先 parse，再做 JSON 安全检查。parse 之后的对象是 Zod 构造出来的，天然是 plain 的；反过来先查 JSON 安全再 parse，等于让 Zod 收到一个可能有原型的对象。`assertJsonValue` 是第 20 篇那套边界的运行时版本，非有限数、非 plain 原型、循环引用、稀疏数组、装饰过的数组都不行。
 
-`assertJsonValue` 是第 20 篇那套边界的运行时版本，规则一致：非有限数、非 plain 原型、循环引用、稀疏数组、装饰过的数组都不行。
-
-![参数解析的两条路](figs/dsh-typert-parameter-paths.svg)
-
-**只有 JSON 参数走这一步。** lookup 身份保持 wire 原值：
+只有 JSON 参数走这一步。lookup 身份保持 wire 原值：
 
 ```ts
 // packages/api/gateway/src/index.ts:1652
 entries.push([parameter.wire, parameter.source === 'json' ? decode(parameter.codec, value, endpoint, parameter.wire) : value])
 ```
 
-注释说得很清楚：
+身份在访问控制之前不解码，因为访问控制要用的正是那个原始 wire 值。
 
-> Lookup and Context identities keep their wire values; dispatch decodes and resolves them only after the access check.
+![参数解析的两条路](figs/dsh-typert-parameter-paths.svg)
 
-**身份在访问控制之前不解码。** 因为访问控制要用的正是那个原始 wire 值。
+第六道处理作用域方法。direct 方法直接返回网关自己的 ctx：
 
-#### 第五步：访问控制
+```ts
+// packages/api/gateway/src/index.ts:996
+if (descriptor.invocation.kind === 'direct') return this.ctx
+```
+
+context 方法要按 wire 身份找活的 Host Context：
+
+```ts
+// packages/api/gateway/src/index.ts:1000
+const provider = this.ctx.typert.contexts.getHost(invocation.context)
+if (provider === undefined) {
+  throw new TypertGatewayError('gateway/context-unavailable', endpoint, ...)
+}
+```
+
+找到之后还要比一次：
+
+```ts
+// packages/api/gateway/src/index.ts:1008
+if (provider.wire !== invocation.wire
+  || (invocation.codec.mode === 'strict' && provider.wireTypeSymbol !== invocation.codec.wireTypeSymbol)) {
+  throw new TypertGatewayError('gateway/provider-mismatch', endpoint, ...)
+}
+```
+
+provider 的 wire 字段名与类型符号必须与描述符一致。这条挡的是编译期描述符说字段叫 `sessionId`、运行时 provider 说叫 `sessionID` 的错位；对不上时查找会失败，或者查到错的东西。只有 strict codec 才比类型符号，SRC 的 `src-json` 没有符号可比。
+
+第七道取服务实例：
+
+```ts
+// packages/api/gateway/src/index.ts:807
+const receiver: unknown = receiverContext.get(descriptor.service)
+if (!isObject(receiver)) {
+  throw new TypertGatewayError('gateway/service-unavailable', endpoint, ...)
+}
+validateBinding(receiver, descriptor.service, descriptor.namespace, endpoint)
+```
+
+服务要活着，服务上的 `typertRemote` 绑定还要与描述符的 namespace 一致。
+
+第八道并行解析所有参数：
+
+```ts
+// packages/api/gateway/src/index.ts:815
+const args = await Promise.all(descriptor.parameters.map(parameter =>
+  this.resolveParameter(parameter, validated, endpoint)))
+```
+
+`resolveParameter`（`packages/api/gateway/src/index.ts:1039`）里的判定链分得很细：
+
+| 情况 | 错误码 |
+| --- | --- |
+| lookup 参数没有 provider key | `gateway/lookup-unavailable` |
+| provider 不存在 | `gateway/lookup-unavailable` |
+| provider 与严格定义不匹配 | `gateway/provider-mismatch` |
+| provider 抛错 | `gateway/lookup-failed` |
+| provider 解析出 `undefined` | `gateway/lookup-not-found` |
+
+provider 不存在是部署问题，没注册；provider 解析不出是数据问题，那个身份不存在。诊断时差别很大。provider 自己抛错时有一段特殊处理：
+
+```ts
+// packages/api/gateway/src/index.ts:1080
+} catch (cause) {
+  if (remoteErrorOf(cause) !== undefined) throw cause
+  throw new TypertGatewayError('gateway/lookup-failed', endpoint, ...)
+}
+```
+
+领域自己定义的 `RemoteError` 原样透传，不被网关的通用码盖掉。
+
+第九道找方法：
+
+```ts
+// packages/api/gateway/src/index.ts:836
+const implementation = descriptor.implementation ?? descriptor.method
+const method: unknown = Reflect.get(callReceiver, implementation)
+if (typeof method !== 'function') {
+  throw new TypertGatewayError('gateway/method-unavailable', endpoint, ...)
+}
+```
+
+`implementation` 是导出名是别名时真正被调用的服务成员。`callReceiver` 的构造是这一层最巧妙的一处：
+
+```ts
+// packages/api/gateway/src/index.ts:835
+const callReceiver = receiverContext.extend({ invocation }).get(descriptor.service) as object
+```
+
+方法跑在一个绑定了这次调用的 Service 视图上。Cordis 把 `this.ctx` 重绑到访问它的 Context，于是 `this.ctx.invocation` 就是这次调用，参数列表里什么都不用加。业务方法的签名里不会出现 `invocation`，需要 principal 时调 `principalOf(this.ctx.invocation)`。
+
+![网关的失败码表](figs/dsh-typert-gateway-errors.svg)
+
+### 1.4 结果编码在派发之后
+
+一元结果走 `encodeRpcResult`（`packages/api/gateway/src/index.ts:1100`），按描述符的结果 codec 处理字节。真正干活的是 `encodeRuntimeResult`（`packages/api/gateway/src/index.ts:1112`）。
+
+它先调一次 `toJSON`：
+
+```ts
+// packages/api/gateway/src/index.ts:1122
+if (input !== null && typeof input === 'object' && !(input instanceof Uint8Array)) {
+  const toJSON: unknown = Reflect.get(input, 'toJSON')
+  if (typeof toJSON === 'function') value = Reflect.apply(toJSON, input, [key])
+}
+```
+
+遍历字段时跳过 `toJSON` 本身：
+
+```ts
+// packages/api/gateway/src/index.ts:1141
+if (key === 'toJSON' && typeof item === 'function') continue
+```
+
+`toJSON` 不会被调用两次。第一次按 JSON 语义拿值，第二次如果还把它当普通字段，序列化出去的就是函数本身。
+
+`__proto__` 用 `Object.defineProperty` 定义：
+
+```ts
+// packages/api/gateway/src/index.ts:1143
+if (key === '__proto__') Object.defineProperty(fields, key, { value: extracted, enumerable: true })
+```
+
+直接赋值 `fields['__proto__'] = x` 会触发原型链设置，`defineProperty` 只是定义一个普通的、可枚举的自有属性。这是一个真实的原型污染防护点。含 `Uint8Array` 的结果另有字节通道，把子树投影成 JSON 元数据，再把字节视图记到一条相对路径上。
+
+## 二、顺序、资源、降级与通道各有一条硬规则
+
+九道闸门里，有四处的顺序或取舍值得单独拆开。前两处管的是拒绝之后留下什么，后两处管的是哪条语义不许被混用。
+
+### 2.1 访问控制必须排在身份解析之前
+
+一次调用带一个 `agentId` 参数，它是 lookup，需要查 provider 才能变成活的 Agent 对象。这个 Agent 属于某个 session，访问控制要判「调用方能不能碰这个 session」。
+
+两种顺序的后果完全不同。先解析身份，再判访问：查 provider 拿到 Agent，读出它属于哪个 session，再判定。一次注定被拒的调用，仍然触发了 provider 的查找。先判访问，再解析身份：从原始 wire 值读出 session 身份，判定，拒绝。源码注释只写了一行：
+
+```ts
+// packages/api/gateway/src/index.ts:779
+// Access precedes lookup resolution, so a refused call activates nothing.
+```
+
+落在代码里是这样：
 
 ```ts
 // packages/api/gateway/src/index.ts:783
@@ -246,161 +302,31 @@ if (request.peer.principal.kind !== 'owner') {
 }
 ```
 
-三件事值得注意：
+owner 直接跳过：它代表 Host 本身，不参与调用方身份判定。非 owner 的判定输入是 `args: validated`，也就是解码之后的 JSON 参数；lookup 身份参数还没解析，资源读取用的是 wire 原值。
 
-![网关的失败码表](figs/dsh-typert-gateway-errors.svg)
+这个顺序把「拒绝」和「副作用」分开。被拒的调用不该留下痕迹，provider 的查找可能打日志、可能触发懒加载、可能碰别的资源。把它放到访问控制之后，拒绝就真的只是拒绝。代价是资源读取函数只能拿 wire 上有的东西。session 身份如果藏在某个对象的深层字段里，得靠 `resources` 读取函数或默认 field 规则把它提出来，不能指望解析之后再算。
 
-**第一，owner 直接跳过。** `principal.kind !== 'owner'` 才判。owner 是这台 Host 的主人，不需要被判。
+### 2.2 资源算不出来就拒绝
 
-**第二，资源算不出来 = 拒绝。** `resources === undefined` 时判定是 `deny`，理由 `resource-invalid`。
-
-**这是第 20 篇那条警告的兑现**：「访问控制从不检查被遗漏的资源」。资源算不出来时，正确的处置是**拒绝**，不是当成 global 放过去。
-
-**第三，判定用的是已校验的参数。** `args: validated` 传的是 decode 之后的值。
-
-#### 第六步：接收者的 Context
-
-`resolveReceiverContext`（`packages/api/gateway/src/index.ts:991`）处理作用域方法：
-
-```ts
-// packages/api/gateway/src/index.ts:996
-if (descriptor.invocation.kind === 'direct') return this.ctx
-```
-
-**direct 方法直接返回网关自己的 ctx。** 作用域方法要按 wire 身份找活的 Host Context：
-
-```ts
-// packages/api/gateway/src/index.ts:1000
-const provider = this.ctx.typert.contexts.getHost(invocation.context)
-if (provider === undefined) {
-  throw new TypertGatewayError('gateway/context-unavailable', endpoint, ...)
-}
-```
-
-然后是**一致性检查**：
-
-```ts
-// packages/api/gateway/src/index.ts:1008
-if (provider.wire !== invocation.wire
-  || (invocation.codec.mode === 'strict' && provider.wireTypeSymbol !== invocation.codec.wireTypeSymbol)) {
-  throw new TypertGatewayError('gateway/provider-mismatch', endpoint, ...)
-}
-```
-
-**provider 的 wire 字段名与类型符号必须与描述符一致。**
-
-这条检查防的是一类很难查的故障：描述符是编译期生成的（说 wire 字段叫 `sessionId`），provider 是运行时注册的（说自己叫 `sessionID`）。两边对不上时，**查找会失败或者查到错的东西**。
-
-注意条件里的 `parameter.codec.mode === 'strict'`——只有 strict codec 才比类型符号。SRC 路径的 codec 是 `src-json`，没有类型符号可比。
-
-#### 第七步：服务实例
-
-```ts
-// packages/api/gateway/src/index.ts:807
-const receiver: unknown = receiverContext.get(descriptor.service)
-if (!isObject(receiver)) {
-  throw new TypertGatewayError('gateway/service-unavailable', endpoint, ...)
-}
-validateBinding(receiver, descriptor.service, descriptor.namespace, endpoint)
-```
-
-两件事：**服务得活着**（否则 `gateway/service-unavailable`），**绑定得合法**（`validateBinding` 检查服务上的 `typertRemote` 绑定与描述符的 namespace 一致）。
-
-#### 第八步：参数解析
-
-```ts
-// packages/api/gateway/src/index.ts:815
-const args = await Promise.all(descriptor.parameters.map(parameter =>
-  this.resolveParameter(parameter, validated, endpoint)))
-```
-
-**并行解析所有参数。** 每个 lookup 参数独立解析，互不依赖。
-
-`resolveParameter`（`packages/api/gateway/src/index.ts:1039`）里的判定链：
-
-| 情况 | 错误码 |
-| --- | --- |
-| lookup 参数没有 provider key | `gateway/lookup-unavailable` |
-| provider 不存在 | `gateway/lookup-unavailable` |
-| provider 与严格定义不匹配 | `gateway/provider-mismatch` |
-| provider 抛错 | `gateway/lookup-failed` |
-| provider 解析出 `undefined` | `gateway/lookup-not-found` |
-
-**「provider 不存在」与「provider 解析不出」是两个不同的错误码。** 前者是部署问题（没注册），后者是数据问题（那个身份不存在）。诊断时差别很大。
-
-而 provider 抛错时有一段特殊处理：
-
-```ts
-// packages/api/gateway/src/index.ts:1080
-} catch (cause) {
-  if (remoteErrorOf(cause) !== undefined) throw cause
-  throw new TypertGatewayError('gateway/lookup-failed', endpoint, ...)
-}
-```
-
-**provider 自己抛的 `RemoteError` 原样透传，不被包装。** 第 20 篇讲过：领域可以往 `RemoteErrorDetailsMap` 里并自己的码，码与抛错处在一起。这个透传让那个约定成立——否则领域精心定义的错误码会被网关的通用码盖掉。
-
-#### 第九步：方法与派发
-
-```ts
-// packages/api/gateway/src/index.ts:836
-const implementation = descriptor.implementation ?? descriptor.method
-const method: unknown = Reflect.get(callReceiver, implementation)
-if (typeof method !== 'function') {
-  throw new TypertGatewayError('gateway/method-unavailable', endpoint, ...)
-}
-```
-
-`implementation` 是「导出名是别名时真正被调用的服务成员」——第 20 篇讲过这个字段。
-
-而 `callReceiver` 的构造是这一层最巧妙的一处：
-
-```ts
-// packages/api/gateway/src/index.ts:835
-const callReceiver = receiverContext.extend({ invocation }).get(descriptor.service) as object
-```
-
-源码注释解释了这个技巧：
-
-> The method runs on a Service view bound to a Context carrying this call: Cordis rebinds `this.ctx` to the accessing Context, so `this.ctx.invocation` is this call and nothing travels through the parameter list.
-
-**`this.ctx.invocation` 是通过 Context 扩展传进去的，不是通过参数列表。**
-
-这就是第 20 篇讲的那个约定——`RemoteInvocation` 里说的：「Gateway derives the receiver from a Context that carries it, so no parameter is injected and nothing crosses the wire」。
-
-**业务方法的签名里因此不会出现 `invocation` 参数。** 它通过 `this.ctx.invocation` 拿——如果它需要 principal，就调 `principalOf(this.ctx.invocation)`。
-
-### 3.3 资源怎么算出来
-
-`callResources`（`packages/api/gateway/src/access.ts:40`）是访问控制的输入。它算的是「这次调用碰了哪些资源」。
+访问控制的输入由 `callResources`（`packages/api/gateway/src/access.ts:40`）算出。它回答的是「这次调用碰了哪些资源」。
 
 ![资源从哪来：三个来源，后者覆盖前者](figs/dsh-typert-resource-sources.svg)
 
-#### 三个来源，后者覆盖前者
+三个来源按顺序填入一张以资源种类为 key 的 Map：
 
 ```ts
 // packages/api/gateway/src/access.ts:48
 const sources = new Map<string, () => ResourceIds>()
 ```
 
-`Map` 的 key 是**资源种类**。所以同一个种类只有一个来源生效。填入顺序是：
-
-1. **注册的默认规则**（`ctx.typert.resources`）——按种类
-2. **lookup 参数与 Context 身份**声明的种类
-3. **方法自己的 `resources` 读取函数**
-
-注释说得很清楚：
+先填注册的默认规则（`ctx.typert.resources`），再填 lookup 参数与 Context 身份声明的种类，最后填方法自己的 `resources` 读取函数。注释写明了覆盖规则：
 
 ```ts
 // packages/api/gateway/src/access.ts:47
 // Each later source replaces an earlier one for its kind and keeps the kind's position.
 ```
 
-**后填的覆盖先填的，但保持它在 Map 里的位置。**
-
-这就是第 17 篇提过的「每个资源种类各有一个赢家」——**但赢家是按种类算的，不是按资源算的。**
-
-一个 `session` 种类下，方法可能碰三个不同的 session。而 `resources` 读取函数可以返回多个 id：
+后填的覆盖先填的，但保持它在 Map 里的位置。赢家按种类算，不按资源算。一个 `session` 种类下，方法可能碰三个不同的 session，读取函数返回列表就命名多个资源：
 
 ```ts
 // packages/api/gateway/src/access.ts:140
@@ -409,9 +335,9 @@ if (!Array.isArray(value)) return [value]
 return value.length === 0 ? 'invalid' : value
 ```
 
-**读取函数返回一个列表，就命名多个资源。** 空列表算「无效」——不是「没有资源」。
+空列表算无效，不是「没有资源」。
 
-#### 读取函数的参数是位置参数
+读取函数收到的是位置参数，不是具名参数：
 
 ```ts
 // packages/api/gateway/src/access.ts:49
@@ -421,11 +347,9 @@ const positionalArgs: readonly unknown[] = [
 ]
 ```
 
-**读取函数收到的是位置参数，不是具名参数。** 参数顺序跟描述符里的顺序一致，取消信号在最后（如果有取消槽位）。
+顺序跟描述符里的参数顺序一致，取消信号在最后。这样读取函数的类型能从被装饰的方法推断出来，`request` 类型就是方法第一个参数的类型。
 
-这样读取函数的类型能从被装饰的方法推断出来——第 20 篇讲过：`@Remote({ name: 'page', resources: { session: request => request.address.sessionId } })` 里的 `request` 类型就是方法第一个参数的类型。
-
-#### lookup 参数自动贡献资源
+lookup 参数自动贡献资源：
 
 ```ts
 // packages/api/gateway/src/access.ts:129
@@ -434,9 +358,7 @@ for (const parameter of descriptor.parameters) {
   const kind = typert.typert.lookups.get(parameter.lookup)?.resource
 ```
 
-**带 Agent 查找参数的方法自带 `session` 资源**，不用额外配置——那个 lookup provider 已经声明了它属于 `session` 种类。
-
-而 Context 身份优先：
+带 Agent 查找参数的方法自带 `session` 资源，不用额外配置，那个 lookup provider 已经声明了它属于 `session` 种类。Context 身份优先：
 
 ```ts
 // packages/api/gateway/src/access.ts:123
@@ -447,7 +369,7 @@ if (receiver.kind === 'context') {
 }
 ```
 
-#### 默认 field 的两级查找
+默认规则的 field 查找分两级：
 
 ```ts
 // packages/api/gateway/src/access.ts:165
@@ -464,23 +386,16 @@ function defaultFieldId(descriptor, args, field): unknown {
 }
 ```
 
-**先找顶层参数，再找第一个对象参数的某个字段。**
+先找顶层参数，再找第一个对象参数里的字段。session 身份既可能是独立的 `sessionId` 参数，也可能嵌在 `request.sessionId` 里，默认规则两种都认。第二个循环遇到第一个对象参数没有这个字段就直接返回 `undefined`，不再看后面，这是刻意的「只看第一个对象参数」。
 
-这解决了一个实际问题：session 身份既可能是 `sessionId` 这个独立参数，也可能是 `request.sessionId` 嵌在某个请求对象里。默认规则两种都认。
-
-注意第二个循环的提前返回：`if (!Object.hasOwn(value, field)) return undefined`——**第一个对象参数没有这个字段，就直接返回 undefined**，不再看后面的参数。这是个刻意的「只看第一个对象参数」的规则。
-
-#### 算不出来就是拒绝
-
-`collect` 函数（`packages/api/gateway/src/access.ts:154`）检查每个 id：
+每个资源 id 都要过一遍：
 
 ```ts
+// packages/api/gateway/src/access.ts:154
 if (typeof id !== 'string' || id.length === 0) return false
 ```
 
-**资源 id 必须是非空字符串。** 空串、数组、数字都不行。
-
-而 `callResources` 返回 `undefined` 表示「无效」，网关据此拒绝：
+空串、数组、数字都不行。`callResources` 返回 `undefined` 表示无效，网关据此拒绝：
 
 ```ts
 // packages/api/gateway/src/index.ts:790
@@ -488,14 +403,35 @@ const decision: RemoteAccessDecision = resources === undefined
   ? { kind: 'deny', reason: 'resource-invalid' }
 ```
 
-**「算不出资源」与「资源算出但不许访问」都拒绝，但理由不同。** 前者是配置或数据问题，后者是权限问题。
+算不出资源与算出了资源但不许访问，都拒绝，理由不同。前者是配置或数据问题，后者是权限问题。这条兑现了第 20 篇的警告：访问控制从不检查被遗漏的资源。算不出来时如果当成 `global` 放过去，一次配置疏漏就变成一次静默越权。
 
+### 2.3 严格定义被撤销之后不许降级
 
-## 四、哪些地方故意不降级：流与一元、上行与取消
+描述符的主路是 strict，退路是 SRC。两者的切换点在这一段：
 
-### 4.1 七处刻意的处理
+```ts
+// packages/api/gateway/src/index.ts:855
+private resolveDescriptor(namespace: string, method: string, endpoint: string): InvocationDescriptor {
+  const strict = this.ctx.typert.local.get(endpoint)
+  if (strict !== undefined) return strict
+  if (this.ctx.typert.local.hasSeen(endpoint)) {
+    throw new TypertGatewayError(
+      'gateway/definition-unavailable',
+      endpoint,
+      'its strict definition was withdrawn and SRC fallback is forbidden',
+    )
+  }
+  return this.resolveSrcDescriptor(namespace, method, endpoint)
+}
+```
 
-#### 流与一元不能混用
+`hasSeen` 是第 21 篇讲过的只增不减的历史集。端点曾经有过严格定义，就永远不许退回宽松路径。否则一次热重载会把类型化调用悄悄降级成只保证 JSON 安全的调用，而且没有任何地方会报。严格定义被撤销时，调用失败比调用降级好；失败至少能看到 `gateway/definition-unavailable`，降级只会让一次本该被结构校验拦住的参数顺利进到业务方法。
+
+代价是这条承诺不可撤销。开发态一个临时插件挂过某个端点，历史集就记住了它；把插件拆掉之后，那个端点在当前进程里再也回不到 SRC。开发态与生产态因此可能表现不同，而差异来自一次很久以前的注册，不是当前配置。
+
+### 2.4 每条通道有自己的取消语义
+
+流与一元不能混用。一元方法用 stream 载体打开，签名错误：
 
 ```ts
 // packages/api/gateway/src/index.ts:406
@@ -504,7 +440,7 @@ if (prepared.descriptor.mode !== undefined) {
 }
 ```
 
-反过来也有：
+反过来也一样：
 
 ```ts
 // packages/api/gateway/src/index.ts:441
@@ -513,11 +449,9 @@ if (prepared.descriptor.mode === undefined) {
 }
 ```
 
-**方向搞反了就是签名错误。** 这不是「兼容处理」，是明确拒绝——因为两者的语义真的不同（一个返回单个值，一个返回流）。
+方向搞反不是兼容处理，是明确拒绝。两者的返回语义不同，一个给单个值，一个给流。
 
-#### 上行是一次性的
-
-`ctx.invocation.uplink()` 只能调一次：
+上行是一次性的：
 
 ```ts
 // packages/api/gateway/src/index.ts:1456
@@ -528,9 +462,7 @@ uplink<In = unknown>(): AsyncIterable<In> {
   this.taken = true
 ```
 
-**第二次调用抛错，而不是返回空迭代器。** 空迭代器会让方法以为「Client 没有发任何东西」，而实际是调用方写错了。
-
-而每一项上行条目都要过一遍 codec：
+第二次调用抛错，不是返回空迭代器。空迭代器会让方法以为 Client 没发任何东西，实际是调用方写错了。每一项上行条目都过 codec：
 
 ```ts
 // packages/api/gateway/src/index.ts:1401
@@ -539,7 +471,7 @@ value = next.value === undefined && this.codec.mode === 'src-json'
   : decode(this.codec, next.value, this.endpoint, 'uplink')
 ```
 
-**上行项来自浏览器，所以逐项校验。** 校验失败的后果不是「跳过这一项」，而是**中止整条逻辑流**：
+上行项来自浏览器，逐项校验。校验失败不是跳过这一项，而是中止整条逻辑流：
 
 ```ts
 // packages/api/gateway/src/index.ts:1406
@@ -548,11 +480,9 @@ this.abort(failure)
 throw failure
 ```
 
-理由是：一个校验不过的上行项说明这条流的形状与描述符不符，继续读后面的项没有意义。
+一个形状不对的上行项说明这条流已经与描述符不符，继续读后面的项没有意义。下行项不校验，它们是 Host 方法产出的值，原样透传；codec 只作用于一元结果。
 
-而**下行项不校验**——它们是 Host 方法产出的值，原样透传。codec 只作用于一元结果。
-
-#### 取消只在方法跑的时候有效
+一元调用的上行在方法结束时关闭：
 
 ```ts
 // packages/api/gateway/src/index.ts:421
@@ -562,9 +492,7 @@ finally {
 }
 ```
 
-**一元调用的上行在方法结束时关闭。** 方法返回后，上行迭代器不再可读。
-
-而取消信号的处理：
+取消信号只在方法跑的时候有效。方法抛错时，如果信号已经中止，错误被改写成「已取消」：
 
 ```ts
 // packages/api/gateway/src/index.ts:417
@@ -574,82 +502,32 @@ finally {
 }
 ```
 
-**方法抛错时，如果信号已经中止，那这个错误被改写成「已取消」。** 因为取消导致的异常和真实的业务异常应该区分开——前者不是 bug。
-
-#### 取消信号不进参数列表
+取消导致的异常与真实的业务异常应该分开，前者不是 bug。取消信号不进参数列表，只有声明了取消槽位的方法才拿到它，而且是追加在最后：
 
 ```ts
 // packages/api/gateway/src/index.ts:825
 if (descriptor.cancellation !== undefined) args.push(signal)
 ```
 
-**只有声明了取消槽位的方法才拿到这个参数。** 而且它是**追加**在最后的——业务参数的位置不受影响。
+业务参数的位置不受影响。取消是这次调用的过程，不是这次调用的数据，所以它不占 wire 字段。
 
-第 20 篇讲过这条：取消是「这次调用的过程」，不是「这次调用的数据」，所以它不占用 wire 字段。
-
-#### 结果编码：字节被摘出去
-
-一元结果走 `encodeRpcResult`（`packages/api/gateway/src/index.ts:1100`），它按 descriptor 的 result codec 处理字节。
-
-`encodeRuntimeResult`（`packages/api/gateway/src/index.ts:1112`）是真正干活的函数。它的规则：
-
-```ts
-// packages/api/gateway/src/index.ts:1122
-if (input !== null && typeof input === 'object' && !(input instanceof Uint8Array)) {
-  const toJSON: unknown = Reflect.get(input, 'toJSON')
-  if (typeof toJSON === 'function') value = Reflect.apply(toJSON, input, [key])
-}
-```
-
-**先调一次 `toJSON`。** 注释说：「Capture accessors and toJSON once, before materializing the JSON metadata.」
-
-然后在遍历字段时跳过 `toJSON` 本身：
-
-```ts
-// packages/api/gateway/src/index.ts:1141
-if (key === 'toJSON' && typeof item === 'function') continue
-```
-
-**`toJSON` 不会被调用两次。** 第一次是按 JSON 语义调用它拿到值，第二次（如果还有）就是把它当普通字段——那会把 `toJSON` 函数本身序列化出去。
-
-还有一条防护：
-
-```ts
-// packages/api/gateway/src/index.ts:1143
-if (key === '__proto__') Object.defineProperty(fields, key, { value: extracted, enumerable: true })
-```
-
-**`__proto__` 用 `Object.defineProperty` 定义，而不是直接赋值。** 直接赋值 `fields['__proto__'] = x` 会触发原型链设置，而 `defineProperty` 只是定义一个普通的、可枚举的自有属性。
-
-这是一个真实的原型污染防护点。
-
-#### 取消与 stream 的 signal 不是同一个
+方法看到的那个 `AbortSignal` 由三个来源合成：
 
 ```ts
 // packages/api/gateway/src/index.ts:821
 const signal = methodSignal(request, control, descriptor.mode === 'stream')
 ```
 
-`methodSignal`（`packages/api/gateway/src/index.ts:1268`）把三个来源用 `AbortSignal.any` 合起来：
+`methodSignal`（`packages/api/gateway/src/index.ts:1268`）用 `AbortSignal.any` 把载体信号、流的 control 与 `peer.signal` 合起来。载体信号管 Client 取消与 socket 关闭，流的 control 管上行项被拒时中止整条逻辑流，`peer.signal` 管 Peer 被 dispose。连接断了，Host 上正在跑的方法也应该知道。
 
-- **载体信号**——Client 取消、socket 关闭
-- **流的 control**——上行项被拒时中止整条逻辑流
-- **`peer.signal`**——Peer 被 dispose 时中止
-
-Peer 的信号最容易被忽略：**连接断了，Host 上正在跑的方法也应该知道。** 第 20 篇讲过 `PeerScope.signal` 是「Peer 结束时中止」——这三种信号合起来，才是方法真正看到的那个 `AbortSignal`。
-
-#### 远程事件：只有网关能分配传输 id
-
-转发的 Host 事件走的是另一条路。Client 收到一个事件，可以回答，也可以 `next()` 交回 Host 链继续。
-
-**传输 id 由网关分配**：
+远程事件走另一条路。转发的 Host 事件由网关分配传输 id：
 
 ```ts
 // packages/api/gateway/src/index.ts:625
 let id = randomUUID() as RemoteEventId
 ```
 
-Client 伪造不了——回传结果时必须同时带两个 id，而网关还会检查这个结果是不是属于当前 Peer：
+Client 伪造不了。回传结果时必须同时带两个 id，网关还会检查这个结果是不是属于当前 Peer：
 
 ```ts
 // packages/api/gateway/src/index.ts:487
@@ -658,12 +536,11 @@ if (client.peer !== peer) {
 }
 ```
 
-**只有 owner Peer 能回答转发事件。** 非 owner 想插一脚，直接被拒。
+只有 owner Peer 能回答转发事件。Client 侧把 Cordis waterfall 的 `next` 回调交给网关（`packages/api/gateway/src/client/remote-events.ts:246`），没人认领时返回 `{ kind: 'next' }`（`packages/api/gateway/src/client/remote-events.ts:252`），Host 侧据此恢复源链（`packages/api/gateway/src/index.ts:702`）。
 
-而 `next()` 的委托语义是：Client 侧把 Cordis waterfall 的 `next` 回调交给网关（`packages/api/gateway/src/client/remote-events.ts:246`），没人认领时返回 `{ kind: 'next' }`（`packages/api/gateway/src/client/remote-events.ts:252`），Host 侧据此恢复源链（`packages/api/gateway/src/index.ts:702`）。
+## 三、九笔账与两条弱边界
 
-
-## 五、代价：九道闸门的账
+九道闸门把一次调用切得很细，代价也跟着细。下面这张表是这一层的账单。
 
 | 机制 | 代价 | 什么时候开始咬人 |
 | --- | --- | --- |
@@ -677,175 +554,50 @@ if (client.peer !== peer) {
 | `toJSON` 只调一次 | 依赖 `toJSON` 语义的对象要小心 | 业务对象有自定义 `toJSON` 时 |
 | 取消改写异常 | 被取消的业务错误会被掩盖 | 方法自己抛错的同时信号恰好中止时 |
 
-有两笔账特别值得说。
+两笔账值得单独说。
 
-**第一笔：并行解析参数的副作用。**
+并行解析参数的副作用。一个带三个 lookup 参数的调用，三个 provider 会同时被调用。如果其中一个失败，另外两个可能已经执行了副作用。这不是 bug，解析身份通常是纯查找，但它不是契约保证。网关不保证「全部解析成功才产生任何效果」。要拿到这个保证，只能把多个身份合并到一个 lookup 里，或者让 provider 自己做成幂等。
 
-```ts
-// packages/api/gateway/src/index.ts:815
-const args = await Promise.all(descriptor.parameters.map(parameter =>
-  this.resolveParameter(parameter, validated, endpoint)))
-```
+SRC 兜底让类型安全变成可选。一个包走了完整生成流程，它的 Remote 调用是结构级校验的；另一个包只挂了个 `@Remote` 标记，同一个 Host 上它的调用只保证 JSON 安全。两种强度并存，外部观察者分不出哪个端点是哪个，除非去看描述符。这条隐蔽的地方在于它不是配置错误，而是默认行为。写 `@Remote` 而不跑生成器，是一个很自然的疏漏。
 
-**所有参数并行解析。** 一个带三个 lookup 参数的调用，三个 provider 会被同时调用。如果其中一个失败，另外两个可能已经执行了副作用。
+这套设计里有几处宁可停住也不猜。资源算不出来就拒绝，不降级成 `global`；端点见过严格定义之后不再回落 SRC；流与一元用错载体直接报签名错误；上行第二次调用抛错而不是给空迭代器；参数多一个少一个都拒绝；`__proto__` 只定义自有属性。每一处停下来的位置，都对应一类「如果猜一个默认值就会静默发生」的故障。
 
-这不是 bug——解析身份通常是纯查找——但它不是契约保证。**网关不保证「全部解析成功才产生任何效果」。**
+## 四、换到自己的项目：先挪对闸门，再注入九条故障
 
-**第二笔：SRC 兜底路径让「类型安全」变成一个选择。**
+要抄的第一件事是顺序。把访问控制放在身份解析之前，把资源判定放在 provider 查找之前。入口是网关的请求预处理函数：所有检查按固定顺序走，拒绝分支在解析分支之前返回。抄的时候要保证 wire 身份在访问控制阶段仍然是原始值，不要为了方便提前解码。
 
-一个包走了完整生成流程，它的 Remote 调用是结构级校验的。另一个包只挂了个 `@Remote` 标记，同一个 Host 上它的调用是「只保证 JSON 安全」。
+第二件，把资源从声明里算出来，算不出就拒绝。入口是 `callResources` 这类聚合函数与资源种类注册表：默认规则、lookup 声明、方法读取函数各占一个来源，最后的赢家按种类算。空列表与 `undefined` 都算无效，不要把它们当成「没有资源」。这一条与第 20 篇的警告是同一件事。
 
-**同一个 Host 上，两种强度并存。** 外部的观察者分不出哪个端点是哪个——除非去看描述符本身。
+第三件，把描述符的强度做成单向承诺，并让每条通道守住自己的语义。入口是描述符解析与载体分派：strict 见过之后不再回退，流与一元各自检查载体，上行只读一次，取消信号只在方法运行期间有效。抄的时候要有一个只增不减的历史集，否则热重载会把强度悄悄降下去。
 
-这条的隐蔽性在于：它不是配置错误，而是**默认行为**。写 `@Remote` 而不跑生成器，是一个很自然的疏漏。
+这些性质都适合用一次故意失败的调用去验。
 
-## 六、怎么验证：网关的九条故障注入
+| 要验的性质 | 注入方式 | 期望现象 |
+| --- | --- | --- |
+| 访问控制在解析之前 | 用一个会记日志的 lookup provider，配一个必定被拒的 principal | provider 的 resolve 一次都没被调用，直接抛 `remote-access/denied`；换成 owner 后被调用一次 |
+| 见过严格定义不许降级 | 注册带严格描述符的端点，卸载它，再调用 | 抛 `gateway/definition-unavailable`，消息说明严格定义已撤销、SRC 回退被禁止 |
+| 资源算不出就拒绝 | 让 `resources` 读取函数返回 `undefined` | 拒绝，理由 `resource-invalid`，不是当成 global 放行 |
+| 读取函数返回空列表算无效 | 让 `resources` 读取函数返回 `[]` | 同样拒绝，理由 `resource-invalid`；空列表与 `undefined` 是同一类错误 |
+| 端点歧义被拒 | 让两个活服务导出同一个端点 | 抛 `gateway/ambiguous-endpoint`，消息里列出两个服务名 |
+| provider 不存在与解析不出是不同错误 | A 不注册 provider 直接调用；B 注册一个总返回 `undefined` 的 provider | A 抛 `gateway/lookup-unavailable`，B 抛 `gateway/lookup-not-found` |
+| provider 自己的错误码透传 | 让 provider 抛一个自定义码的 `RemoteError` | 客户端收到那个自定义码，不是 `gateway/lookup-failed` |
+| 取消信号不进 wire | 在 Client 侧发一个带 `signal` 字段的调用 | 抛 `gateway/arguments-invalid`，消息是 `unexpected "signal"` |
+| `__proto__` 不会被当成原型设置 | 让业务方法返回一个含 `__proto__` 键的对象 | 结果里 `__proto__` 是普通的自有可枚举属性，`Object.getPrototypeOf(result) === Object.prototype` |
 
-### 6.1 网关的九条注入
+验证顺序也跟着执行流走。先验顺序（访问在解析之前），再验资源计算（无效、空列表、多资源），然后验描述符强度（降级、歧义），最后验通道与编码。顺序错了，后面的现象都会错位；资源算错了，拒绝理由会看起来像权限问题；通道搞反了，错误码会对但调用根本到不了方法。
 
-#### 验证「访问控制在解析之前」
-
-用一个会记日志的 lookup provider，配一个必定被拒的 principal。
-
-期望现象：**provider 的 resolve 一次都没被调用**，直接抛 `remote-access/denied`。
-
-对照：把 principal 换成 owner，期望 provider 被调用一次。
-
-#### 验证「见过严格定义就不许降级」
-
-```ts
-// 1. 注册一个带严格描述符的端点
-// 2. 卸载它（描述符被撤销）
-// 3. 再调用同一个端点
-```
-
-期望现象：抛 `gateway/definition-unavailable`，消息是 `its strict definition was withdrawn and SRC fallback is forbidden`。**不是**降级成功。
-
-#### 验证「资源算不出就拒绝」
-
-给一个方法配 `resources` 读取函数，让它返回 `undefined`。
-
-期望现象：**拒绝**，理由 `resource-invalid`。不是「当成 global 放行」。
-
-#### 验证「读取函数返回空列表算无效」
-
-让 `resources` 读取函数返回 `[]`。
-
-期望现象：同样拒绝，理由 `resource-invalid`。**空列表与 undefined 是同一类错误**——都不能算「这个方法不碰任何资源」。
-
-#### 验证「端点歧义被拒」
-
-让两个活服务导出同一个端点。
-
-期望现象：抛 `gateway/ambiguous-endpoint`，消息里列出两个服务名。
-
-#### 验证「provider 不存在与解析不出是不同错误」
-
-```ts
-// A. 不注册 provider，直接调用
-// 期望：gateway/lookup-unavailable
-
-// B. 注册一个总是返回 undefined 的 provider
-// 期望：gateway/lookup-not-found
-```
-
-#### 验证「provider 自己的错误码透传」
-
-让 provider 抛一个自定义码的 `RemoteError`。
-
-期望现象：**客户端收到的是那个自定义码**，不是 `gateway/lookup-failed`。
-
-#### 验证「取消信号不进 wire」
-
-在 Client 侧发一个带 `signal` 字段的调用。
-
-期望现象：抛 `gateway/arguments-invalid`，消息是 `unexpected "signal"`。
-
-#### 验证「`__proto__` 不会被当成原型设置」
-
-让业务方法返回一个含 `__proto__` 键的对象。
-
-期望现象：结果里 `__proto__` 是一个**普通的自有可枚举属性**，而不是改了原型。检查办法是 `Object.getPrototypeOf(result) === Object.prototype`。
-
-
-## 七、还能接什么：网关与访问控制、客户端的接口
-
-### 7.1 网关与注册表、访问控制、客户端的关系
-
-#### 与注册表的关系
-
-网关是注册表的主要读者：`ctx.typert.local`（描述符）、`ctx.typert.lookups`（provider）、`ctx.typert.contexts`（适配器）、`ctx.typert.resources`（默认规则）。
-
-**它只读，不写。**
-
-#### 与访问控制的关系
-
-判定不在网关里，在 `packages/api/remote-access`。网关只负责**算出资源**并把判定委托出去：
+扩展点也集中在这几处。加一条网关错误码，往 `RemoteErrorDetailsMap` 里并一条（`packages/api/gateway/src/remote-error-codes.ts:16`）；换一套访问控制策略，替换 `ctx.remoteAccess.decide` 的实现，网关这一侧不用动：
 
 ```ts
 this.ctx.remoteAccess.decide({ principal, action, resources, args })
 ```
 
-**资源解析在网关，策略判定在访问控制服务。** 这个分工让访问控制可以被替换成不同的策略实现，而网关那侧的代码不用动。
+加一种资源种类，业务包与领域注册表登记之后，网关会自动把声明了该种类的 lookup 参数与 Context 身份算进来。载体也是可换的：`InvokeRemoteRequest` 里带的是 `namespace`、`method`、`args`、`peer`、`signal`、`uplink`，没有「这是 HTTP」还是「这是 WebSocket」的信息。这套闸门只作用于 Remote 调用，进程内的普通 Cordis 方法调用不过这些检查，它们发生在同一个信任域里。
 
-#### 与客户端的关系
+## 五、结语：被拒绝的调用不该留下痕迹
 
-网关是 Host 侧的。Client 侧在 `packages/api/gateway/src/client/`，第 17 篇讲过双通道。
+这一篇收在顺序上。九道闸门各自拦什么，代码已经写得很清楚；更硬的一条是它们为什么按这个顺序排。访问控制排在身份解析之前，是为了让一次注定被拒的调用什么都不激活；资源算不出来就拒绝，是为了让一次配置疏漏不变成静默越权；严格定义被撤销之后不许降级，是为了让类型化调用不会在某次热重载之后悄悄变弱。这些选择都指向同一个方向：拒绝要比猜测更早发生，而且拒绝之后不该有副作用留下来。
 
-#### 与 Cordis 的关系
+第四辑五篇合起来，是把类型当契约：第 19 篇在编译期把类型固化成描述符，第 20 篇定义契约由哪些词组成，第 21 篇把生成物原子地收进注册表，第 22 篇把产物发现并逐字段校验，这一篇让一次调用真正走完。全系列反复出现的三条线也在这里收束。可逆：注册走 `ctx.effect`，注册表按身份撤销，压缩替换而不删除。可推导：激活顺序由 epoch 算出，描述符由类型生成，资源从参数声明里算出来。拒绝猜测：沙箱装不上就 fail-closed，`src-json` 进不了类型化注册表，资源算不出来就拒绝。三条线其实是同一种习惯，把「谁能保证什么」写进代码，保证不了的地方停下来。
 
-网关是 Cordis 服务（`ctx.typertGateway`），第 01 篇那套模式。
-
-`ctx.invocation` 通过 `receiverContext.extend({ invocation })` 注入——**这是 Cordis 的 Context 扩展机制在类型系统里的用法**。
-
-### 7.2 这套闸门还能接什么
-
-#### 加一条网关错误码
-
-往 `RemoteErrorDetailsMap` 里并一条（`packages/api/gateway/src/remote-error-codes.ts:16`）。网关自己并了二十一条基础设施码，访问控制服务并了 `remote-access/denied`。
-
-#### 加一种资源种类
-
-业务包合并声明、领域在注册表登记规则之后，网关这一侧不用改：它会自动把声明了该种类的 lookup 参数与 Context 身份算进来。登记那一步见第 21 篇。
-
-#### 换一套访问控制策略
-
-`ctx.remoteAccess.decide` 是委托点。替换 `remote-access` 服务的实现即可，网关那侧不用动。
-
-#### 加一种载体
-
-网关的 `invoke` 与 `stream` 是**不假设物理载体**的。`InvokeRemoteRequest` 里带的是 `namespace`、`method`、`args`、`peer`、`signal`、`uplink`——没有「这是 HTTP」还是「这是 WebSocket」的信息。
-
-所以换载体（比如换成 gRPC 或者进程内直连）不需要改网关。
-
-#### 这套闸门的适用边界
-
-**它只管 Remote 调用。** 进程内的普通 Cordis 方法调用不过这些闸门——那些调用发生在同一个信任域里，不需要跨进程的那套身份与校验。
-
-而一旦一个方法被 `@Remote` 标记并进入类型化注册表，它就**只能**通过这些闸门被调用。
-
-
-## 自检清单
-
-- [ ] 你的网关里，访问控制排在身份解析之前还是之后？
-- [ ] 被拒的调用会不会已经触发了 provider 的查找？
-- [ ] 资源算不出来时，你是拒绝还是当成无身份放行？
-- [ ] 一个端点曾经有过严格定义，之后还允许降级吗？
-- [ ] 你的 Host 上有没有两种强度的调用并存？
-- [ ] 一个方法碰多个同类资源时，读取函数返回的是一个还是多个？
-- [ ] 读取函数返回空列表时，你算「没碰资源」还是「无效」？
-- [ ] 参数解析是并行的吗？失败时其他参数已经解析过了吗？
-- [ ] 取消信号会不会以参数的形式出现在 wire 上？
-- [ ] 业务对象有自定义 `toJSON` 吗？它会被调几次？
-- [ ] 结果里有 `__proto__` 键时，会污染原型吗？
-- [ ] provider 自己抛的业务错误码，到客户端还是原样吗？
-
-## 小结
-
-这一层做的就两件事：**把一次类型化调用拆成若干道可判定的闸门**，以及**把这些闸门按一个特定的顺序排好**。
-
-最值得学的地方是**「访问控制排在身份解析之前」这一条**。它的理由不是性能——provider 查找通常很便宜——而是**副作用**：先解析意味着一次注定被拒的调用仍然激活了 provider，而 provider 的解析可能触发查找、可能打日志、可能触及别的资源。**被拒绝的调用应该什么都没发生。** 同理，「资源算不出来就拒绝」而不是「当成无身份放行」——后者会让一次配置疏漏变成一次静默的越权。
-
-另一个值得学的是**「见过严格定义就不许降级」这条单向承诺**。它靠注册表里那个只增不减的历史集实现，靠网关第二步的一次检查兑现。这条承诺防的是一类最坏的故障：**类型化调用在某次热重载之后悄悄变成弱校验调用**，而且没有任何地方会报。
-
-最贵的地方在**两条弱边界**。一条是并行解析参数带来的部分成功；另一条是 SRC 兜底路径与严格路径在同一 Host 上并存——前者让「这个端点有没有结构校验」成为调用方看不见的差异。后者尤其难查，因为写 `@Remote` 而不跑生成器是一个自然的疏漏，而不是谁做错了什么决定。
+如果要把这套东西搬进自己的远程调用，有一个问题值得先回答：你的网关里，一个被拒绝的请求有没有留下副作用？它有没有在判定之前查过 provider、写过审计日志、激活过资源、注册过临时监听器？如果答案是「查过但没造成影响」，那只是还没遇到一个会留下影响的 provider。你们现在的拒绝路径，能保证什么都没发生吗？
