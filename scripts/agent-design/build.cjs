@@ -6,8 +6,8 @@
  *
  * 输入：
  *   docs/agent-design-source/<source>.md   冻结的源稿（总纲对应章）
- *   scripts/agent-design/plan-<篇号>.cjs    手写内容：导语、引导思考表、全景、
- *                                          路线图、每段段标、每小节的本章要点与
+ *   scripts/agent-design/plan-<篇号>.cjs    手写内容：导语、引导思考表、
+ *                                          每段段标、每小节的本章要点与
  *                                          思考笔记、结尾四小节、编号改写规则
  *   scripts/agent-design/fixups-<源章号>.cjs  源稿里 §编号与跨章引用的改写规则
  *
@@ -94,8 +94,6 @@ function buildBody(plan, src, chapterNo) {
       '\n</div>'
   );
   out.push(renderGuide(plan.guide));
-  out.push(renderOverview(plan.overview));
-  out.push(renderRoute(plan.route));
 
   // 段与源稿的一级小节按顺序一一对应
   const secKeys = [...src.secs.keys()];
@@ -211,29 +209,6 @@ function renderGuide(guide) {
     '    </tbody>',
     '  </table>',
   ].join('\n');
-}
-
-function renderOverview(rows) {
-  return [
-    '<div class="oc-keypoint">',
-    '  <h3>本篇全景</h3>',
-    ...rows.map((r) => '  <p><strong>' + r[0] + '</strong>：' + r[1] + '</p>'),
-    '</div>',
-    '',
-    '<table class="oc-overview">',
-    '  <thead><tr><th scope="col">维度</th><th scope="col">内容</th></tr></thead>',
-    '  <tbody>',
-    ...rows.map((r) => '    <tr><td>' + r[0] + '</td><td>' + r[1] + '</td></tr>'),
-    '  </tbody>',
-    '</table>',
-  ].join('\n');
-}
-
-function renderRoute(route) {
-  const cards = route
-    .map((r) => '  <div class="oc-card">\n    <div>' + r[0] + '</div>\n    <div>' + r[1] + '</div>\n  </div>')
-    .join('\n');
-  return '<div class="oc-cards">\n' + cards + '\n</div>';
 }
 
 /* ---------- 组装整页 ---------- */
