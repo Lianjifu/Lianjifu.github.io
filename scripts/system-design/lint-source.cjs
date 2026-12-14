@@ -11,9 +11,9 @@
  *   2. 没有 `#` 与 `####` 标题（构建器只认 `##` 与 `###`）
  *   3. 章数以 `## 小结` 收尾，章数在 7–13 之间
  *   4. 插图在 images/system-design/ 里真实存在
- *   5. 「组名第 NN 篇」交叉引用的组内号在该组范围内
- *   6. Markdown 链接只允许外链或「slug.html」形式的站内篇目，且链接文字里的「第 NN 篇」与目标篇的组内号一致
- *   7. 没有残留的源稿相对路径（figs/ 与 slug.html 之外的本地引用）
+ *   5. 独立成篇：正文不得出现「组名第 NN 篇」或裸的「第 NN 篇」这类跨章节引用
+ *   6. 独立成篇：Markdown 链接只允许外链，不得指向同系列篇目（slug.html）
+ *   7. 没有残留的源稿相对路径
  */
 const fs = require('fs');
 const path = require('path');
@@ -109,53 +109,32 @@ targets.forEach((c) => {
     if (!fs.existsSync(path.join(IMG_DIR, name))) fail(tag + '：缺图 images/system-design/' + name);
   });
 
-  /* 5. 交叉引用 */
-  /* AI 组名里的空格不能省：少了它引用不会换算成全站编号 */
+  /* 5. 独立成篇：不允许跨章节引用 */
+  /* AI 组名里的空格不能省：少了它引用识别不出来 */
   if (/AI时代的/.test(body)) {
-    fail(tag + '：组名写成了「AI时代的…」，应为「AI 时代的…」（少了空格，交叉引用不会换算）');
+    fail(tag + '：组名写成了「AI时代的…」，应为「AI 时代的…」');
   }
   let refs = 0;
-  [...body.matchAll(refRe)].forEach((m) => {
+  const bareRefRe = /(?<![\d])第\s*\d{1,2}(?:\s*[、,，–\-—]\s*\d{1,2})*\s*篇/g;
+  const refsFound = [];
+  [...body.matchAll(refRe)].forEach((m) => refsFound.push(m[0]));
+  [...body.matchAll(bareRefRe)].forEach((m) => {
+    if (!refsFound.some((r) => r.includes(m[0]))) refsFound.push(m[0]);
+  });
+  refsFound.forEach((r) => {
     refs++;
-    const range = groupNoRange[m[1]];
-    m[2]
-      .split(/[、,，]/)
-      .map((x) => x.trim())
-      .filter(Boolean)
-      .forEach((x) => {
-        (x.match(/\d{1,2}/g) || []).forEach((num) => {
-          const n = Number(num);
-          if (n < range[0] || n > range[1]) {
-            fail(tag + '：交叉引用越界：' + m[1] + ' 第 ' + num + ' 篇（该组组内是 ' + range[0] + '–' + range[1] + '）');
-          }
-        });
-      });
+    fail(tag + '：出现跨章节引用「' + r + '」，每篇必须独立成篇，改为就地说明');
   });
 
-  /* 6. Markdown 链接（图片除外）：外链或 slug.html */
+  /* 6. 独立成篇：Markdown 链接只允许外链，不允许同系列篇目链接 */
   const noImg = body.replace(/!\[[^\]]*\]\([^)\s]+\)/g, '');
-  let localLink = false;
   [...noImg.matchAll(/\[([^\]\n]+)\]\(([^)\s]+)\)/g)].forEach((m) => {
     if (/^https?:/.test(m[2])) return;
-    const target = series.CHAPTERS.find((ch) => ch.slug === m[2].replace(/\.html$/, ''));
-    if (!target || !/\.html$/.test(m[2])) {
-      fail(tag + '：Markdown 链接「' + m[1] + '」(' + m[2] + ') 既不是外链也不是已知的篇目 slug.html');
-      return;
-    }
-    localLink = true;
-    /* 链接文字写成「组名第 NN 篇」时，组名与组内号要和目标篇对得上 */
-    const ref = m[1].match(new RegExp(refRe.source));
-    if (ref) {
-      const nums = (ref[0].match(/\d{1,2}/g) || []).map(Number);
-      const targetGroup = series.groupByKey[target.group].name;
-      if (ref[1] !== targetGroup || nums.length !== 1 || nums[0] !== Number(target.groupNo)) {
-        fail(tag + '：链接文字「' + m[1] + '」与目标 ' + target.no + '（' + targetGroup + ' 第 ' + target.groupNo + ' 篇）对不上');
-      }
-    }
+    fail(tag + '：出现指向其它篇目的链接「' + m[1] + '」(' + m[2] + ')，每篇必须独立成篇');
   });
 
   /* 7. 残留路径 */
-  if (/src="figs\//.test(body) || (!localLink && /\]\((?!figs\/|https?:)[a-z0-9-]+\.(md|svg|png|jpg)\)/i.test(noImg))) {
+  if (/src="figs\//.test(body) || /\]\((?!figs\/|https?:)[a-z0-9-]+\.(md|svg|png|jpg)\)/i.test(noImg)) {
     fail(tag + '：有残留的源稿相对路径');
   }
 
@@ -164,7 +143,7 @@ targets.forEach((c) => {
 
 if (rows.length) {
   const total = rows.reduce((n, r) => n + r.bytes, 0);
-  console.log('源稿：' + rows.length + ' 篇，' + (total / 1024).toFixed(0) + ' KB，章 ' + rows.reduce((n, r) => n + r.chapters, 0) + '，图 ' + rows.reduce((n, r) => n + r.figs, 0) + '，交叉引用 ' + rows.reduce((n, r) => n + r.refs, 0));
+  console.log('源稿：' + rows.length + ' 篇，' + (total / 1024).toFixed(0) + ' KB，章 ' + rows.reduce((n, r) => n + r.chapters, 0) + '，图 ' + rows.reduce((n, r) => n + r.figs, 0) + '，跨篇引用 ' + rows.reduce((n, r) => n + r.refs, 0));
   const odd = rows.filter((r) => r.bytes < 20000 || r.bytes > 40000);
   if (odd.length) {
     console.log('字节数不在 20–40 KB 的：');
@@ -179,4 +158,4 @@ if (problems.length) {
   if (problems.length > 80) console.error('  … 还有 ' + (problems.length - 80) + ' 个');
   process.exit(1);
 }
-console.log('源稿体检：' + targets.length + ' 篇，格式、插图与交叉引用全部通过');
+console.log('源稿体检：' + targets.length + ' 篇，格式、插图与独立成篇全部通过');

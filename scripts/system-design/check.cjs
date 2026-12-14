@@ -6,9 +6,9 @@
  * 查六件事：
  *   1. 每一篇文章页都在，页面外壳是新版（目录、上下篇都在，没有旧启动脚本）
  *   2. 目录里的每个锚点在正文里都有对应的 id
- *   3. 正文里的站内链接都指向存在的页面
+ *   3. 正文里的站内链接都指向存在的页面，且没有指向同系列其它篇目的链接
  *   4. 正文里的图都存在，且没有残留的源稿相对路径
- *   5. 「组名第 NN 篇」这类交叉引用都落在该组的连续编号区间内
+ *   5. 正文没有「组名第 NN 篇」或裸的「第 NN 篇」这类跨章节引用（每篇必须独立成篇）
  *   6. 专题页、总纲清单与文章页三处的篇数与顺序一致
  */
 const fs = require('fs');
@@ -19,17 +19,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const problems = [];
 const fail = (m) => problems.push(m);
 
-/* 组名 → 该组在全站里的连续编号区间 */
-const RANGE = {};
-series.GROUPS.forEach((g) => {
-  const flats = series.flatOfGroup(g.key);
-  RANGE[g.name] = [Math.min(...flats), Math.max(...flats)];
-});
-
-const GROUP_OF_FLAT = {};
-series.CHAPTERS.forEach((c) => {
-  GROUP_OF_FLAT[c.flat] = series.groupByKey[c.group].name;
-});
+const SERIES_URLS = new Set(series.CHAPTERS.map((c) => series.urlOf(c.no)));
 
 let tocCount = 0;
 let linkCount = 0;
@@ -69,6 +59,7 @@ series.CHAPTERS.forEach((c) => {
     linkCount++;
     const target = path.join(ROOT, m[1].replace(/^\//, ''), 'index.html');
     if (!fs.existsSync(target)) fail(c.no + ' 站内链接指向不存在的页面：' + m[1]);
+    if (SERIES_URLS.has(m[1])) fail(c.no + ' 正文出现同系列其它篇目的链接：' + m[1]);
   });
   [...s.matchAll(/href="\/categories\/([^/"]+)\/"/g)].forEach((m) => {
     linkCount++;
@@ -89,26 +80,20 @@ series.CHAPTERS.forEach((c) => {
   });
   if (body.includes('src="figs/') || body.includes('href="figs/')) fail(c.no + ' 还留着源稿相对路径');
 
-  /* 5. 交叉引用 */
+  /* 5. 独立成篇：不允许跨章节引用 */
   const refRe = new RegExp(
     '(' + series.GROUPS.map((g) => g.name).join('|') + ')\\s*第\\s*([\\d、,，\\u2013\\-—\\s]+?)\\s*篇',
     'g'
   );
-  [...body.matchAll(refRe)].forEach((m) => {
+  const bareRefRe = /(?<![\d])第\s*\d{1,2}(?:\s*[、,，–\-—]\s*\d{1,2})*\s*篇/g;
+  const refHits = [];
+  [...body.matchAll(refRe)].forEach((m) => refHits.push(m[0]));
+  [...body.matchAll(bareRefRe)].forEach((m) => {
+    if (!refHits.some((r) => r.includes(m[0]))) refHits.push(m[0]);
+  });
+  refHits.forEach((r) => {
     refCount++;
-    const range = RANGE[m[1]];
-    if (!range) return fail(c.no + ' 引用了不认识的组：' + m[1]);
-    m[2].split(/[、,，]/).map((x) => x.trim()).filter(Boolean).forEach((x) => {
-      const nums = x.match(/\d{1,2}/g) || [];
-      nums.forEach((num) => {
-        const n = Number(num);
-        if (n < range[0] || n > range[1]) {
-          fail(c.no + ' 交叉引用越界：' + m[1] + ' 第 ' + num + ' 篇（该组在全站是 ' + range[0] + '–' + range[1] + '）');
-        } else if (GROUP_OF_FLAT[n] !== m[1]) {
-          fail(c.no + ' 交叉引用指错组：' + m[1] + ' 第 ' + num + ' 篇属于「' + GROUP_OF_FLAT[n] + '」');
-        }
-      });
-    });
+    fail(c.no + ' 出现跨章节引用「' + r + '」，每篇必须独立成篇');
   });
 });
 
@@ -132,5 +117,5 @@ if (problems.length) {
 
 console.log(
   '软件系统设计手记：' + series.CHAPTERS.length + ' 篇，目录锚点 ' + tocCount +
-    '，站内链接 ' + linkCount + '，图 ' + imgCount + '，交叉引用 ' + refCount + '，全部通过'
+    '，站内链接 ' + linkCount + '，图 ' + imgCount + '，跨篇引用 ' + refCount + '，全部通过'
 );

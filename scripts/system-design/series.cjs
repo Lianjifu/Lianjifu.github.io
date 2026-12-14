@@ -10,8 +10,8 @@
  *   AI 时代的架构设计 48–55   推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
  *   AI 时代的分布式系统 56–64   推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
  *
- * 全站编号连续 01–64，正文里的「架构设计基础第 08 篇」这类交叉引用在构建时
- * 换算成连续编号（见 md.cjs 的 rewriteRefs）。
+ * 全站编号连续 01–64。每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接；
+ * md.cjs 里按组内编号换算全站编号的 rewriteRefs 仅作历史机制保留。
  */
 
 const SERIES = '软件系统设计手记';
@@ -158,7 +158,7 @@ CHAPTERS.forEach((c) => {
   byNo[c.no] = c;
 });
 
-/* 组内号 → 全站连续编号：正文里的交叉引用换算用 */
+/* 组内号 → 全站连续编号：历史机制（当前源稿已不使用跨章节引用） */
 const flatOf = (groupKey, groupNo) =>
   CHAPTERS.find((c) => c.group === groupKey && c.groupNo === String(groupNo).padStart(2, '0')).flat;
 

@@ -7,7 +7,7 @@
  *   ![说明](figs/x.svg)                   独立成段的图，附图注
  *   <div class="layers">…</div>          分层对照卡（原样保留）
  *
- * 两处按全站编号做的换算：
+ * 两处历史换算（当前源稿已改为每篇独立自足，正文不再写跨章节引用或同系列链接）：
  *   rewriteRefs   「分布式系统第 08 篇」→「分布式系统第 28 篇」（组名保留，编号换成连续号）
  *   linkHref      「(distributed-id.html)」→「(/2026/12/25/system-design-23-distributed-id/)」
  */
