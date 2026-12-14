@@ -93,7 +93,7 @@ function run(ctx) {
   /* ---------- 1. 搜索索引 ---------- */
   {
     let s = dropStale(read('search.xml'), false);
-    const anchor = '  <entry>\n    ' + TITLE + 'OpenClaw 是什么——概览与心智模型' + TITLE_END;
+    const anchor = '  <entry>\n    ' + TITLE + '网关而非模型——定位、骨架与三原则' + TITLE_END;
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('search.xml 找不到锚点');
     /* 模板：软件系统设计手记的第一条 */
@@ -137,7 +137,7 @@ function run(ctx) {
   /* ---------- 2. 订阅文件 ---------- */
   {
     let s = dropStale(read('atom.xml'), true);
-    const anchor = '<entry>' + TITLE + 'OpenClaw 是什么——概览与心智模型' + TITLE_END;
+    const anchor = '<entry>' + TITLE + '网关而非模型——定位、骨架与三原则' + TITLE_END;
     const at = s.indexOf(anchor);
     if (at < 0) throw new Error('atom.xml 找不到锚点');
     const tAt = s.indexOf('/2026/12/23/system-design-01-what-is-architecture/');

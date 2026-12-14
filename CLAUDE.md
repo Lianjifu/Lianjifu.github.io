@@ -63,7 +63,7 @@ node scripts/agent-platform/audit-links.cjs
 node scripts/system-design/lint-source.cjs # 源稿体检：front matter、标题层级、插图、独立成篇
 node scripts/system-design/check.cjs       # 专题结构体检：锚点、链接、插图与独立成篇
 node scripts/system-design/check-svg.cjs    # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
-node scripts/system-design-practice/check.cjs   # 「系统设计实战手记」结构体检：锚点、§引用与交叉引用
+node scripts/system-design-practice/check.cjs   # 「系统设计实战手记」结构体检：锚点、§引用与独立成篇
 node scripts/deepseek-harness/check.cjs     # 「DeepSeek Harness 源码手记」体检：目录锚点、插图与交互台
 node scripts/deepseek-harness/check-svg.cjs  # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/deepseek-harness/audit-prose.cjs # 正文体检：AI 味表达、同篇重复、章首同构、跨篇重复
@@ -106,7 +106,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与独立成篇全部通过」；正文不得出现跨章节引用或同系列篇目链接；front matter 里 slug / section 与篇目表不一致只提醒 |
 | `system-design/check.cjs` | 输出「软件系统设计手记：64 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
-| `system-design-practice/check.cjs` | 输出「25 篇，1201 个锚点，全部通过」：小节结构、§ 小节引用与「第 NN 篇」交叉引用全部有效 |
+| `system-design-practice/check.cjs` | 输出「25 篇，1201 个锚点，全部通过」：小节结构与篇内 § 小节引用全部有效，且不允许跨章节引用或同系列篇目链接 |
 | `deepseek-harness/check.cjs` | 输出「23 篇，746 个目录锚点，109 张插图，14 个交互台，全部通过」：目录锚点、站内链接、插图文件与交互台的代码面板 / 可点元素配对全部有效 |
 | `deepseek-harness/check-svg.cjs` | 输出「插图体检：110 张，文本都在画布与方框之内，XML 全部合法，全部通过」：几何之外还查 XML 合法性——正文里写了 `<Foo>` 这类泛型而没转义时，浏览器会整张拒绝渲染，几何检查看不出这个问题 |
 | `deepseek-harness/check-refs.cjs` | 输出「引用体检：路径与行号全部有效」：正文里 282 个上游文件的引用逐个对上游 HEAD 核对；拿不到网络时整体跳过 |

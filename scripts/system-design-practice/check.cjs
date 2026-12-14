@@ -5,9 +5,9 @@
  *
  * 查四件事：
  *   1. 25 篇文章页齐全，外壳（标题、面包屑、目录、上一篇/下一篇）完整
- *   2. 正文里的 §x.y.z 引用能落到真实的小节标题上（悬空引用是最伤可读性的问题）
- *   3. 「第 NN 篇」交叉引用的目标页面存在
- *   4. 站内链接指向的文件存在
+ *   2. 正文里的 §x.y.z 引用只指向本篇小节，且能落到真实的小节标题上
+ *   3. 正文不出现「第 NN 篇」「第 NN 章」这类跨章节引用（每篇必须独立成篇）
+ *   4. 正文不出现指向同系列其它篇目的站内链接
  */
 
 const fs = require('fs');
@@ -82,18 +82,14 @@ built.forEach((item) => {
   refs.forEach((ref) => {
     refCount++;
     const target = parseInt(ref.split('.')[0], 10);
-    if (target < 1 || target > series.CHAPTERS.length) return; /* 指向后续章节，跳过 */
-    const other = built.find((b) => b.chapter.flat === target);
-    if (!other) {
-      errors.push(chapter.no + ' 引用 §' + ref + '，没有第 ' + target + ' 篇');
+    if (target !== chapter.flat) {
+      errors.push(chapter.no + ' 引用其它章节的 §' + ref + '，每篇必须独立成篇');
       return;
     }
-    /* 只写章号的引用（如 §12）指整篇；带小节的引用要落到具体小节 */
+    /* 只写篇号的引用（如 §12）指整篇；带小节的引用要落到本篇具体小节 */
     if (ref.indexOf('.') < 0) return;
-    if (!other.numbers.includes(ref)) {
-      errors.push(
-        chapter.no + ' 引用 §' + ref + '，第 ' + target + ' 篇没有这个小节'
-      );
+    if (!item.numbers.includes(ref)) {
+      errors.push(chapter.no + ' 引用 §' + ref + '，本篇没有这个小节');
     }
   });
 });
@@ -116,10 +112,11 @@ links.forEach((href) => {
   }
 });
 built.forEach((item) => {
-  const n = [...item.body.matchAll(/href="(\/2026\/12\/3?\d\/system-design-practice-[^"]*)"/g)].length;
-  crossRefs += n;
+  const hits = [...item.body.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => /^(\/2026\/|https?:\/\/[^"]*system-design-practice-)/.test(h));
+  crossRefs += hits.length;
+  hits.forEach((h) => errors.push(item.chapter.no + ' 正文出现指向其它文章或篇目的链接：' + h + '，每篇必须独立成篇'));
 });
-notes.push('本专题交叉引用 ' + crossRefs + ' 处');
+notes.push('本专题跨篇链接 ' + crossRefs + ' 处');
 
 /* ---------- 残留的章号与总纲引用 ---------- */
 /* 本专题是独立的博客文章，不依附任何外部总纲：正文里不该再出现「第 NN 章」，
@@ -128,10 +125,10 @@ notes.push('本专题交叉引用 ' + crossRefs + ' 处');
 let leftover = 0;
 let bookRefs = 0;
 built.forEach((item) => {
-  const hits = [...item.body.matchAll(/第\s*([0-9]{1,2})\s*章/g)];
+  const hits = [...item.body.matchAll(/第\s*[0-9一二三四五六七八九十]{1,3}(?:\s*[–—\-]\s*[0-9一二三四五六七八九十]{1,3})?\s*[章篇]/g)];
   if (hits.length) {
     leftover += hits.length;
-    errors.push(item.chapter.no + ' 正文里还有章号引用：' + hits.map((h) => h[0]).join('、'));
+    errors.push(item.chapter.no + ' 正文里还有跨章节引用：' + hits.map((h) => h[0]).join('、') + '，每篇必须独立成篇');
   }
   const book = [...item.html.matchAll(/原书|系统设计知识点总纲/g)];
   if (book.length) {
