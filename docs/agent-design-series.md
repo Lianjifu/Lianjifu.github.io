@@ -29,8 +29,6 @@
 
 ```
 导语段（.oc-lead）
-引导思考表（table.guide-card.collapsed，四行：它为什么存在 / 它解决什么问题 /
-          它在系统中的位置 / 它如何工作）
 h2 篇.段 段标题（seg-N）
   段标（.oc-part-lead，说明这一段回答什么）
   h3 篇.段.节 小节（sec-N.K）
@@ -61,9 +59,9 @@ h2 篇.段 总结
 4. **术语统一**。源稿是书的口吻，自称「本章」、跨篇说「第 3 章」、讲「章级原则」。这个专题把每一篇称作「篇」，生成时统一换掉（`terms.cjs` 的 `renameTerms`），「文章」「章节」两个常用词还原。跨篇链接的文案也在这一步从「第 3 章 · 问数 Agent」变成「第 3 篇 · 问数 Agent」。
 5. **通用附录摘除**。第 18 篇的源稿末尾带着总纲的通用方法论附录（「本书 42 章」「覆盖章数」那套），它不属于这一篇，生成前就截掉；源稿里那一段也一并删了，仓库里不再留外部总纲的措辞。
 
-## 去掉开篇「本篇全景」
+## 去掉开篇「本篇全景」与「引导思考表」
 
-原先生成的每篇开篇有「本篇全景」三件套——`.oc-keypoint` 的四段结论、`.oc-overview` 的「本篇回答 / 核心机制 / 关键数字 / 读完能做什么」表、`.oc-cards` 的分段路线图。它与上方的引导思考表重复，分段卡片又与侧栏目录、段标重复，现已从生成器中移除：页面开篇只剩导语段与引导思考表，正文直接从第一段的 h2 开始。计划文件里的 `overview` 与 `route` 字段保留（`route[].k` 仍用于段标标题与路线图数据），但不再渲染全景块；`check.cjs` 会拒绝页面再次出现 `本篇全景`、`oc-overview` 或 `oc-cards`。`docs/article-manifest.json` 只重算了这十八篇的 `bodyHash` / `bodyLength`，目录条数不变。
+原先生成的每篇开篇有「本篇全景」三件套——`.oc-keypoint` 的四段结论、`.oc-overview` 的「本篇回答 / 核心机制 / 关键数字 / 读完能做什么」表、`.oc-cards` 的分段路线图——以及其上方的引导思考表（`table.guide-card`，四行：它为什么存在 / 它解决什么问题 / 它在系统中的位置 / 它如何工作）。这些块都在正文第一段前讲同一件事，与侧栏目录、段标重复，现已从生成器中移除：页面开篇只剩导语段，正文直接从第一段的 h2 开始。计划文件里的 `overview`、`route` 与 `guide` 字段保留（`route[].k` 仍用于段标标题），但不再渲染这些块；`check.cjs` 会拒绝页面再次出现 `本篇全景`、`oc-overview`、`oc-cards`、`guide-card` 或 `引导思考`。`docs/article-manifest.json` 只重算了这十八篇的 `bodyHash` / `bodyLength`，目录条数不变。
 
 ## 引言口径
 
@@ -72,7 +70,7 @@ h2 篇.段 总结
 1. **定性**——这是哪一类系统、交付什么、难在哪（一句话，带上量级与规模）；
 2. **矛盾**——这一篇最核心的那个取舍，或者它和其它篇最不一样的地方。
 
-原来那句「本章围绕 A、B、C 展开，整体按「定义 → 矛盾 → …」组织」删掉：页面紧接着就有引导思考表，目录不必再抄一遍。引言讲的是这篇题目的内在矛盾，不是这一页的结构。
+原来那句「本章围绕 A、B、C 展开，整体按「定义 → 矛盾 → …」组织」删掉：页面紧接着就是正文第一段，目录不必再抄一遍。引言讲的是这篇题目的内在矛盾，不是这一页的结构。
 
 引言写在手写计划里（`plan-<篇号>.cjs` 的 `lead` 字段），两段之间用一个空行分开，生成时拆成 `<p>` 渲染，第一段带「引言」标签：
 
@@ -90,7 +88,6 @@ h2 篇.段 总结
 | 引言 | `<div class="oc-lead">`，段内 `<p>`，第一段带「引言」标签 |
 | 本篇要点 | `<div class="oc-keypoint">` + `<h3>` |
 | 思考笔记 | `<div class="thinking-note">` + `<h3>`（样式来自 `css/2026.css`） |
-| 引导思考表 | `<table class="guide-card collapsed">`（样式来自 `css/2026.css`） |
 | 本篇结论 | `<ol class="oc-points">` |
 | 数据表 | 普通 `<table>`，不加私有类 |
 | 代码块 | 普通 `<pre>`，SQL 与 JSON 用 `language-sql` / `language-json` 标注 |
@@ -165,8 +162,8 @@ h2 篇.段 总结
 
 ## 页面样式
 
-- 页面加载 `css/2026.css`（引导思考表、思考笔记）、`css/portal.css`、`css/article.css`、`css/agent-design.css`，顺序与其它文章页一致。
-- 专用样式：`css/agent-design.css` 承载本系列特有的部分（导语、要点面板、段标、结论列表、层级字号与首行缩进；卡片与全景表的样式规则保留未动）。这套 `.oc-*` 词汇与 `css/openclaw.css` 同源，作用域不同（`.agent-design-body` 对 `.openclaw-body`），两处都稳定后可以合并。
+- 页面加载 `css/2026.css`（思考笔记；引导思考表样式保留未用）、`css/portal.css`、`css/article.css`、`css/agent-design.css`，顺序与其它文章页一致。
+- 专用样式：`css/agent-design.css` 承载本系列特有的部分（导语、要点面板、段标、结论列表、层级字号与首行缩进；卡片、全景表与引导思考表的样式规则保留未动）。这套 `.oc-*` 词汇与 `css/openclaw.css` 同源，作用域不同（`.agent-design-body` 对 `.openclaw-body`），两处都稳定后可以合并。
 - 正文容器类名 `.agent-design-body`，`data-series="agent-design"`。
 - 页面壳与其它文章页一致：`post-body` / `article-toc-aside` / `reading-toc` / `article-pager` / `article-series-return`。
 
@@ -183,7 +180,7 @@ h2 篇.段 总结
 | --- | --- |
 | `docs/agent-design-source/<源篇>.md` | 冻结的源稿快照（总纲对应篇），带 sha1 |
 | `scripts/agent-design/series.cjs` | 专题总表：博客篇号 ↔ 总纲篇号 ↔ 标题 ↔ URL |
-| `scripts/agent-design/plan-<篇号>.cjs` | 手写内容：导语、引导思考表、全景表、路线图、每段段标、每小节的要点与思考笔记、结尾四小节 |
+| `scripts/agent-design/plan-<篇号>.cjs` | 手写内容：导语、每段段标、每小节的要点与思考笔记、结尾四小节；`guide` / `overview` / `route` 字段保留但不再渲染全景块与引导思考表 |
 | `scripts/agent-design/fixups-<源篇号>.cjs` | 源稿编号与跨篇引用的改写规则 |
 | `scripts/agent-design/md.cjs` | Markdown → HTML（表格、代码块、引用、列表、行内 HTML） |
 | `scripts/agent-design/build.cjs` | 生成整页 |

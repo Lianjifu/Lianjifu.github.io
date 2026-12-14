@@ -32,7 +32,7 @@
 4. 异常矩阵仅 09 汇总，其他模块只描述本模块的失败点。
 5. 目录树与路径引用仅 10 完整给出，其他模块按需引用局部路径。
 6. 每篇必须给出源码落点（路径或符号名），没有落点的结论不写。
-7. 自称用「篇」，不用「章」：本篇要点、本篇全景、本篇结论、下一篇、这一篇。跨篇引用写「第 N 篇」。「文章」「章节」两个常用词照旧。
+7. 自称用「篇」，不用「章」：本篇要点、本篇结论、下一篇、这一篇。跨篇引用写「第 N 篇」。「文章」「章节」两个常用词照旧。
 
 ## 标题格式
 
@@ -46,8 +46,6 @@
 
 ```
 导语段（.oc-lead）
-引导思考表（table.guide-card.collapsed，四行：它为什么存在 / 它解决什么问题 /
-          它在系统中的位置 / 它如何工作）
 h2 篇.段 段标题（seg-N，3–5 段）
   段标（.oc-part-lead，说明这一段回答什么）
   h3 篇.段.节 小节（sec-N.K）
@@ -66,7 +64,6 @@ h2 篇.段 总结
 
 - 层级共四级：h2 段 → h3 小节 → h4 子小节 → h5 更细。编号只到 h3（`2.1.3`），h4 与 h5 不带编号。
 - 侧栏目录只收 h2 与 h3：段为 level-2，小节为 level-3。链接数量必须与 `docs/article-manifest.json` 中该篇的 `headings` 计数一致。
-- 「引导思考」表逐篇手写，内容必须来自该篇正文，不得跨篇搬用；迁移时残留的同名重复表要删掉。
 - 「本篇要点」与「思考笔记」都放在小节开头：先要点，再笔记，再正文。
 
 ## 思考笔记
@@ -98,7 +95,6 @@ h2  篇.段 总结
 | 导语 | `<p class="oc-lead">` |
 | 本篇要点 | `<div class="oc-keypoint">` + `<h3>` |
 | 思考笔记 | `<div class="thinking-note">` + `<h3>`（样式来自 `css/2026.css`） |
-| 引导思考表 | `<table class="guide-card collapsed">`（样式来自 `css/2026.css`） |
 | 步骤 | `<div class="oc-step">` + `<p class="oc-step-num">` |
 | 带标题小节 | `<div class="oc-sub">` + `<p class="oc-sub-title">` |
 | 指标行 | `<p class="oc-metric">` |
@@ -144,7 +140,7 @@ flowchart TD
 
 ## 页面样式
 
-- 页面加载 `css/2026.css`（引导思考表、思考笔记、Mermaid 层）、`css/portal.css`、`css/article.css`、`css/openclaw.css`，顺序与其它文章页一致。
+- 页面加载 `css/2026.css`（思考笔记、Mermaid 层）、`css/portal.css`、`css/article.css`、`css/openclaw.css`，顺序与其它文章页一致。
 - 专用样式：`css/openclaw.css` 只承载本系列特有的部分（导语、卡片、步骤、指标行、代码高亮），正文排版交给 `css/article.css`。
 - 正文容器类名 `.openclaw-body`，规则以 `body.personal-article .openclaw-body` 为前缀，避免与 `body.personal-article .post-body` 的规则冲突。
 - 页面壳与 Claude Code 系列一致：`post-body` / `article-toc-aside` / `reading-toc` / `article-pager` / `article-series-return`。
@@ -228,9 +224,13 @@ node scripts/update-manifest.cjs  # OpenClaw 十篇不再出现在变更列表�
 
 ## 去掉开篇「本篇全景」（2026-12-13）
 
-十篇开篇的「本篇全景」三件套——`.oc-keypoint` 的三段结论、`.oc-overview` 的「本篇回答 / 核心机制 / 关键结构 / 读完能做什么」表、`.oc-cards` 的分段路线图——全部删除。它与上一篇的「引导思考表」都在正文第一段前讲同一件事，两张表内容互相重复，分段路线图又和侧栏目录、段标重复一遍。开篇现在只剩导语段与引导思考表，正文直接从第一段的 h2 开始。
+十篇开篇的「本篇全景」三件套——`.oc-keypoint` 的三段结论、`.oc-overview` 的「本篇回答 / 核心机制 / 关键结构 / 读完能做什么」表、`.oc-cards` 的分段路线图——全部删除。它与上一篇的「引导思考表」都在正文第一段前讲同一件事，两张表内容互相重复，分段路线图又和侧栏目录、段标重复一遍。当时开篇只剩导语段与引导思考表，正文直接从第一段的 h2 开始；引导思考表随后于 2026-12-15 一并移除。
 
 删除后各篇 CSS 类 `oc-overview` / `oc-cards` 在 OpenClaw 页面里不再出现（`css/openclaw.css` 中的对应规则与 `css/agent-design.css` 共用，保留未动）。十篇 `headings` 计数不变（被删的 h3 没有 id），`docs/article-manifest.json` 只重算了这十篇的 `bodyHash` / `bodyLength`。
+
+## 去掉开篇「引导思考表」（2026-12-15）
+
+十篇开篇的引导思考表（`table.guide-card`，四行：它为什么存在 / 它解决什么问题 / 它在系统中的位置 / 它如何工作）全部删除。它同样在正文第一段前讲一遍全文结构，与侧栏目录、段标重复；移除后开篇只剩导语段，正文直接从第一段的 h2 开始。`css/2026.css` 中的 `.guide-card` 样式与 AI 智能体系统设计手记共用，保留未动；十篇 `headings` 计数不变，`docs/article-manifest.json` 只重算了这十篇的 `bodyHash` / `bodyLength`。
 
 ## 篇名改成机制导向（2026-12-13）
 

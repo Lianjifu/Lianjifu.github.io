@@ -5,7 +5,7 @@
  *   1. 正文里不残留源稿的 §编号
  *   2. 标题里没有 undefined / 空字段
  *   3. 侧栏目录条目数 = 页面里带 id 的 h2/h3 数
- *   4. 本篇要点与思考笔记各等于小节数；开篇不再出现「本篇全景」三件套
+ *   4. 本篇要点与思考笔记各等于小节数；开篇不再出现「本篇全景」三件套与引导思考表
  *   5. 跨篇引用用的是博客篇号，不是总纲章号
  */
 const fs = require('fs');
@@ -55,9 +55,9 @@ const thinking = (body.match(/<div class="thinking-note">\s*<h3>思考笔记<\/h
 if (keypoints !== secCount) problems.push('本篇要点 ' + keypoints + ' 个 ≠ 正文小节 ' + secCount + ' 个');
 if (thinking !== secCount + 1) problems.push('思考笔记 ' + thinking + ' 个 ≠ 正文小节 ' + secCount + ' + 结尾 1 = ' + (secCount + 1));
 
-// 4b. 开篇「本篇全景」三件套已移除，不得重新出现
-if (/本篇全景|class="oc-overview"|class="oc-cards"/.test(body))
-  problems.push('开篇「本篇全景」三件套已移除（oc-overview / oc-cards）');
+// 4b. 开篇「本篇全景」三件套与引导思考表已移除，不得重新出现
+if (/本篇全景|class="oc-overview"|class="oc-cards"|class="guide-card"|引导思考/.test(body))
+  problems.push('开篇「本篇全景」三件套与引导思考表已移除（oc-overview / oc-cards / guide-card）');
 
 // 5. 跨篇引用
 const badRefs = [...new Set((body.match(/第\s*(2[2-9]|3[0-2])\s*章/g) || []))];

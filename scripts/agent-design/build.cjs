@@ -6,7 +6,7 @@
  *
  * 输入：
  *   docs/agent-design-source/<source>.md   冻结的源稿（总纲对应章）
- *   scripts/agent-design/plan-<篇号>.cjs    手写内容：导语、引导思考表、
+ *   scripts/agent-design/plan-<篇号>.cjs    手写内容：导语、
  *                                          每段段标、每小节的本章要点与
  *                                          思考笔记、结尾四小节、编号改写规则
  *   scripts/agent-design/fixups-<源章号>.cjs  源稿里 §编号与跨章引用的改写规则
@@ -93,7 +93,6 @@ function buildBody(plan, src, chapterNo) {
         .join('\n') +
       '\n</div>'
   );
-  out.push(renderGuide(plan.guide));
 
   // 段与源稿的一级小节按顺序一一对应
   const secKeys = [...src.secs.keys()];
@@ -180,35 +179,6 @@ function buildBody(plan, src, chapterNo) {
   });
 
   return { body: out.join('\n\n'), toc };
-}
-
-function renderGuide(guide) {
-  const rows = guide
-    .map(
-      (g, i) =>
-        '    <tr>\n      <td><strong>' +
-        ['它为什么存在', '它解决什么问题', '它在系统中的位置', '它如何工作'][i] +
-        '</strong></td>\n      <td>\n        <ul>\n' +
-        g.map((x) => '          <li>' + x + '</li>').join('\n') +
-        '\n        </ul>\n      </td>\n    </tr>'
-    )
-    .join('\n');
-  return [
-    '<table class="guide-card collapsed">',
-    '    <thead>',
-    '      <tr>',
-    '        <th>思考维度</th>',
-    '        <th>内容</th>',
-    '      </tr>',
-    '    </thead>',
-    '    <tbody>',
-    '    <tr class="guide-card-header">',
-    '      <td colspan="2"><span class="collapse-icon"></span>引导思考 <span class="collapse-hint">展开</span></td>',
-    '    </tr>',
-    rows,
-    '    </tbody>',
-    '  </table>',
-  ].join('\n');
 }
 
 /* ---------- 组装整页 ---------- */
