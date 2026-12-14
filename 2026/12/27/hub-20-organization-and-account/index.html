@@ -220,14 +220,14 @@
 
 <h3 id="hub-1-1-域的边界">1.1 域的边界</h3>
 
-<p>第一件事是「谁在控制台里操作」，落在 <code>members</code>；口令校验、令牌签发与失效不在这里，归认证服务 <code>app/services/auth.py</code>。第二件事是「人属于哪个租户与部门」，落在 <code>organizations</code> 与 <code>departments</code>；部门树在前端怎么渲染、怎么拖拽，归前端页面。第三件事是「每个人能做哪些动作」，落在 <code>roles</code>、<code>permissions</code> 与两张关联表；权限点在页面上怎么显隐，归前端资源描述符。第四件事是「订了什么、服务到什么时候」，落在 <code>plans</code> 与 <code>subscriptions</code>；一次调用花了多少钱，归观测与成本域（<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>）。第五件事是「这段时间的钱怎么算」，落在 <code>invoices</code>；税务合规与电子发票签发，归财务系统。</p>
+<p>第一件事是「谁在控制台里操作」，落在 <code>members</code>；口令校验、令牌签发与失效不在这里，归认证服务 <code>app/services/auth.py</code>。第二件事是「人属于哪个租户与部门」，落在 <code>organizations</code> 与 <code>departments</code>；部门树在前端怎么渲染、怎么拖拽，归前端页面。第三件事是「每个人能做哪些动作」，落在 <code>roles</code>、<code>permissions</code> 与两张关联表；权限点在页面上怎么显隐，归前端资源描述符。第四件事是「订了什么、服务到什么时候」，落在 <code>plans</code> 与 <code>subscriptions</code>；一次调用花了多少钱，记在观测与成本域的 <code>request_logs</code>、<code>usage_records</code> 与 <code>cost_records</code> 里，本域只读取其中的成本汇总。第五件事是「这段时间的钱怎么算」，落在 <code>invoices</code>；税务合规与电子发票签发，归财务系统。</p>
 <p>本域不产生用量数据。发票上的每一个数字都来自观测与成本域写下的 <code>cost_records</code>，本域只负责把其中的未出账部分汇总成一张发票。控制面其余部分处理的是「配置」，本域处理的是「人」与「账」。</p>
 <p>十张表里有三张不带 <code>organization_id</code> 列：<code>organizations</code> 是租户根表本身，<code>permissions</code> 是平台级的权限点码表，<code>plans</code> 是平台级的商品目录。仓储层判断要不要注入租户条件，看的就是模型上有没有这一列。</p>
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
 <p>入向有三条。成本数据来自观测与成本域的 <code>cost_records</code>，出账时按组织与账期取 <code>billing_status == "unbilled"</code> 的记录汇总；权限点码表来自 <code>app/core/permissions.py</code> 的种子，平台启动时把六十八个权限码写进 <code>permissions</code>；巡检由外部调度器触发，定时调用 <code>POST /internal/subscription-check</code>，控制面自己不带调度器。</p>
-<p>出向也有三条。订阅到期与续费提醒各写一条站内通知，落在运营支持域的 <code>notifications</code>（<a href="/2026/12/27/hub-22-operations-support/">模块 11 · 运营支持</a>）；收件人按权限点 <code>org:billing:write</code> 反查 <code>members</code>，选出的人不带组织条件；变更与审计域的 <code>change_requests</code> 用申请人、审批人两列指向 <code>members.id</code>（<a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a>）。</p>
+<p>出向也有三条。订阅到期与续费提醒各写一条站内通知，落在运营支持域的 <code>notifications</code>：到期通知类别是 <code>subscription</code>、级别 <code>warning</code>，临近到期提醒同样类别、级别 <code>info</code>，来源 ID 写订阅 ID，同一订阅同一类别已有未删除记录时不再重复写；收件人按权限点 <code>org:billing:write</code> 反查 <code>members</code>，选出的人不带组织条件；变更与审计域的 <code>change_requests</code> 用申请人、审批人两列指向 <code>members.id</code>。</p>
 <p><code>plans</code> 是本域的表，同时是变更申请流程的一个执行目标。<code>change_type</code> 取 <code>plan</code> 时，审批通过的申请单会直接改写套餐行——申请单的字段规则由变更与审计域定义，落地时被改的是本域的表。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
@@ -426,7 +426,7 @@ data["total_amount"] = round(amount + tax_amount, 2)</code></pre>
 
 <h3 id="hub-5-1-端点清单">5.1 端点清单</h3>
 
-<p>域里的端点分两类。七个标准资源走 <code>build_crud_router</code> 生成器，每个生成五个端点——列表、详情、创建、更新、删除，共三十五个：组织 <code>/org/organizations</code>、部门 <code>/org/departments</code>、成员 <code>/org/members</code>、角色 <code>/org/roles</code>、套餐 <code>/org/plans</code>、订阅 <code>/org/subscriptions</code>、发票 <code>/org/invoices</code>。它们各自挂的读写权限点见第 6 章。</p>
+<p>域里的端点分两类。七个标准资源走 <code>build_crud_router</code> 生成器，每个生成五个端点——列表、详情、创建、更新、删除，共三十五个：组织 <code>/org/organizations</code>、部门 <code>/org/departments</code>、成员 <code>/org/members</code>、角色 <code>/org/roles</code>、套餐 <code>/org/plans</code>、订阅 <code>/org/subscriptions</code>、发票 <code>/org/invoices</code>。它们各自挂的读写权限点按「读」与「写」分开授予。</p>
 <p>十二个专属端点写在 <code>app/api/v1/org.py</code> 里。</p>
 <table>
   <thead>
@@ -580,7 +580,7 @@ data["total_amount"] = round(amount + tax_amount, 2)</code></pre>
       <tr><td>套餐定价与商务折扣</td><td>商务与运营</td><td>只有月价与年价两个数</td></tr>
       <tr><td>税率与电子发票合规</td><td>财务系统</td><td>发票只登记金额、税额与状态</td></tr>
       <tr><td>成本重算与历史账目修正</td><td>不做</td><td>口径改了，已出账的旧账不重算</td></tr>
-      <tr><td>通知的外部渠道投递</td><td>运营支持域</td><td>只落在站内通知，见 <a href="/2026/12/27/hub-22-operations-support/">模块 11 · 运营支持</a></td></tr>
+      <tr><td>通知的外部渠道投递</td><td>运营支持域</td><td>本域只写站内通知行，外部邮件与 Webhook 不在本域发送</td></tr>
       <tr><td>成员在组织外的身份</td><td>不做</td><td>没有工号与 HR 同步</td></tr>
   </tbody>
 </table>

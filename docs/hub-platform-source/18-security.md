@@ -285,7 +285,7 @@ sequenceDiagram
 
 ### 5.3 变更管控在本域没有落点
 
-四个资源的路由规格都没有设 `change_type`，因此它们不在默认的管控名单里。默认名单是 `route`、`quota`、`credential`、`apikey` 四项，路由规则与算力额度的修改与删除会被拦下来，要走「变更申请 → 审批 → 执行」，机制在[模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)里。
+四个资源的路由规格都没有设 `change_type`，因此它们不在默认的管控名单里。默认名单是 `route`、`quota`、`credential`、`apikey` 四项，路由规则与算力额度的修改与删除会被 API 层的关卡拦下并返回一条业务错误；被拦后开发者要到变更申请页登记一张带目标对象与前后快照的申请单，走「变更申请 → 审批 → 执行」，审批通过后按 `after_snapshot` 逐字段覆盖目标行，回滚时按 `before_snapshot` 写回。
 
 这个域的护栏规则、数据策略、风险报告都能直接改。改完一条护栏规则，它会在下一次快照下发时生效——所以「撤回」不是撤销一次改动，而是再改一次。
 
@@ -346,7 +346,7 @@ sequenceDiagram
 
 出向只有两处：`virtual_models.guardrail_rule_id` 指向 `guardrail_rules.id`；`notifications.source_type` 为 `content_review` 时，`source_id` 指向 `content_reviews.id`。入向有三处：`content_reviews.provider_id` 指向 `providers.id`，`content_reviews.model_id` 指向 `models.id`，`content_reviews.reviewer_id` 指向 `members.id`。
 
-前三条决定了审核记录在界面上能显示什么：厂商与模型的名字靠这两个外键取回，没有它们就只有一串 ID。虚拟模型挂护栏规则的细节在[模块 02 · 模型资源](/2026/12/26/hub-13-catalog/)。
+前三条决定了审核记录在界面上能显示什么：厂商与模型的名字靠这两个外键取回，没有它们就只有一串 ID。虚拟模型通过 `virtual_models.guardrail_rule_id` 指向 `guardrail_rules.id`，一个对外服务名只能绑一条护栏规则，输入侧与输出侧要用不同策略时得拆成两个对外服务名；改绑定会推进配置版本号，数据面下一次拉取时带上新规则。
 
 `notifications` 那一行不是数据库外键，是字符串约定加 `source_id` 的组合。通知挂在发起组织的 `organization_id` 下，收件人却是全局范围的——收件人查询只按权限点与成员状态过滤，没有组织条件，别的租户的成员也会收到，通知内容里带着请求 ID 与命中说明。
 
@@ -396,7 +396,7 @@ sequenceDiagram
 
 还有三处看着像有约束、实际没有。护栏规则的 `code` 在表单提示里写着「全局唯一」，建表没有唯一约束，重复的 `code` 可以同时存在。`pattern` 的表单提示举例 `{"type":"regex","value":"^ignore previous"}`，预置的三条规则用的是 `keywords`、`fields`、`tools` 三种键，没有正则。`matched_rules` 的回传入参声明为字典列表，列是 JSON 列表，预置数据写的是字符串列表。
 
-`pattern` 这一条值得记一笔：控制面不解析它，后端也没有任何代码按 `rule_type` 去选择匹配器，规则到底怎么命中完全由数据面决定。控制面这边即使存下一条 `action` 为 `block` 的规则，也无法确认数据面是否真的拦了。这套护栏为什么这样设计，另见[业务 10 · 安全合规与内容治理](/2026/12/25/hub-10-security-and-compliance/)。
+`pattern` 这一条值得记一笔：控制面不解析它，后端也没有任何代码按 `rule_type` 去选择匹配器，规则到底怎么命中完全由数据面决定。控制面这边即使存下一条 `action` 为 `block` 的规则，也无法确认数据面是否真的拦了。这套护栏这样设计，是因为平台把安全治理分成三段：护栏规则只在控制面存声明，由数据面在请求路径上判定并改变响应，控制面不解析 `pattern`、不按 `rule_type` 选匹配器，也不模拟命中；内容审核把数据面的判定结果收回来交给人复核；数据合规策略与风险评估报告只做登记，没有执行方。护栏是唯一能在请求路径上改变结果的一档，也因此规则写错不会在控制面报错，只能拿真实流量过一遍，看 `content_reviews` 里有没有对应的命中行来确认。
 
 ## 10. 落地反思
 

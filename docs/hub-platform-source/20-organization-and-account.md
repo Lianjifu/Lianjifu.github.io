@@ -16,7 +16,7 @@
 
 ### 1.1 域的边界
 
-第一件事是「谁在控制台里操作」，落在 `members`；口令校验、令牌签发与失效不在这里，归认证服务 `app/services/auth.py`。第二件事是「人属于哪个租户与部门」，落在 `organizations` 与 `departments`；部门树在前端怎么渲染、怎么拖拽，归前端页面。第三件事是「每个人能做哪些动作」，落在 `roles`、`permissions` 与两张关联表；权限点在页面上怎么显隐，归前端资源描述符。第四件事是「订了什么、服务到什么时候」，落在 `plans` 与 `subscriptions`；一次调用花了多少钱，归观测与成本域（[模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)）。第五件事是「这段时间的钱怎么算」，落在 `invoices`；税务合规与电子发票签发，归财务系统。
+第一件事是「谁在控制台里操作」，落在 `members`；口令校验、令牌签发与失效不在这里，归认证服务 `app/services/auth.py`。第二件事是「人属于哪个租户与部门」，落在 `organizations` 与 `departments`；部门树在前端怎么渲染、怎么拖拽，归前端页面。第三件事是「每个人能做哪些动作」，落在 `roles`、`permissions` 与两张关联表；权限点在页面上怎么显隐，归前端资源描述符。第四件事是「订了什么、服务到什么时候」，落在 `plans` 与 `subscriptions`；一次调用花了多少钱，记在观测与成本域的 `request_logs`、`usage_records` 与 `cost_records` 里，本域只读取其中的成本汇总。第五件事是「这段时间的钱怎么算」，落在 `invoices`；税务合规与电子发票签发，归财务系统。
 
 本域不产生用量数据。发票上的每一个数字都来自观测与成本域写下的 `cost_records`，本域只负责把其中的未出账部分汇总成一张发票。控制面其余部分处理的是「配置」，本域处理的是「人」与「账」。
 
@@ -26,7 +26,7 @@
 
 入向有三条。成本数据来自观测与成本域的 `cost_records`，出账时按组织与账期取 `billing_status == "unbilled"` 的记录汇总；权限点码表来自 `app/core/permissions.py` 的种子，平台启动时把六十八个权限码写进 `permissions`；巡检由外部调度器触发，定时调用 `POST /internal/subscription-check`，控制面自己不带调度器。
 
-出向也有三条。订阅到期与续费提醒各写一条站内通知，落在运营支持域的 `notifications`（[模块 11 · 运营支持](/2026/12/27/hub-22-operations-support/)）；收件人按权限点 `org:billing:write` 反查 `members`，选出的人不带组织条件；变更与审计域的 `change_requests` 用申请人、审批人两列指向 `members.id`（[模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)）。
+出向也有三条。订阅到期与续费提醒各写一条站内通知，落在运营支持域的 `notifications`：到期通知类别是 `subscription`、级别 `warning`，临近到期提醒同样类别、级别 `info`，来源 ID 写订阅 ID，同一订阅同一类别已有未删除记录时不再重复写；收件人按权限点 `org:billing:write` 反查 `members`，选出的人不带组织条件；变更与审计域的 `change_requests` 用申请人、审批人两列指向 `members.id`。
 
 `plans` 是本域的表，同时是变更申请流程的一个执行目标。`change_type` 取 `plan` 时，审批通过的申请单会直接改写套餐行——申请单的字段规则由变更与审计域定义，落地时被改的是本域的表。
 
@@ -254,7 +254,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 
 ### 5.1 端点清单
 
-域里的端点分两类。七个标准资源走 `build_crud_router` 生成器，每个生成五个端点——列表、详情、创建、更新、删除，共三十五个：组织 `/org/organizations`、部门 `/org/departments`、成员 `/org/members`、角色 `/org/roles`、套餐 `/org/plans`、订阅 `/org/subscriptions`、发票 `/org/invoices`。它们各自挂的读写权限点见第 6 章。
+域里的端点分两类。七个标准资源走 `build_crud_router` 生成器，每个生成五个端点——列表、详情、创建、更新、删除，共三十五个：组织 `/org/organizations`、部门 `/org/departments`、成员 `/org/members`、角色 `/org/roles`、套餐 `/org/plans`、订阅 `/org/subscriptions`、发票 `/org/invoices`。它们各自挂的读写权限点按「读」与「写」分开授予。
 
 十二个专属端点写在 `app/api/v1/org.py` 里。
 
@@ -403,7 +403,7 @@ data["total_amount"] = round(amount + tax_amount, 2)
 | 套餐定价与商务折扣 | 商务与运营 | 只有月价与年价两个数 |
 | 税率与电子发票合规 | 财务系统 | 发票只登记金额、税额与状态 |
 | 成本重算与历史账目修正 | 不做 | 口径改了，已出账的旧账不重算 |
-| 通知的外部渠道投递 | 运营支持域 | 只落在站内通知，见 [模块 11 · 运营支持](/2026/12/27/hub-22-operations-support/) |
+| 通知的外部渠道投递 | 运营支持域 | 本域只写站内通知行，外部邮件与 Webhook 不在本域发送 |
 | 成员在组织外的身份 | 不做 | 没有工号与 HR 同步 |
 
 ### 9.2 已知限制

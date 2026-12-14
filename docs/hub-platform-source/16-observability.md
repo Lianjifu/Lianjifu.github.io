@@ -22,9 +22,9 @@
 
 ### 1.2 它从哪些域取数，往哪些域写
 
-本域读的三类数据里，有两类来自别的域。算金额时按 `model_id` 从 [模块 02 · 模型资源](/2026/12/26/hub-13-catalog/) 取一次两档单价与币种；概览页统计活跃成员时读 [模块 09 · 组织与账户](/2026/12/27/hub-20-organization-and-account/) 的成员表。其余聚合都落在本域三张表上。
+本域读的三类数据里，有两类来自别的表。算金额时按 `model_id` 从模型目录的 `models` 行取一次 `input_price_per_1k`、`output_price_per_1k` 与 `currency` 三列，单价是计价的唯一依据；概览页统计活跃成员时读 `members` 表，按 `status = "active"` 且未软删计数。其余聚合都落在本域三张表上。
 
-本域写到别的域的有两处，都由用量入库服务顺手完成，不走那些域的接口。一处是按 `quota_type` 累加 `quotas.used_value`，归属到 [模块 04 · 流量管控](/2026/12/26/hub-15-traffic/)；`organization_id` 为空时整段跳过。另一处是更新 `api_keys` 的最后使用时间与来源 IP，归属到 [模块 10 · 平台设置](/2026/12/27/hub-21-platform-settings/)；`api_key_id` 为空或密钥不存在时跳过。
+本域写到别的表的有两处，都由用量入库服务顺手完成，不走那些域的接口。一处是按 `quota_type` 累加流量管控域 `quotas.used_value`，`organization_id` 为空时整段跳过；累加的归属只认组织、成员、密钥三种，部门与虚拟模型不参与扣减。另一处是更新平台设置域 `api_keys` 表的最后使用时间与来源 IP，`api_key_id` 为空或密钥不存在时跳过。
 
 反向的耦合只有一处：组织与账户域出账时把 `cost_records.billing_status` 从 `unbilled` 改成 `billed`，并回填 `invoice_id`。那是本域的数据被别的域改写，改写逻辑在那个域里，本域只负责把成本算准。
 
@@ -130,13 +130,13 @@ sequenceDiagram
 
 ### 3.1 被写死的取值：三个字面量，两档账务状态
 
-本域三张表没有任何一列受后端枚举校验——不像 [模块 02 · 模型资源](/2026/12/26/hub-13-catalog/) 域的 `virtual_models.status` 有 `VirtualModelStatus` 兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。
+本域三张表没有任何一列受后端枚举校验——不像模型目录的 `virtual_models.status` 有 `VirtualModelStatus` 枚举兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。
 
 | 字段 | 代码里出现的取值 | 谁写 | 有没有别的取值可能 |
 | --- | --- | --- | --- |
 | `cost_records.cost_type` | `"token"` | 用量入库服务 | 字段注释里提过的 `extra_fee`、`storage` 没有任何写入路径 |
 | `cost_records.unit` | `"token"` | 用量入库服务 | 同上，恒为 token |
-| `cost_records.billing_status` | `"unbilled"` → `"billed"` | 入库写前者，[模块 09 · 组织与账户](/2026/12/27/hub-20-organization-and-account/) 出账写后者 | `"settled"` 在注释与前端字典里都有，没有写入路径 |
+| `cost_records.billing_status` | `"unbilled"` → `"billed"` | 入库写前者，组织与账户域出账时由 `services/org.py` 写后者 | `"settled"` 在注释与前端字典里都有，没有写入路径 |
 | `request_logs.is_cached` | 布尔 | 数据面回传 | — |
 
 `billing_status` 的两个值分属两个域：本域只负责写 `unbilled`，改成 `billed` 是组织与账户域出账时的动作。前端字典里给 `settled` 备了「已结算」的样式，界面上永远不会出现。
@@ -368,9 +368,9 @@ flowchart LR
 
 | 故意不管什么 | 交给谁 | 代价是什么 |
 | --- | --- | --- |
-| 出账与发票生成 | [模块 09 · 组织与账户](/2026/12/27/hub-20-organization-and-account/)，由 `services/org.py` 把 `unbilled` 的成本记录汇成发票草稿 | 本域只保证成本记录算得准，账期边界不在这里定 |
+| 出账与发票生成 | 组织与账户域，由 `services/org.py` 把 `unbilled` 的成本记录汇成发票草稿，回填 `invoice_id` 并把 `billing_status` 改成 `billed` | 本域只保证成本记录算得准，账期边界不在这里定 |
 | 额度放行与否 | 数据面 | 额度超限只体现在 `used_value` 超过 `limit_value`，控制面不会拒绝 |
-| 告警产生与通知 | [模块 06 · 概览与告警](/2026/12/27/hub-17-overview-and-alerts/)，由 `/internal/alert-evaluation` 触发求值 | 本域只提供指标，阈值与通知规则不在这里 |
+| 告警产生与通知 | 概览与告警域，由 `/internal/alert-evaluation` 触发规则求值，按指标与阈值比较后落告警实例并发通知 | 本域只提供指标，阈值与通知规则不在这里 |
 | 用量重算与历史回填 | 不做 | 计价口径改了，旧数据不会按新口径重算 |
 | 成本记录的人工修正 | 不做 | 金额算错了，控制面没有改写入口 |
 | 请求与响应报文留存 | 不做 | 两个 payload 字段永远为空，排障要回数据面那一侧找 |

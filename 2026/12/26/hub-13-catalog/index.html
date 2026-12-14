@@ -218,13 +218,13 @@
 <h3 id="hub-1-1-域的边界-把-调哪个模型-固定成可维护的数据">1.1 域的边界：把「调哪个模型」固定成可维护的数据</h3>
 
 <p>一次模型调用要穿过四个对象：连的是哪一家上游、用哪把密钥去连、上游有哪个模型、这次调用对外叫什么名字。四个对象各对应一张表，都在 <code>/catalog</code> 前缀下。<code>providers</code> 记厂商与协议，<code>provider_credentials</code> 记密钥与接入地址，<code>models</code> 记上游模型与两档单价，<code>virtual_models</code> 记业务方按哪个名字来调、背后绑哪套策略。前三张由平台管理员在建厂商、轮换密钥、上游上新或调价时改；虚拟模型由平台管理员与运营在发布前反复调。</p>
-<p>这四张表回答的是一个范围有限的问题：调用方能请求哪些名字，这些名字背后配了什么策略，每个名字按什么价记账。这个域回答不了三件事。上游此刻通不通，由数据面在真实调用时验证，控制面不探活；一次调用落到哪条链路、失败怎么兜，在 <a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>；这次调用花了多少、账单怎么出，在 <a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>。</p>
+<p>这四张表回答的是一个范围有限的问题：调用方能请求哪些名字，这些名字背后配了什么策略，每个名字按什么价记账。这个域回答不了三件事。上游此刻通不通，由数据面在真实调用时验证，控制面不探活；一次调用落到哪条链路、失败怎么兜，由数据面依据 <code>routes</code>、<code>fallback_policies</code> 等配置执行，控制面不解释 <code>strategy</code> 与 <code>weights</code>；这次调用花了多少、账单怎么出，由用量回传链路按 token 数与本域 <code>models</code> 的两档单价计算成 <code>usage_records</code> 与 <code>cost_records</code>，控制面只记账不拦截。</p>
 <p>把这三件事分出去是有代价的：控制台上看到「厂商凭证已验证」不能推出「这家厂商现在可用」，看到「模型目录里单价是 3 元」也不能推出「这个月账单会按 3 元算」。这两条推论都不成立，原因分别在 4.4 与 3.3、8.2。</p>
 
 <h3 id="hub-1-2-取数方向与写出去的方向">1.2 取数方向与写出去的方向</h3>
 
 <p>本域几乎不读别的域的业务表。跨域的数据流只有两种形态。入向是路由策略域的 <code>gray_releases.target_model_id</code> 指向 <code>models.id</code>，让灰度发布能指定一个新模型作为切流目标。出向是数据面拉取配置快照时，本域四张表被按组织组装进下发包。</p>
-<p>本域往别处写的东西只有两处，都不由本域的代码直接执行。一处是审计中间件在请求成功后落一行 <code>audit_logs</code>，请求状态码大于等于 400 时不落行；另一处是数据面拉快照时，把厂商凭证解密成明文带走。审计与配置下发的机制在 <a href="/2026/12/25/hub-12-overall-architecture/">模块 01 · 总体架构</a> 与 <a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a> 里展开，这里只标出它们对本域的影响。</p>
+<p>本域往别处写的东西只有两处，都不由本域的代码直接执行。一处是审计中间件在请求成功后落一行 <code>audit_logs</code>：它对 <code>POST</code>、<code>PUT</code>、<code>PATCH</code>、<code>DELETE</code> 且响应状态码小于 400、路径以业务接口前缀开头的请求生效，<code>before</code> 与 <code>after</code> 恒为空，写审计使用独立会话，业务事务回滚不影响落行，写审计失败也只记日志不抛错；状态码大于等于 400 的失败请求不落行。另一处是数据面拉快照：<code>GET /internal/gateway-config?version=&amp;organization_id=</code> 按组织打包下发配置，本域在其中贡献 <code>providers</code>、<code>models</code>、<code>credentials</code>、<code>virtual_models</code> 四段，其中 <code>credentials</code> 段带解密后的明文密钥，解密失败时给空串并带 <code>secret_error</code>。配置版本号取 <code>routes</code>、<code>virtual_models</code>、<code>rate_limit_rules</code>、<code>quotas</code>、<code>guardrail_rules</code>、<code>fallback_policies</code> 六张表 <code>updated_at</code> 的最大值，本域只有 <code>virtual_models</code> 参与版本推进。</p>
 <p>反过来，本域写出去的东西被挡住时，改动不会落到 <code>change_requests</code> 上。凭证的更新被变更管控拦下后，拦截点在 API 层，落到变更与审计域的是一份申请单，而不是一条被改过的凭证。</p>
 
 <h3 id="hub-1-3-一次典型操作-接一家厂商到发布一个对外服务名">1.3 一次典型操作：接一家厂商到发布一个对外服务名</h3>
@@ -326,7 +326,7 @@ sequenceDiagram
       <tr><td><code>description</code></td><td>Text?</td><td>可空</td><td></td></tr>
   </tbody>
 </table>
-<p>这四个计价字段是整个平台算钱的唯一依据：两档单价加一个币种。两档单价的默认值都是 <code>0.0</code>，新建一条模型记录而不填单价，它会带着零价进目录。计价链路上模型找不到时按零价算并且不报错（<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>），后果是账单一路正常出账，数字全是 0；排查这种账单要先回到本域看单价。</p>
+<p>这四个计价字段是整个平台算钱的唯一依据：两档单价加一个币种。两档单价的默认值都是 <code>0.0</code>，新建一条模型记录而不填单价，它会带着零价进目录。计价链路上模型找不到时按零价算并且不报错：用量回传服务按 <code>model_id</code> 查 <code>models</code> 行，查不到就把两档单价当成 <code>0.0</code>、币种当成 <code>CNY</code> 继续落明细与用量记录，金额算出来为 0 时不写 <code>cost_records</code>，后果是账单一路正常出账、数字全是 0；排查这种账单要先回到本域看单价。</p>
 <p><code>capabilities</code> 是本域唯一一处「声明与提示打架」的列：ORM 与 schema 都声明为字典，种子数据写的是 <code>{"chat": true, ...}</code>，前端表单提示却是数组写法，按提示填一个数组会被后端拒。<code>context_length</code> 与 <code>max_output_tokens</code> 都可空，空值表示没有登记；控制台不会因为模型实际上下文比登记值小而报错，两边对不上时要靠人核对厂商文档。这两个字段只作登记，不参与任何判断。</p>
 
 <h3 id="hub-2-4-virtual-models-对外服务契约">2.4 virtual_models：对外服务契约</h3>
@@ -349,7 +349,7 @@ sequenceDiagram
       <tr><td><code>quota_id</code></td><td>String(36)?</td><td><code>quotas.id</code></td><td>同上</td></tr>
   </tbody>
 </table>
-<p>这张表是本域唯一对外承诺东西的地方：业务方拿到的服务名在这里，模型换代时只改绑在它上面的路由，调用方不用动。它没有厂商外键，也没有模型外键；厂商与模型的关系要绕一圈才看得到：<code>virtual_models.default_route_id</code> 指向 <code>routes</code>，由路由规则的目标列表再指到模型（<a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>）。想从一条虚拟模型查出它背后哪家厂商的哪个模型，得先过路由这一跳。</p>
+<p>这张表是本域唯一对外承诺东西的地方：业务方拿到的服务名在这里，模型换代时只改绑在它上面的路由，调用方不用动。它没有厂商外键，也没有模型外键；厂商与模型的关系要绕一圈才看得到：<code>virtual_models.default_route_id</code> 指向 <code>routes</code>，<code>routes.target_ids</code> 是一个 JSON 数组，由路由规则的目标列表再指到模型，<code>routes.strategy</code> 与 <code>routes.weights</code> 决定分发方式与比例，而控制面不解释这些字段，只原样下发配置快照。想从一条虚拟模型查出它背后哪家厂商的哪个模型，得先过虚拟模型 → 路由规则 → 目标模型这一跳。</p>
 <p>五个跨域外键全部可空，所以一条什么都不绑的虚拟模型照样能建出来，能挂在 <code>draft</code> 状态上等人来配；发布动作只对 <code>default_route_id</code> 有要求。<code>status</code> 的取值是本域唯一一个受后端枚举约束的字段：<code>VirtualModelStatus</code> 取 <code>draft</code> / <code>published</code> / <code>disabled</code>，而且这个枚举只用在 <code>VirtualModelUpdate.status</code> 的入参校验上，模型的创建入参与其它三张表的状态列都不受它约束。</p>
 
 <h2 id="hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</h2>
@@ -434,7 +434,7 @@ flowchart TD
 
 <p>变更管控的资源清单由配置项 <code>change_approval_resources</code> 决定，默认是 <code>["route", "quota", "credential", "apikey"]</code>。本域只有一类资源在清单里：厂商凭证。</p>
 <p>厂商凭证的创建放行，更新被拦，要求走变更申请；删除放行，因为吊销要立刻生效。厂商、模型目录与虚拟模型三个资源不受管控：改厂商的接入地址、改模型的单价、改虚拟模型的绑定，这些改动直接生效，落一条审计行。创建永远不受管控，这一条不只对本域成立，但本域受影响的资源多——新厂商、新凭证、新模型、新虚拟模型都是建完即生效。</p>
-<p>凭证的更新被拦之后，接口返回拒绝，具体流程见 <a href="/2026/12/27/hub-19-audit/">模块 08 · 变更与审计</a> 与 <a href="/2026/12/25/hub-11-change-control-and-audit/">业务 11 · 变更管控与审计追溯</a>。</p>
+<p>凭证的更新被拦之后，接口返回拒绝：通用 CRUD 路由生成器上的变更管控关卡在资源更新时命中 <code>credential</code>，抛 <code>BusinessError</code>（code 10002，HTTP 400），提示通过「变更申请 → 审批 → 执行」流程完成。申请人登记变更申请，填写变更类型 <code>credential</code>、目标资源 ID 与变更前、变更后两份快照；审批通过后执行 <code>apply</code>，把 <code>after_snapshot</code> 里的字段逐个覆盖写回 <code>provider_credentials</code> 行，凭证密钥若以 <code>secret</code> 键出现在快照里会在执行时重新加密写入 <code>secret_cipher</code> 并重算脱敏串；回滚 <code>revert</code> 按 <code>before_snapshot</code> 写回。创建凭证与删除（吊销）凭证不走审批，直接生效并落审计行。</p>
 
 <h2 id="hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</h2>
 
@@ -495,7 +495,7 @@ flowchart TD
       <tr><td><code>gray_releases.target_model_id</code></td><td><code>models.id</code></td><td>入向</td><td>路由策略</td></tr>
   </tbody>
 </table>
-<p>入向的那一条是唯一一条从别的域指向本域的外键。灰度发布要指定一个新模型作为切流目标，所以它得能引用 <code>models.id</code>。出向的五条全挂在 <code>virtual_models</code> 上，而且都可空。这五条外键是本域与另外三个域的接线点：模型换代时改的是 <code>default_route_id</code>，护栏与额度策略跟着变的是另外两条，调用方始终只认那个服务名。策略本身的语义分别在 <a href="/2026/12/26/hub-14-routing/">模块 03 · 路由策略</a>、<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a> 与 <a href="/2026/12/27/hub-18-security/">模块 07 · 安全合规</a> 里。</p>
+<p>入向的那一条是唯一一条从别的域指向本域的外键。灰度发布要指定一个新模型作为切流目标，所以它得能引用 <code>models.id</code>。出向的五条全挂在 <code>virtual_models</code> 上，而且都可空。这五条外键是本域与另外三个域的接线点：模型换代时改的是 <code>default_route_id</code>，护栏与额度策略跟着变的是另外两条，调用方始终只认那个服务名。策略本身的语义分别是：<code>routes</code> 与 <code>fallback_policies</code> 决定一次调用走向哪条后端链路以及上游失败时的退路，<code>gray_releases</code> 按比例和维度把部分流量切给新模型；<code>rate_limit_rules</code> 按 <code>dimension</code>、<code>limit_value</code>、<code>window_seconds</code> 描述限流规则，<code>quotas</code> 按组织、成员或密钥设置 <code>quota_type</code> 与 <code>limit_value</code> 的额度上限，控制面只保存配置并累加 <code>used_value</code>，超限拦截在数据面；<code>guardrail_rules</code> 随配置快照下发，由数据面在输入输出两侧判定并在命中后回传 <code>content_reviews</code>，人工可对 <code>pending</code> 的审核记录做 <code>approved</code> / <code>rejected</code> 复核，<code>data_policies</code> 与 <code>risk_reports</code> 只是控制面内的合规策略与风险评估登记，没有执行方。</p>
 
 <h3 id="hub-8-2-配置快照装了什么-版本号算在谁头上">8.2 配置快照装了什么，版本号算在谁头上</h3>
 

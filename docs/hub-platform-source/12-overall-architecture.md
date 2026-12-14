@@ -38,7 +38,7 @@
 
 可路由的后端类型只有模型厂商一类。路由目标落在 `routes.target_ids` 上，而 `target_ids` 指向的是 `models` 里的模型；向量库与知识库不在路由目标里，要接它们，得先在别的平台把它包成一个上游服务，再当作厂商登记进来。
 
-这两条后果决定了后面十篇的能力上限：它们都能被追溯到这条边界，而不是实现取舍。
+这两条后果划定了中枢十个域的能力上限：每个域各自能做什么、做不到什么，最终都能被追溯到这条边界，而不是实现取舍。
 
 ## 2. 控制面与数据面
 
@@ -167,9 +167,7 @@ frontend/src/
 
 ### 5.1 划分判据
 
-域的边界按「谁会改它、为什么改」划，不按功能清单划。按功能清单切，同一个动作会散在三个页面里；按变更原因切，不同角色改的同一件事会落进同一个域，责任就清楚了。判据落在两处：变更原因（谁改）与权限边界（这个域配哪一组权限点）。
-
-[业务 01 · 管理中枢的定位](/2026/12/23/hub-01-product-positioning/)第 6 章给的是这套判据本身，以及十个域的总览表；那一章回答「十个域为什么这样切」。本节给的是完整总表——每个域的路由前缀、表数、权限点数与它对应的模块篇目，是查表用的。
+域的边界按「谁会改它、为什么改」划，不按功能清单划。按功能清单切，同一个动作会散在三个页面里；按变更原因切，不同角色改的同一件事会落进同一个域，责任就清楚了。判据落在两处：变更原因（谁改）与权限边界（这个域配哪一组权限点）。按权限边界划，一个域的操作者拿哪一组权限点也就固定下来。本节给的是完整总表——每个域的路由前缀、表数、权限点数与它在控制面上的职责范围，是查表用的。
 
 ### 5.2 域总表
 
@@ -195,9 +193,24 @@ frontend/src/
 
 这五条构成了全部的跨域调用方向，图是无环的，所以「谁可以调用谁」可以被静态检查。两个横切域都不产生反向依赖：变更与审计是记录方，组织与账户是授权方。概览只做跨域只读聚合，除了 `alerts` 表上的确认与静默状态之外不写任何业务表。
 
-### 5.4 每个域对应模块段的哪一篇
+### 5.4 每个域负责什么
 
-模型资源对应 [模块 02 · 模型资源](/2026/12/26/hub-13-catalog/)，讲厂商、凭证、模型目录、虚拟模型四张表；路由策略对应 [模块 03 · 路由策略](/2026/12/26/hub-14-routing/)，讲路由规则、降级策略、灰度发布三张表；流量管控对应 [模块 04 · 流量管控](/2026/12/26/hub-15-traffic/)，讲限流规则、算力额度、缓存策略、网关实例四张表；观测与成本对应 [模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)，讲调用明细、用量记录、成本记录三张账本；概览对应 [模块 06 · 概览与告警](/2026/12/27/hub-17-overview-and-alerts/)；安全合规对应 [模块 07 · 安全合规](/2026/12/27/hub-18-security/)；变更与审计对应 [模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)；组织与账户对应 [模块 09 · 组织与账户](/2026/12/27/hub-20-organization-and-account/)；平台设置对应 [模块 10 · 平台设置](/2026/12/27/hub-21-platform-settings/)；运营支持对应 [模块 11 · 运营支持](/2026/12/27/hub-22-operations-support/)。十个域一篇一个，没有多余的域，也没有哪个域拆成两篇。
+十个域按职责分工如下，各域的表都在自己的路由前缀下，写入与查询都受该域权限点约束：
+
+| 域 | 核心表 | 职责 |
+| --- | --- | --- |
+| 模型资源 | `providers`、`provider_credentials`、`models`、`virtual_models` | 接入厂商与凭证、维护模型目录与两档单价、发布对外服务名 |
+| 路由策略 | `routes`、`fallback_policies`、`gray_releases` | 决定一次调用落到哪些后端、上游失败如何退、部分流量如何切给新模型 |
+| 流量管控 | `rate_limit_rules`、`quotas`、`cache_policies`、`gateway_instances` | 配置限流规则、算力额度与缓存策略，登记数据面实例心跳 |
+| 观测与成本 | `request_logs`、`usage_records`、`cost_records` | 把一次调用记成明细、摊成 token 用量、按模型单价算成成本 |
+| 概览 | `alerts` | 跨域只读聚合，维护告警的确认与静默状态 |
+| 安全合规 | `guardrail_rules`、`content_reviews`、`data_policies`、`risk_reports` | 下发护栏规则、接收内容审核回传并人工复核，登记数据合规策略与风险报告 |
+| 变更与审计 | `audit_logs`、`change_requests` | 记录成功的写操作，承接受管控资源的修改与删除申请、审批、执行与回滚 |
+| 组织与账户 | `organizations`、`departments`、`members`、`roles`、`permissions`、`role_permissions`、`member_roles`、`plans`、`subscriptions`、`invoices` | 管理租户、成员与 RBAC 授权，维护套餐、订阅与发票 |
+| 平台设置 | `brand_settings`、`notify_channels`、`alert_rules`、`api_keys` | 管理平台外观、通知渠道、告警规则与开放平台密钥 |
+| 运营支持 | `announcements`、`tickets`、`notifications` | 发布公告、处理服务工单、投递站内通知 |
+
+十个域总计三十八张表，没有多余的域，也没有哪个域拆成两套独立存储。
 
 ## 6. 三十八张表
 
@@ -240,7 +253,7 @@ frontend/src/
 | `gateway_instances` | `instance_id` | 数据面实例标识 |
 | `request_logs` | `request_id` | 幂等去重键 |
 
-`request_logs.request_id` 是唯一约束，不只是索引。数据面回传用量时，跨批次重复的 `request_id` 会被去重并计入 `duplicated`；同一批次里出现两条相同 `request_id`，会撞唯一约束导致整批失败。批量回传的实现细节见[模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)。
+`request_logs.request_id` 是唯一约束，不只是索引。数据面回传用量时，服务先把本批次所有 `request_id` 拿去 `request_logs` 查重，跨批次重复的会被跳过并计入 `duplicated`，不写明细、用量或成本，也不扣额度；同一批次内出现两条相同 `request_id` 时，去重集合不会在循环中更新，两条都会进入写入路径，第二条撞唯一约束导致整批事务回滚、接口返回 500。批量回传走 `POST /internal/usage`，未被去重的条目按模型目录单价写 `request_logs` 与 `usage_records`，金额大于 0 时再写 `cost_records`。
 
 ### 6.4 时间与时区
 
@@ -320,7 +333,7 @@ login → JWT(HS256) {sub: member_id, org_id, jti, type: access|refresh}
 | `auditor` 审计员 | org | `security:`、`audit:`、`observability:` 展开，再剔除所有 `:write` 结尾以及 `audit:change:approve`、`audit:change:apply` |
 | `member` 普通成员 | org | `overview:read`、`system:apikey:read`、`support:notification:read` |
 
-运营角色拿不到 `security:` 和 `audit:` 是有意的：它能改路由和额度，但改不了合规策略，也读不到审计日志。审计员反过来，跨 `security:` 与 `audit:` 两域但只读。角色为什么切在 `security:` 与 `audit:` 之间，要看权限点的编码方式与展开规则，那部分在 [业务 04 · 租户与权限模型](/2026/12/23/hub-04-tenancy-and-rbac/) 里。
+运营角色拿不到 `security:` 和 `audit:` 是有意的：它能改路由和额度，但改不了合规策略，也读不到审计日志。审计员反过来，跨 `security:` 与 `audit:` 两域但只读。角色为什么切在 `security:` 与 `audit:` 之间，由权限点的编码方式与展开规则决定：权限点格式为 `域:对象:动作`，内置角色的权限范围按前缀展开，`operator` 只展开 `overview:`、`catalog:`、`routing:`、`traffic:`、`observability:` 五个前缀，天然不含 `security:` 与 `audit:` 的任何权限点，也没有 `audit:change:approve`、`audit:change:apply` 这类专属动作码；`auditor` 展开 `security:`、`audit:`、`observability:` 后，再剔除所有以 `:write` 结尾的权限点以及 `audit:change:approve` 与 `audit:change:apply`，所以跨这两个域但只读。
 
 ### 8.4 租户隔离
 
@@ -336,13 +349,13 @@ login → JWT(HS256) {sub: member_id, org_id, jti, type: access|refresh}
 
 `AuditTrailMiddleware` 对所有 POST / PUT / PATCH / DELETE 请求在成功后写一条 `audit_logs`。`action` 由路径与 HTTP 方法推导，形如 `guardrail-rules.create`；`resource_id` 取路径里的 36 位 UUID 段。
 
-三件事要知道：审计只覆盖状态码小于 400 的请求，失败的写操作不落行；`before` 与 `after` 两列运行时恒为 `NULL`；审计使用独立会话，业务事务回滚不影响落库，写审计失败也只记日志不抛错。审计的完整边界见[模块 08 · 变更与审计](/2026/12/27/hub-19-audit/)。
+三件事要知道：审计只覆盖状态码小于 400 的请求，失败的写操作不落行；`before` 与 `after` 两列运行时恒为 `NULL`；审计使用独立会话，业务事务回滚不影响落库，写审计失败也只记日志不抛错。审计的完整边界由三个条件共同决定：一是方法为 `POST`、`PUT`、`PATCH`、`DELETE` 之一，读操作不记；二是响应状态码小于 400；三是路径以业务接口前缀开头，数据面回传用量与审核结果的 `/internal/*` 接口不在审计覆盖内。`action` 由 HTTP 方法与路径推导，形如 `routes.update`；`resource_id` 只在路径第三段是 36 位 UUID 时填写；`result` 恒为 `success`；没有会话身份的写操作操作者记为 `anonymous`。
 
 ### 8.6 变更管控
 
 四类资源默认受管控，改动要先过申请：配置项是 `CHANGE_APPROVAL_RESOURCES`，取值为 `route`、`quota`、`credential`、`apikey`，四类全开，置成空数组则整体关闭。拦截范围是改与删，新建始终允许；厂商凭证与开放平台密钥的删除（吊销）不受管控。
 
-拦截点在通用 CRUD 路由生成器里，一处关卡覆盖所有走生成器的受管控资源。`route` 与 `quota` 的删除也受管控，凭证与密钥的删除只放行这两类例外。审批流程与快照回滚见[业务 11 · 变更管控与审计追溯](/2026/12/25/hub-11-change-control-and-audit/)。
+拦截点在通用 CRUD 路由生成器里，一处关卡覆盖所有走生成器的受管控资源。`route` 与 `quota` 的删除也受管控，凭证与密钥的删除只放行这两类例外。受管控资源的改与删被拦下时抛 `BusinessError`（code 10002，HTTP 400），提示通过「变更申请 → 审批 → 执行」流程完成。申请人登记变更申请，填写变更类型、目标资源 ID 与变更前、变更后两份快照；状态从 `pending` 经审批变为 `approved`（驳回为 `rejected`）；执行 `apply` 时按 `after_snapshot` 做字段级覆盖写入目标行并置为 `applied`，回滚 `revert` 时按 `before_snapshot` 写回并置为 `reverted`。可自动执行的目标共五类：路由规则、算力额度、访问密钥、厂商凭证、套餐；禁写字段包括主键、组织 ID、软删标记、创建与更新时间以及凭证密文列，空快照执行后状态照常推进但目标行不变。
 
 ## 9. 数据面契约
 
@@ -415,7 +428,7 @@ login → JWT(HS256) {sub: member_id, org_id, jti, type: access|refresh}
 | 告警自动恢复 | `resolved_at` 在告警链路中从不写入 |
 | 静默期内不再重复告警 | 只按指纹去重，且 `silenced` 状态不参与去重 |
 
-这七条在各自的模块篇里都有完整说明，这里只列结论。选型时按上表的实际行为判断能不能满足合规与内控要求，别按上游 README 的措辞估工作量。
+这七条都是控制面设计边界的具体表现，这里只列结论。选型时按上表的实际行为判断能不能满足合规与内控要求，别按上游 README 的措辞估工作量。
 
 ## 11. 落地反思
 

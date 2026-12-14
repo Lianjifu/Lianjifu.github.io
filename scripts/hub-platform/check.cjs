@@ -65,6 +65,17 @@ list.forEach((no) => {
   if (/__\w+__/.test(body)) problems.push('正文里还有占位符');
   if (/<a href="#"><\/a>/.test(body)) problems.push('有空链接');
 
+  /* 独立成篇：不允许跨章节引用或同系列篇目链接 */
+  if (/<a[^>]+href="\/2026\/[^"]*hub-/.test(body))
+    problems.push('正文里有同系列篇目链接，每篇必须独立成篇');
+  const crossRefs = [
+    ...new Set(
+      [...body.matchAll(/(?:模块|业务)\s?\d{1,2}|第\s*\d{1,2}\s*篇/g)].map((m) => m[0])
+    ),
+  ];
+  if (crossRefs.length)
+    problems.push('正文里还有跨章节引用：' + crossRefs.join('、') + '，每篇必须独立成篇');
+
   /* 章节编号连续 */
   const h2nos = heads.filter((m) => m[1] === '2').map((m) => Number(m[3].match(/^(\d+)\./)?.[1]));
   /* 编号连续：首章是 1，之后逐个加一 */

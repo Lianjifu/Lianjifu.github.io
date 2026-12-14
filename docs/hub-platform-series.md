@@ -61,7 +61,7 @@
 九章依次是：这个域在链路上管哪一段 · 数据模型 · 字段与取值 · 写入侧规则 ·
 对外接口 · 权限 · 控制台 · 跨域耦合 · 边界与限制。
 
-正文里提到别的篇目时，**模块篇用段内编号**（如「模块 03 · 路由策略」），业务篇用全局编号（业务 01–11 段内与全局一致）。
+**每一篇必须独立成篇**：正文不引用其它章节，不放指向同系列篇目的链接；需要用到别的篇目的机制、字段或判据时，在本篇就地写清楚。`check.cjs` 会拒绝跨章节编号引用与同系列篇目链接。
 
 | 篇 | 标题 | 对应业务域 | 侧重 |
 | --- | --- | --- | --- |
@@ -112,7 +112,7 @@ docs/hub-platform-source/<source>.md   手写源稿（段落、表格、mermaid�
 scripts/hub-platform/series.cjs         篇号 ↔ 标题 ↔ URL ↔ 日期
 scripts/hub-platform/md.cjs              Markdown → HTML
 scripts/hub-platform/build.cjs           源稿 → 整页（页面壳 + 目录 + 锚点）
-scripts/hub-platform/check.cjs           结构自检
+scripts/hub-platform/check.cjs           结构自检（含独立成篇）
 scripts/hub-platform/audit-links.cjs     锚点体检
 scripts/hub-platform/audit-prose.cjs     文字体检
 scripts/hub-platform/integrate.cjs       全站接线
@@ -122,7 +122,7 @@ categories/hub-platform/index.html       专题页
 
 ```bash
 node scripts/hub-platform/build.cjs 01     # 生成一篇
-node scripts/hub-platform/check.cjs        # 结构自检（不传篇号查全系列）
+node scripts/hub-platform/check.cjs        # 结构自检（含独立成篇检查，不传篇号查全系列）
 node scripts/hub-platform/audit-links.cjs  # 锚点体检
 node scripts/hub-platform/audit-prose.cjs  # 文字体检
 node scripts/hub-platform/integrate.cjs    # 全站接线

@@ -218,13 +218,13 @@
 <h3 id="hub-1-1-域的边界">1.1 域的边界</h3>
 
 <p>平台设置域的路由前缀是 <code>/system</code>，底下四张表、十九个业务端点、九个权限点码。它不做转发、不算钱、不落用量日志，只写声明：长什么样、往哪通知、什么算异常、拿哪把钥匙。声明写完之后，执行分散在别的域里。</p>
-<p><code>brand_settings</code> 装登录页与控制台的外观，改动之后落在未认证访客看到的登录页；<code>notify_channels</code> 装通知与站内消息的外部投递出口，决定通知真正发出去时走哪几条路；<code>alert_rules</code> 装「哪个指标、多大阈值算异常」，<a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>求值时决定产不产生告警；<code>api_keys</code> 装业务系统调用通道的凭据，网关侧决定放不放行这一次调用。</p>
+<p><code>brand_settings</code> 装登录页与控制台的外观，改动之后落在未认证访客看到的登录页；<code>notify_channels</code> 装通知与站内消息的外部投递出口，决定通知真正发出去时走哪几条路；<code>alert_rules</code> 装「哪个指标、多大阈值算异常」，告警求值时按规则里的指标、比较符、阈值与持续窗口判断是否产生告警；<code>api_keys</code> 装业务系统调用通道的凭据，网关侧决定放不放行这一次调用。</p>
 <p>四张表放在一起的理由不是功能相近，而是维护节奏相近：都由管理员在同一套控制台菜单里改，改动频率都是「按需改一次，长期不动」。权限点因此自然分成四组读写，再加一组轮换。这个域自己不带任何调度器——告警求值的入口 <code>POST /internal/alert-evaluation</code> 由外部调度器敲，控制面不主动定时扫规则。</p>
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
 <p>本域的表被三类外部动作写过，其中两类不在控制台里。控制台的四张表单是主要入口：品牌整条覆盖，渠道与规则增删改，密钥创建、轮换、吊销。第二条入口是数据面回传：<code>POST /internal/usage</code> 命中密钥时，控制面顺手更新 <code>api_keys.last_used_at</code> 与 <code>last_used_ip</code>。第三条入口是变更执行：目标类型为 <code>apikey</code> 的变更申请，会按快照覆盖密钥的一批字段。</p>
-<p>出向的读取有三条，没有一条是本域主动写的。概览域求值读 <code>alert_rules</code> 的十个字段，决定要不要产生告警；通知投递由<a href="/2026/12/27/hub-22-operations-support/">模块 11 · 运营支持</a>的通知服务读 <code>notify_channels</code> 里 <code>status = "active"</code> 的行；数据面网关与用量入库按 <code>api_keys.id</code> 关联密钥、比对摘要。依赖方向全部指向外。</p>
+<p>出向的读取有三条，没有一条是本域主动写的。概览域求值读 <code>alert_rules</code> 的十个字段，决定要不要产生告警；通知投递由运营支持域的通知服务读 <code>notify_channels</code> 里 <code>status = "active"</code> 的行，按 <code>organization_id</code> 选本组织的渠道；数据面网关与用量入库按 <code>api_keys.id</code> 关联密钥、比对摘要。依赖方向全部指向外。</p>
 <p>用量回传这一条容易被忽略。密钥的「最近使用时间」不是网关直接写在密钥表上的，而是数据面把每次调用回传上来、控制面在入库时更新这一个字段。回传里不带 <code>api_key_id</code> 的调用不会更新任何一行密钥；带了 ID 但那把密钥已被吊销，回传照样会把 <code>last_used_at</code> 刷新，因为更新时不看状态也不看过期时间。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
@@ -335,7 +335,7 @@ sequenceDiagram
       <tr><td><code>created_by</code></td><td>String(36)?，外键 → <code>members.id</code></td><td>创建者</td></tr>
   </tbody>
 </table>
-<p>这张表是四张里唯一带真外键的。<code>quota_id</code> 与 <code>rate_limit_rule_id</code> 指向<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>的表，但额度扣减与限流都不按这两列走：额度是按 <code>quotas.target_type = "api_key"</code> 与 <code>target_id</code> 反向认领的，限流在数据面执行。这两列存着没人读。</p>
+<p>这张表是四张里唯一带真外键的。<code>quota_id</code> 与 <code>rate_limit_rule_id</code> 分别指向算力额度表 <code>quotas</code> 与限流规则表 <code>rate_limit_rules</code>，但额度扣减与限流都不按这两列走：额度是按 <code>quotas.target_type = "api_key"</code> 与 <code>target_id</code> 反向认领的，限流在数据面执行。这两列存着没人读。</p>
 <p><code>key_prefix</code> 带索引但不是唯一索引，创建时也不查重。唯一性靠 32 字节随机源，几乎不撞；撞了也不会被拦住。</p>
 
 <h2 id="hub-3-字段与取值-枚举-默认值与自由值">3. 字段与取值：枚举、默认值与自由值</h2>
@@ -407,7 +407,7 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 <p>明文只在创建与轮换的响应里返回一次，响应模型 <code>ApiKeyCreated</code> 比普通读取模型多一个 <code>key</code> 字段。库里没有它，之后也没有任何接口能再取回来。</p>
 <p>轮换是覆盖式的：旧前缀与旧摘要被新值替换，旧明文立刻失效，调用方必须同步换密钥。这条链路上没有「两把密钥同时有效」的过渡期。</p>
 <p>吊销走的是 <code>DELETE</code> 路径，服务层做的是把 <code>status</code> 置成 <code>revoked</code>，不是软删标记置位——这一行的历史仍在库里，也仍能在列表里看到。状态这一列实际只有两个取值：服务层只写 <code>active</code>（创建与轮换时）和 <code>revoked</code>（吊销时）。控制台的状态字典给出四个值（有效、已吊销、已过期、已禁用），后两个不会出现。<code>expires_at</code> 没有任何任务去检查，状态也不会因为过期自动变。</p>
-<p>平台上存着「不能公开的凭据」的地方有两处，做法正好相反：厂商凭证存 Fernet 密文，能解密还原、依赖主密钥；开放平台密钥存 SHA-256 摘要，不能还原、不依赖主密钥。明文出现的位置也不同——厂商密钥创建时返回一次，随后随配置快照解密下发到数据面；开放平台密钥只在创建与轮换时返回一次。摘要不可逆在这里不是缺陷：密钥的用途是证明调用方身份，证明方向只需要单向函数；厂商密钥的用途是把调用转出去，转发方向需要可逆。厂商凭证那一侧在<a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a>里展开。</p>
+<p>平台上存着「不能公开的凭据」的地方有两处，做法正好相反：厂商凭证存 Fernet 密文，能解密还原、依赖主密钥；开放平台密钥存 SHA-256 摘要，不能还原、不依赖主密钥。明文出现的位置也不同——厂商密钥创建时返回一次，随后随配置快照解密下发到数据面；开放平台密钥只在创建与轮换时返回一次。摘要不可逆在这里不是缺陷：密钥的用途是证明调用方身份，证明方向只需要单向函数；厂商密钥的用途是把调用转出去，转发方向需要可逆。</p>
 
 <h2 id="hub-5-对外接口-端点与变更管控落点">5. 对外接口：端点与变更管控落点</h2>
 
@@ -454,7 +454,7 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 
 <p>本域只有一个资源在管控名单里：开放平台密钥。它的 <code>PUT</code> 会被关卡拦下，返回一条业务错误，提示走「变更申请 → 审批 → 执行」；<code>DELETE</code>（吊销）与 <code>POST .../rotate</code> 不拦。品牌与界面、通知渠道、告警规则都没有声明的 <code>change_type</code>，<code>PUT</code> 与 <code>DELETE</code> 都放行；品牌没有删除端点。</p>
 <p>关卡的名单由配置项 <code>CHANGE_APPROVAL_RESOURCES</code> 决定，默认四项全开：<code>route</code>、<code>quota</code>、<code>credential</code>、<code>apikey</code>。把它改成空数组，整个管控关卡关闭，本域的密钥 <code>PUT</code> 也就直接放行了。</p>
-<p>同一条业务规则在这里有两处实现。密钥的 <code>CrudSpec</code> 上挂着 <code>govern_delete=False</code>，但密钥的 <code>DELETE</code> 是手写路由，函数体里根本没有关卡调用，这个标志在那条路径上不起作用。管控之外还有一条反向的路：变更申请的执行动作可以按快照覆盖 <code>api_keys</code> 的一批字段，目标类型就是 <code>apikey</code>。密钥的改因此可以绕开 <code>PUT</code> 走审批流程完成。这一段的机制，模块 08 一篇讲得最细：<a href="/2026/12/27/hub-19-audit/">变更与审计</a>。</p>
+<p>同一条业务规则在这里有两处实现。密钥的 <code>CrudSpec</code> 上挂着 <code>govern_delete=False</code>，但密钥的 <code>DELETE</code> 是手写路由，函数体里根本没有关卡调用，这个标志在那条路径上不起作用。管控之外还有一条反向的路：变更申请的执行动作可以按快照覆盖 <code>api_keys</code> 的一批字段，目标类型就是 <code>apikey</code>。密钥的改因此可以绕开 <code>PUT</code> 走审批流程完成。变更申请的状态按固定单向流转：建单直接写 <code>pending</code>，<code>approve</code> 从 <code>pending</code> 到 <code>approved</code> 并记下审批人，<code>reject</code> 从 <code>pending</code> 到 <code>rejected</code>，<code>apply</code> 从 <code>approved</code> 到 <code>applied</code> 并记录执行时间，<code>revert</code> 从 <code>applied</code> 到 <code>reverted</code> 并记录回滚时间。<code>apply</code> 只接受已审批的单子，按 <code>_TARGETS</code> 里的类型映射找到目标表，再按主键直取目标行、把 <code>after_snapshot</code> 里的字段覆盖上去；<code>revert</code> 把 <code>before_snapshot</code> 写回。<code>other</code> 类型只能登记，执行时报「不支持自动执行」。审批是单级的，代码不检查申请人与审批人是否为同一人，且 <code>draft</code> 状态在建单时就被跳过。</p>
 
 <h2 id="hub-6-权限-权限点码与角色覆盖">6. 权限：权限点码与角色覆盖</h2>
 
@@ -524,32 +524,32 @@ key_hash   = sha256(raw_key).hexdigest()  64 个十六进制字符</code></pre>
 
 <h3 id="hub-8-1-出向与入向的外键">8.1 出向与入向的外键</h3>
 
-<p>本域四张表里只有 <code>api_keys</code> 有外键。出向三条：<code>api_keys.quota_id</code> 指向 <code>quotas.id</code>，<code>api_keys.rate_limit_rule_id</code> 指向 <code>rate_limit_rules.id</code>，两者都属于<a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>，但额度扣减与限流都不按这两列走；<code>api_keys.created_by</code> 指向 <code>members.id</code>，属于<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>。入向三条：<code>request_logs.api_key_id</code> 与 <code>usage_records.api_key_id</code> 指向本域的密钥表，来自<a href="/2026/12/26/hub-16-observability/">模块 05 · 观测与成本</a>的两张账本；<code>alerts.rule_id</code> 指向 <code>alert_rules.id</code>，来自<a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>的告警实例。品牌表、渠道表、规则表都没有任何外键。</p>
+<p>本域四张表里只有 <code>api_keys</code> 有外键。出向三条：<code>api_keys.quota_id</code> 指向算力额度表 <code>quotas.id</code>，<code>api_keys.rate_limit_rule_id</code> 指向限流规则表 <code>rate_limit_rules.id</code>，但额度扣减与限流都不按这两列走；<code>api_keys.created_by</code> 指向成员表 <code>members.id</code>。入向三条：<code>request_logs.api_key_id</code> 与 <code>usage_records.api_key_id</code> 指向本域的密钥表，它们分别是调用明细账与用量账；<code>alerts.rule_id</code> 指向 <code>alert_rules.id</code>，记录告警实例关联的规则。品牌表、渠道表、规则表都没有任何外键。</p>
 <table>
   <thead>
     <tr><th scope="col">方向</th><th scope="col">字段</th><th scope="col">指向</th><th scope="col">说明</th></tr>
   </thead>
   <tbody>
-      <tr><td>出向</td><td><code>api_keys.quota_id</code></td><td><code>quotas.id</code></td><td>模块 04 · 流量管控；额度扣减不按这列走</td></tr>
-      <tr><td>出向</td><td><code>api_keys.rate_limit_rule_id</code></td><td><code>rate_limit_rules.id</code></td><td>模块 04 · 流量管控；限流在数据面执行</td></tr>
-      <tr><td>出向</td><td><code>api_keys.created_by</code></td><td><code>members.id</code></td><td>模块 09 · 组织与账户</td></tr>
-      <tr><td>入向</td><td><code>request_logs.api_key_id</code></td><td><code>api_keys.id</code></td><td>模块 05 · 观测与成本的调用明细</td></tr>
-      <tr><td>入向</td><td><code>usage_records.api_key_id</code></td><td><code>api_keys.id</code></td><td>模块 05 · 观测与成本的用量账</td></tr>
-      <tr><td>入向</td><td><code>alerts.rule_id</code></td><td><code>alert_rules.id</code></td><td>模块 06 · 概览与告警的告警实例</td></tr>
+      <tr><td>出向</td><td><code>api_keys.quota_id</code></td><td><code>quotas.id</code></td><td>额度扣减按 <code>quotas</code> 的目标类型反向认领，不按这列走</td></tr>
+      <tr><td>出向</td><td><code>api_keys.rate_limit_rule_id</code></td><td><code>rate_limit_rules.id</code></td><td>限流在数据面按规则执行，这列没有消费方</td></tr>
+      <tr><td>出向</td><td><code>api_keys.created_by</code></td><td><code>members.id</code></td><td>密钥创建者的成员记录</td></tr>
+      <tr><td>入向</td><td><code>request_logs.api_key_id</code></td><td><code>api_keys.id</code></td><td>调用明细里的密钥 ID</td></tr>
+      <tr><td>入向</td><td><code>usage_records.api_key_id</code></td><td><code>api_keys.id</code></td><td>用量账里的密钥 ID</td></tr>
+      <tr><td>入向</td><td><code>alerts.rule_id</code></td><td><code>alert_rules.id</code></td><td>告警实例关联的规则 ID</td></tr>
   </tbody>
 </table>
 <p><code>api_keys.quota_id</code> 这条外键值得单说：它指向 <code>quotas.id</code>，但额度扣减实际认的是 <code>quotas.target_type = "api_key"</code> 加上 <code>target_id</code> 等于密钥 ID。反向记的额度不需要在密钥这边挂引用，两种写法指向同一件事。库里挂着的这条外键没有消费方。告警实例上的 <code>rule_id</code> 是可空外键，规则被删后实例留在库里，这个字段变成悬空引用。</p>
 
 <h3 id="hub-8-2-本域不在配置快照里">8.2 本域不在配置快照里</h3>
 
-<p>数据面通过 <code>GET /internal/gateway-config</code> 拉配置快照，版本号取六张参与下发表的 <code>max(updated_at)</code>——路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略，详见<a href="/2026/12/25/hub-12-overall-architecture/">模块 01 · 总体架构</a>。</p>
+<p>数据面通过 <code>GET /internal/gateway-config</code> 拉配置快照，版本号取六张参与下发表的 <code>max(updated_at)</code>——路由规则、虚拟模型、限流规则、算力额度、护栏规则、降级策略。</p>
 <p>平台设置的四张表一张都不在这六张里，因此本域的任何改动都不推进 <code>config_version</code>，数据面也不会因为改了品牌或告警规则而重新拉配置。这不构成问题，原因是这四张表的使用方都不在数据面上：品牌给浏览器渲染，告警规则由控制面内部的求值服务读，通知渠道由控制面内部的通知服务读，密钥是调用方自己持有的凭据。唯一一条间接的关联是 <code>api_keys.quota_id</code> 与 <code>api_keys.rate_limit_rule_id</code> 指向的两张表都在快照里——改额度或改限流规则会推进版本号，改密钥本身不会。</p>
 
 <h2 id="hub-9-边界-刻意不管什么-已知限制与反直觉之处">9. 边界：刻意不管什么、已知限制与反直觉之处</h2>
 
 <h3 id="hub-9-1-刻意不管的部分">9.1 刻意不管的部分</h3>
 
-<p>本域只提供「声明」，执行、升级、巡检、提醒都留给别处或留给人。它不管登录页的品牌版本管理，品牌改完就是新的，没有回退到旧版本的入口；不管渠道健康巡检与自动切换，渠道挂了要人工发现，<code>last_test_at</code> 只是登记时间不是健康结论；不管告警升级与值班排班，通知到了收件人就结束，没有「十分钟没人认就升级」这一层；不管密钥到期提醒，到期的密钥不会收到任何通知；不管登录方式的扩展，多因子与单点登录不属于这个域，它只管界面外观；不管渠道消息模板与富文本，渠道只负责把载荷原样发出去，文案不在这里配。</p>
+<p>本域只提供「声明」，执行、告警升级、渠道巡检与到期提醒都不由本域承担。它不管登录页的品牌版本管理，品牌改完就是新的，没有回退到旧版本的入口；不管渠道健康巡检与自动切换，渠道挂了要人工发现，<code>last_test_at</code> 只是登记时间不是健康结论；不管告警升级与值班排班，通知到了收件人就结束，没有「十分钟没人认就升级」这一层；不管密钥到期提醒，到期的密钥不会收到任何通知；不管登录方式的扩展，多因子与单点登录不属于这个域，它只管界面外观；不管渠道消息模板与富文本，渠道只负责把载荷原样发出去，文案不在这里配。</p>
 
 <h3 id="hub-9-2-已知限制">9.2 已知限制</h3>
 

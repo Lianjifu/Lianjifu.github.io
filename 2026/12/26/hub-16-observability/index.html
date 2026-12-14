@@ -224,8 +224,8 @@
 
 <h3 id="hub-1-2-它从哪些域取数-往哪些域写">1.2 它从哪些域取数，往哪些域写</h3>
 
-<p>本域读的三类数据里，有两类来自别的域。算金额时按 <code>model_id</code> 从 <a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a> 取一次两档单价与币种；概览页统计活跃成员时读 <a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a> 的成员表。其余聚合都落在本域三张表上。</p>
-<p>本域写到别的域的有两处，都由用量入库服务顺手完成，不走那些域的接口。一处是按 <code>quota_type</code> 累加 <code>quotas.used_value</code>，归属到 <a href="/2026/12/26/hub-15-traffic/">模块 04 · 流量管控</a>；<code>organization_id</code> 为空时整段跳过。另一处是更新 <code>api_keys</code> 的最后使用时间与来源 IP，归属到 <a href="/2026/12/27/hub-21-platform-settings/">模块 10 · 平台设置</a>；<code>api_key_id</code> 为空或密钥不存在时跳过。</p>
+<p>本域读的三类数据里，有两类来自别的表。算金额时按 <code>model_id</code> 从模型目录的 <code>models</code> 行取一次 <code>input_price_per_1k</code>、<code>output_price_per_1k</code> 与 <code>currency</code> 三列，单价是计价的唯一依据；概览页统计活跃成员时读 <code>members</code> 表，按 <code>status = "active"</code> 且未软删计数。其余聚合都落在本域三张表上。</p>
+<p>本域写到别的表的有两处，都由用量入库服务顺手完成，不走那些域的接口。一处是按 <code>quota_type</code> 累加流量管控域 <code>quotas.used_value</code>，<code>organization_id</code> 为空时整段跳过；累加的归属只认组织、成员、密钥三种，部门与虚拟模型不参与扣减。另一处是更新平台设置域 <code>api_keys</code> 表的最后使用时间与来源 IP，<code>api_key_id</code> 为空或密钥不存在时跳过。</p>
 <p>反向的耦合只有一处：组织与账户域出账时把 <code>cost_records.billing_status</code> 从 <code>unbilled</code> 改成 <code>billed</code>，并回填 <code>invoice_id</code>。那是本域的数据被别的域改写，改写逻辑在那个域里，本域只负责把成本算准。</p>
 
 <h3 id="hub-1-3-一次典型操作在这个域里经过什么">1.3 一次典型操作在这个域里经过什么</h3>
@@ -333,7 +333,7 @@ sequenceDiagram
 
 <h3 id="hub-3-1-被写死的取值-三个字面量-两档账务状态">3.1 被写死的取值：三个字面量，两档账务状态</h3>
 
-<p>本域三张表没有任何一列受后端枚举校验——不像 <a href="/2026/12/26/hub-13-catalog/">模块 02 · 模型资源</a> 域的 <code>virtual_models.status</code> 有 <code>VirtualModelStatus</code> 兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。</p>
+<p>本域三张表没有任何一列受后端枚举校验——不像模型目录的 <code>virtual_models.status</code> 有 <code>VirtualModelStatus</code> 枚举兜着。这里的取值之所以看起来受限，靠的是写入路径只产生那几个值。</p>
 <table>
   <thead>
     <tr><th scope="col">字段</th><th scope="col">代码里出现的取值</th><th scope="col">谁写</th><th scope="col">有没有别的取值可能</th></tr>
@@ -341,7 +341,7 @@ sequenceDiagram
   <tbody>
       <tr><td><code>cost_records.cost_type</code></td><td><code>"token"</code></td><td>用量入库服务</td><td>字段注释里提过的 <code>extra_fee</code>、<code>storage</code> 没有任何写入路径</td></tr>
       <tr><td><code>cost_records.unit</code></td><td><code>"token"</code></td><td>用量入库服务</td><td>同上，恒为 token</td></tr>
-      <tr><td><code>cost_records.billing_status</code></td><td><code>"unbilled"</code> → <code>"billed"</code></td><td>入库写前者，<a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a> 出账写后者</td><td><code>"settled"</code> 在注释与前端字典里都有，没有写入路径</td></tr>
+      <tr><td><code>cost_records.billing_status</code></td><td><code>"unbilled"</code> → <code>"billed"</code></td><td>入库写前者，组织与账户域出账时由 <code>services/org.py</code> 写后者</td><td><code>"settled"</code> 在注释与前端字典里都有，没有写入路径</td></tr>
       <tr><td><code>request_logs.is_cached</code></td><td>布尔</td><td>数据面回传</td><td>—</td></tr>
   </tbody>
 </table>
@@ -525,9 +525,9 @@ flowchart LR
     <tr><th scope="col">故意不管什么</th><th scope="col">交给谁</th><th scope="col">代价是什么</th></tr>
   </thead>
   <tbody>
-      <tr><td>出账与发票生成</td><td><a href="/2026/12/27/hub-20-organization-and-account/">模块 09 · 组织与账户</a>，由 <code>services/org.py</code> 把 <code>unbilled</code> 的成本记录汇成发票草稿</td><td>本域只保证成本记录算得准，账期边界不在这里定</td></tr>
+      <tr><td>出账与发票生成</td><td>组织与账户域，由 <code>services/org.py</code> 把 <code>unbilled</code> 的成本记录汇成发票草稿，回填 <code>invoice_id</code> 并把 <code>billing_status</code> 改成 <code>billed</code></td><td>本域只保证成本记录算得准，账期边界不在这里定</td></tr>
       <tr><td>额度放行与否</td><td>数据面</td><td>额度超限只体现在 <code>used_value</code> 超过 <code>limit_value</code>，控制面不会拒绝</td></tr>
-      <tr><td>告警产生与通知</td><td><a href="/2026/12/27/hub-17-overview-and-alerts/">模块 06 · 概览与告警</a>，由 <code>/internal/alert-evaluation</code> 触发求值</td><td>本域只提供指标，阈值与通知规则不在这里</td></tr>
+      <tr><td>告警产生与通知</td><td>概览与告警域，由 <code>/internal/alert-evaluation</code> 触发规则求值，按指标与阈值比较后落告警实例并发通知</td><td>本域只提供指标，阈值与通知规则不在这里</td></tr>
       <tr><td>用量重算与历史回填</td><td>不做</td><td>计价口径改了，旧数据不会按新口径重算</td></tr>
       <tr><td>成本记录的人工修正</td><td>不做</td><td>金额算错了，控制面没有改写入口</td></tr>
       <tr><td>请求与响应报文留存</td><td>不做</td><td>两个 payload 字段永远为空，排障要回数据面那一侧找</td></tr>

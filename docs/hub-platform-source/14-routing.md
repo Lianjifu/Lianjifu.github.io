@@ -16,7 +16,7 @@
 
 三张表靠外键连成一条链。`routes` 挂一条 `fallback_policies`，`gray_releases` 依附某条 `routes` 并指向模型目录里的一个模型（外键全貌见 8.1）。生效时机也不同：路由与降级是一次性配置、长期生效，灰度要按比例、按维度、按时间段反复调整。
 
-这个域回答不了另外四件事。上游此刻通不通，数据面在真实调用时验证，控制面不探活；这次调用落到哪条链路、失败怎么兜，数据面执行本域下发的配置，控制面不解释 `strategy` 与 `weights`；限流与算力额度够不够，归 [模块 04 · 流量管控](/2026/12/26/hub-15-traffic/)；这次调用花了多少，归 [模块 05 · 观测与成本](/2026/12/26/hub-16-observability/)。
+这个域回答不了另外四件事。上游此刻通不通，数据面在真实调用时验证，控制面不探活；这次调用落到哪条链路、失败怎么兜，数据面执行本域下发的配置，控制面不解释 `strategy` 与 `weights`；限流与算力额度够不够，由流量管控域的 `rate_limit_rules` 与 `quotas` 承接——前者按 `dimension`、`limit_value`、`window_seconds` 描述限流维度、阈值与时间窗，控制面只存规则；后者按组织、成员或密钥维护 `quota_type`、`limit_value`、`used_value` 与 `reset_cycle`，控制面只累加已用量、不比较上限，真正的拒绝发生在数据面；这次调用花了多少，由观测与成本域的三本账承接：`request_logs` 一次调用记一行，`usage_records` 按天与小时记 token 用量，`cost_records` 按模型目录的两档单价把用量算成成本。
 
 把执行留在数据面是有代价的。控制台上看到「路由规则已启用」，推不出「这条链路现在有流量」；看到「降级策略是 active」，也推不出「上游超时时会退到哪儿」。这两条推论都不成立，原因在 1.2 与 2.2。
 
@@ -35,13 +35,13 @@ flowchart LR
 
 控制面仓库里没有任何一段代码会去读 `routes.strategy`、`routes.weights`、`routes.priority`、`routes.match_conditions`、`routes.target_ids`、`fallback_policies.breaker_state`，然后据此改变行为。这六个字段在控制面里的全部作用，是被原样序列化进配置快照，交给数据面去解释：`strategy` 决定分发方式，`weights` 决定分流比例，`priority` 决定匹配顺序，`match_conditions` 决定这次调用匹不匹配，`target_ids` 决定候选后端，`breaker_state` 决定熔断器开合。
 
-这不是缺陷，而是这个架构的分工。真正跑在请求路径上的逻辑必须跟着流量伸缩，放在一个低频的策略中心里既拖慢转发，也把信任边界搅在一起。控制面追求的是口径一致与可追溯，不是执行速度。数据面契约的完整形态见 [模块 01 · 总体架构](/2026/12/25/hub-12-overall-architecture/)。
+这不是缺陷，而是这个架构的分工。真正跑在请求路径上的逻辑必须跟着流量伸缩，放在一个低频的策略中心里既拖慢转发，也把信任边界搅在一起。控制面追求的是口径一致与可追溯，不是执行速度。数据面的内部接口契约共六个，全部挂 `/internal` 前缀并走 `X-Gateway-Token` 头鉴权，不出现在对外 OpenAPI 文档里：`GET /internal/gateway-config?version=&organization_id=` 按版本增量拉取配置快照（含厂商凭证明文）；`POST /internal/usage` 批量回传用量并做幂等去重、成本计算与额度扣减；`POST /internal/content-reviews` 批量回传内容审核结果；`POST /internal/alert-evaluation?organization_id=` 触发告警求值；`POST /internal/subscription-check` 做订阅生命周期巡检；`POST /internal/gateway-instances/{instance_id}/heartbeat` 上报实例心跳，实例不存在时自动创建。
 
 ### 1.3 谁会来改这三张表
 
 按「变更原因 + 权限边界」的域划分判据，路由策略域的变更原因是流量调度策略调整，操作者是平台管理员。落到具体角色上，能写这三张表的是 `operator`（运营）与 `org_admin`（组织管理员），`auditor`（审计员）与 `member`（普通成员）一个写权限都没有。
 
-这里有一个例外，它是整个域最特别的一处设计：`routes` 的修改与删除被变更管控拦住，详见 5.3。路由规则实际上只有「新建」这一条常规操作路径，改它必须走变更申请。
+这里有一个例外，它是整个域最特别的一处设计：`routes` 的修改与删除被变更管控拦住，5.3 会展开这条流程。路由规则实际上只有「新建」这一条常规操作路径，改它必须走变更申请。
 
 ## 2. 数据模型：三张表，各自记什么
 
@@ -198,7 +198,7 @@ async def change_status(self, entity_id: str, status: str) -> GrayRelease:
 
 本域只有 `routes` 设了 `change_type="route"`，PUT 与 DELETE 都被拒绝；`fallback_policies` 与 `gray_releases` 没有设 `change_type`，两个方向都放行。被拦时的报错信息是「路由规则受变更管控，修改请通过『变更申请 → 审批 → 执行』流程完成」，删除时把「修改」换成「删除」；异常类型是 `BusinessError`，code 10002，HTTP 400。
 
-`routes` 没有把 `govern_delete` 设为 `False`，所以删除同样走审批。降级策略与灰度发布不在 `CHANGE_APPROVAL_RESOURCES` 的可选值里，配置项也改不到它们。变更申请与审批的执行过程，归 [变更与审计](/2026/12/27/hub-19-audit/) 一篇。
+`routes` 没有把 `govern_delete` 设为 `False`，所以删除同样走审批。降级策略与灰度发布不在 `CHANGE_APPROVAL_RESOURCES` 的可选值里，配置项也改不到它们。变更申请的执行过程在控制面完成：变更申请由 `change_requests` 表承载，申请人填写变更类型 `route`、目标路由 ID、变更前快照 `before_snapshot` 与变更后快照 `after_snapshot`，状态从 `pending` 经审批变为 `approved`（驳回为 `rejected`）；执行 `apply` 时按 `after_snapshot` 字段级覆盖目标 `routes` 行并置为 `applied`，回滚 `revert` 时按 `before_snapshot` 写回并置为 `reverted`。`ChangeRequestService` 的 `_TARGETS` 里含 `"route": Route`，因此路由规则能被自动执行与自动回滚；前端可自动执行的目标共五类：路由规则、算力额度、访问密钥、厂商凭证、套餐。
 
 ## 6. 权限：权限点码与角色覆盖
 
@@ -251,7 +251,7 @@ async def change_status(self, entity_id: str, status: str) -> GrayRelease:
 
 本域跨出三根外键，也被别的域指着三根。出向的两根在域内：`routes.fallback_policy_id` 指向 `fallback_policies.id`，`gray_releases.route_id` 指向 `routes.id`；第三根指向模型资源域，`gray_releases.target_model_id` 指向 `models.id`。
 
-入向的三根分别来自虚拟模型与限流规则：`virtual_models.default_route_id` 指向 `routes.id`，`virtual_models.fallback_policy_id` 指向 `fallback_policies.id`，`rate_limit_rules.route_id` 指向 `routes.id`。前两根意味着本域改一条路由或降级策略，可能直接影响某个已发布虚拟模型的对外行为；后一根说明限流规则也能挂到路由上，它本身不参与本域的任何逻辑，只借一个 `route_id` 指过来。虚拟模型那侧的结构见 [模块 02 · 模型资源](/2026/12/26/hub-13-catalog/)，限流规则那侧见 [模块 04 · 流量管控](/2026/12/26/hub-15-traffic/)。
+入向的三根分别来自虚拟模型与限流规则：`virtual_models.default_route_id` 指向 `routes.id`，`virtual_models.fallback_policy_id` 指向 `fallback_policies.id`，`rate_limit_rules.route_id` 指向 `routes.id`。前两根意味着本域改一条路由或降级策略，可能直接影响某个已发布虚拟模型的对外行为；后一根说明限流规则也能挂到路由上，它本身不参与本域的任何逻辑，只借一个 `route_id` 指过来。虚拟模型一侧的结构是 `virtual_models` 表：`default_route_id` 与 `fallback_policy_id` 都是可空外键，发布动作要求 `default_route_id` 非空，`status` 受 `draft` / `published` / `disabled` 约束；限流规则一侧的结构是 `rate_limit_rules` 表：`route_id` 可空，其余字段 `scope`、`limit_value`、`window_seconds`、`dimension`、`priority`、`status` 描述限流维度与阈值，控制面只保存规则，不参与本域路由逻辑。
 
 变更与审计域对路由规则有反向依赖：`ChangeRequestService` 的自动执行目标表 `_TARGETS` 里含 `"route": Route`，所以路由规则的变更申请能被自动执行与自动回滚。前端变更类型的下拉也只有这五类可自动执行：路由规则、算力额度、访问密钥、厂商凭证、套餐。
 
