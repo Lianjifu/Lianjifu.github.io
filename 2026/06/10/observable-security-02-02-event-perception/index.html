@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 02 · 事件感知逻辑 | LianJiFu'blogs</title>
-  <meta name="description" content="事件感知模块把每分钟 100,000 条告警装进一条流式管道：采集接入、STIX 归一化、四阶段归并、上下文关联、时序状态与权重分级。目标 P99 10 秒，代价是窗口状态、ES 查询、上下文超时以及一整套故障降级矩阵。">
+  <meta name="description" content="事件感知模块位于采集与研判之间，把每分钟 100,000 条告警经统一信封接入、STIX 归一化、四阶段归并、上下文关联与权重分级压缩成事件卡片。查询目标是 P99 10 秒，代价集中在 Flink 窗口状态、6 节点 Elasticsearch、上下文超时补写与故障降级矩阵上。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 02 · 事件感知逻辑">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/10/observable-security-02-02-event-perception/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="事件感知模块把每分钟 100,000 条告警装进一条流式管道：采集接入、STIX 归一化、四阶段归并、上下文关联、时序状态与权重分级。目标 P99 10 秒，代价是窗口状态、ES 查询、上下文超时以及一整套故障降级矩阵。">
+  <meta property="og:description" content="事件感知模块位于采集与研判之间，把每分钟 100,000 条告警经统一信封接入、STIX 归一化、四阶段归并、上下文关联与权重分级压缩成事件卡片。查询目标是 P99 10 秒，代价集中在 Flink 窗口状态、6 节点 Elasticsearch、上下文超时补写与故障降级矩阵上。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-10T10:00:00.000Z">
@@ -207,43 +207,36 @@
     <div class="article-reading-layout">
       <div class="post-body observable-security-body" itemprop="articleBody">
 <div class="oc-lead">
-  <p><strong>引言</strong>：一条 WAF 告警从采集 Agent 进 Kafka，经过 Smart Router、四阶段归并、语义模型和知识网络，最后成为一张 P0 事件卡片，目标 P99 是 10 秒。这条管道要吞下每分钟 100,000 条告警，折算下来每秒约 1,667 条，5 分钟窗口里同时挂着约 50 万条告警。接入慢一拍、时间戳偏一次、上下文查询超时一回，值班员看到的结果就会从 500 条事件退回 10,000 条告警，或者拿到一张缺了资产上下文的错误卡片。</p>
-  <p>模块的难点被误认为算法，实际踩坑最多的是管道：五类日志的字段与时间口径对不齐，5 分钟窗口和 10 秒延迟互相拉扯，上下文查询一慢就拖住整条链路，Flink 状态一大就从 Checkpoint 恢复不过来。核心矛盾是每一次富化都在增加延迟和失败面，事件卡片却不能缺上下文。下面按采集接入、归一化、降噪聚合、关联富化、时序状态和分级输出拆开实现，再算护栏、降级与扩容的代价。</p>
+  <p><strong>模块定位</strong>：事件感知模块负责把五类设备的上游告警收进同一条流式管道，输出可被研判与溯源直接消费的事件卡片。上游依赖 Flow 与 NetFlow、HIDS 与 EDR、APM 与 WAF、IAM 与 AD、STIX 与 OTX Feed 五类输入，下游向查询、研判、溯源和通知通道提供事件列表与事件上下文；采集 Agent 与 Kafka 负责接入缓冲，Flink 承担归并、关联与状态管理，Elasticsearch 保存事件与原始日志索引，Neo4j 提供知识图谱查询，Drools 管理归并规则的版本。</p>
+  <p>设计约束来自三条硬线：峰值目标每分钟 100,000 条告警，窗口内同时保留约 50 万条告警的分组状态；事件生成延迟目标 P99 小于 10 秒，而单个事件最多要在 5 分钟窗口里等待后续同组告警；每一次上下文富化都在增加延迟和失败面，但输出的 <code>severity</code> 与 <code>context</code> 字段不能缺项。接口字段、时间语义与幂等键一旦被下游引用就要保持稳定，模块内部用版本、补写队列和降级标记换取链路的持续可用。</p>
 </div>
 
-<h2 id="seg-1">1. 现场：三种时间口径与五类日志</h2>
+<h2 id="seg-1">1. 模块边界与接口契约</h2>
 
-<h3 id="sec-1.1">1.1 同一分钟的三条告警，三种时间戳</h3>
+<h3 id="sec-1.1">1.1 五类上游输入与时间语义</h3>
 
-<p>一条针对 <code>10.0.0.50:443</code> 的 SQL 注入同时出现在三台设备上。WAF 的告警写着 <code>2026-06-01T09:01:00+08:00</code>，源地址 <code>192.168.1.100</code>；EDR 在同一台主机上记录到可疑进程，时间戳却是 <code>01:07:00Z</code> 级别，因为该探针所在网段的 NTP 没有和域控对齐；IAM 的失败登录记录只保留了本地时间，时区字段在采集时丢失。三条记录在原始存储里排序后，看起来像是 IAM 在攻击结束后才开始失败登录，时间线完全颠倒。</p>
-<p>采集环节如果直接拿设备时间做窗口键，5 分钟归并窗口就会把本应合并的三条告警切到三个窗口里，归并压缩比从 95% 掉下来，攻击链也还原不出来。更隐蔽的后果是重复计算：同一个告警被 Agent 重试投递两次，时间戳差几十毫秒，落在同一窗口内会被当成两条独立告警，进一步放大误报。时间标准化必须在进入窗口之前完成，原始时间戳和采集时间都要保留，前者用于还原，后者用于排查偏差。</p>
+<p>上游五类输入涵盖网络流的 Flow 与 NetFlow、主机的 HIDS 与 EDR、应用的 APM 与 WAF、身份的 IAM 与 AD、威胁情报的 STIX 与 OTX Feed。它们的粒度从连接级聚合、进程事件、HTTP 请求到登录会话和带有效期的 IOC 各不相同，同一字段的命名也不统一，源地址可能写作 <code>src_ip</code>、<code>source</code> 或 <code>client_addr</code>，严重级别可能是 <code>severity</code>、<code>level</code> 或 <code>priority</code>。接入层只约定最小信封，把字段语义的统一留给归一化层处理，避免每个下游组件各自维护一套厂商适配。</p>
+<p>告警接入接口是 <code>POST /api/v1/alerts</code>，接收 <code>source</code>、<code>timestamp</code>、<code>alert_type</code>、<code>severity</code>、<code>src_ip</code>、<code>dst_ip</code>、<code>dst_port</code> 和 <code>raw_log</code> 八个字段。<code>source</code> 标识设备来源，<code>alert_type</code> 描述检测类型，<code>severity</code> 承载源端给出的原始级别，<code>raw_log</code> 保留完整载荷供回放、审计与重新归一化。信封只保证链路能走通，不承诺 <code>severity</code> 可以直接作为最终等级，也不承诺 <code>src_ip</code> 已经带有资产归属。</p>
+<p>每条告警同时携带两个时间：<code>event_time</code> 取自设备告警里的 <code>timestamp</code>，<code>ingest_time</code> 是 Agent 接收并转发的时刻。归一化统一把 <code>event_time</code> 转成 UTC 并作为 5 分钟归并窗口的时间键，<code>ingest_time</code> 只用于延迟统计和偏差排查。设备时钟偏差在接入时检测，三个来源对同一分钟的 SQL 注入可能分别给出 <code>2026-06-01T09:01:00+08:00</code>、<code>01:07:00Z</code> 和丢失时区的本地时间，偏差大的来源会被打标并提醒运维修 NTP，防止错误时间戳把窗口切偏。</p>
+<p>接入端负责生成去重键，键由 <code>source</code>、<code>event_time</code>、<code>alert_type</code> 与关键五元组拼接而成，同源同键短时间内重复到达时只保留一条，以抵消 Agent 超时重试和 Kafka 至少一次投递带来的重复。缺少关键字段的告警不直接丢弃，而是进入隔离区并写错误日志，避免脏数据占据窗口状态、污染后续归并。<code>raw_log</code> 随事件保留，映射规则出错时可以重放原始载荷而不必回头向设备补数据。</p>
 
-<h3 id="sec-1.2">1.2 五类日志各说各话，字段进不了同一个模型</h3>
+<h3 id="sec-1.2">1.2 事件查询与上下文返回结构</h3>
 
-<p>感知模块的上游有五类输入：网络流的 Flow 与 NetFlow、主机的 HIDS 与 EDR 日志、应用的 APM 与 WAF 日志、身份的 IAM 与 AD 日志、威胁情报的 STIX 与 OTX Feed。五类数据的粒度差异很大，Flow 是连接级聚合，EDR 是进程事件，WAF 是 HTTP 请求，IAM 是登录会话，情报是带有效期的 IOC。第三方设备给出的告警字段名也不统一，源地址可能叫 <code>src_ip</code>、<code>source</code> 或 <code>client_addr</code>，严重级别可能叫 <code>severity</code>、<code>level</code> 或 <code>priority</code>。</p>
-<p>没有统一模型时，归并引擎只能按字符串匹配来源，关联引擎只能逐个设备写适配逻辑。告警接入接口先定义一份最小信封：<code>POST /api/v1/alerts</code> 接收 <code>source</code>、<code>timestamp</code>、<code>alert_type</code>、<code>severity</code>、<code>src_ip</code>、<code>dst_ip</code>、<code>dst_port</code> 和 <code>raw_log</code> 八个字段。<code>source</code> 标识设备，<code>alert_type</code> 描述检测类型，<code>raw_log</code> 保留原始载荷供回放和审计。信封只保证链路能走通，字段含义的统一留给归一化层处理。</p>
+<p>对外查询接口为 <code>GET /api/v1/events?start_time=...&amp;end_time=...&amp;severity=P0,P1&amp;limit=100</code>，返回 <code>total</code> 与 <code>events</code> 两个顶层字段，每条事件包含 <code>event_id</code>、<code>timestamp</code>、<code>severity</code>、<code>title</code> 和 <code>context</code>，其中 <code>context</code> 至少有 <code>asset</code>、<code>user</code>、<code>stage</code> 三项。一次实际查询返回 <code>total: 152</code>，首条事件为 <code>evt_20260601_abc123</code>，标题「确认横向移动攻击」，上下文指向 <code>HOST-001</code>、用户 <code>zhangsan</code>、阶段 <code>lateral_movement</code>。</p>
+<p>细粒度上下文由 <code>GET /api/v1/events/{event_id}/context</code> 提供。<code>asset</code> 包含 <code>asset_id</code>、<code>type</code>、<code>department</code>、<code>criticality</code>，<code>user</code> 包含 <code>username</code>、<code>department</code>、<code>role</code>，<code>attack_chain</code> 是 <code>reconnaissance → initial_access → lateral_movement</code> 形式的阶段数组，<code>related_alerts</code> 列出并入该事件的原始告警。字段语义在契约里写死：增量合并期间 <code>event_id</code> 保持不变，<code>related_alerts</code> 只增不减，攻击链阶段使用固定枚举，<code>severity</code> 只能是分级引擎算出的 P0 到 P3。</p>
+<p>返回结构进入下游消费后，字段改名或改语义需要走版本兼容，新增字段优先以待补标记或并行字段方式上线。上下文里的缺失项不用空值糊过去，而是写成明确的缺失标记并附补写状态，调用方据此区分「查询尚未完成」和「该资产确实没有部门字段」两种情况。</p>
 
-<h3 id="sec-1.3">1.3 事件生成从 15 秒压到 8 秒，慢的段落并不固定</h3>
+<h3 id="sec-1.3">1.3 延迟、吞吐与错误边界</h3>
 
-<p>质量表上的事件生成延迟当前值约 15 秒，目标 P99 小于 10 秒，压测结果 P99 约 9 秒，模块能力表里写的峰值 P99 约 8 秒。把这段时间拆开看，接入和归一化通常只占很短一段，Flink 处理延迟的目标在 100 毫秒以内、超过 500 毫秒就要告警；真正产生长尾的是语义聚合和上下文查询，前者要调用大模型，后者要跨 CMDB、AD、IAM 和知识图谱查询。上下文源抖一次，事件延迟就从 8 秒滑到十几秒。</p>
-<p>容量侧的数字对不上时需要先找哪一段积压。告警处理峰值的目标是 100,000 events/min，当前约 80,000 events/min，压测达到 105,000 events/min，模块峰值能力标称 120,000 events/min。峰值能力不是每段都线性扩展的：Kafka 和归一化可以靠加并行度扩，Flink 窗口状态受 Checkpoint 时间约束，ES 的写入和查询受 6 节点集群的磁盘和分片数约束。事件延迟升高时先看 Kafka 消费堆积，再看 Flink 窗口是否出现反压，最后看 ES 写入耗时和上下文查询超时率。</p>
+<p>事件生成延迟的现状约 15 秒，目标 P99 小于 10 秒，压测 P99 约 9 秒，模块能力表标称峰值 P99 约 8 秒；Flink 处理延迟目标在 100 毫秒以内，超过 500 毫秒触发告警。吞吐目标为每分钟 100,000 条告警，当前约 80,000 条，压测达到 105,000 条，模块标称峰值 120,000 条。延迟和吞吐两条指标分开计量，避免拿吞吐峰值掩盖长尾延迟。</p>
+<p>接口层的拒绝与隔离分为三类：信封必填字段缺失、时间范围异常或来源不在白名单的告警进入隔离区；归一化后缺少 STIX 必填属性或 <code>kill_chain</code> 阶段不在枚举内的事件不进入窗口；查询侧超过上下文超时预算的字段不阻塞事件输出，转入补写队列。所有拒绝都留下原始载荷与原因，核心原则是宁可延迟可用信息，也不静默丢掉原始告警。</p>
 
-<h3 id="sec-1.4">1.4 下游只要一张事件卡片，接口契约先定死</h3>
+<h2 id="seg-2">2. 数据模型与存储选型</h2>
 
-<p>感知模块的输出不是告警列表的截断，而是一张可以进入研判和溯源的事件卡片。查询接口 <code>GET /api/v1/events?start_time=...&amp;end_time=...&amp;severity=P0,P1&amp;limit=100</code> 返回 <code>total</code> 与 <code>events</code>，每条事件带 <code>event_id</code>、<code>timestamp</code>、<code>severity</code>、<code>title</code> 和 <code>context</code>，上下文里包含 <code>asset</code>、<code>user</code> 和 <code>stage</code>。以一次查询为例，接口返回 <code>total: 152</code>，列表中第一条是 <code>evt_20260601_abc123</code>，标题为「确认横向移动攻击」，上下文指向 <code>HOST-001</code>、用户 <code>zhangsan</code>、阶段 <code>lateral_movement</code>。</p>
-<p>上下文接口 <code>GET /api/v1/events/{event_id}/context</code> 返回更细的结构：<code>asset</code> 里有 <code>asset_id</code>、<code>type</code>、<code>department</code>、<code>criticality</code>，<code>user</code> 里有 <code>username</code>、<code>department</code>、<code>role</code>，<code>attack_chain</code> 是 <code>reconnaissance → initial_access → lateral_movement</code> 这样的阶段数组，<code>related_alerts</code> 列出加入该事件的原始告警。把返回结构定死，等于对下游承诺了字段语义：事件 ID 在增量合并时保持不变，<code>related_alerts</code> 只增不减，攻击链阶段用固定枚举。接口一旦被下游消费，改字段就要做版本兼容。</p>
+<h3 id="sec-2.1">2.1 STIX 事件模型</h3>
 
-<h2 id="seg-2">2. 管道实现：采集、归一、归并与关联</h2>
-
-<h3 id="sec-2.1">2.1 采集接入：一份信封、两个时间戳、一个幂等判断</h3>
-
-<p>采集 Agent 把源端告警转成上述信封后投进 Kafka，队列按 3 Broker、副本因子 3 部署，保证单个 Broker 故障时不丢消息。每条告警同时写两个时间：<code>event_time</code> 来自设备告警里的 <code>timestamp</code>，<code>ingest_time</code> 是 Agent 收到并转发的时刻。两个时间的差值超过合理范围，说明源端时钟不可信或链路积压，需要单独标记并告警。归一化统一把 <code>event_time</code> 转成 UTC，把它作为归并窗口的时间键，<code>ingest_time</code> 只用于延迟统计，不参与业务时序。</p>
-<p>重复投递的处理放在接入端。Agent 在超时重试时可能把同一条告警投两次，Kafka 的至少一次语义也允许消费者重放，所以信封要带一个由 <code>source</code>、<code>event_time</code>、<code>alert_type</code> 和关键五元组拼出的去重键，在同源同键短时间内到达时只保留一条。缺少关键字段的告警不直接丢弃，而是进入隔离区并写错误日志，避免脏数据进入窗口状态污染后续归并。原始的 <code>raw_log</code> 必须伴随事件保留，字段映射出错时可以用它重新归一化，而不必回头找设备补数据。</p>
-
-<h3 id="sec-2.2">2.2 归一化：STIX 四类对象约束事件模型</h3>
-
-<p>归一化采用 STIX 表达事件。可观察对象 Observable 承载 IP、域名、文件等实体，字段包括 <code>type</code>、<code>value</code> 和 <code>hashes</code>；Indicator 承载威胁指标与检测规则，字段有 <code>pattern</code>、<code>valid_from</code> 和 <code>malware</code>；Incident 对应真实发生的安全事件，带 <code>confidence</code>、<code>source</code> 和 <code>affected_asset</code>；Attack Pattern 对齐 MITRE ATT&amp;CK，字段包括 <code>name</code> 和 <code>kill_chain_phases</code>。设备告警经过映射后落到 Incident，源地址、目的地址和端口落到 Observable，命中的规则落到 Indicator，攻击手法落到 Attack Pattern。</p>
-<p>标准事件的结构可以写成下面这样，<code>confidence</code>、<code>severity</code>、<code>pattern</code>、<code>observable</code>、<code>evidence</code> 和 <code>affected_asset</code> 都在同一层，便于下游一次性取齐。<code>kill_chain</code> 字段把 <code>reconnaissance → initial_access → execution</code> 的阶段顺序固定下来，归并引擎按这个顺序判断两条告警是否处于同一攻击阶段。归一化还要处理缺字段和冲突值：WAF 说严重级别 high、EDR 说 medium 时，两者都保留为证据，最终等级交给分级引擎按权重计算，而不是在归一化时覆盖。</p>
+<p>归一化采用 STIX 表达事件，四类对象各有明确职责。Observable 承载 IP、域名、文件等可观察实体，字段包括 <code>type</code>、<code>value</code> 和 <code>hashes</code>；Indicator 承载威胁指标与检测规则，字段包括 <code>pattern</code>、<code>valid_from</code> 和 <code>malware</code>；Incident 对应真实发生的安全事件，带 <code>confidence</code>、<code>source</code> 和 <code>affected_asset</code>；Attack Pattern 对齐 MITRE ATT&amp;CK，字段包括 <code>name</code> 和 <code>kill_chain_phases</code>。设备告警映射到 Incident，源地址、目的地址和端口映射到 Observable，命中规则映射到 Indicator，攻击手法映射到 Attack Pattern。</p>
+<p>标准事件把 <code>confidence</code>、<code>severity</code>、<code>pattern</code>、<code>observable</code>、<code>evidence</code> 与 <code>affected_asset</code> 放在同一层，下游一次取齐。下面是一次归一化后的结果，<code>kill_chain</code> 用固定顺序记录侦察、初始访问与执行阶段，归并引擎据此判断两条告警是否处在同一攻击阶段。</p>
 <pre><code class="language-json">{
   "event": {
     "type": "incident",
@@ -272,37 +265,52 @@
     }
   }
 }</code></pre>
+<p>冲突字段在归一化阶段不覆盖。WAF 判定 <code>high</code>、EDR 判定 <code>medium</code> 时，两个级别都保留在 <code>evidence</code> 里，最终等级交给分级引擎按权重计算。缺字段同样保留原始证据，等待上下文补写或人工复核，而不是在归一化时用默认值补出一个看似完整的对象。</p>
 
-<h3 id="sec-2.3">2.3 四阶段归并：分组键、窗口状态与增量输出</h3>
+<h3 id="sec-2.2">2.2 存储组件与保留分工</h3>
 
-<p>归并分四段在流里做，分组键逐段变细。时间窗口段按 5 分钟窗口、<code>source</code> 与 <code>alert_type</code> 分组，10,000 条变 6,000 条；攻击链段按 Kill Chain 阶段分组，同阶段的告警合并，剩 2,000 条；资产拓扑段按 <code>asset_id</code> 与同网段关系分组，剩 800 条；语义聚合段由大模型判断剩余告警是否指向同一行为，剩 500 条以下，累计压缩 95%。每一步都要保留子告警列表，事件卡片上的 <code>related_alerts</code> 指回原始告警，研判员展开时可以逐条查看，避免归并把证据吞掉。</p>
-<p>窗口状态是这一段最大的工程代价。按每分钟 100,000 条、窗口 5 分钟估算，内存里同时要维护约 50 万条告警的分组状态，Flink 以 100 并行度运行并开启 Checkpoint，任务失败时从 Checkpoint 恢复，目标 1 分钟以内。5 分钟窗口与 10 秒延迟靠增量输出共存：告警进入窗口后先按已有信息生成事件并发出，后续同组告警到达时更新事件的版本和 <code>related_alerts</code>，窗口结束只做封口，不阻塞首条事件的输出。迟到告警在水印允许范围内补进已有事件；超过窗口的迟到数据单独标记，不重开已关闭事件，否则事件 ID 和下游引用会混乱。</p>
+<p>管道沿线的存储按读写模式拆开。Kafka 以 3 个 Broker、副本因子 3 部署，保存原始告警消息并承接上游脉冲；Flink 用 100 并行度运行并开启 Checkpoint，保存窗口分组、事件聚合结果与消费偏移量；Elasticsearch 采用 6 节点集群，承载告警与事件索引、原始日志检索以及按时间范围扫描；Neo4j 保存资产、用户与攻击链知识图谱，供关联查询按图模式读取。</p>
+<p>原始日志与结构化事件的生命周期不同。<code>raw_log</code> 在归一化之后仍要保留，冷数据可以进入对象存储或分层归档，历史事件按 PB 级容量规划；热索引留在本地 Elasticsearch 供实时查询，冷数据回查的延迟高于热索引。事件卡片本身保存原始告警引用、上下文快照、各因素得分与版本历史，这些记录既是审计凭据，也是补写和重放时的依据。</p>
+<p>跨存储一致性通过版本号与幂等键维持。事件增量合并只在 Elasticsearch 内更新同一 <code>event_id</code> 的文档，上下文补写完成后递增事件版本并通知下游；Kafka 消息被重放时，接入端的去重键与窗口状态的偏移量共同阻止重复归并。图谱查询不参与事件写入事务，关联结果作为快照写入事件，后续图谱变化不会悄悄改写已发出卡片。</p>
 
-<h3 id="sec-2.4">2.4 关联富化：上下文查询要能超时、能缓存、能补写</h3>
+<h3 id="sec-2.3">2.3 窗口状态与事件版本</h3>
 
-<p>上下文关联挂在归一化事件之后、分级之前，查五个维度：资产上下文来自 CMDB 与资产清单，用户上下文来自 AD、IAM 和 4A，业务上下文来自业务系统清单，攻击链上下文来自 Kill Chain 模型，战术上下文来自 ATT&amp;CK 矩阵。关联字段写入事件后，<code>src_ip</code> 从裸地址变成带归属的地址，<code>asset_id</code> 带上资产类型和重要性，<code>dst_port</code> 带上对应业务。知识图谱存放在 Neo4j，告警与事件索引存放在 6 节点 Elasticsearch 集群，两者承担不同的查询模式。</p>
-<p>关联查询必须有超时预算，不能把上下文源当成永久的同步依赖。查询超过预算时，事件照常输出，缺失的字段写成一个明确的缺失标记并进入补写队列；补写完成后更新事件版本并通知下游。资产和用户信息变化频率低于告警流，可以用缓存挡住大部分重复查询，缓存失效按 CMDB 与 AD 的实际变更节奏设置，避免资产已下线而事件仍带旧重要性。P0 事件走优先查询路径，但只对影响判定的关键字段等结果，业务描述一类的次要字段允许后补。</p>
+<p>窗口层的核心状态是按 5 分钟窗口、<code>source</code> 与 <code>alert_type</code> 分组后的告警集合。按每分钟 100,000 条计算，5 分钟窗口内同时挂着约 50 万条告警，每条告警保留原始载荷引用、事件时间、水印位置与归并阶段标记。过期分组在窗口结束后随生命周期释放，避免长跑作业把内存耗尽。</p>
+<p>事件对象记录首次生成时间、最近一次合并时间与递增版本，<code>related_alerts</code> 保存所有子告警引用。增量输出让首条告警进入窗口时就能生成初版事件，同组后续告警到达时只更新版本与子告警列表，窗口关闭只负责封口。迟到告警在水印允许范围内补进已有事件；超出窗口的迟到数据单独标记，不重开已封口的事件，防止事件 ID 与下游引用发生漂移。</p>
 
-<h3 id="sec-2.5">2.5 时序与状态：乱序、重复、补到与恢复</h3>
+<h2 id="seg-3">3. 核心处理链路与算法实现</h2>
 
-<p>时序处理分三层。采集层统一 UTC 并保留原始时间，窗口层用事件时间加水位线判断乱序与迟到，事件层记录首次生成时间和每次合并的版本。设备之间的时钟偏差在接入时检测，偏差大的源在流水线里打标，提醒运维修 NTP，同时避免其时间戳把窗口拉偏。时区问题在归一化阶段一次解决，业务侧不再出现同一攻击在上海时间与 UTC 之间反复换算的情况。</p>
-<p>状态可靠性依赖 Flink 的 Checkpoint 和 Kafka 的副本。Checkpoint 保存窗口分组、事件聚合结果和已处理偏移量，任务重启后从最近一次 Checkpoint 恢复，目标是 1 分钟内恢复实时处理；Kafka 的 3 副本和 3 Broker 配置让单个 Broker 离开时消息仍可读。规则引擎 Drools 支持规则热更新，避免为了改一条归并规则重启整条流；规则加载失败时回滚到上一版本，恢复目标 10 秒以内。状态清理跟随窗口生命周期，过期分组在窗口结束后释放，否则长时间运行会把内存耗尽。</p>
+<h3 id="sec-3.1">3.1 采集、归一化与规则校验</h3>
 
-<h3 id="sec-2.6">2.6 分级输出：权重打分，规则打底、模型加分</h3>
+<p>数据从采集 Agent 进入 Kafka，消费端按来源与事件类型分区后送入 Flink 作业。管道依次经过接入校验、时间标准化、STIX 归一化、四阶段归并与上下文关联，Smart Router 负责把不同来源的消息路由到对应处理分支。归一化逻辑同时服务于实时流与历史重放，同一份映射规则既能处理在线事件，也能在映射升级后对原始日志批量重跑。</p>
+<p>归一化层校验 STIX 必填属性、字段类型与枚举值，<code>kill_chain</code> 阶段不在枚举内的事件被拒收并保留原始载荷供人工排查。同一条告警的多个严重级别、多个来源证据按数组保留，<code>affected_asset</code> 在缺少 CMDB 上下文时先写入已知的 <code>asset_id</code> 与 <code>asset_type</code>，<code>business_impact</code> 等次要字段留待关联阶段补齐。</p>
 
-<p>分级引擎把五个因素按权重相加：威胁情报命中 40%、攻击阶段 25%、资产重要性 20%、用户风险 10%、历史行为 5%，综合评分映射到 P0 到 P3。P0 定义为确认攻击正在进行，要求 5 分钟内响应，走电话、短信、邮件三路通知；P1 为高度可疑且存在攻击链，1 小时内响应，走短信和邮件；P2 为需要进一步验证的可疑行为，24 小时内响应，只发邮件；P3 为异常行为，按需处理。分级结果写入 <code>severity</code> 字段，同时把各因素得分留在事件详情里供值班员展开。</p>
-<p>规则和模型的分工要分明。统计基线、时序预测 ARIMA 与 LSTM、图异常检测 GNN 分别覆盖流量与访问异常、性能趋势、横向移动等场景，离线检测率依次约为 85%、88%、92%，语义分析在大模型侧覆盖误报识别和事件研判，约 90%。规则负责确定性的阈值和模式匹配，模型负责长尾相似度与解释，最终等级仍由固定的权重公式算出，不由模型自由发挥。模型更新走 A/B 测试与灰度发布，故障时回滚在 1 分钟内完成；分级结果的变化要能按版本追溯，方便事后核对某条事件为什么在某个时刻被判成 P0。</p>
+<h3 id="sec-3.2">3.2 四阶段归并与语义聚合</h3>
 
-<h2 id="seg-3">3. 护栏、降级与扩容代价</h2>
+<p>归并在流里分四段完成，分组键逐段变细，每一步都保留子告警列表。时间窗口段按 5 分钟窗口及 <code>source</code>、<code>alert_type</code> 分组，典型压测中 10,000 条压缩到 6,000 条；攻击链段按 Kill Chain 阶段分组，同阶段告警合并后剩 2,000 条；资产拓扑段按 <code>asset_id</code> 与同网段关系分组，剩 800 条；语义聚合段调用大模型判断剩余告警是否指向同一行为，最终压到 500 条以下，整体压缩比约 95%。</p>
+<p>语义聚合放在最后一段是成本约束：前三个阶段已经用确定性规则把候选量压到 800 条左右，大模型只在长尾部分做相似度判断，调用成本随进入第四阶段的告警量线性增长。模型输出只判断告警是否属于同一行为并给出原因，不直接改写原始告警，也不跳过前三段的分组键。</p>
+<p>归并结果以增量方式发出。告警进入窗口后先按已有信息生成事件卡片并下发，后续同组告警到达时更新事件版本和 <code>related_alerts</code>，窗口结束时只做封口。这样 5 分钟窗口与 10 秒延迟可以共存，代价是下游必须接受同一事件被多次修订，并依赖版本号做去重和刷新。</p>
 
-<h3 id="sec-3.1">3.1 护栏分层：接入校验、规则灰度、模型 A/B</h3>
+<h3 id="sec-3.3">3.3 上下文关联、缓存与补写</h3>
 
-<p>第一道护栏在接入层，校验必填字段、时间范围、来源白名单和去重键，字段不合格的告警进隔离区。第二道在归一化层，校验 STIX 必填属性与枚举值，<code>kill_chain</code> 阶段不在枚举内的事件拒绝进入窗口，并把原始载荷留给人工排查。第三道在规则发布层，规则从创建、离线测试、灰度上线到效果评估都有版本，热更新只允许通过校验的版本生效，加载失败回滚上一版本。第四道在模型层，模型和阈值走 A/B 测试与灰度发布，异常时在 1 分钟内回滚。</p>
-<p>护栏的位置决定故障的可见性。把校验放在接入层的代价是隔离区会积压脏数据，需要人定期清理；把校验放到窗口层，脏数据已经进入状态，清理要重放 Checkpoint。权重公式和等级阈值放在代码与规则配置里，不让大模型自己决定 P0，是因为审计需要确定性证据，同一个输入必须得到同一个等级。可解释性也落在这里：每条分级结果都能展开到五个因素的输入值和权重，值班员不服气时可以核对情报命中是否来自过期的 IOC。</p>
+<p>上下文关联挂在归一化之后、分级之前，补齐五个维度：资产上下文来自 CMDB 与资产清单，用户上下文来自 AD、IAM 与 4A，业务上下文来自业务系统清单，攻击链上下文来自 Kill Chain 模型，战术上下文来自 ATT&amp;CK 矩阵。关联完成后，<code>src_ip</code> 从裸地址变成带归属的地址，<code>asset_id</code> 带上资产类型与重要性，<code>dst_port</code> 对应到具体业务。</p>
+<p>查询按超时预算执行，任何上下文源都不能成为永久的同步依赖。超过预算的字段写成缺失标记并进入补写队列，补写完成后更新事件版本并通知下游。资产与用户信息的变化频率低于告警流，进程内缓存可以挡住大部分重复查询，缓存有效期按 CMDB 与 AD 的变更节奏设置，避免资产已下线而事件仍引用旧的重要性。P0 事件走优先查询路径，只等待影响判定的关键字段，业务描述一类次要字段允许后补。</p>
 
-<h3 id="sec-3.2">3.2 组件挂了损失哪一段：故障矩阵</h3>
+<h3 id="sec-3.4">3.4 权重分级与模型分工</h3>
 
-<p>故障影响按组件拆开看，能定位到损失的是哪一段处理，而不是笼统地说系统不可用。感知节点宕机影响单个节点的数据采集，系统自动切换到备用节点，恢复目标 30 秒以内；Flink 任务失败会让实时处理中断，靠 Checkpoint 恢复，目标 1 分钟以内；规则加载失败只影响新规则生效，回滚上一版本，恢复目标 10 秒以内；ES 节点故障会拉低存储可用性和查询速度，副本自动补回，恢复目标 5 分钟以内。</p>
+<p>分级引擎把五个因素按固定权重相加：威胁情报命中占 40%，攻击阶段占 25%，资产重要性占 20%，用户风险占 10%，历史行为占 5%，综合评分映射到 P0 至 P3。P0 定义为确认攻击正在进行，要求 5 分钟内响应，走电话、短信、邮件三路通知；P1 为高度可疑且存在攻击链，1 小时内响应，走短信和邮件；P2 为需要进一步验证的可疑行为，24 小时内响应，只发邮件；P3 为异常行为，按需处理。各因素得分与输入值保留在事件详情里，值班员可以逐项展开核对。</p>
+<p>规则与模型各管一段。统计基线、时序预测 ARIMA 与 LSTM、图异常检测 GNN 分别覆盖流量与访问异常、性能趋势、横向移动等场景，离线检测率约为 85%、88%、92%，语义分析侧的大模型覆盖误报识别与事件研判，约 90%。规则负责确定性阈值和模式匹配，模型负责长尾相似度与解释，最终等级始终由固定权重公式算出，不由任何模型自由决定。模型与阈值走 A/B 测试和灰度发布，异常时 1 分钟内回滚，分级结果按版本追溯，事后可以查到某条事件在某个时刻被判为 P0 的得分依据。</p>
+
+<h2 id="seg-4">4. 状态、可靠性与降级</h2>
+
+<h3 id="sec-4.1">4.1 时序状态、幂等与恢复</h3>
+
+<p>时序处理分三层：采集层统一 UTC 并保留原始时间，窗口层用事件时间加水印判断乱序与迟到，事件层记录首次生成时间和每次合并的版本。时区在归一化阶段一次转换完成，后续业务侧不再反复换算；设备之间的时钟偏差在接入时打标，避免单个偏慢来源把窗口拉偏。水印推进速度与 Flink 处理延迟联动，超过 500 毫秒的延迟直接进入告警视野。</p>
+<p>幂等由三段共同保证：接入端用 <code>source</code>、<code>event_time</code>、<code>alert_type</code> 与关键五元组拼出的去重键挡住重复投递；Kafka 至少一次语义允许消费者重放，重放消息再次经过同一去重窗口；Flink 从 Checkpoint 恢复时按消费偏移量与事件版本判断是否需要重新合并。Checkpoint 保存窗口分组、事件聚合结果和偏移量，任务失败后目标 1 分钟内恢复实时处理；Kafka 以 3 个 Broker、副本因子 3 部署，单个 Broker 故障时消息仍可读。</p>
+<p>规则引擎 Drools 支持归并规则热更新，改一条规则不需要重启整条流。规则从创建、离线测试、灰度上线到效果评估都有版本记录，热更新只允许通过校验的版本生效，加载失败时回滚上一版本，恢复目标 10 秒以内。窗口状态按生命周期清理，过期分组释放后内存水位回落，长跑中不会因为历史窗口累积把作业拖垮。</p>
+
+<h3 id="sec-4.2">4.2 故障矩阵与降级顺序</h3>
+
 <table>
   <thead>
     <tr><th scope="col">故障场景</th><th scope="col">影响范围</th><th scope="col">应对策略</th><th scope="col">恢复时间</th></tr>
@@ -314,22 +322,37 @@
       <tr><td>ES 节点故障</td><td>存储可用性下降</td><td>副本自动补充</td><td>5 分钟以内</td></tr>
   </tbody>
 </table>
-<p>依赖组件的降级另有顺序。大模型不可用时跳过第四阶段语义聚合，只保留时间窗口、攻击链和资产拓扑三段，事件卡片标出降级标记；CMDB 或 AD 不可用时保留事件输出，上下文缺字段进入补写队列；Kafka 或 Flink 反压时优先保 P0 与 P1 的处理和通知，P2、P3 允许延迟。任何降级都不静默丢原始告警，Kafka 保留消息、原始日志保留在 ES 或对象存储，恢复后按偏移量重放。看护这套降级的四条线分别设在：节点存活率掉到 95% 以下、Flink 延迟越过 500 毫秒、事件生成成功率跌破 99%、归并压缩比落到 80% 以下；其中事件生成延迟超过 30 秒直接升为 P1 告警。</p>
+<p>依赖组件不可用时按影响面降级。大模型不可用时跳过第四阶段语义聚合，保留时间窗口、攻击链和资产拓扑三段，事件卡片标出降级标记；CMDB 或 AD 不可用时事件照常输出，缺失上下文进入补写队列；Kafka 或 Flink 出现反压时优先保留 P0 与 P1 的处理和通知，P2、P3 允许延迟。任何降级都不静默丢原始告警，Kafka 保留消息，原始日志保留在 Elasticsearch 或对象存储，恢复后按偏移量重放。</p>
+<p>降级期间需要显式记录损失区间与恢复点，便于事后核对哪些事件缺少第四阶段结果、哪些卡片使用了旧上下文快照。降级开关与故障恢复目标一起纳入演练，演练时看的是检测时间加切换时间是否超过表中恢复时限。</p>
 
-<h3 id="sec-3.3">3.3 100K/min 到 10 倍：先坏在窗口状态与 ES</h3>
+<h3 id="sec-4.3">4.3 护栏分层与运行监控</h3>
 
-<p>当前峰值能力约 80,000 events/min，目标 100,000 events/min，压测最高 105,000 events/min，模块标称峰值 120,000 events/min。扩到十倍就是每分钟 100 万条、每秒约 16,667 条，5 分钟窗口同时挂着的告警从 50 万条涨到 500 万条。先撑不住的通常是三处：Kafka 的分区与 Broker 磁盘，Flink 的窗口状态与 Checkpoint 时长，ES 的写入、查询与 6 节点集群的容量。半状态组件没法像无状态服务那样加一个副本就线性扩容，Checkpoint 时间会随状态膨胀而拉长，任务失败后的恢复目标 1 分钟内很难维持。</p>
-<p>扩容顺序要先区分可加副本和无状态扩展。采集 Agent、归一化和规则匹配可以水平扩展；Flink 并行度从 100 往上加时，要同步扩 Kafka 分区和 Checkpoint 存储，否则加并行度只增加调度开销；ES 集群扩节点前要先核对分片数与存储分层策略，事件存储按 PB 级容量规划，热数据留在本地索引、冷数据分层归档。上下文查询侧要给 CMDB、AD 和 Neo4j 留出独立容量，不能把告警流扩容后的查询压力直接打到这些系统上。</p>
-<p>代价最终落到存储与延迟上。事件卡片要保留原始告警引用、上下文快照、分级得分和版本历史，长周期留存按 PB 级估算；语义聚合调用大模型，成本随进入第四阶段的告警量增长，前三个阶段先压到 800 条再调用模型就是控制这笔开销。不可逆的决策包括事件 ID 的生成规则、归并窗口长度和 STIX 字段映射：事件 ID 一旦被下游引用，改规则会让历史引用失效；窗口从 5 分钟改成别的值，存量窗口状态无法平滑迁移；字段映射改语义需要对历史原始日志全量重放。保留 <code>raw_log</code>、把归一化做成可重跑的批流共用逻辑，是这几项决策唯一可依赖的退路。</p>
+<p>护栏分四层落位。接入层校验必填字段、时间范围、来源白名单和去重键，不合格告警进入隔离区；归一化层校验 STIX 必填属性与枚举值，不合规事件拒绝进入窗口；规则发布层要求每个版本先通过离线测试再灰度上线，加载失败回滚上一版本；模型层通过 A/B 测试与灰度发布控制影响面，异常时 1 分钟内回滚。</p>
+<p>护栏位置决定故障可见性。校验放在接入层，代价是隔离区会积压脏数据，需要定期清理；校验推迟到窗口层，脏数据已经进入状态，清理只能重放 Checkpoint。权重公式和等级阈值保存在代码与规则配置里，不让大模型决定 P0，原因是审计要求同一输入得到同一等级，并且能展开到五个因素的输入值与权重。</p>
+<p>监控围绕四条线：节点存活率低于 95%、Flink 延迟超过 500 毫秒、事件生成成功率跌破 99%、归并压缩比落到 80% 以下。事件生成延迟超过 30 秒直接升级为 P1 告警。除此之外，Kafka 消费堆积、窗口反压、Elasticsearch 写入耗时与上下文查询超时率作为定位指标，延迟升高时按顺序排查，先确认积压发生在哪一段。</p>
 
-<h2 id="seg-4">4. 总结：可回放的管道才算可运营</h2>
+<h2 id="seg-5">5. 性能、容量与工程取舍</h2>
 
-<p>事件感知模块把五类日志收进同一份信封，用 STIX 约束事件模型，在 5 分钟窗口里做四段归并，再靠上下文关联和权重打分把结果变成事件卡片。实现上的每一层都在做取舍：归一化牺牲部分原始字段换取统一模型，四阶段归并把最贵的大模型放到最后，上下文查询用超时和补写换取链路不被单个依赖拖死，增量输出用事件版本换取 10 秒延迟与 5 分钟窗口共存。</p>
-<p>生产里真正决定这套管道能不能用的，不是某次压测的压缩比，而是组件挂掉时损失了哪一段、恢复要多久、原始告警还在不在。第 100 万条告警进来时，窗口状态、ES 分片和上下文查询会先替你回答这些问题。</p>
+<h3 id="sec-5.1">5.1 延迟预算与长尾来源</h3>
+
+<p>事件生成延迟从现状约 15 秒向 P99 小于 10 秒收敛，压测值约 9 秒，能力表标称峰值约 8 秒。把这段时间拆开，接入与归一化通常只占很短一段，Flink 处理延迟目标控制在 100 毫秒以内；真正制造长尾的是语义聚合和上下文查询，前者需要调用大模型，后者要跨 CMDB、AD、IAM 与知识图谱并行查询。上下文源抖动一次，事件延迟就会从 8 秒滑到十几秒。</p>
+<p>延迟优化因此优先处理超时和缓存，而不是压缩归一化。上下文查询设置独立超时预算，超时即降级为缺失标记和补写；资产、用户等低频变化数据走进程内缓存；P0 事件只等待关键字段。语义聚合保持在前三段之后，只对压到 800 条左右的剩余告警调用模型，大模型响应变慢时降级跳过，不让单个模型拖住全部事件。</p>
+
+<h3 id="sec-5.2">5.2 容量规划与十倍扩容</h3>
+
+<p>当前处理峰值约每分钟 80,000 条，目标 100,000 条，压测 105,000 条，模块标称峰值 120,000 条。扩到十倍意味着每分钟 100 万条、每秒约 16,667 条，5 分钟窗口同时挂着的告警从 50 万条涨到 500 万条。先撑不住的是三处：Kafka 的分区与 Broker 磁盘、Flink 的窗口状态与 Checkpoint 时长、Elasticsearch 的写入查询与 6 节点集群容量。</p>
+<p>扩容顺序要区分无状态扩展和有状态组件。采集 Agent、归一化和规则匹配可以水平扩展；Flink 并行度从 100 往上加时，必须同步扩 Kafka 分区和 Checkpoint 存储，否则新增并行度只增加调度开销；Elasticsearch 扩节点前先核对分片数与存储分层策略，热数据留在本地索引，冷数据分层归档，事件存储按 PB 级容量规划。上下文查询侧要给 CMDB、AD 与 Neo4j 留出独立容量，避免告警流扩容后的查询压力直接打到这些系统上。</p>
+<p>Checkpoint 时长随状态膨胀而拉长，任务失败后 1 分钟内恢复的目标在十倍状态下很难维持，窗口状态清理、状态后端容量与分区布局要一起规划，而不是只加 Flink 机器。</p>
+
+<h3 id="sec-5.3">5.3 成本结构与不可逆决策</h3>
+
+<p>成本主要落在两处：事件卡片长期保存原始告警引用、上下文快照、分级得分和版本历史，长周期留存按 PB 级估算；语义聚合按进入第四阶段的告警量计费，前三个阶段先把候选压到 800 条左右就是控制这笔开销。存储、模型调用与常驻 Flink 并行度组成固定成本，流量低谷时也不会自动下降。</p>
+<p>不可逆的决策包括事件 ID 的生成规则、归并窗口长度和 STIX 字段映射。事件 ID 一旦被下游引用，改生成规则会让历史引用失效；窗口从 5 分钟改成其他值，存量窗口状态无法平滑迁移；字段映射改语义需要对历史原始日志全量重放。保留 <code>raw_log</code>、把归一化做成实时流与离线重放共用的逻辑，是这几项决策唯一可依赖的退路。可逆的部分则是缓存时长、上下文超时预算、模型灰度比例与 Flink 并行度，改坏了回退配置即可。</p>
+<p>生产里检验这套管道的标准落到组件挂掉时损失哪一段、恢复要多久、原始告警还在不在。第一百零一万条告警进来时，窗口状态、Elasticsearch 分片和上下文查询会先给出答案。</p>
 <blockquote>
   <p>如果 5 分钟归并窗口把首条事件延迟推到了 10 秒之外，你会缩窗口、放弃部分归并，还是接受事件先发、窗口内持续修订？哪一种在你的值班 SLA 下最站得住？</p>
 </blockquote>
-      </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 现场：三种时间口径与五类日志</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 同一分钟的三条告警，三种时间戳</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 五类日志各说各话，字段进不了同一个模型</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 事件生成从 15 秒压到 8 秒，慢的段落并不固定</a><a class="reading-toc-link level-3" href="#sec-1.4">1.4 下游只要一张事件卡片，接口契约先定死</a><a class="reading-toc-link level-2" href="#seg-2">2. 管道实现：采集、归一、归并与关联</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 采集接入：一份信封、两个时间戳、一个幂等判断</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 归一化：STIX 四类对象约束事件模型</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 四阶段归并：分组键、窗口状态与增量输出</a><a class="reading-toc-link level-3" href="#sec-2.4">2.4 关联富化：上下文查询要能超时、能缓存、能补写</a><a class="reading-toc-link level-3" href="#sec-2.5">2.5 时序与状态：乱序、重复、补到与恢复</a><a class="reading-toc-link level-3" href="#sec-2.6">2.6 分级输出：权重打分，规则打底、模型加分</a><a class="reading-toc-link level-2" href="#seg-3">3. 护栏、降级与扩容代价</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 护栏分层：接入校验、规则灰度、模型 A/B</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 组件挂了损失哪一段：故障矩阵</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 100K/min 到 10 倍：先坏在窗口状态与 ES</a><a class="reading-toc-link level-2" href="#seg-4">4. 总结：可回放的管道才算可运营</a></nav></details></aside>
+      </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 模块边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 五类上游输入与时间语义</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 事件查询与上下文返回结构</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 延迟、吞吐与错误边界</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储选型</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 STIX 事件模型</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 存储组件与保留分工</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 窗口状态与事件版本</a><a class="reading-toc-link level-2" href="#seg-3">3. 核心处理链路与算法实现</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 采集、归一化与规则校验</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 四阶段归并与语义聚合</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 上下文关联、缓存与补写</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 权重分级与模型分工</a><a class="reading-toc-link level-2" href="#seg-4">4. 状态、可靠性与降级</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 时序状态、幂等与恢复</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 故障矩阵与降级顺序</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 护栏分层与运行监控</a><a class="reading-toc-link level-2" href="#seg-5">5. 性能、容量与工程取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 延迟预算与长尾来源</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 容量规划与十倍扩容</a><a class="reading-toc-link level-3" href="#sec-5.3">5.3 成本结构与不可逆决策</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/10/observable-security-02-01-data-fusion/"><small>← 上一篇</small><span>模块 01 · 数据融合逻辑</span></a></div><div><a href="/2026/06/10/observable-security-02-03-knowledge-network/"><small>下一篇 →</small><span>模块 03 · 知识网络逻辑</span></a></div><a class="article-series-return" href="/categories/observable-security/">返回智能安全运营产品设计手记 ↗</a></nav>
   </article>

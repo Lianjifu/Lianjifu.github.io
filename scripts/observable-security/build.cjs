@@ -24,7 +24,11 @@
  *   ### 小节标题（不带编号，生成时补 1.1）
  *   #### 子小节（不进目录）
  *
- * 一篇固定四段：痛点与现场 → 架构破局与核心机制 → 工程落地反思 → 总结。
+ * 业务流程（01-*）固定四段：痛点与现场 → 架构破局与核心机制 → 工程落地反思 → 总结。
+ * 功能逻辑（02-*）固定五段：模块边界与接口契约 → 数据模型与存储选型 →
+ * 核心处理链路与算法实现 → 状态、可靠性与降级 → 性能、容量与工程取舍。
+ * 参考资料（03-*）固定五段：定义、来源与适用边界 → 核心模型与结构拆解 →
+ * 关键条目速查 → 与 AISOC 的映射关系 → 局限、版本与常见误用。
  * 篇号、标题、slug、发布日期由 series.cjs 提供。
  */
 const fs = require('fs');
@@ -69,6 +73,9 @@ function parseLead(lines) {
 }
 
 function buildBody(srcText, chapter) {
+  const isModule = /^02-/.test(chapter.source);
+  const isReference = /^03-/.test(chapter.source);
+  const leadLabel = isModule ? '模块定位' : isReference ? '参考定位' : '引言';
   const lines = srcText.split('\n');
   const out = [];
   const toc = [];
@@ -85,7 +92,7 @@ function buildBody(srcText, chapter) {
   out.push(
     '<div class="oc-lead">\n' +
       leadParas
-        .map((p, n) => '  <p>' + (n === 0 ? '<strong>引言</strong>：' : '') + inline(p) + '</p>')
+        .map((p, n) => '  <p>' + (n === 0 ? '<strong>' + leadLabel + '</strong>：' : '') + inline(p) + '</p>')
         .join('\n') +
       '\n</div>'
   );
