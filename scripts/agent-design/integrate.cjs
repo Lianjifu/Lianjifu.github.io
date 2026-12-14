@@ -10,7 +10,6 @@ const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 const catalog = require('../series-catalog.cjs');
-const { renameTerms } = require('./terms.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
@@ -128,15 +127,22 @@ function write(rel, s) {
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, dirOf(c.no), series.slugOf(c.no), 'index.html')));
 if (!built.length) throw new Error('一篇都还没生成');
 
+function descOf(c) {
+  const s = fs.readFileSync(path.join(ROOT, 'docs/agent-design-source', c.source + '.md'), 'utf8');
+  const fm = s.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const m = fm && fm[1].match(/^desc:\s*(.+)$/m);
+  if (!m) throw new Error('源稿 front matter 缺少 desc：' + c.source);
+  return m[1].trim().replace(/^['"]|['"]$/g, '');
+}
+
 const meta = {};
 built.forEach((c) => {
-  const plan = require(path.join(ROOT, 'scripts/agent-design/plan-' + c.no + '.cjs'))[c.no];
   meta[c.no] = {
     no: c.no,
     url: series.urlOf(c.no),
     file: dirOf(c.no) + '/' + series.slugOf(c.no) + '/index.html',
     title: c.title,
-    desc: renameTerms(plan.desc),
+    desc: descOf(c),
   };
 });
 
@@ -307,7 +313,7 @@ ${items}
     }
   });
   write(file, s);
-  console.log('  新增 ' + added + ' 条，其余按 plan 的描述对齐');
+  console.log('  新增 ' + added + ' 条，其余按源稿 desc 对齐');
 }
 
 /* ---------- 5. 订阅文件 ---------- */
@@ -332,7 +338,7 @@ ${items}
     }
   });
   write(file, s);
-  console.log('  新增 ' + added + ' 条，其余按 plan 的描述对齐');
+  console.log('  新增 ' + added + ' 条，其余按源稿 desc 对齐');
 }
 
 /* ---------- 6. 正文基准：插入新条目的占位 ---------- */

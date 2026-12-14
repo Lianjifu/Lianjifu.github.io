@@ -140,7 +140,7 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/article-pages.md`：文章页迁移、正文校验和导航规则。
 - `docs/ai-agent-series.md`：AI 编程工程实践手记五篇系列的顺序与写作约束。
 - `docs/openclaw-series.md`：OpenClaw 源码手记十篇系列的顺序、图示与写作约束。
-- `docs/agent-design-series.md`：AI 智能体系统设计手记十八篇系列的骨架、生成流水线与写作约束。
+- `docs/agent-design-series.md`：AI 智能体系统设计手记十八篇系列的五组分篇与四段推演链、生成流水线与术语口径；去 AI 味词汇表与格式规范见 `docs/agent-design-writing-spec.md`。
 - `docs/digital-partner-series.md`：「企智搭 · 数字伙伴产品设计手记」三十三篇系列的定位、篇目结构、生成流水线与术语口径。
 - `docs/system-design-series.md`：「软件系统设计手记」六十四篇的分组结构、编号换算与生成流水线。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的五层结构、编号换算与生成流水线。
