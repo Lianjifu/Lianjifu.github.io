@@ -12,7 +12,7 @@
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`、`categories/hub-platform/`、`categories/system-design/`、`categories/system-design-practice/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/observable-security-series.css` 是「智能安全运营产品设计手记」专题正文专用样式，`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/hub-platform-series.css` 是「企智搭 · 管理中枢产品设计手记」专题正文专用样式，`css/hub-platform-index.css` 是它的专题入口页样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计手记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
-- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
+- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
 - `search.xml`：329 条搜索索引；`atom.xml`：329 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
@@ -55,6 +55,10 @@ node scripts/observable-security/build.cjs --all # 「智能安全运营产品�
 node scripts/observable-security/check.cjs      # 结构体检：四段、引言、CTA、目录与列表
 node scripts/observable-security/audit-prose.cjs # 正文体检：AI 味、同篇重复、跨篇重复、段首同构
 node scripts/observable-security/audit-links.cjs # 正文锚点体检
+node scripts/observable-ops/build.cjs --all      # 「智能系统运维产品设计手记」全部重建
+node scripts/observable-ops/check.cjs --all      # 结构体检：五段、引言、CTA、目录与字数
+node scripts/observable-ops/audit-prose.cjs      # 正文体检：AI 味、同篇重复、跨篇重复、段首同构
+node scripts/observable-ops/audit-links.cjs      # 正文锚点体检
 node scripts/partner/check.cjs
 node scripts/partner/audit-prose.cjs
 node scripts/partner/audit-links.cjs
@@ -153,3 +157,4 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。
 - `docs/hub-platform-source-notes/`：「企智搭 · 管理中枢产品设计手记」的事实底稿——架构事实、「文档与代码不一致」清单与四个业务域的细节；事实以代码为准。
 - `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」二十三篇的篇目结构、交互台组件与生成流水线；另有[路线图](docs/deepseek-harness-roadmap.md)与[术语表](docs/deepseek-harness-glossary.md)。
+- `docs/observable-ops-series.md`：「智能系统运维产品设计手记」二十七篇的篇目结构、术语口径与生成流水线；写作规范见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md)，源稿在 `docs/observable-ops-source/`。

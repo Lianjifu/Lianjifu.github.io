@@ -57,7 +57,7 @@ node scripts/sync-series-order.cjs
 
 全站正文首行统一空两字符（`text-indent: 2em`）。规则只作用于 `.post-body` 的直接子段落：引用块、列表项、思考笔记等嵌套段落不参与缩进。十二个专题的写法不同，但口径一致：
 
-- Claude Code 源码手记、智能安全运营产品设计手记、智能系统运维产品设计手记：由 `css/article.css` 按 `data-series` 统一覆盖。
+- Claude Code 源码手记、智能安全运营产品设计手记、智能系统运维产品设计手记：由 `css/article.css` 按 `data-series` 统一覆盖；智能系统运维产品设计手记的引言面板 `.oc-lead` 样式在 `css/ops-series.css` 里定义。
 - AI 编程工程实践手记五篇：在页面内联样式里定义，01–03 用 `.post-body > p`，04、05 用 `.post-body .content-block > p`。
 - OpenClaw 十篇：在 `css/openclaw.css` 里定义。
 - AI 智能体系统设计手记十八篇：在 `css/agent-design.css` 里定义。
