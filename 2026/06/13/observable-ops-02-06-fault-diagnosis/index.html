@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 06 · 故障诊断 | LianJiFu'blogs</title>
-  <meta name="description" content="故障诊断模块站在感知与根因分析之间，把一条告警拆成故障类型、SEV 等级、可恢复动作和带证据的假设列表：分类、定级、恢复匹配、证据收集各自怎么判，又为什么宁可给不完整报告也不硬猜。">
+  <meta name="description" content="故障诊断模块把一条告警转成结构化分诊报告：六类故障、四维严重度、带前置条件与风险等级的恢复动作，以及带支持与排除证据的 Top-N 假设，同步 10 秒、异步 2 分钟。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 06 · 故障诊断">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/13/observable-ops-02-06-fault-diagnosis/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="故障诊断模块站在感知与根因分析之间，把一条告警拆成故障类型、SEV 等级、可恢复动作和带证据的假设列表：分类、定级、恢复匹配、证据收集各自怎么判，又为什么宁可给不完整报告也不硬猜。">
+  <meta property="og:description" content="故障诊断模块把一条告警转成结构化分诊报告：六类故障、四维严重度、带前置条件与风险等级的恢复动作，以及带支持与排除证据的 Top-N 假设，同步 10 秒、异步 2 分钟。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-13T10:00:00.000Z">
@@ -206,46 +206,49 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <div class="oc-lead">
-  <p><strong>引言</strong>：凌晨两点十四分，订单服务的 5xx 从 0.2% 跳到 8%，P99 延迟 1.2 秒。感知层把几百条互相衍生的告警压成了一条事件，可值班员面对的问题马上变成三个：这是哪一类故障，有多严重，现在该做什么。直接丢给根因分析，方向可能从一开始就错了；直接触发自动重启，一个没看前置条件的动作可能把受影响面再扩大一倍。</p>
-  <p>故障诊断模块就是告警和根因之间的分诊台：先分类，再定级，判断能不能自动恢复，最后给出几个带证据的故障假设。它要在 10 秒内交出一份能让人下决定的结构化报告，SEV1 从告警到完成研判的耗时要从 5 分钟压到 2 分钟以内。快和准在这里是互相拉扯的，这份报告怎么拆、哪一步该停、哪一步宁可交给人工，是这篇要讲的。</p>
+  <p><strong>引言</strong>：一条订单服务 5xx 从 0.2% 跳到 8% 的告警里，同时带着 <code>config_version_change == true</code> 和主机 CPU 93%。两条分类规则同时命中：错误类置信度 0.95，性能类 0.90。直接取最高分会把故障判成错误类，根因分析沿着代码缺陷与依赖不可用的方向查下去，真正触发点却是十分钟前的一次发布。诊断模块面对的第一个技术问题，是冲突的分类结果怎么合流，而不是硬选一个。</p>
+  <p>模块要交给下游的是一份结构化契约：故障类型、SEV 等级、带前置条件与风险等级的动作建议、带支持与排除证据的假设列表。同步路径 P99 小于 10 秒，复杂诊断走异步会话、P99 小于 2 分钟。六个构件如何拆分、字段怎么定、超时从哪里降级，决定了这份报告能不能被根因分析、影响分析和自动执行直接消费。</p>
 </div>
 
-<h2 id="seg-1">1. 痛点与现场</h2>
+<h2 id="seg-1">1. 职责边界与接口契约</h2>
 
-<h3 id="sec-1.1">1.1 一条 5xx 告警被分诊错了会怎样</h3>
+<h3 id="sec-1.1">1.1 在能力层的位置与职责边界</h3>
 
-<p>订单服务 5xx 跳到 8% 的同一时间窗里，有一条 <code>config_version_change == true</code> 的配置变更记录，也有主机 CPU 打到 93% 的监控。规则库里两条规则同时命中：<code>error_rate &gt; 5% AND latency &gt; 1000ms</code> 判错误类，置信度 0.95；<code>cpu_usage &gt; 90% AND latency &gt; 500ms</code> 判性能类，置信度 0.90。如果诊断模块只取置信度高的一条，故障会被标成错误类，根因分析沿着代码 bug、依赖不可用、配置错误的方向查，而真正的触发点是十分钟前的一次发布。</p>
-<p>分诊错了，后面每一步都在错的方向上加倍下注。类型错，根因分析用错规则库；SEV 评错，SEV2 按 SEV3 的 1 小时时限走工单，20% 到 50% 的用户正在受影响却没人盯；恢复动作错，把一台承载着 60% 流量的节点做 Pod 重启，重启期间在途请求全失败。早期方案里的基线数字说明了这个分诊台的成熟度：分类准确率 80%，SEV 评估准确率 75%，Top-1 假设命中率 60%，可恢复故障里能匹配到合适动作的比例 55%，SEV1 从告警到完成研判要 5 分钟。目标分别是 90%、85%、75%、70% 和 2 分钟以内。</p>
+<p>故障诊断位于智能感知与根因分析之间，承担「分诊台」角色。上游有三路输入：智能感知通过 Kafka 的 <code>alert.events</code> 送来压缩后的告警事件；拓扑建模以 REST 或 gRPC 提供拓扑上下文与传播路径；认知网络提供知识图谱查询结果和相似历史案例。下游有四路输出：给根因分析的是 <code>diagnosis.report</code>，含故障类型、SEV、假设列表与证据；给影响分析的是 <code>impact.estimate</code>，含受影响用户区间与每小时损失估算；给智能决策的是 <code>fault.context</code>；给自动执行的是 <code>recovery.task</code>，里面是推荐恢复动作及前置条件。</p>
+<p>边界有三条必须写死。它不确认最终根因，根因归属由根因分析模块判断；不执行恢复动作，只给出带风险等级与回滚计划的建议，真正执行在自动执行模块；不对外定义业务损失口径，报告里的损失数字是量级估算。把不完整或冲突的输入硬压成一个确定结论，会把错误藏进最上游的字段，所以「宁可给不完整报告，也不硬猜」是接口契约的一部分。</p>
+<p>分类、定级、可恢复性判断拆成三个子模块，各有独立输入输出与置信度，原因在排错：分类错了，定级所用的影响面估算就建立在错误的实体集合上；定级错了，恢复动作的紧迫度也跟着偏。合在一个模型里，报告出问题时无法判断是分类器飘了、评估器缺数据，还是动作目录过期。拆开之后各子模块置信度单独输出，下游能看出是哪一段拖低了整份报告的确定性。</p>
 
-<h3 id="sec-1.2">1.2 分类、定级、恢复判断是三件不同的事</h3>
+<h3 id="sec-1.2">1.2 六个构件与输入输出契约</h3>
 
-<p>故障分类回答「是什么」，输出六类之一：性能类看延迟升高和资源水线，错误类看错误率与 5xx，可用性类看健康检查失败与可用率，安全类看认证失败与安全事件，配置类看变更时间与版本，未知类接住所有归不进去的情况。规则分类器覆盖约 70% 的已知故障模式，剩下 30% 的复杂或新故障交给基于症状向量的机器学习模型。</p>
-<p>严重程度回答「多急」，依据是四个维度：影响用户数占 40%，业务损失占 30%，恢复难度占 20%，紧迫度占 10%。评估结果落到 SEV1 到 SEV4。影响用户超过 50% 且核心业务完全不可用是 SEV1，立即响应，全自动或一键应急；影响 20% 到 50% 的核心业务受损是 SEV2，15 分钟内响应，自动处置加值班确认；非核心功能受损、影响 5% 到 20% 用户是 SEV3，1 小时内走工单；影响低于 5% 且无业务影响是 SEV4，24 小时内计划处理。</p>
-<p>可恢复性回答「能不能动、怎么动」，它不看故障类型，看动作目录里的前置条件和风险等级。性能类 CPU 高对应 HPA 扩容，风险 LOW，历史成功率 92%；内存高对应 Pod 重启，MEDIUM，85%；进程崩溃对应 Pod 重调度，LOW，95%；配置类版本问题对应回滚，MEDIUM，80%；错误类的依赖超时对应等待熔断恢复，LOW，90%。同一个故障类型可能匹配出多个动作，风险、前置条件、历史成功率共同决定推荐哪一个。</p>
-<p>三件事用同一个模型一起做，问题会互相传染。分类错了，定级所用的影响面估算就建立在错误的实体集合上；定级错了，恢复动作的紧迫度也跟着偏。拆成三个子模块、各自有独立的输入输出和置信度，出问题时才能定位到底是分类器飘了、评估器缺数据，还是动作目录过期。</p>
+<p>内部拆成六个构件。<code>Classifier</code> 用规则加机器学习模型判断故障类型；<code>Severity Assessor</code> 按影响用户数、业务损失、恢复难度、紧迫度四个维度计算 SEV；<code>Recovery Checker</code> 匹配恢复动作、检查前置条件并评估风险；<code>Hypothesis Generator</code> 从知识库、模式库、模型和拓扑四个来源生成候选假设并打分；<code>Evidence Collector</code> 从拓扑、指标、日志收集支持与排除证据；<code>Session Manager</code> 管理诊断会话状态，承接异步复杂诊断。</p>
+<p>诊断报告的结构固定：<code>diagnosis_id</code>、<code>alert_id</code>、<code>created_at</code>、<code>completed_at</code>、<code>fault_type</code>、<code>severity</code>、<code>summary</code>、<code>hypotheses</code> 列表、<code>recovery_feasibility</code> 和 <code>impact_estimate</code>。<code>hypotheses</code> 的每一项带 <code>hypothesis_id</code>、<code>description</code>、<code>confidence</code>、<code>rank</code>、<code>source</code>、<code>supporting_evidence</code>、<code>ruled_out_evidence</code>；<code>recovery_feasibility</code> 里有 <code>automatable</code> 标记与 <code>recommended_action</code>，动作包含 <code>action_type</code>、<code>target</code>、<code>params</code>、<code>risk_level</code>、<code>estimated_duration</code>；<code>impact_estimate</code> 给出 <code>affected_users</code> 区间与 <code>estimated_revenue_loss_per_hour</code>。下游按字段名消费，新增字段可以向后兼容，已有字段的类型与枚举值改动要全链路联调。</p>
 
-<h3 id="sec-1.3">1.3 同步要快，异步要深</h3>
+<h3 id="sec-1.3">1.3 同步与异步接口的 SLA</h3>
 
-<p>一条告警从进入诊断到拿到报告，留给同步路径的预算只有 P99 小于 10 秒，超过 30 秒就算违约。10 秒里要完成分类、定级、可恢复性匹配、单假设生成和证据收集，每一个外部调用能分到的超时只有秒级。复杂诊断要给多假设、深度证据、知识图谱检索和模型推理，P99 放宽到 2 分钟，超过 5 分钟告警。</p>
-<p>并发诊断能力要求大于 100 个会话，降到 50 个以下就告警。一次故障风暴可能同时送来几十条事件，如果全走同步接口，线程池很快被打满，连已经完成的分类结果都返不回。服务月度可用率要求 99.9%，按天算每月大约 43 分钟停机预算，外部依赖拓扑查询、知识图谱查询和证据检索任何一个拖慢，都可能把这份预算耗光。</p>
+<p>对外接口分同步与异步两条：<code>POST /api/v1/diagnosis/analyze</code> 走同步诊断，返回 <code>DiagnosisReport</code>，P99 小于 10 秒；<code>POST /api/v1/diagnosis/analyze/async</code> 立即返回 <code>session_id</code>，用于复杂诊断；<code>GET /api/v1/diagnosis/sessions/{session_id}</code> 查异步进度，<code>GET /api/v1/diagnosis/hypotheses/{diagnosis_id}</code>、<code>GET /api/v1/diagnosis/actions/{diagnosis_id}</code>、<code>GET /api/v1/diagnosis/report/{diagnosis_id}</code> 分别取假设、动作与完整报告。</p>
+<p>性能约束同样写进契约：同步诊断 P99 小于 10 秒、超过 30 秒告警；异步诊断 P99 小于 2 分钟、超过 5 分钟告警；服务月度可用率 99.9%、低于 99% 告警；并发诊断会话大于 100 个，低于 50 个告警。同步路径只允许单假设与浅层证据，外部依赖的拓扑查询、知识图谱查询与证据检索各有 5 秒超时，超时即降级返回标注 <code>partial</code> 的不完整报告，而不会让整个会话挂死。</p>
+<p>异步路径把深度工作推到后台：请求进来先建 Session，立即返回 <code>session_id</code>，后台依次执行知识库检索、拓扑分析、模型推理、多假设生成、深度证据收集，最终报告写回 Redis 并通知下游。Session 带 <code>status</code>、<code>current_step</code>、<code>created_at</code>、<code>completed_at</code>，下游拿到未完成的会话只能轮询或等待通知，不能把中间结果当最终结论。Worker 失败重试最多 3 次，同一个 <code>alert_id</code> 重复投递时复用已有会话。</p>
+<div class="mermaid">stateDiagram-v2
+  state "排队" as Queued
+  state "执行中" as Running
+  state "已完成" as Completed
+  state "部分结果" as Partial
+  state "失败" as Failed
+  [*] --&gt; Queued
+  Queued --&gt; Running
+  Running --&gt; Completed
+  Running --&gt; Partial: 依赖超时降级
+  Running --&gt; Failed
+  Failed --&gt; Running: 重试最多 3 次
+  Completed --&gt; [*]
+  Partial --&gt; [*]</div>
 
-<h2 id="seg-2">2. 核心架构设计</h2>
+<h2 id="seg-2">2. 数据模型与存储设计</h2>
 
-<h3 id="sec-2.1">2.1 六个构件与输入输出契约</h3>
+<h3 id="sec-2.1">2.1 故障类型与严重程度模型</h3>
 
-<p>诊断模块内部拆成六个构件。<code>Classifier</code> 用规则加机器学习模型判断故障类型；<code>Severity Assessor</code> 按影响用户数、业务损失、恢复难度、紧迫度四个维度算出 SEV；<code>Recovery Checker</code> 匹配恢复动作，检查前置条件并评估风险；<code>Hypothesis Generator</code> 从知识库、模式库、模型和拓扑四个来源生成候选假设并打分；<code>Evidence Collector</code> 从拓扑、指标、日志中收集支持和排除证据；<code>Session Manager</code> 管理诊断会话状态，承接异步复杂诊断。</p>
-<p>上游三路输入。智能感知通过 Kafka 的 <code>alert.events</code> 送来压缩后的告警事件；拓扑建模以 REST 或 gRPC 提供拓扑上下文和传播路径；认知网络提供知识图谱查询结果和相似历史案例。下游四路输出。给根因分析的是 <code>diagnosis.report</code>，含故障类型、SEV、假设列表和证据；给影响分析的是 <code>impact.estimate</code>，含受影响用户区间和每小时损失估算；给智能决策的是 <code>fault.context</code>；给自动执行的是 <code>recovery.task</code>，里面是推荐恢复动作及前置条件。</p>
-<p>边界要说死。诊断模块不确认最终根因，根因归属由根因分析模块负责；不执行恢复动作，只给出带风险等级和回滚计划的建议，真正执行在自动执行模块；不对外定义业务损失口径，报告里的损失数字是估算区间，财务侧怎么认是另一回事。</p>
-
-<h3 id="sec-2.2">2.2 故障分类模型：规则先走，模型补位</h3>
-
-<p>故障类型体系固定为六类。性能类的典型特征是延迟上升、CPU 和内存走高、吞吐下降，常见根因是负载过高、GC 停顿、连接池耗尽；错误类看错误率、5xx、进程崩溃，常见根因是代码缺陷、依赖不可用、配置错误；可用性类看可用率下降和健康检查失败，常见根因是进程退出、网络分区、依赖死锁；安全类看认证失败上升和安全事件；配置类看配置版本变化和发布开始时间；未知类接住无法归类的异常，交给人工介入。</p>
-<p>分类有两条路径并行。规则分类器把症状到类型的映射写成明确条件：<code>error_rate &gt; 5% AND latency &gt; 1000ms</code> 判错误类，置信度 0.95；<code>cpu_usage &gt; 90% AND latency &gt; 500ms</code> 判性能类，置信度 0.90；<code>health_check_fail == true AND availability &lt; 50%</code> 判可用性类，0.92；<code>auth_fail_rate &gt; 10% AND security_event == true</code> 判安全类，0.88；<code>config_version_change == true AND start_time within 10min</code> 判配置类，0.85。机器学习分类器接收症状向量，输出类型和置信度，主要覆盖那 30% 规则表达不了的复杂故障。</p>
-<p>两条路径结果冲突时不强行二选一。规则命中且时间窗内有对应变更记录的，配置类的优先级临时上调；两边置信度接近、又都没有额外证据的，分类结果降级为低置信度并允许挂 <code>unknown</code> 标签，交给人工或根因分析补判。强制归类看起来让报告更完整，实际是把错误藏进了最上游的字段里。</p>
-
-<h3 id="sec-2.3">2.3 严重程度模型：四个维度加一张时限表</h3>
-
-<p>严重程度用加权评分落地。影响用户数占 40%，从告警涉及的实体沿拓扑关联到用户数来估算；业务损失占 30%，按服务的业务优先级和收入影响估算；恢复难度占 20%，历史上平均恢复时间越长的故障得分越高；紧迫度占 10%，故障持续越久得分越高。四个分数加权后落到 SEV 档位。</p>
+<p>故障类型固定为六类：性能类看延迟上升、CPU 与内存走高、吞吐下降，常见根因是负载过高、GC 停顿、连接池耗尽；错误类看错误率、5xx 与进程崩溃，常见根因是代码缺陷、依赖不可用、配置错误；可用性类看可用率下降与健康检查失败，常见于进程退出、网络分区、依赖死锁；安全类看认证失败上升与安全事件；配置类看配置版本变化与发布时间窗；未知类接住无法归类的异常，交给人工介入。</p>
+<p>严重程度由四个维度加权得出：影响用户数占 40%，从告警涉及的实体沿拓扑关联到用户量来估算；业务损失占 30%，按服务业务优先级与收入影响估算；恢复难度占 20%，历史平均恢复时间越长得分越高；紧迫度占 10%，故障持续越久得分越高。加权后落到四档：</p>
 <table>
   <thead>
     <tr><th scope="col">等级</th><th scope="col">影响范围</th><th scope="col">响应时限</th><th scope="col">处理方式</th></tr>
@@ -257,72 +260,122 @@
       <tr><td>SEV4</td><td>轻微异常，影响低于 5% 用户，无业务影响</td><td>24 小时内</td><td>计划内处理</td></tr>
   </tbody>
 </table>
-<p>SEV 一旦定下来，后续响应的节奏就被它驱动：SEV1 走应急通道，SEV2 要求值班确认后才可以自动动，SEV3 和 SEV4 不打断值班。评分里最容易失真的一项是从实体到用户的映射，服务依赖多个上游、用户又分布在多个租户时，影响用户数只能给区间，例如 <code>20%-50%</code>，报告里如实写区间，不硬算成一个小数点。</p>
 
-<h3 id="sec-2.4">2.4 假设模型、恢复动作模型与会话状态</h3>
+<h3 id="sec-2.2">2.2 故障假设与恢复动作 Schema</h3>
 
-<p>故障假设是诊断报告的主体结构。一个假设带 <code>hypothesis_id</code>、人类可读的 <code>description</code>、综合证据分得到的 <code>confidence</code>、支撑证据列表 <code>supporting_evidence</code>、排除证据列表 <code>ruled_out_evidence</code>、来源 <code>source</code> 和排序 <code>rank</code>。来源有四种：知识库检索、模式匹配、机器学习推理、拓扑传播。每个假设必须有证据支撑，证据不足时标注不确定度，不做无证据的排序。</p>
-<p>恢复动作是一份独立的目录，每条动作都有 <code>action_type</code>、<code>target</code>、<code>params</code>、<code>estimated_duration</code>、<code>risk_level</code>、<code>rollback_plan</code>、<code>preconditions</code> 和 <code>success_rate</code>。动作类型限定在重启、扩缩容、切流、回滚、摘流、清缓存、通知这几种，风险等级分 LOW、MEDIUM、HIGH、CRITICAL。风险为 LOW 或 MEDIUM、前置条件满足的动作可以自动生成恢复任务；HIGH 或 CRITICAL 必须走人工审批，升级到值班 On-Call。</p>
-<p>会话状态放在 Redis 里。同步诊断一口气跑完，不落会话；异步诊断进来先创建 Session，立刻返回 <code>session_id</code>，后台由 Celery Worker 执行知识库检索、拓扑分析、模型推理、多假设生成和深度证据收集，最终报告写回 Redis 并通知下游。会话状态定期快照到磁盘，Worker 挂了任务自动重试，最多 3 次。</p>
+<p>故障假设是一等对象，字段包括 <code>hypothesis_id</code>、人类可读的 <code>description</code>、综合证据分得到的 <code>confidence</code>、<code>supporting_evidence</code>、<code>ruled_out_evidence</code>、<code>source</code> 与 <code>rank</code>。<code>source</code> 限定为 <code>knowledge_base</code>、<code>pattern_match</code>、<code>ml_inference</code>、<code>manual</code> 四个枚举值；<code>rank</code> 从 1 开始，1 为最可能。每个假设必须带证据，证据不足时标出不确定度，不做无证据的排序。</p>
+<p>恢复动作是一份独立目录，每条动作带 <code>action_type</code>、<code>target</code>、<code>params</code>、<code>estimated_duration</code>、<code>risk_level</code>、<code>rollback_plan</code>、<code>preconditions</code> 和 <code>success_rate</code>。动作类型限定为 <code>restart</code>、<code>scale</code>、<code>switch</code>、<code>rollback</code>、<code>drain</code>、<code>clear_cache</code>、<code>notify</code>，<code>params</code> 是 JSON 字典，例如扩容动作的 <code>{"replicas": 3}</code>；<code>preconditions</code> 是字符串数组，例如「当前副本数 &gt; 1」；风险等级分 <code>LOW</code>、<code>MEDIUM</code>、<code>HIGH</code>、<code>CRITICAL</code>，<code>success_rate</code> 取 0 到 1 的历史统计值。</p>
 
-<h2 id="seg-3">3. 关键机制拆解</h2>
+<h3 id="sec-2.3">2.3 会话状态与证据存储</h3>
 
-<h3 id="sec-3.1">3.1 规则与症状向量：两条分类路径怎么合流</h3>
+<p>同步诊断一口气跑完，不落会话；异步诊断进来先创建 Session，立刻返回 <code>session_id</code>，后台执行多步分析。会话状态存 Redis：3 节点、每节点 4 核 16GB，记录 <code>session_id</code>、<code>alert_id</code>、状态、当前步骤、中间假设与最终报告引用，状态定期快照到磁盘。同一个 <code>alert_id</code> 重复投递时按告警 ID 去重并复用已有会话，避免重试链把队列打满。</p>
+<p>证据存储用 Elasticsearch：3 节点、每节点 4 核 8GB、200GB SSD。证据按 <code>diagnosis_id</code>、<code>entity_id</code> 与时间窗建索引，查询时按故障时间窗前后截断并限制返回条数；历史报告按保留期归档，过期后只留摘要元数据。完整诊断报告写回 Redis 的 TTL 较短，长期留档落到报告存储，按 <code>diagnosis_id</code> 与 <code>alert_id</code> 双索引查询；报告体里嵌入证据摘要与证据引用 ID，证据原文过期后仍能还原结论依据。两类存储分工清楚：Redis 承担低延迟、短生命周期的会话状态，ES 承担检索量大、需要回溯的证据文本。</p>
 
-<p>规则分类器的好处是可解释、响应快，适合已知故障模式。它做的事是把运维人员脑子里的条件判断翻译成布尔表达式，每条规则带置信度。规则的问题在边界：条件写死之后，阈值一过时就开始误判，比如延迟阈值 1000 毫秒在低峰期合理，高峰期正常流量都可能接近；条件彼此重叠时，两条规则会同时命中。</p>
-<p>模型分类器接收症状向量，向量里拼的是指标和告警特征，处理规则覆盖不到的复杂模式。模型置信度低于阈值时，输出 <code>unknown</code> 而不是硬选一个最像的类。两条路径合流的规则是：规则命中且无冲突时直接采用规则结果；规则冲突或有变更时间窗佐证时按证据调整；规则未命中、模型置信度足够才采用模型结果；两边都不确定，挂 <code>unknown</code> 并触发人工复核。分类准确率从 80% 提升到 90% 以上，靠的主要是后面这条「宁可不分类，也不乱分类」。</p>
+<h2 id="seg-3">3. 处理链路与核心算法</h2>
 
-<h3 id="sec-3.2">3.2 严重程度评分：把影响面算成区间而不是假精确</h3>
+<h3 id="sec-3.1">3.1 主链路与同步超时预算</h3>
 
-<p>影响用户数从拓扑出发：告警实体是服务，沿上游调用方展开，看有多少入口服务依赖它，再乘各入口的用户量。这个推导会漏掉间接依赖、缓存命中、降级分流，所以结论通常是区间。业务损失按服务的优先级档位估算，报告里的 <code>estimated_revenue_loss_per_hour</code> 只是量级参考，像早期方案示例里的每小时一万美元，说明的是损失量级，不是财务口径。</p>
-<p>四个维度的权重是有意的偏置。影响用户数和业务损失合计占 70%，保证定级跟业务影响走，不被技术指标牵着鼻子走；恢复难度占 20%，同样的影响面下，恢复时间长的故障应该更早介入；紧迫度只占 10%，防止一条持续很久但影响很小的告警被时间推高成 SEV1。SEV 评估准确率要从 75% 提到 85%，最有效的改动是补齐实体到用户的映射，以及把事后复盘结果当成标注样本回灌评估器。</p>
+<p>同步诊断是一条顺序流水线：接收告警事件，先做故障分类，再评估严重程度，接着做可恢复性分析并匹配恢复动作，然后生成假设、收集证据、按得分排序，最后组装报告返回。同步路径只跑单假设和浅层证据，复杂诊断交给异步会话，两条路径共用同一套分类、定级与恢复判断逻辑。</p>
+<div class="mermaid">flowchart TD
+  A["告警事件"] --&gt; B["故障分类"]
+  B --&gt; C["严重程度评估"]
+  C --&gt; D["可恢复性分析"]
+  D --&gt;|可自动恢复| E["匹配恢复动作并组装报告"]
+  D --&gt;|需人工确认| F["假设生成与证据收集"]
+  F --&gt; G["排序并组装报告"]
+  E --&gt; H["DiagnosisReport"]
+  G --&gt; H</div>
+<p>10 秒预算按环节切分：分类是规则匹配加模型打分，耗时在百毫秒级；严重度评估需要一次拓扑查询，超时 5 秒；可恢复性分析读本地动作目录并检查前置条件，基本在本地完成；证据收集是最重的一段，日志与 Trace 查询限制条数和时间窗。任何外部依赖超过 5 秒即降级，返回的报告标 <code>partial</code> 并说明缺失了哪类证据，让下游知道这份分诊单的置信度打了折扣。</p>
+<p>可恢复性与假设生成在链路里分两条分支：能自动恢复的故障直接匹配动作并组装报告，不需要生成多条假设；不能自动恢复或需要人工确认的故障，再进入假设生成、证据收集与排序。同步路径里的这步切分省掉了不必要的知识库与图谱查询，把 10 秒预算留给真正需要深挖的诊断。</p>
 
-<h3 id="sec-3.3">3.3 可恢复性分析：先看前置条件，再谈自动恢复</h3>
+<h3 id="sec-3.2">3.2 故障分类：规则与症状向量合流</h3>
 
-<p>可恢复性分析从告警输入开始：匹配恢复动作目录，检查前置条件，做风险评估。前置条件不满足时，对应的假设被排除并下调置信度。风险评估落在 LOW 或 MEDIUM 的，标记为可自动恢复，创建恢复任务交给自动执行模块；HIGH 或 CRITICAL 的，升级到值班 On-Call 人工审批。</p>
-<p>动作目录里的风险等级不是拍脑袋定的。CPU 高走 HPA 扩容是 LOW，因为扩容可逆、无在途请求损失，历史成功率 92%；内存高走 Pod 重启是 MEDIUM，重启会打断在途请求，历史成功率 85%；进程崩溃走 Pod 重调度是 LOW，成功率 95%；配置类回滚是 MEDIUM，成功率 80%；依赖超时等待熔断恢复是 LOW，成功率 90%。「能恢先恢」的前提是高风险动作有人签字，不是看见能恢复就自动执行。</p>
+<p>规则分类器覆盖约 70% 的已知故障模式，把运维人员的条件判断写成带置信度的布尔表达式：<code>error_rate &gt; 5% AND latency &gt; 1000ms</code> 判错误类，置信度 0.95；<code>cpu_usage &gt; 90% AND latency &gt; 500ms</code> 判性能类，0.90；<code>health_check_fail == true AND availability &lt; 50%</code> 判可用性类，0.92；<code>auth_fail_rate &gt; 10% AND security_event == true</code> 判安全类，0.88；<code>config_version_change == true AND start_time within 10min</code> 判配置类，0.85。机器学习分类器接收由指标与告警特征拼成的症状向量，输出类型与置信度，覆盖规则表达不了的 30% 复杂或新型故障。</p>
+<p>两条路径冲突时的合流规则决定结果可信度：规则命中且无冲突时直接采用规则结果；规则冲突但时间窗内有对应变更记录时，配置类优先级临时上调；规则未命中且模型置信度足够时才采用模型结果；两边置信度接近又没有额外证据，输出 <code>unknown</code> 并触发人工复核。阈值写死会随时间漂移，比如延迟 1000 毫秒在低峰期合理、高峰期正常流量也可能接近，规则阈值需要按服务基线定期回看。</p>
+<div class="mermaid">flowchart LR
+  A["告警特征"] --&gt; R["规则分类器"]
+  A --&gt; M["症状向量模型"]
+  R --&gt; J{"冲突与置信度裁决"}
+  M --&gt; J
+  J --&gt;|一致或单侧命中| T["故障类型"]
+  J --&gt;|冲突或证据不足| U["unknown 人工复核"]</div>
 
-<h3 id="sec-3.4">3.4 假设生成与证据收集：保留 Top-N，也保留被排除的证据</h3>
+<h3 id="sec-3.3">3.3 严重程度评分：四维加权与影响区间</h3>
 
-<p>假设生成有四个来源。知识库检索从图谱里找相似历史案例，提取当时确认的根因；模式匹配对照预定义的故障模式库；机器学习推理用 LSTM 或 Transformer，基于时序症状给出候选；拓扑传播沿依赖路径向上游找传播源，主要针对级联故障。候选生成后先做置信度评分，再交给证据收集器。</p>
-<p>证据来源覆盖拓扑、告警、变更、指标、日志、Trace、知识库与人工标注八类。每类证据都有质量评分，由及时性占 0.3、相关性占 0.3、可信度占 0.4 加权。一个假设的 <code>supporting_evidence</code> 记录支持它的证据，<code>ruled_out_evidence</code> 记录排除它的证据，两者同等重要：只列支持证据的报告没有说服力，值班员看不到「为什么不是它」。排序时保持多样性，两个候选假设相似度超过 0.9 就合并；同分情况下优先输出证据更充分的假设；置信度给区间而不只是单点。</p>
+<p>影响用户数的推导从拓扑出发：告警实体是服务时，沿上游调用方展开，统计有多少入口服务依赖它，再乘以各入口的用户量。这个过程会漏掉间接依赖、缓存命中与降级分流，所以结果只给区间，例如 <code>20%-50%</code>，不硬算成一个小数点。业务损失按服务的优先级档位估算，<code>estimated_revenue_loss_per_hour</code> 是量级参考，比如示例中的每小时一万美元，说明损失量级而非财务口径。</p>
+<p>四个维度的权重是有意偏置：影响用户数与业务损失合计 70%，让定级跟业务影响走，不被技术指标牵着走；恢复难度占 20%，同样的影响面下恢复时间长的故障更早介入；紧迫度只占 10%，防止一条持续很久但影响很小的告警被时间推高成 SEV1。SEV 评估准确率要从基线 75% 提到 85%，最有效的改动是补齐实体到用户的映射，并把事后复盘结果当标注样本回灌评估器。</p>
 
-<h3 id="sec-3.5">3.5 会话、超时与异步诊断</h3>
+<h3 id="sec-3.4">3.4 可恢复性分析：前置条件与风险等级</h3>
 
-<p>同步路径很窄：诊断请求进来，先分类，再评估 SEV，判断是否可恢复，能恢复就匹配恢复动作，不能就生成假设、收集证据、排序，最后返回报告。每一步都有超时，外部依赖拓扑查询、知识图谱查询、证据检索超过 5 秒自动降级，返回标注为不完整的报告。同步路径只允许单假设和浅层证据，P99 控制在 10 秒以内。</p>
-<p>异步路径给复杂诊断。请求进来先建 Session，立刻返回 <code>session_id</code>，后台依次跑知识库检索、拓扑分析、模型推理、多假设生成、深度证据收集，完成后把最终报告写回 Redis 并发布给下游。Celery Worker 设 4 个副本，任务失败重试最多 3 次；同一个 <code>alert_id</code> 重复投递时按告警 ID 去重，复用已有会话。异步的代价是结果晚到，报告里要带 <code>completed_at</code> 和状态字段，下游不能把尚未完成的会话当成最终结论。</p>
+<p>可恢复性分析从告警输入开始：匹配恢复动作目录，检查前置条件，做风险评估。前置条件不满足时，对应假设被排除并下调置信度；风险评估落在 <code>LOW</code> 或 <code>MEDIUM</code> 的动作标记为可自动恢复，生成恢复任务交给自动执行模块，落在 <code>HIGH</code> 或 <code>CRITICAL</code> 的升级到值班 On-Call 人工审批。</p>
+<div class="mermaid">flowchart LR
+  A["告警输入"] --&gt; B["匹配恢复动作目录"]
+  B --&gt; C["检查前置条件"]
+  C --&gt; D{"风险等级"}
+  D --&gt;|LOW 或 MEDIUM| E["生成恢复任务"]
+  D --&gt;|HIGH 或 CRITICAL| F["升级人工审批"]</div>
+<p>动作目录里的风险等级来自可逆性与历史统计：</p>
+<table>
+  <thead>
+    <tr><th scope="col">故障模式</th><th scope="col">恢复动作</th><th scope="col">风险等级</th><th scope="col">历史成功率</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>性能类，CPU 高</td><td>HPA 扩容</td><td>LOW</td><td>92%</td></tr>
+      <tr><td>性能类，内存高</td><td>Pod 重启释放内存</td><td>MEDIUM</td><td>85%</td></tr>
+      <tr><td>可用性类，进程崩溃</td><td>Pod 重调度</td><td>LOW</td><td>95%</td></tr>
+      <tr><td>配置类，版本问题</td><td>回滚到上一版本</td><td>MEDIUM</td><td>80%</td></tr>
+      <tr><td>错误类，依赖超时</td><td>等待熔断恢复</td><td>LOW</td><td>90%</td></tr>
+  </tbody>
+</table>
+<p>扩容是 <code>LOW</code>，因为可逆且不打断在途请求；Pod 重启是 <code>MEDIUM</code>，重启期间在途请求会失败。同一个故障类型可能匹配出多个动作，风险、前置条件与历史成功率共同决定推荐哪一个。动作目录中的 <code>success_rate</code> 按周重算，放久了就是过期数据。</p>
+<p>前置条件的例子不只是副本数，还包括目标服务是否健康、发布窗口是否允许、依赖组件是否在线。Recovery Checker 在生成任务前检查一遍，自动执行模块收到任务后再检查一遍，两次检查之间状态变化时任务被拒绝并回到人工确认。<code>rollback_plan</code> 记录失败后的回退步骤，<code>estimated_duration</code> 以秒计，用来给自动执行排超时预算。</p>
 
-<h2 id="seg-4">4. 工程落地与反思</h2>
+<h3 id="sec-3.5">3.5 假设生成与证据评分</h3>
 
-<h3 id="sec-4.1">4.1 护栏放在哪一层</h3>
+<p>假设生成有四个来源：知识库检索从图谱找相似历史案例并提取当时确认的根因；模式匹配对照预定义的故障模式库；机器学习推理用 LSTM 或 Transformer 基于时序症状给出候选；拓扑传播沿依赖路径向上游找传播源，主要针对级联故障。生成流程是候选生成、置信度评分、证据收集、排序输出四步，相似度超过 0.9 的两个假设合并，避免 Top-N 被同一原因的多个表述占满。</p>
+<p>证据覆盖拓扑、告警、变更、指标、日志、Trace、知识库与人工标注八类，每条证据按三个维度打分：及时性占 0.3，看是否在故障前后短时间内采集；相关性占 0.3，看证据与候选假设的逻辑关联；可信度占 0.4，看来源本身的可靠程度。三项打分按权重合成后得出证据质量分，直接进入候选假设的排序权重。支持证据与排除证据同等重要，只列支持证据的报告没法回答「为什么不是它」。</p>
+<p>排序规则有四项：综合得分决定顺序；相似度超过 0.9 的假设合并，避免 Top-N 被同一原因的多个表述占满；每个假设输出置信度区间而不只是点估计，证据来自多条独立来源时区间窄、只有一条时间相关性时区间宽；得分相同时优先输出证据更充分的那个。Top-N 默认 5 条，由调用方的 <code>top_k</code> 控制，运维人员可以点开每个假设查看支持与排除证据。早期基线里 Top-1 假设命中率 60%、可恢复故障匹配到合适动作的比例 55%、SEV1 从告警到完成研判要 5 分钟，目标分别是 75%、70% 与 2 分钟以内。</p>
 
-<p>分类层的护栏是 <code>unknown</code> 类和置信度门槛。规则和模型冲突、置信度不到阈值、没有证据支持时，输出未知类比输出一个高置信度的错类安全。定级层的护栏是人工覆盖：任何 SEV 都能被值班员上调或下调，覆盖记录写入审计，SEV1 和 SEV2 的自动处置要求能在报告里追溯到定级依据，包括影响用户区间和业务优先级。</p>
-<p>恢复层的护栏最重。每个推荐动作必须带风险等级、前置条件、回滚计划和历史成功率；风险为 HIGH 或 CRITICAL 的动作只生成建议，不生成任务；前置条件检查不通过时只排除假设，不能把动作硬塞给自动执行。证据层的护栏是没有证据不结案，低置信度假设保留在列表里，但不作为 Top-1 输出。外部依赖层的护栏是 5 秒超时降级，宁可给不完整报告并标 <code>partial</code>，也不让诊断会话挂死。</p>
+<h2 id="seg-4">4. 部署架构与性能指标</h2>
 
-<h3 id="sec-4.2">4.2 延迟、容量与扩容先坏什么</h3>
+<h3 id="sec-4.1">4.1 K8s 部署拓扑与资源配置</h3>
 
-<p>SLO 账是：同步诊断 P99 小于 10 秒，超过 30 秒告警；异步诊断 P99 小于 2 分钟，超过 5 分钟告警；诊断服务月度可用率 99.9%，低于 99% 告警；并发诊断能力超过 100 个会话，低于 50 个告警。部署上，Flask API 2 副本主备，每副本 4 核 8GB，StatefulSet 加 PDB；Celery Worker 4 个，每个 4 核 8GB；Redis 会话缓存 3 节点，4 核 16GB；Elasticsearch 证据存储 3 节点，4 核 8GB，200GB SSD。</p>
-<p>告警量放大十倍，最先坏的不是分类器，是 Celery 队列和外部查询。队列积压时异步诊断 P99 直接越过 2 分钟，重试任务又把积压放大；知识图谱和拓扑查询的并发被打满，同步路径的 10 秒预算先被外部调用吃掉。相对的处置顺序是限制同步路径的调用深度、把更多诊断引到异步会话、对知识查询和拓扑查询做缓存与限流，最后才扩 Worker 副本。会话缓存的增长也要算：每个诊断会话跨多步状态，100 个并发会话、每个会话保留到完成和短暂回看，Redis 16GB 的余量不算宽裕，过期时间要设死。</p>
+<p>计算层由 Flask API 与 Celery Worker 组成：API 2 副本主备，每副本 4 核 8GB，StatefulSet 加 PDB，负责同步诊断与对外接口；Celery Worker 4 个，每个 4 核 8GB，负责异步诊断里的知识库检索、拓扑分析、模型推理、多假设生成与深度证据收集。存储层是 3 节点 Redis 会话缓存（每节点 4 核 16GB）和 3 节点 Elasticsearch 证据存储（每节点 4 核 8GB、200GB SSD）。API 无状态由 K8s 自动重启；外部依赖故障有独立降级逻辑。</p>
+<div class="mermaid">flowchart TD
+  C["调用方"] --&gt; A["Flask API&lt;br/&gt;2 副本主备"]
+  A --&gt; W["Celery Worker&lt;br/&gt;4 个"]
+  W --&gt; R["Redis 会话缓存&lt;br/&gt;3 节点"]
+  W --&gt; E["Elasticsearch 证据存储&lt;br/&gt;3 节点"]
+  W --&gt; X["拓扑 / 图谱 / 动作目录"]</div>
 
-<h3 id="sec-4.3">4.3 降级顺序与成本</h3>
+<h3 id="sec-4.2">4.2 性能预算、容量与扩容先坏点</h3>
 
-<p>机器学习推理不可用时，分类退回规则分类器，假设生成退回知识库与模式匹配，报告标注置信度下调的说明。拓扑查询超时，定级的影响用户数改用手工配置的服务等级档位，恢复动作只保留前置条件本地可判的那几条。知识图谱不可用，假设来源只剩告警时序与模式匹配，报告里写清少了哪类证据。Redis 会话缓存故障，用定期快照恢复会话，Worker 任务按 3 次重试上限重跑，重跑仍失败的会话转为人工研判。</p>
-<p>证据收集是成本大头。每条诊断都要拉取异常窗口的日志、指标和 Trace，深度证据收集放大了检索量，Elasticsearch 3 节点 200GB 的索引容量和查询 QPS 是硬约束。常规做法是证据只取故障时间窗前后一段、限制返回条数、按证据质量分过滤；历史报告按保留期归档，超过保留期的证据只留摘要元数据。可用率 99.9% 折算下来每月约 43 分钟停机预算，升级、索引重建和依赖切换都要从这份预算里出，不能花在反复超时的外部调用上。</p>
-<p>缓存和复用同样能省一笔。同一故障在短时间内反复触发的告警会生成新的 <code>alert_id</code>，但症状向量和拓扑上下文几乎一样，诊断器按 <code>fault_type + entity + 时间窗</code> 可以复用上一次的假设与证据，只重新算受影响区间和 SEV。会话结果的缓存时间不宜太长，故障形态在几分钟内就可能变化，旧假设挂在新报告上比没有假设更糟。</p>
+<p>告警量放大十倍，最先坏的是 Celery 队列与外部查询，不是分类器。队列积压时异步诊断 P99 直接越过 2 分钟，重试任务又把积压放大；知识图谱和拓扑查询的并发被打满，同步路径的 10 秒预算先被外部调用吃掉。处置顺序是限制同步路径的调用深度、把更多诊断引到异步会话、对知识查询与拓扑查询做缓存和限流，最后才扩 Worker 副本。</p>
+<p>会话缓存也要算账：每个诊断会话跨多步状态，100 个并发会话、每个保留到完成并留短暂回看窗口，Redis 16GB 的余量不算宽裕，过期时间必须设死。并发会话数用信号量限制在 100 个，超出的请求排队或转异步，避免同步接口被长尾请求拖垮。证据收集是成本大头，每条诊断都拉取异常窗口的日志、指标与 Trace，深度收集放大了检索量，ES 的 200GB 索引容量与查询 QPS 是硬约束。常规做法是证据只取故障时间窗前后一段、限制返回条数、按证据质量分过滤；同一故障在短时间内反复触发时，按 <code>fault_type + entity + 时间窗</code> 复用上一次的假设与证据，只重算受影响区间和 SEV，但缓存时间不宜过长。</p>
+<p>99.9% 的月度可用率折算下来每月约 43 分钟停机预算，升级、索引重建与依赖切换都从这份预算里出。质量指标同时监控：分类准确率从 80% 提到 90% 以上，SEV 评估准确率从 75% 提到 85%，SEV1 诊断耗时从 5 分钟压到 2 分钟以内，Top-1 假设命中率从 60% 提到 75%，恢复动作匹配率从 55% 提到 70%。</p>
 
-<h3 id="sec-4.4">4.4 哪些判断不可逆，哪些宁可不猜</h3>
+<h3 id="sec-4.3">4.3 降级顺序与质量护栏</h3>
 
-<p>诊断报告的结构一旦被下游消费就很难改：故障类型枚举、SEV 定义、假设字段、恢复动作的 <code>risk_level</code> 和 <code>preconditions</code>，根因分析、影响分析、智能决策、自动执行都按这份契约解析，改字段等于全链路联调。动作目录的风险定级和前置条件属于第二类不可逆决定，一个动作被标成 LOW 之后自动执行就会真跑起来，事后改风险等级要同时清理已经生成的恢复任务。</p>
-<p>宁可不猜的场景要写进代码。分类冲突或证据不足时输出未知类；恢复动作前置条件无法确认时不生成自动恢复任务；假设没有证据支撑时不把它排到 Top-1；影响用户数缺失时按 SEV 区间给人工确认，而不是拍一个数字。可调参数则留给线上反馈：模型阈值、四个权重、Top-N 数量、超时时间、重试次数。把不可逆的和可调的区分开，这套分诊台才能在上线后越改越准，而不是一改就牵动下游。动作目录里每一条 <code>success_rate</code> 也应当按周重算，历史成功率是推荐排序的依据，放久了同样是过期数据。</p>
+<p>降级按依赖逐层设计。机器学习推理不可用时，分类退回规则分类器，假设生成退回知识库与模式匹配，报告里标注置信度下调；拓扑查询超时，影响用户数改用人工配置的服务等级档位，恢复动作只保留前置条件本地可判的几条；知识图谱不可用，假设来源只剩告警时序与模式匹配，报告写清缺失的证据类别；Redis 会话缓存故障，用定期快照恢复会话，Celery 按最多 3 次重试重跑，仍失败转人工研判。</p>
+<p>护栏分布在每一层。分类层的护栏是 <code>unknown</code> 类与置信度门槛，冲突或证据不足时输出未知类；定级层的护栏是人工覆盖，值班员可上调或下调任何 SEV，覆盖记录写入审计，SEV1 与 SEV2 的自动处置要能在报告里追溯到定级依据；恢复层的护栏最重，每个推荐动作带风险等级、前置条件、回滚计划与历史成功率，<code>HIGH</code> 或 <code>CRITICAL</code> 只生成建议不生成任务；证据层没有证据不结案；外部依赖层是 5 秒超时降级并标 <code>partial</code>。</p>
+<p>模型版本与规则变更走灰度：新分类器先在部分故障类型上与旧版本对照 Top-1 与错误假设率，指标没有回退才全量启用；分类规则的条件与阈值按服务基线定期回看，避免高峰期正常流量被阈值误伤。每周用复盘标注样本回测分类与定级，指标掉下来就回退到上一版权重。</p>
 
-<h2 id="seg-5">5. 总结：诊断给故障排优先级，也划出边界</h2>
+<h2 id="seg-5">5. 技术选型与演进取舍</h2>
 
-<p>故障诊断模块的价值，是把一条告警变成一份能让人在十秒内做决定的分诊单。它用六类故障类型和规则加模型的组合回答「是什么」，用四个维度和 SEV 时限表回答「多急」，用带风险等级和前置条件的动作目录回答「能不能动」，再用 Top-N 假设和双向证据回答「可能是谁」。分类准确率、SEV 准确率、Top-1 假设命中率、可恢复匹配率、SEV1 诊断耗时这几项指标，衡量的是这份分诊单在多大程度上能直接拿去用。</p>
-<p>它的设计哲学是克制：冲突时承认未知，证据不足时不下结论，风险高时交人工，依赖超时时宁可给不完整报告。诊断模块不确认最终根因，也不执行任何恢复动作，这两条边界守住了，根因分析和自动执行才不会被一份看似确定、实际带错的分诊单带偏。SEV1 从告警到完成研判的两分钟时限，考验的也不是模型有多快，而是每个子模块在最坏情况下都有能退回去的那一步。</p>
+<h3 id="sec-5.1">5.1 规则优先、模型补位与同步异步的取舍</h3>
+
+<p>分类器采用规则优先、模型补位的组合，是因为规则可解释、响应快、能直接映射到运维人员的判断，适合占多数的已知模式；模型负责覆盖规则表达不了的长尾与新型故障，但置信度低于阈值时退到 <code>unknown</code>，避免把错类包装成高置信度结论。两路结果不取简单最大值，而是按冲突与证据裁决，这条策略牺牲了一部分分类覆盖率，换来的是报告最上游字段的可靠性。</p>
+<p>同步与异步的分流是延迟与深度的取舍。同步路径把预算压在 10 秒内，只允许单假设和浅层证据，覆盖日常告警；复杂诊断交给 Celery 异步会话，允许 2 分钟做多假设、深度证据与图谱检索，代价是结果晚到，报告必须带 <code>completed_at</code> 与状态字段，下游不能把未完成会话当最终结论。证据存储选 Elasticsearch 而会话状态选 Redis，也是同一逻辑：前者要全文检索与历史回溯，后者要低延迟与过期控制。</p>
+<p>规则分类与模型分类的组合不是简单投票：规则命中且有依据时优先采用，规则冲突、置信度接近时降级为未知类或借助证据裁决。这样配置的代价是分类覆盖率会有上限，换来的是每一条分类结果都能解释其依据。分类器、定级器、恢复分析器之间的数据依赖保持单向，后一步只读前一步的结构化输出，不反向修改前一步的置信度，排错时才能逐段定位。</p>
+
+<h3 id="sec-5.2">5.2 不可逆契约、失败模式与演进方向</h3>
+
+<p>不可逆的决定集中在契约层：故障类型枚举、SEV 定义、假设字段、恢复动作的 <code>risk_level</code> 与 <code>preconditions</code> 一旦被根因分析、影响分析、智能决策、自动执行消费，改字段就是全链路联调；动作目录的风险定级尤其难回头，一个动作被标成 <code>LOW</code> 之后自动执行会真跑起来，事后调整要同时清理已生成的恢复任务。相对可调的是模型阈值、四个维度权重、Top-N 数量、超时与重试次数，这些适合在灰度中试错。</p>
+<p>需要防的失败模式有几类：动作目录的 <code>success_rate</code> 过期导致推荐排序失真；分类规则阈值随业务基线漂移；实体到用户的映射缺失让 SEV 区间估偏；重复告警按 <code>alert_id</code> 去重不彻底导致会话重复创建。人工确认与修正的结果通过反馈链路回流：被人工改成第一名的假设、被下调的 SEV、被拒绝的恢复动作，都作为下一轮模型与权重的校准样本。这个回路的难点在样本偏差，只有被注意到的告警才有人标注，安静故障的漏判样本容易缺失，因此评估集要保留固定比例的随机抽样，不能只拿反馈数据训练。演进方向围绕这些补齐：复盘样本回灌评估器、实体到用户映射做拓扑反查、动作成功率按周重算、模型与规则版本灰度发布。宁可不猜的场景写进代码——分类冲突或证据不足输出未知类，前置条件无法确认不生成自动恢复任务，影响用户数缺失按区间交人工确认。</p>
 <blockquote>
   <p>一条告警进来时，你们更怕分类错、级别评错，还是恢复动作推荐错？如果只能把其中一步交给人来签字，你会选哪一步？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 痛点与现场</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 一条 5xx 告警被分诊错了会怎样</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 分类、定级、恢复判断是三件不同的事</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 同步要快，异步要深</a><a class="reading-toc-link level-2" href="#seg-2">2. 核心架构设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 六个构件与输入输出契约</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 故障分类模型：规则先走，模型补位</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 严重程度模型：四个维度加一张时限表</a><a class="reading-toc-link level-3" href="#sec-2.4">2.4 假设模型、恢复动作模型与会话状态</a><a class="reading-toc-link level-2" href="#seg-3">3. 关键机制拆解</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 规则与症状向量：两条分类路径怎么合流</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 严重程度评分：把影响面算成区间而不是假精确</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 可恢复性分析：先看前置条件，再谈自动恢复</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 假设生成与证据收集：保留 Top-N，也保留被排除的证据</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 会话、超时与异步诊断</a><a class="reading-toc-link level-2" href="#seg-4">4. 工程落地与反思</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 护栏放在哪一层</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟、容量与扩容先坏什么</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 降级顺序与成本</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4 哪些判断不可逆，哪些宁可不猜</a><a class="reading-toc-link level-2" href="#seg-5">5. 总结：诊断给故障排优先级，也划出边界</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 在能力层的位置与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 六个构件与输入输出契约</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 同步与异步接口的 SLA</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 故障类型与严重程度模型</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 故障假设与恢复动作 Schema</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 会话状态与证据存储</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 主链路与同步超时预算</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 故障分类：规则与症状向量合流</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 严重程度评分：四维加权与影响区间</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 可恢复性分析：前置条件与风险等级</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 假设生成与证据评分</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 K8s 部署拓扑与资源配置</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 性能预算、容量与扩容先坏点</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 降级顺序与质量护栏</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 规则优先、模型补位与同步异步的取舍</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆契约、失败模式与演进方向</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-02-05-cognitive-network/"><small>← 上一篇</small><span>模块 05 · 认知网络</span></a></div><div><a href="/2026/06/13/observable-ops-02-07-root-cause/"><small>下一篇 →</small><span>模块 07 · 根因分析</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>

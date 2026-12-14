@@ -119,6 +119,10 @@ function mdToHtml(lines) {
         i++;
       }
       i++;
+      if (lang === 'mermaid') {
+        out.push('<div class="mermaid">' + esc(buf.join('\n')) + '</div>');
+        continue;
+      }
       const cls = lang ? ' class="language-' + lang + '"' : '';
       out.push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>');
       continue;

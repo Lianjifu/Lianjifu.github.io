@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 03 · 数据融合 | LianJiFu'blogs</title>
-  <meta name="description" content="数据融合模块把指标、日志、追踪和事件统一到同一套事件 Schema，经 Kafka 与 Flink 四段管道做实体对齐、质量门禁、冲突裁决和上下文富化，再交给感知、研判与知识演化消费。">
+  <meta name="description" content="数据融合模块的技术设计：职责边界与接口契约、统一事件 Schema 与实体映射模型、Kafka 到 Flink 的四段处理链路、质量门禁与冲突裁决、部署性能预算与选型取舍。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 03 · 数据融合">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/13/observable-ops-02-03-data-fusion/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="数据融合模块把指标、日志、追踪和事件统一到同一套事件 Schema，经 Kafka 与 Flink 四段管道做实体对齐、质量门禁、冲突裁决和上下文富化，再交给感知、研判与知识演化消费。">
+  <meta property="og:description" content="数据融合模块的技术设计：职责边界与接口契约、统一事件 Schema 与实体映射模型、Kafka 到 Flink 的四段处理链路、质量门禁与冲突裁决、部署性能预算与选型取舍。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-13T10:00:00.000Z">
@@ -206,110 +206,169 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <div class="oc-lead">
-  <p><strong>引言</strong>：同一次故障里，Prometheus 报 <code>payment-svc</code> 的 CPU 使用率 85.6%，K8s Metrics Server 报 82.1%，两边都自称最新；应用日志的时间戳比实际情况晚了两分钟，因为采集节点时钟偏了；APM 里的 Pod 标识在重启之后换了一个。四路数据都指向同一个服务，却谁也没有让值班员放心到能直接下判断。数据融合层如果只是把这些数据原样转发给感知，误报和漏报会从入口一路传到执行环节。</p>
-  <p>数据融合模块处在采集层与能力层之间，承担的是「内容」的治理：统一事件模型、实体对齐、质量打分、多源冲突裁决、时序存储和拓扑上下文富化。它不判断异常，也不做根因推理，只保证交给下游的每一条事件都有统一的实体 ID、明确的来源、可追溯的原始载荷和一个说得清的质量评分。</p>
+  <p><strong>引言</strong>：Prometheus 报 <code>payment-svc</code> 的 CPU 使用率 85.6%，K8s Metrics Server 同时段报 82.1%；日志平台整批时间戳比实际晚两分钟，APM 里那个 Pod 的 ID 因为半小时前重启已经换了一个。四路数据指向同一个服务，字段名、时间基准和实体标识却没有一处对得上。下游感知要在 1 分钟内发现异常，入口处一个错位的时间戳就足以让事件落进错误的聚合窗口。</p>
+  <p>数据融合模块位于采集层与能力层之间，负责「内容」的治理：统一事件模型、实体对齐、质量评分、多源冲突裁决、时序存储与上下文字段富化。它不判断异常也不推演根因，交付的是每条事件统一的 Canonical ID、可追溯的原始载荷和说得清的质量评分；交给感知的若是原样转发的脏数据，误报与漏报会从入口一路传到执行环节。</p>
 </div>
 
-<h2 id="seg-1">1. 痛点与现场</h2>
+<h2 id="seg-1">1. 职责边界与接口契约</h2>
 
-<h3 id="sec-1.1">1.1 一次重复上报引出的对账</h3>
+<h3 id="sec-1.1">1.1 模块定位与职责边界</h3>
 
-<p><code>payment-svc</code> 的 CPU 曲线在监控大屏上抖了一下。Prometheus 的采集结果是 85.6%，K8s Metrics Server 同时段报的是 82.1%，两个数差着三个多点，分别挂在两个不同的面板上。值班员还没来得及判断哪个可信，日志平台又冒出一批时间戳比当前时间晚两分钟的告警记录，APM 侧则显示其中一个 Pod 的 ID 已经换过，因为半小时前发生过重启。四个系统各说各话，故障还没定位，先花了几分钟在核对数据本身。</p>
-<p>这种对不上账的情况不是偶发。指标采集频率从 15 秒到 5 分钟不等，日志按行流式上报，追踪数据按 1% 采样进入，告警和变更事件又是一套自己的格式。每条数据里描述实体的字段各不相同：CMDB 认 <code>host-042</code>，K8s 认 <code>10.0.0.42</code>，APM 认 <code>pod-nginx-42</code>，日志里只有一串主机名。数据融合如果不在入口把这些对应上，后面的跨源关联查询就只能靠字符串匹配碰运气。</p>
-<p>对不上的后果落在具体判断上。日志里记的是主机名，指标里只有服务名，若没有统一的 Canonical ID，想在「CPU 升高的同一分钟里找出报错的日志」就得先做一次跨系统的人工映射；一次映射错位，值班员会把数据库主机的内存告警挂到应用服务的面板上，排查方向从第一分钟就偏了。旧方案靠一张人工维护的对照表撑着，新人接手时没人敢改，旧主机下线半年了还留在表里。</p>
+<p>数据融合属于数据层的核心模块，上游是采集层：CMDB 采集器、Prometheus、APM Agent、Log Agent 与 Fluent Bit 分别送来资产、指标、追踪、日志和事件。下游是能力层：智能感知消费 <code>fused.events</code> 与 <code>fused.metrics</code> 做实时异常检测，认知网络接收实体快照建知识图谱节点，故障研判查询融合时序作为诊断上下文，根因分析读取事件与指标做传播路径分析，知识进化拿历史融合数据积累模式。</p>
+<p>与相邻模块的分工落在协议上。拓扑建模负责「结构」，也就是实体与关系；数据融合负责「内容」，也就是指标、日志、追踪这些值，同时消费拓扑建模给出的 Entity Anchor 作为对齐上下文。检测逻辑归智能感知，数据融合只交付干净、一致、带质量评分的原料；历史沉淀与模式学习归知识进化，融合层只管实时流。接口形态上，输入走 Kafka 原始 Topic 或 gRPC 高频摄入，输出走 <code>fused.*</code> Topic 与 REST 查询接口。</p>
 
-<h3 id="sec-1.2">1.2 四类数据各自的坏习惯</h3>
+<h3 id="sec-1.2">1.2 接口契约与输出事件格式</h3>
 
-<p>指标的坏习惯是重复和漂移。两个采集器同时上报同一个实体的同一个指标，数值略有差异，写进时序库就是两条曲线；命名规范换了一版，旧指标名还在继续报送，新老名字各算各的。日志的坏习惯是时间不可信与格式散乱：采集节点时钟偏移会造成整批日志时间戳滞后，多行堆栈与 JSON 混排让简单解析器频繁丢字段。追踪的坏习惯是采样不均匀，低流量接口的 span 可能一条都采不到，高流量接口的延迟分位数又因为采样偏差失真。事件数据则带着变更与告警的业务语义，字段最不规范，来源最多。</p>
-<p>这些问题在早期方案里有量化口径：数据完整性基线 88%，新鲜度平均 45 秒，准确率 85%，冲突解决率 72%，实体对齐率 80%。每项差十来个点，单看都能解释为「数据总有点脏」；叠在一起，意味着一条从采集到写库的数据流里，有超过一成的概率在某个环节失真，而下游的感知模块要在 1 分钟内发现异常，预算里根本没有留出重新核对这些数据的时间。</p>
+<p>对外接口分三类。REST 六个入口：<code>POST /api/v1/fusion/events</code> 批量写入融合事件，<code>GET /api/v1/fusion/timeseries</code> 查询融合时序，<code>GET /api/v1/fusion/entities/{id}</code> 查实体融合详情，<code>GET /api/v1/fusion/quality/{event_id}</code> 查质量评分明细，<code>GET /api/v1/fusion/sources</code> 查数据源状态，<code>PUT /api/v1/fusion/entities/{id}/mapping</code> 手工更新实体映射。gRPC 的 <code>FusionIngest</code> 提供两个高频摄入方法：<code>IngestMetrics</code> 目标每秒十万指标，<code>IngestTraces</code> 目标每秒五万 span。Kafka 侧，输入是四个原始 Topic——<code>raw-metrics</code> 按 <code>entity_id</code> 分区、<code>raw-logs</code> 按 <code>hostname</code>、<code>raw-traces</code> 按 <code>trace_id</code>、<code>raw-events</code> 按 <code>entity_id</code>；输出是 <code>fused.events</code>、<code>fused.metrics</code> 与 <code>fusion.quality.alert</code>，前两个按 <code>canonical_entity_id</code> 分区，告警按 <code>source</code> 分区。</p>
+<p>每条融合事件带一组固定字段：全局唯一的 <code>event_id</code>、区分 <code>metric</code>、<code>log</code>、<code>trace</code>、<code>alert</code>、<code>heartbeat</code> 的 <code>event_type</code>、毫秒级 UTC 的 <code>timestamp</code>、融合后的 <code>canonical_entity_id</code> 与原始 <code>source_entity_id</code>、<code>source_entity_ids</code> 映射（比如 CMDB 的 <code>host-042</code>、K8s 的 <code>10.0.0.42</code>、APM 的 <code>pod-nginx-42</code> 同挂在一个规范 ID 下）、仅指标使用的 <code>metric_name</code> 与 <code>value</code>、来源系统 <code>source</code>、机器学习融合后的 <code>confidence</code>、拓扑与动态标签合成的 <code>labels</code>、异常标记 <code>outlier</code>、供审计的 <code>raw_payload</code>，以及 <code>quality_score</code>。<code>quality_score</code> 描述这一条数据本身是否完整、及时、自洽，<code>confidence</code> 描述融合结果有多可信，两个字段同时保留，下游才能区分「数据完整但来源单一」与「来源多但时间戳已经过期」。原始载荷按需保留，不做硬性压缩，故障复盘时最常被追问的恰恰是当时的原始值。</p>
 
-<h3 id="sec-1.3">1.3 把脏数据原样交给下游的代价</h3>
+<h2 id="seg-2">2. 数据模型与存储设计</h2>
 
-<p>感知层的一条事件要经过检测、分类、压缩、分级才到值班员眼前。入口处一个错的时间戳会让事件落进错误的聚合窗口，一次实体对齐失败会把同一起故障拆成两个互不相关的实体，一条重复上报的指标可能让动态阈值计算出两套基线。感知侧看到的只是「指标异常」，没人知道背后是采集端时钟漂移，更没人会在故障现场回头去查数据融合的日志。</p>
-<p>这也是为什么要设质量门禁，而不是把质量校验留给下游。下游每个模块都在自己的时间预算里工作，让它们各自重复做完整性检查会浪费算力，口径也不容易统一。入口统一校验、统一打分、统一标记，下游只需要按 <code>quality_score</code> 与 <code>confidence</code> 决定是否采信。</p>
+<h3 id="sec-2.1">2.1 统一事件模型与字段约定</h3>
 
-<h2 id="seg-2">2. 核心架构设计</h2>
+<p>统一事件模型是整个模块的核心资产，用一个 Schema 承载四类数据，靠 <code>event_type</code> 区分类型。没有这层模型，每接一个新数据源就要给下游加一套解析分支，字段名对不上还得在查询时做映射，历史数据更是无法回查。Schema 的约束尽量前移到 CI，数据源接入前先跑一遍校验，比上线后再出事故便宜得多。</p>
+<p>模型刻意不给所有事件塞同一组字段。日志的 <code>value</code> 存内容文本，链路的 <code>value</code> 存序列化后的 span 摘要，指标的 <code>metric_name</code> 与 <code>value</code> 才是结构化数值；心跳事件只用来确认采集端存活，不写业务字段。早期有人试过「万能 Schema」，字段越堆越多、大多数为空，查询性能随着稀疏列一起变差，最后又拆回按类型裁剪的必填集合。</p>
 
-<h3 id="sec-2.1">2.1 数据层的位置与职责边界</h3>
+<h3 id="sec-2.2">2.2 实体对齐模型与映射表</h3>
 
-<p>数据融合属于数据层的核心模块，上游是采集层：CMDB 采集器、Prometheus、APM Agent、Log Agent、Fluent Bit 等，分别送来资产、指标、追踪、日志和事件。下游是能力层：智能感知消费 <code>fused.events</code> 与 <code>fused.metrics</code> 做实时异常检测，认知网络接收实体快照建知识图谱节点，故障研判查询融合时序作为诊断上下文，知识进化拿历史融合数据做知识积累。</p>
-<p>与相邻模块的边界要写清楚。拓扑建模负责「结构」，也就是实体与关系；数据融合负责「内容」，也就是指标、日志、追踪这些值，并从拓扑建模消费 Entity Anchor 作为对齐上下文。对智能感知，数据融合交付干净、一致、带质量评分的数据，检测逻辑归感知。对知识进化，融合层管实时数据流，历史沉淀与模式学习归知识进化。这些边界落到协议上：输入走 Kafka 原始 Topic 或 gRPC 高频摄入，输出走 <code>fused.*</code> Topic 与 REST 查询接口。</p>
+<p>实体对齐维护一张 <code>canonical_id ↔ source_id</code> 的多值映射表，字段包括 <code>canonical_id</code>、<code>canonical_name</code>、实体类型（Service、Host、Database、Middleware 四类）、各来源 ID 列表 <code>source_mappings</code>、对齐置信度 <code>confidence</code> 与最后更新时间 <code>last_updated</code>。运行时映射关系放 Redis 的 Hash 结构 <code>entity_mapping</code>，按规范 ID 缓存对应的来源 ID 集合；映射表本身是可审计的落盘版本，Redis 丢了能重建。</p>
+<p>映射表的复杂度在于多对一。<code>svc-payment-prod</code> 这个规范 ID 下面可能同时挂着 CMDB 的主机名、K8s 的 Pod IP 和服务名、APM 的应用实例名，来源不同、命名习惯不同，还各自可能随着重建或扩缩容变化。对齐结果必须能回答「这条指标原始是从哪个来源、哪个 ID 来的」，所以 <code>source_entity_ids</code> 要原样带在输出事件里，映射变更也要留时间线。</p>
 
-<h3 id="sec-2.2">2.2 统一事件模型：一个 Schema 管四类数据</h3>
+<h3 id="sec-2.3">2.3 时序存储模型与三块存储</h3>
 
-<p>融合层的核心资产是统一事件模型，用同一个 Schema 承载四类数据，靠 <code>event_type</code> 区分 <code>metric</code>、<code>log</code>、<code>trace</code>、<code>alert</code> 和心跳。缺了统一模型，每接一个新数据源就要给下游加一套解析分支，字段名对不上还得在查询时做映射，历史数据更是没法回查。</p>
-<p>一条融合事件至少带这些字段：全局唯一的 <code>event_id</code>、毫秒级 <code>timestamp</code>、融合后的 <code>canonical_entity_id</code> 与原始 <code>source_entity_id</code>、仅指标使用的 <code>metric_name</code> 与 <code>value</code>、来源系统 <code>source</code>、机器学习融合后的 <code>confidence</code>、来自拓扑与动态标签的 <code>labels</code>、用于审计的 <code>raw_payload</code>、以及综合完整性、新鲜度、一致性的 <code>quality_score</code>。指标还会单独进入时序存储，按 <code>entity_id</code>、<code>metric_name</code>、<code>source</code>、<code>cluster</code> 建索引，供时序查询与降采样。</p>
-<p>字段里有两个容易混淆的东西需要说明。<code>quality_score</code> 描述这一条数据本身是否完整、及时、自洽，<code>confidence</code> 描述这条数据的融合结果有多可信，比如多个来源一致时置信度更高。两个字段同时存在，下游才能区分「数据完整但来源单一」与「数据来源多但时间戳已经过期」这两种情况。</p>
-<p>Schema 落到接口上还有一份具体形态。下游拿到的融合事件是一段 JSON，除了上面的必填字段，还带 <code>source_entity_ids</code> 映射，比如 CMDB 的 <code>host-042</code>、K8s 的 <code>10.0.0.42</code>、APM 的 <code>pod-nginx-42</code> 同时挂在同一个 <code>canonical_entity_id</code> 下面，便于追到具体来源。<code>labels</code> 里放 <code>cluster</code>、<code>region</code>、<code>owner_team</code> 这类归属信息，<code>outlier</code> 与 <code>raw_payload</code> 供审计和回放。事件大小不做硬性压缩，原始载荷按需保留，因为故障复盘时最常被问到的恰恰是「当时原始值是多少」。</p>
+<p>融合结果落到三块存储。Elasticsearch 保存融合事件，三个 Hot 节点负责写入，两个 Warm 节点存历史；InfluxDB 保存融合指标，一主一从，measurement 的 <code>time</code> 用 UTC，<code>value</code> 存浮点值，<code>entity_id</code>、<code>metric_name</code>、<code>source</code>、<code>cluster</code> 建为 tag 索引，再用连续查询把数据从 1 秒降到 1 分钟再降到 1 小时。Redis 承担实体映射缓存，规划 16GB，当前用掉 4GB。</p>
+<p>容量规划是 Elasticsearch 500GB（已用 100GB）、InfluxDB 800GB（已用 200GB）、Redis 16GB（已用 4GB），扩容触发阈值定在 70% 到 80%。指标时序的降采样粒度由连续查询定义，历史数据只能拿到降采样后的精度，这是用存储换查询成本的直接代价；融合层因此把写入时间与数据时间分开存，避免降采样后说不清这条数据何时入库。</p>
+<p>索引与保留策略按查询场景分开。Elasticsearch 的融合事件索引按天滚动，近期索引留热节点承接按实体与时间窗的查询，超出保留期的索引迁到 Warm 节点只做回看；InfluxDB 的保留策略按降采样层级设置，原始精度只留短期，聚合后的长周期数据留长期。索引模板、保留策略与连续查询定义都在部署前固定下来，运行期只调整副本与刷新间隔，避免过期数据还没归档就被清理。</p>
 
-<h3 id="sec-2.3">2.3 Kafka 到 Flink 的四段管道与三块存储</h3>
+<h2 id="seg-3">3. 处理链路与核心算法</h2>
 
-<p>数据从采集源进入适配器层，按协议转成统一格式后写入 <code>raw-metrics</code>、<code>raw-logs</code>、<code>raw-traces</code>、<code>raw-events</code> 四个原始 Topic，分区键分别是 <code>entity_id</code>、<code>hostname</code>、<code>trace_id</code>、<code>entity_id</code>。适配器的规格按来源区分：CMDB 每 5 分钟一批、每批 5000 条指标；K8s Metrics 每 15 秒一批、每批 50000 条；APM 追踪按 1% 采样实时送入，目标每秒 10000 个 span；日志代理实时写入，每秒约 20000 条；自定义 Exporter 按需推送，每批 10000 条。Flink 侧拆成四个串接的 Job：S1 解析与校验、S2 实体对齐、S3 质量检查、S4 合并去重，每个 Job 使用独立 Consumer Group 和 RocksDB 状态后端。拆成四个 Job 而不是一个 Job 里的四个算子，换来的是故障隔离与扩缩容粒度：质量检查的规则更新可以单独重启，实体对齐的缓存扩容不必拖上整条链路，代价是跨 Job 的事务边界需要靠幂等与 checkpoint 补齐。</p>
-<p>管道下游是三块存储。Elasticsearch 保存融合事件，Hot 三节点负责写入、Warm 两节点存历史；InfluxDB 保存融合指标，主从各一份，并用连续查询按 1 秒到 1 分钟再到 1 小时的粒度降采样；Redis 做实体映射缓存，按 Canonical ID 缓存 <code>canonical_id ↔ source_id</code> 的对应关系。三块存储的容量规划分别是 500GB、800GB、16GB，当前使用 100GB、200GB 与 4GB，扩容触发阈值定在百分之七十到八十。外部接口提供 REST 六类操作、Kafka 七个 Topic 和 gRPC 两个高频摄入方法，其中指标摄入目标 100,000 指标每秒，追踪摄入目标 50,000 span 每秒。</p>
+<h3 id="sec-3.1">3.1 数据源适配与 Kafka 分区</h3>
 
-<h2 id="seg-3">3. 关键机制拆解</h2>
+<p>适配器按来源区分协议、频率与批量。CMDB Metrics Adapter 走 REST API 与 Webhook，每 5 分钟一批、每批 5000 条指标；K8s Metrics Adapter 走 K8s API 与 Metrics Server，每 15 秒一批、每批 50000 条；APM Traces Adapter 走 OTLP 或 Kafka，按 1% 采样实时送入，目标每秒 10000 个 span；Log Agent Adapter 走 Fluent Bit 或 Filebeat，实时写入，目标每秒 20000 条日志；Custom Exporter Adapter 走 Prometheus Scrape 或 HTTP Push，按需推送，每批 10000 条。</p>
+<p>适配器做的第一件事是把异构格式转成统一事件字段，再按对应分区键写进 <code>raw-*</code> Topic。分区键的选择决定了同实体事件的顺序性：指标与事件按 <code>entity_id</code> 分区，日志按 <code>hostname</code> 分区，链路按 <code>trace_id</code> 分区。Kafka 规划三 Broker、12 分区、三副本，吞吐上限每秒十万条消息，当前约三万条。</p>
+<div class="mermaid">flowchart LR
+  A1["CMDB Adapter"] --&gt; T["Kafka raw-* Topic&lt;br/&gt;按实体 / 主机 / trace 分区"]
+  A2["K8s Adapter"] --&gt; T
+  A3["APM / Log Adapter"] --&gt; T
+  A4["Custom Exporter"] --&gt; T
+  T --&gt; F["Flink S1 至 S4"]</div>
 
-<h3 id="sec-3.1">3.1 实体对齐：把多源 ID 收敛成 Canonical ID</h3>
+<h3 id="sec-3.2">3.2 四段 Flink Job 与状态管理</h3>
 
-<p>实体对齐的第一步是查 Redis 里的映射缓存：把 <code>source_id</code> 映射到 <code>canonical_id</code>，命中直接返回。未命中就走规则匹配，按优先级逐级降级：IP 加端口精确匹配与服务名加集群名的组合匹配优先级最高，CMDB ID 精确匹配同属 P0；共享标签超过 0.8 时做模糊匹配，归入 P2；指标时序曲线相关性超过 0.9 的时序相似度匹配归入 P3，只在前面都判不出来时使用。匹配成功后写入映射表并更新缓存，表里记录 <code>canonical_id</code>、<code>canonical_name</code>、实体类型、各来源 ID 列表、对齐置信度与最后更新时间。</p>
-<p>实体 ID 漂移是这条链路上最常见的事故。Pod 重启后 K8s 分配了新的 IP，CMDB 还没更新，如果对齐器只认 IP，就会把它当成一个全新实体，历史指标和新指标被拆到两个 <code>canonical_id</code> 下面，动态阈值重新冷启动，告警也会重复发一遍。系统对这种情况用服务名加集群名做标签匹配，把新 IP 挂回原来的规范 ID，并更新映射表。缓存里的旧映射不能自动失效，否则一个正在运行的旧实例会被突然归并到别处；模块保留手工更新映射的入口，把人工判断放在模糊匹配之前。</p>
-<p>模糊匹配的阈值直接决定误对齐与漏对齐的比例。共享标签超过 0.8 才判为同一实体，阈值调低会把同一集群里名字相近的两个服务并成一个，指标混在一起；调高则让真实漂移的实例迟迟挂不回来，只能靠 P3 的时序相关性兜底，而时序相似度本身又容易被同构服务骗过。早期方案里实体对齐率基线 80%、目标 95%，靠的是先把 P0 与 P1 的精确规则做扎实，再让模糊匹配只处理残余的长尾。</p>
+<p>流处理拆成四个串接的 Flink Job。S1 做解析与校验，解析 JSON 或 Protobuf，跑 Schema 校验与必填字段检查；S2 做实体对齐，查 Redis 实体缓存把 <code>source_id</code> 映射到 <code>canonical_id</code>；S3 做质量检查，计算完整性、新鲜度、一致性与异常值评分；S4 做合并去重，按数据类型执行冲突裁决并做幂等写入。四个 Job 各自使用独立的 Consumer Group 与 RocksDB 状态后端。</p>
+<div class="mermaid">flowchart LR
+  K["raw-* Topic"] --&gt; S1["S1 解析校验"]
+  S1 --&gt; S2["S2 实体对齐"]
+  S2 --&gt; S3["S3 质量检查"]
+  S3 --&gt; S4["S4 合并去重"]
+  S4 --&gt; F["fused.* Topic"]</div>
+<p>拆成四个 Job 而不是一个 Job 里的四个算子，换的是故障隔离与扩缩容粒度：质量检查的规则更新可以单独重启，实体对齐的缓存扩容不必拖上整条链路，单个 Job 异常也不会把其它阶段一起带走。代价在事务边界——跨 Job 没有全局事务，语义靠 <code>event_id</code> 幂等写入和 checkpoint 补齐。Flink 状态每 30 秒 checkpoint 一次到 HDFS 或 S3，作业失败后从最近一次 checkpoint 续跑，配合幂等写入避免重复事件。</p>
 
-<h3 id="sec-3.2">3.2 质量门禁：完整、新鲜、一致、异常值四道闸</h3>
+<h3 id="sec-3.3">3.3 实体对齐：缓存命中与规则分级</h3>
 
-<p>每条事件进入 S3 阶段要过四道检查。完整性看必填字段 <code>event_id</code>、<code>timestamp</code>、<code>entity_id</code>、<code>metric_name</code>、<code>value</code> 的非空比例，缺失率超过 5% 就拒绝写入并触发告警；新鲜度看数据时间戳与当前时间的差值，超过 30 秒就把 <code>freshness</code> 记为 0、下调 <code>confidence</code> 后写入但打上标记；一致性看多个来源对同一实体同一指标的数值差异，差异超过 20% 就进入冲突解决流程；异常值检测看指标是否超出历史均值上下三个标准差，超出则标记 <code>outlier=true</code> 并降低 <code>confidence</code>，不直接丢弃。</p>
-<p>这四道闸的处理方式有意区分了「拒绝」与「降级」。缺字段的事件没法用，直接拒绝并写入死信队列；时间戳过期、数值异常、来源冲突的数据仍有参考价值，降级写入并保留标记，让下游根据场景决定采不采信。门禁如果对所有问题都一刀切丢弃，一次 Schema 定义错误或采集端时钟故障就可能把整批关键故障信号清空，事后无法追查。</p>
-<p>质量评分本身按三个维度加权算出，完整性占比最高，新鲜度次之，一致性再其次。完整性按必填字段非空比例计算，低于 80% 整体降级；新鲜度超过 30 秒归零；一致性在多源差异超过 20% 时降级。权重作为常量写进评分定义，改动前要在历史样本上回放，避免同一份数据在不同模块眼里算出两个分数。评分只影响是否采信与排序，不直接决定丢弃，丢弃永远由单独的完整性规则负责。</p>
+<p>对齐第一步查 Redis 里的 <code>entity_mapping</code>，命中直接返回 <code>canonical_id</code>。未命中走规则匹配，按优先级逐级降级：P0 是 IP 加端口精确匹配和 CMDB ID 精确匹配；P1 是服务名加集群名组合唯一匹配；P2 是共享标签超过 0.8 的模糊匹配；P3 是指标时序曲线相关性超过 0.9 的相似度匹配，只在前几级都判不出来时兜底。匹配成功后写入映射表并回填 Redis，同时记录对齐置信度。</p>
+<div class="mermaid">flowchart TD
+  Q["source_id 输入"] --&gt; C{"Redis 命中"}
+  C --&gt;|是| R["返回 canonical_id"]
+  C --&gt;|否| L["P0 精确匹配&lt;br/&gt;P1 服务名加集群&lt;br/&gt;P2 标签相似&lt;br/&gt;P3 曲线相关"]
+  L --&gt; W["写映射表并回填缓存"]
+  W --&gt; R</div>
+<p>实体 ID 漂移是链路上最常见的事故。Pod 重启后 K8s 分配了新 IP，CMDB 还没更新，对齐器如果只认 IP，就会把它当成全新实体，历史指标和新指标被拆到两个规范 ID 下，动态阈值重新冷启动，告警重复发一遍。系统用服务名加集群名把新 IP 挂回原规范 ID 并更新映射表；缓存里的旧映射不自动失效，避免正在运行的旧实例被突然归并到别处，人工修正映射的入口排在模糊匹配之前。</p>
+<p>模糊匹配阈值直接决定误对齐与漏对齐的比例。阈值调低会把同一集群里名字相近的两个服务并成一个，指标混在一起；调高则让真正漂移的实例迟迟挂不回来，只能靠 P3 的时序相关性兜底，而时序相似度本身容易被同构服务骗过。实体对齐率的基数是 80%，目标是 95% 以上，路径是先做实 P0 与 P1 的精确规则，再让模糊匹配只处理残余长尾。</p>
 
-<h3 id="sec-3.3">3.3 冲突解决：按数据类型分策略</h3>
+<h3 id="sec-3.4">3.4 质量门禁与评分公式</h3>
 
-<p>多源冲突没有统一答案，按数据类型分开处理。库存类数据以 CMDB 为准，实体的 IP、名称、类型这些属性信任资产口径；指标类数据用 Latest Wins，同一实体同一指标取最新时间戳的值，并在 <code>source</code> 字段里记录合并来源，比如 <code>k8s+prometheus</code>；事件类数据用 Evidence Weighted，多个来源报告同一事件时按各自 <code>confidence</code> 加权；追踪类数据以 APM 为唯一来源，调用链拓扑不从其他源合并；日志类数据只追加、不去重，所有日志原样保留。</p>
-<p>指标重复上报可以用前面那个场景走一遍：Prometheus 报 85.6、K8s Metrics Server 报 82.1，时间戳不同就取更新的一条，时间戳相同就按来源权重合并，并在返回里保留 <code>raw_payload</code> 以便复盘时核对。冲突解决率的目标是从基线 72% 提到 90% 以上，提升靠的是规则写清楚与冲突日志能抽样审计，而不是靠更复杂的选择算法。</p>
+<p>每条事件在 S3 过四道检查。完整性看 <code>event_id</code>、<code>timestamp</code>、<code>entity_id</code>、<code>metric_name</code>、<code>value</code> 这几个必填字段的非空比例，缺失率超过 5% 拒绝写入并触发告警；新鲜度看数据时间戳与当前时间的差值，超过 30 秒把 <code>freshness</code> 记为 0、下调 <code>confidence</code> 后写入但打上过期标记；一致性看多个来源对同一实体同一指标的数值差异，差异超过 20% 进入冲突解决流程；异常值检测看指标是否超出历史均值上下三个标准差，超出就标记 <code>outlier=true</code> 并降低 <code>confidence</code>，不直接丢弃。</p>
+<p>这四道闸有意区分「拒绝」与「降级」。缺字段的事件没法用，直接拒绝并写入死信队列；时间戳过期、数值异常、来源冲突的数据仍有参考价值，降级写入并保留标记，让下游按自己的时间预算决定采不采信。门禁如果对所有问题一刀切丢弃，一次 Schema 定义错误或采集端时钟故障就可能把整批关键信号清空。</p>
+<div class="mermaid">flowchart TD
+  E["融合事件"] --&gt; A{"完整性"}
+  A --&gt;|缺失率超 5%| X["拒绝写入并告警"]
+  A --&gt;|通过| B{"新鲜度"}
+  B --&gt;|超过 30 秒| Y["降级写入并打过期标记"]
+  B --&gt;|通过| C{"一致性"}
+  C --&gt;|差异超 20%| Z["进入冲突解决"]
+  C --&gt;|通过| W["正常写入"]</div>
+<p>质量评分按三个维度加权计算，公式是 <code>quality_score = w1 × completeness + w2 × freshness + w3 × consistency</code>，完整性权重最高，新鲜度次之，一致性再次。完整性按必填字段非空比例算，低于 80% 整体降级；新鲜度超过 30 秒归零；一致性在多源差异超过 20% 时降级。权重作为常量写进评分定义，改动前要在历史样本上回放；评分只影响采信与排序，丢弃永远由单独的完整性规则决定。</p>
+<p>评分结果本身也要可观测。按来源、时间段统计 <code>quality_score</code> 的分位数、被拒绝比例与降级比例，能提前发现某个采集端的 Schema 漂移或时钟偏移；<code>fusion.quality.alert</code> 只报质量门禁的异常事件，不做聚合，避免告警通道被低分事件刷屏。下游消费方可以按实体与时间窗查询某条事件的质量明细，核对当时的字段完整性、时间差与冲突状态。</p>
+<table>
+  <thead>
+    <tr><th scope="col">检查项</th><th scope="col">判定阈值</th><th scope="col">不达标处理</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>完整性</td><td>必填字段缺失率 &lt; 5%</td><td>拒绝写入，进死信队列并告警</td></tr>
+      <tr><td>新鲜度</td><td>时间差 &lt; 30 s</td><td>降级 <code>confidence</code>，写入并打过期标记</td></tr>
+      <tr><td>一致性</td><td>多源数值差 &lt; 20%</td><td>进入冲突解决流程</td></tr>
+      <tr><td>异常值</td><td>历史均值 ± 3σ 以内</td><td>标记 <code>outlier=true</code>，降低 <code>confidence</code></td></tr>
+  </tbody>
+</table>
 
-<h3 id="sec-3.4">3.4 Schema 演进：拒绝不合规数据，再热加载</h3>
+<h3 id="sec-3.5">3.5 冲突解决、富化与背压降级</h3>
 
-<p>上游组件升级常常打破隐含契约。APM 升级后新增了一个必填字段 <code>span.kind</code>，旧版 Flink Job 的解析器不认识它，整批追踪数据会卡在 S1 阶段。系统对这种情况的处理是：Schema 校验拒绝不合规记录、触发告警，然后由运维在确认兼容性之后热加载新 Schema，旧数据留在窗口内重放。校验规则尽量前移到 CI，数据源接入前先跑一遍 Schema 校验，比上线后再出事故便宜得多。</p>
-<p>反模式清单里「万能 Schema」与「门禁即丢弃」要同时防。一个 Schema 想覆盖所有场景，字段会越堆越多，大部分为空，查询性能跟着变差；所有不合规数据直接丢弃，等于把发现 Schema 问题的机会也丢了。系统把不通过校验的记录放进死信队列并保留原始载荷，留出修正 Schema 后回放救回的通道。</p>
+<p>多源冲突按数据类型分策略，没有统一答案。库存类数据以 CMDB 为准，实体 IP、名称、类型这类属性认资产口径；指标类数据用 Latest Wins，同一实体同一指标取最新时间戳的值，时间戳相同则按来源权重合并，并在 <code>source</code> 字段记成 <code>k8s+prometheus</code> 这样的合并来源；事件类数据用 Evidence Weighted，多源报告同一事件时按各自 <code>confidence</code> 加权；追踪类数据以 APM 为唯一来源，调用链不从其它来源合并；日志类数据只追加、不去重。冲突解决率目标是从基线 72% 提到 90% 以上，靠的是规则写清和冲突日志可抽样审计，而不是更复杂的选择算法。</p>
+<div class="mermaid">flowchart LR
+  D["多源冲突"] --&gt; T{"数据类型"}
+  T --&gt;|库存与属性| A["以 CMDB 为准"]
+  T --&gt;|指标| B["Latest Wins"]
+  T --&gt;|事件| C["Evidence Weighted"]
+  T --&gt;|追踪| E["以 APM 为准"]
+  T --&gt;|日志| L["只追加不去重"]</div>
+<p>Schema 演进要有热加载通道。上游 APM 升级后新增了必填字段 <code>span.kind</code>，旧版 Flink Job 的解析器不认识，整批追踪数据会卡在 S1。系统的处理是拒绝不合规记录并告警，运维确认兼容性后热加载新 Schema，旧数据留在窗口内重放；不通过校验的记录进死信队列并保留原始载荷，等 Schema 修正后按批次回放救回。</p>
+<p>富化在 S4 之后进行。Enricher 从拓扑模块取实体的 <code>cluster</code>、<code>region</code>、<code>owner_team</code>，再合并动态标签，供下游按集群、租户、负责团队做分组与路由。每条事件同步查一次图数据库扛不住吞吐，系统把拓扑信息按实体缓存并订阅拓扑变更事件做失效，富化走批量查询加异步补写；富化失败时事件照常写入，标签留空并标记，不让拓扑模块的抖动把管道拖停。</p>
+<p>背压降级按顺序执行。CMDB 宕机 30 分钟后恢复并涌入大量变更事件，Kafka 消费延迟超过阈值时切到批处理模式，增大批量并缩短 checkpoint 间隔，积压消化完再恢复实时通道；日志节点时钟偏移 2 分钟被新鲜度检查识别后，整批数据标记过期、<code>confidence</code> 下调到 0.6 并通知运维修时钟；Redis 缓存失效时对齐器回退到规则匹配，命中率下降但写链路不中断。</p>
 
-<h3 id="sec-3.5">3.5 时效与背压：checkpoint、批处理降级与时间偏移</h3>
+<h2 id="seg-4">4. 部署架构与性能指标</h2>
 
-<p>流处理管道的时效目标写在 SLO 里：数据从 Kafka 摄入到写入存储的处理延迟 P99 小于 5 秒，超过 10 秒告警；写入吞吐大于每秒五万条，指标摄入大于每秒十万条；Flink 作业异常重启率低于 0.1%。Flink 状态每 30 秒 checkpoint 一次到 HDFS 或 S3，作业恢复时从最近一次 checkpoint 续跑，配合 <code>event_id</code> 的幂等写入避免重复。</p>
-<p>出现背压时的降级按顺序执行。数据源故障恢复后的积压，比如 CMDB 宕机 30 分钟后恢复并涌入大量变更事件，Kafka 消费延迟超过阈值会自动切到批处理模式，增大批量并缩短 checkpoint 间隔，积压消化完再切回实时模式。日志节点时钟偏移 2 分钟被新鲜度检查识别后，整批数据标记过期、置信度下调到 0.6 并通知运维修时钟，而不是悄悄丢掉或当成正常数据。Redis 实体缓存失效时对齐器回退到规则匹配，命中率会下降但不会中断写链路。</p>
+<h3 id="sec-4.1">4.1 部署拓扑与资源配置</h3>
 
-<h3 id="sec-3.6">3.6 富化：把拓扑上下文和标签贴到事件上</h3>
+<p>四个 Flink Job 各配两个 TaskManager，单机 8 核 16GB，以 StatefulSet 运行并共享 TM Pool；Fusion API 两副本主备，单机 4 核 8GB，PDB 允许一个副本故障。存储侧的规格分别是：Elasticsearch Hot 三个节点，单节点 8 核 32GB 内存加 200GB SSD；Warm 两个节点，单节点 8 核 32GB 内存加 500GB HDD；InfluxDB 一主一从，单节点 8 核 32GB 内存加 800GB SSD；Redis Cluster 三节点，单节点 4 核 16GB；Kafka 三 Broker，单节点 8 核 32GB 内存加 1TB SSD，12 分区，副本因子 3。</p>
+<p>采集侧不经过 Fusion API 中转，适配器直接把数据写入 Kafka，API 只服务查询、手工映射与质量报告；Flink 作业之间通过 Kafka Topic 解耦，每个 Job 独立扩缩容。部署里最容易被忽略的是 TaskManager 的本地磁盘：RocksDB 状态放在本地盘，实例漂移会触发状态恢复，所以作业设置固定调度与足够大的恢复超时。</p>
+<p>网络与分区按流量走向布置。适配器与 Kafka 同可用区，避免跨区写入把延迟吃进处理预算；Flink 作业按实体 ID 分区，同一实体的对齐与去重落在同一个并行实例上；查询流量从 Fusion API 进，走独立的连接池，不和摄入链路抢带宽。每小时还要对死信队列长度、各 Topic 消费延迟与 checkpoint 失败次数做巡检，这三项是管道早期劣化的信号。</p>
 
-<p>Enricher 在 S4 之后给事件补上拓扑上下文与业务标签，比如从拓扑模块拿到实体的 cluster、region、owner_team，再合并动态标签。有了这些标签，下游才能按集群、租户、负责团队做分组与路由，也才能把一条孤立的指标异常放到服务依赖关系里去看。</p>
-<p>富化不是无代价的。每条事件都同步查一次图数据库，吞吐起不来；系统把拓扑信息按实体缓存并订阅拓扑变更事件做失效，富化走批量查与异步补写。富化失败时事件照常写入，标签留空并标记，不能让拓扑模块的抖动把整条数据管道拖停。</p>
+<h3 id="sec-4.2">4.2 处理延迟、吞吐与容量</h3>
 
-<h2 id="seg-4">4. 工程落地与反思</h2>
+<p>端到端处理延迟 P99 目标是 5 秒以内，超过 10 秒告警；融合事件写入 Elasticsearch 的吞吐目标大于每秒五万条，低于每秒三万条告警；指标摄入目标大于每秒十万条，低于每秒八万条告警；Flink 作业异常重启率低于 0.1%，超过 0.5% 告警。数据质量侧的基线到目标分别是：数据完整性 88% 到 98% 以上，新鲜度 45 秒压到 30 秒以内，准确率 85% 到 95% 以上，冲突解决率 72% 到 90% 以上，实体对齐率 80% 到 95% 以上。资源水位阈值是 Elasticsearch 80%、InfluxDB 80%、Redis 70%、Kafka 吞吐 70%。</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">目标 / SLO</th><th scope="col">告警阈值</th><th scope="col">当前基线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>处理延迟 P99</td><td>&lt; 5 s</td><td>&gt; 10 s</td><td>—</td></tr>
+      <tr><td>融合事件写入吞吐</td><td>&gt; 50,000/s</td><td>&lt; 30,000/s</td><td>—</td></tr>
+      <tr><td>指标摄入吞吐</td><td>&gt; 100,000/s</td><td>&lt; 80,000/s</td><td>—</td></tr>
+      <tr><td>数据完整性</td><td>&gt; 98%</td><td>—</td><td>88%</td></tr>
+      <tr><td>数据新鲜度</td><td>&lt; 30 s</td><td>—</td><td>45 s</td></tr>
+      <tr><td>实体对齐率</td><td>&gt; 95%</td><td>—</td><td>80%</td></tr>
+  </tbody>
+</table>
+<p>把规模放大十倍到每秒百万级指标时，最先到拐点的不是 Flink 计算，而是 Elasticsearch 的写入与存储。每条融合事件都建索引，写入吞吐受分片数与刷新间隔限制，磁盘按 80% 警戒线很快见底；紧接着是 Redis 实体缓存，映射条目随实体数量线性上涨，内存压力和失效风暴一起到来；Flink 状态因为按实体分区，可以通过加 TaskManager 和扩分区水平扩展。应对手段是冷热分层与降采样：Hot 只留近期索引，Warm 存历史，InfluxDB 用连续查询把存储压下来，实体映射缓存按集群分片。</p>
 
-<h3 id="sec-4.1">4.1 护栏放在入管道的入口</h3>
+<h3 id="sec-4.3">4.3 高可用、降级与质量可观测</h3>
 
-<p>数据融合的护栏集中在入口三处：Schema 校验、质量门禁、冲突裁决。三处都留下可审计的记录，拒绝记录进死信队列，冲突记录进冲突日志，人工更新映射要写操作者与原因。出口侧只做一件事，把 <code>quality_score</code>、<code>confidence</code>、<code>outlier</code> 这些标记原样交给下游，让消费方按自己的 SLO 决定是否采信。护栏放错位置的典型是把校验推到下游，结果每个模块都实现一遍完整性检查，口径还不一致。</p>
-<p>另一条底线是不静默丢数据。任何被拒绝、降级、合并的数据都要能通过 <code>event_id</code> 与 <code>raw_payload</code> 找回。删除或清空一个 Topic 之前先确认下游消费位点与归档策略，否则一次配置失误就会让某段时间的原始指标永久消失。写入侧的 Schema 校验要进 CI，新增数据源或字段变更先过一遍校验再上线；线上每一条被拒绝的记录都要能在死信队列里定位到来源批次与当时的校验规则版本。</p>
+<p>高可用靠几条确定机制：Flink 状态每 30 秒 checkpoint 到 HDFS 或 S3，作业从最近 checkpoint 续跑；每个 Flink Job 使用独立 Consumer Group，单 Job 故障不波及其它阶段；Elasticsearch Hot 节点三副本，任意一个节点故障不丢数据；Redis Cluster 任意单节点故障只丢部分缓存，可接受；InfluxDB 用连续查询做降采样保留。上游 Kafka 保留七天消息，Broker 故障由三副本加 ISR 自动切换，消费端按位点重放。</p>
+<p>故障降级顺序要提前写死。Flink 作业失败从最近 checkpoint 重启；Kafka 故障按位点重放；Redis 故障时实体对齐回退到规则匹配并临时提高映射表查询比例；Elasticsearch 写入变慢时先降低副本确认级别或启用本地缓冲，不直接丢弃事件。降级期间在输出事件上打标记，让下游知道数据可信度打了折扣，每次降级记录起止时间与影响条数，事后按分钟对照告警时间线，才能判断那次误报是不是数据层引起的。</p>
+<p>出口侧只做一件事：把 <code>quality_score</code>、<code>confidence</code>、<code>outlier</code> 与 <code>source_health</code> 原样交给下游。护栏集中在入口三处——Schema 校验、质量门禁、冲突裁决，三处都留下可审计记录：拒绝记录进死信队列，冲突记录进冲突日志，人工更新映射写明操作者与原因。任何被拒绝、降级、合并的数据都要能通过 <code>event_id</code> 与 <code>raw_payload</code> 找回，清空 Topic 之前先确认下游消费位点与归档策略。</p>
 
-<h3 id="sec-4.2">4.2 延迟预算与故障降级</h3>
+<h2 id="seg-5">5. 技术选型与演进取舍</h2>
 
-<p>处理延迟 P99 小于 5 秒是整条管道的预算，拆开看：适配器解析与写入 Kafka 占很小一段，Flink 四段 Job 串接每段都有处理与 checkpoint 开销，最后是 ES 与 InfluxDB 的批量写入。任一段超过阈值，告警先于扩缩容触发，留出人工判断时间。数据新鲜度 30 秒的目标比处理延迟宽松，是因为它衡量的是从数据产生到可查询的全链路耗时，包含采集端节流与传输。</p>
-<p>故障场景的降级顺序要提前写死。Flink 作业失败，从最近 checkpoint 重启，期间上游 Kafka 保留七天的消息不丢；Kafka Broker 故障，三副本加 ISR 自动切换，消费端按位点重放；Redis 故障，实体对齐回退规则匹配并临时提高查询图库或映射表的比例；ES 写入变慢，先降低副本确认级别或启用本地缓冲，不直接丢弃事件。降级期间在输出事件上打标记，让下游知道数据可信度打了折扣。每次降级都要留下起止时间与影响条数，事后按分钟对照告警时间线，才能判断那次误报到底是不是数据层引起的。</p>
+<h3 id="sec-5.1">5.1 流处理与存储选型</h3>
 
-<h3 id="sec-4.3">4.3 容量、成本与十倍扩容先坏什么</h3>
+<p>选 Flink 是因为管道要做有状态的逐事件处理：实体对齐要查缓存、质量评分要看窗口内的多源对比、去重要按 <code>event_id</code> 记状态，纯消费组加脚本扛不住状态一致性与背压。四条设计原则落到选型上：Schema First 让所有数据先过统一模型再入库；Event Driven 用 Kafka 把适配器、流处理与下游解耦；Quality Gated 把质量门禁放在入口而不是每个下游各做一遍；Enrichment Loop 让融合数据持续与拓扑上下文关联。</p>
+<p>存储分工也是取舍的结果。Elasticsearch 承担融合事件的检索与结构化查询，InfluxDB 承担指标时序的写入与降采样，Redis 只做实体映射缓存与变更缓冲，Kafka 只做事件总线。把指标塞进 Elasticsearch 查起来方便，但降采样、连续查询和长期保留的成本会失控；把事件全塞进时序库，又做不了按字段的全文与组合过滤。四块存储各有各的失败边界，任何一块抖动都不应该让整条管道停下来。</p>
+<p>选型时还要考虑回放与审计的代价。日志只追加、不去重，保留期最长；指标与事件可以被裁决与合并，但合并前的原始载荷必须留在 <code>raw_payload</code> 里，事后能按 <code>event_id</code> 还原。把「可回放」写进存储选型的第一条，比单纯比较写入吞吐更能决定这套系统在故障复盘时值多少钱。</p>
 
-<p>按当前规划，Kafka 三 Broker、12 分区、三副本，吞吐上限每秒十万条消息，当前约三万；Elasticsearch 500GB 上限、已用 100GB；InfluxDB 800GB 上限、已用 200GB；Redis 16GB 上限、已用 4GB。落到部署上，Flink 的四个 Job 各配两个 TaskManager、单机 8 核 16GB，Fusion API 两副本主备、单机 4 核 8GB；Elasticsearch 由三个 Hot 节点承接写入、两节点 Warm 存历史；InfluxDB 一主一从；Redis 三节点集群；Kafka 三 Broker 各配 1TB SSD。十倍扩容到每秒百万级指标时，最先到拐点的不是 Flink 计算，而是 Elasticsearch 的写入与存储：默认每一条融合事件都要建索引，写入吞吐受分片数与刷新间隔限制，磁盘按 80% 警戒线很快见底；紧接着是 Redis 实体缓存，映射条目随实体数线性上涨，内存消耗与失效风暴一起到来；Flink 状态反而因为按实体分区，可以通过加 TaskManager 与扩分区水平扩展。</p>
-<p>对应的应对手段是冷热分层与降采样：ES 的 Hot 节点只留近期索引，Warm 节点存历史；InfluxDB 用 1 秒到 1 分钟再到 1 小时的连续查询把存储量压下来；实体映射缓存按集群分片，减少单节点内存压力。代价是查询跨了粒度边界要显式说明，历史数据只能拿到降采样后的精度，这也是融合层必须把写入时间与数据时间分开存储的原因。</p>
+<h3 id="sec-5.2">5.2 不可逆决定与失败模式</h3>
 
-<h3 id="sec-4.4">4.4 哪些决定不可逆</h3>
+<p>统一事件 Schema 的字段集合、Canonical ID 的生成与映射规则、<code>event_id</code> 的幂等语义、时间戳统一使用 UTC 毫秒，这四项一改就要回填历史数据并改动所有下游的解析逻辑，属于上线后不宜再动的决定。相对可调的参数包括质量阈值（缺失率 5%、差异 20%、三倍标准差）、新鲜度 30 秒判定线、缓存容量与批量大小，适合按线上误报漏报灰度调整。</p>
+<p>需要防的失败模式有四类。万能 Schema 让字段越堆越多、大多数为空；对齐即信任让 Canonical ID 映射过期而系统不自知，Pod 换 IP 后旧指标永远挂在新实体旁边；门禁即丢弃把发现 Schema 问题的线索也一起清掉；没有降级预案则 Flink 或 Kafka 抖动时整条管道停摆。还有一类常被忽略：把校验推到下游，结果每个模块各写一套完整性检查，口径互相对不上。</p>
 
-<p>统一事件 Schema 的字段集合、Canonical ID 的生成与映射规则、<code>event_id</code> 的幂等语义、时间戳统一使用 UTC 毫秒，这四项一改就要回填历史数据并改动所有下游解析逻辑，属于上线后不宜再动的决定。比较之下，质量阈值（缺失率 5%、差异 20%、三倍标准差）、新鲜度 30 秒的判定线、缓存容量与批量大小属于可调参数，适合根据线上误报与漏报数据灰度调整。把这些可逆与不可逆的分界写进设计评审，比上线后再讨论「阈值为什么没调」要省事得多。</p>
+<h3 id="sec-5.3">5.3 演进路线与改造成本</h3>
 
-<h2 id="seg-5">5. 总结：融合层守的是可信的原料</h2>
-
-<p>数据融合模块在整条运维链路里不显眼，它的错误也很少当场暴露：一条对齐错的事件只会在下游变成一次误报，一个被丢掉的字段只会在复盘时找不到依据。它真正交付的东西有三样，统一的实体与字段身份、可解释的质量评分、经裁决的多源事实。感知、认知、研判、知识进化能在各自的时间预算里工作，靠的就是入口处有人先把脏活干完。</p>
-<p>这套设计摆明了两个取舍：宁可标记降级也不静默丢弃，宁可拒绝写入也不放过缺字段的数据；规则先保证可解释与可审计，再谈算法优化。Schema First、事件驱动、质量门禁、持续富化四条原则落到工程上是四段 Flink 作业、三块存储、一套冲突规则和一张降级表，每一样都为了同一个结果，让下游拿到的每一条数据都知道自己从哪来、有多可信。冲突日志、死信队列和原始载荷保留得越完整，故障复盘时能回答的问题就越多；省掉这些留痕，节省的存储成本远抵不上一次查不清原因的误判。</p>
+<p>近期演进集中在实体对齐上，规则匹配之外的 ML 富化是计划中的下一步（优先级 P2），用来处理 P2、P3 长尾里标签与曲线都不可靠的实体。中期做 Schema 注册中心与版本协商，让上游新增字段或改变类型时有兼容检查与灰度窗口；配合死信队列的回放工具，把「Schema 改错导致整批被拒」的恢复从人工操作变成一条可重放的管道。长期是把质量评分从手工权重推进到按下游场景校准，让不同消费方拿到适合自己的可信度。</p>
+<p>这些演进的成本主要不在代码。改事件 Schema 要动下游所有解析器并回填历史；改 Canonical ID 规范等于把感知、研判、影响分析的关联键全部重算；改质量评分权重虽然可逆，也要先在历史样本上回放，避免同一份数据在不同模块眼里算出两个分数。先做扎实 P0、P1 的精确规则再上模糊匹配，先让质量门禁稳定一段时间再调权重，这类顺序安排比换一个更复杂的算法更能减少返工。排期上要给回放与对比留出时间，任何阈值与权重的调整都要拿历史样本算清误报与漏报的变化再放量，免得新规则上线当天才发现把一批正常数据挡在门外。</p>
 <blockquote>
   <p>你们的数据管道里，同一个实体的两个来源打架时，现在是谁说了算？如果某天发现一批历史指标的时间戳是错的，你们会选择回填修正，还是保留原样另建一份可信数据集？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 痛点与现场</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 一次重复上报引出的对账</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 四类数据各自的坏习惯</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 把脏数据原样交给下游的代价</a><a class="reading-toc-link level-2" href="#seg-2">2. 核心架构设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 数据层的位置与职责边界</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 统一事件模型：一个 Schema 管四类数据</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 Kafka 到 Flink 的四段管道与三块存储</a><a class="reading-toc-link level-2" href="#seg-3">3. 关键机制拆解</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 实体对齐：把多源 ID 收敛成 Canonical ID</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 质量门禁：完整、新鲜、一致、异常值四道闸</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 冲突解决：按数据类型分策略</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 Schema 演进：拒绝不合规数据，再热加载</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 时效与背压：checkpoint、批处理降级与时间偏移</a><a class="reading-toc-link level-3" href="#sec-3.6">3.6 富化：把拓扑上下文和标签贴到事件上</a><a class="reading-toc-link level-2" href="#seg-4">4. 工程落地与反思</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 护栏放在入管道的入口</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟预算与故障降级</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 容量、成本与十倍扩容先坏什么</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4 哪些决定不可逆</a><a class="reading-toc-link level-2" href="#seg-5">5. 总结：融合层守的是可信的原料</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 模块定位与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 接口契约与输出事件格式</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 统一事件模型与字段约定</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 实体对齐模型与映射表</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 时序存储模型与三块存储</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 数据源适配与 Kafka 分区</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 四段 Flink Job 与状态管理</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 实体对齐：缓存命中与规则分级</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 质量门禁与评分公式</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 冲突解决、富化与背压降级</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 部署拓扑与资源配置</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 处理延迟、吞吐与容量</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 高可用、降级与质量可观测</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 流处理与存储选型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆决定与失败模式</a><a class="reading-toc-link level-3" href="#sec-5.3">5.3 演进路线与改造成本</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-02-02-topology/"><small>← 上一篇</small><span>模块 02 · 拓扑建模</span></a></div><div><a href="/2026/06/13/observable-ops-02-04-sensing/"><small>下一篇 →</small><span>模块 04 · 智能感知</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>

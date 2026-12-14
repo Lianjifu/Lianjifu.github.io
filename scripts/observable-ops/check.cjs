@@ -6,9 +6,11 @@
  *   2. 标题与正文里没有 undefined / null
  *   3. 侧栏目录条目数 = 页面里带 id 的 h2/h3 数
  *   4. 开头的引言块存在
- *   5. 一篇固定五段：痛点与现场 → 核心架构设计 → 关键机制拆解 → 工程落地与反思 → 总结
+ *   5. 一篇固定五段：业务流程篇为「痛点与现场 → 核心架构设计 → 关键机制拆解 → 工程落地与反思 → 总结」，
+ *      功能逻辑篇为「职责边界与接口契约 → 数据模型与存储设计 → 处理链路与核心算法 → 部署架构与性能指标 → 技术选型与演进取舍」，
+ *      参考资料篇为「定义与范围 → 核心模型与公式 → 方法分类与对比 → 工程实现与评估口径 → 速查表与延伸」
  *   6. 正文末尾有 CTA 提问引用块
- *   7. 列表组数受控（ul + ol 至多 2 组），表格至多 3 张
+ *   7. 列表组数受控（ul + ol 至多 2 组），表格至多 3 张，Mermaid 图 4–6 张
  *   8. 小节数量 8–18 个，中文可见字数不少于 4500
  */
 const fs = require('fs');
@@ -26,6 +28,35 @@ const SEGMENT_RULES = [
   /落地|反思/,
   /总结|结语/,
 ];
+
+const MODULE_SEGMENT_RULES = [
+  /职责|边界|契约/,
+  /数据模型|模型|存储|接口/,
+  /处理|算法|引擎|链路/,
+  /部署|性能|可靠/,
+  /选型|演进|取舍|权衡/,
+];
+
+const REFERENCE_SEGMENT_RULES = [
+  /定义|术语|范围|概念/,
+  /模型|公式|原理/,
+  /方法|算法|分类|谱系|对比/,
+  /工程|实现|评估|实践/,
+  /速查|清单|延伸|索引/,
+];
+
+const segmentRulesOf = (no) => {
+  const n = parseInt(no, 10);
+  if (n >= 12 && n <= 22) return MODULE_SEGMENT_RULES;
+  if (n >= 23) return REFERENCE_SEGMENT_RULES;
+  return SEGMENT_RULES;
+};
+
+const STRUCTURE_LABEL = new Map([
+  [SEGMENT_RULES, '痛点 / 架构 / 机制 / 落地 / 总结'],
+  [MODULE_SEGMENT_RULES, '职责 / 模型 / 处理 / 部署 / 选型'],
+  [REFERENCE_SEGMENT_RULES, '定义 / 模型公式 / 方法对比 / 工程评估 / 速查延伸'],
+]);
 
 let failed = 0;
 
@@ -84,12 +115,14 @@ nos.forEach((no) => {
   if (/本篇要点|思考笔记|oc-keypoint|thinking-note|oc-part-lead|本篇全景|oc-overview|oc-cards|guide-card|引导思考/.test(body))
     problems.push('旧的要点 / 思考笔记 / 段标 / 全景面板不得再出现');
 
-  // 5. 五段结构 + 总结 + CTA
+  // 5. 五段结构 + CTA
+  const segmentRules = segmentRulesOf(no);
   const h2s = [...body.matchAll(/<h2 id="seg-(\d+)">([^<]+)<\/h2>/g)].map((m) => ({ id: +m[1], text: m[2] }));
-  if (h2s.length !== 5) problems.push('h2 段数是 ' + h2s.length + '，应为 5（痛点 / 架构 / 机制 / 落地 / 总结）');
+  const structureLabel = STRUCTURE_LABEL.get(segmentRules);
+  if (h2s.length !== 5) problems.push('h2 段数是 ' + h2s.length + '，应为 5（' + structureLabel + '）');
   h2s.forEach((h, i) => {
-    if (SEGMENT_RULES[i] && !SEGMENT_RULES[i].test(h.text))
-      problems.push('第 ' + (i + 1) + ' 段标题未落在规定推演环节：' + h.text);
+    if (segmentRules[i] && !segmentRules[i].test(h.text))
+      problems.push('第 ' + (i + 1) + ' 段标题未落在规定环节（' + structureLabel + '）：' + h.text);
   });
   const tail = body.slice(-1600);
   if (!/<blockquote>[\s\S]*[？?][\s\S]*<\/blockquote>/.test(tail))
@@ -101,6 +134,11 @@ nos.forEach((no) => {
   if (ulCount + olCount > 2) problems.push('列表 ' + (ulCount + olCount) + ' 组（ul ' + ulCount + ' / ol ' + olCount + '），超过 2 组（改用段落或表格）');
   const tableCount = (body.match(/<table>/g) || []).length;
   if (tableCount > 3) problems.push('表格 ' + tableCount + ' 张，超过 3 张');
+  const mermaidBlocks = [...body.matchAll(/<div class="mermaid">([\s\S]*?)<\/div>/g)];
+  const mermaidCount = mermaidBlocks.length;
+  if (mermaidCount < 4 || mermaidCount > 6)
+    problems.push('Mermaid 图 ' + mermaidCount + ' 张，应为 4–6 张');
+  if (mermaidBlocks.some((m) => !m[1].trim())) problems.push('存在空的 Mermaid 图块');
 
   // 7. 小节数与字数
   const h3Count = h2s.length ? [...body.matchAll(/<h3 id="sec-/g)].length : 0;

@@ -249,11 +249,31 @@
 
 <p>拓扑的数据模型由实体和关系两部分组成。实体有五类：<code>Service</code> 带名称、版本、命名空间、类型，例如 <code>order-service:v2.1.0</code>；<code>Instance</code> 带 IP、端口、Pod、宿主机与状态，例如 <code>10.0.1.15:8080</code>；<code>Endpoint</code> 带路径、方法、协议，例如 <code>/api/v1/orders:POST</code>；<code>Resource</code> 带类型、容量、状态，例如 <code>mysql-primary</code>；<code>Cluster</code> 带名称、区域、可用区，例如 <code>production-cn-north-1a</code>。</p>
 <p>关系分五类，每一类对应一种上层问题：<code>CALLS</code> 记录调用方向，带协议与平均、<code>p99</code> 延迟属性；<code>DEPENDS_ON</code> 记录强依赖，带类型与关键程度，支撑影响分析；<code>HOSTS</code> 记录部署承载，带角色，支撑容量规划；<code>ROUTES_TO</code> 记录网关到后端的路由规则；<code>LEADS_TO</code> 记录路径串联。关系上的 <code>criticality</code> 和延迟属性不是装饰，缺了它们，影响分析只能算出「谁可达」，算不出「哪条边最要命」。</p>
+<div class="mermaid">flowchart LR
+  SVC["Service&lt;br/&gt;服务"]
+  SVC2["Service&lt;br/&gt;被依赖服务"]
+  INS["Instance&lt;br/&gt;实例"]
+  EP["Endpoint&lt;br/&gt;接口"]
+  RES["Resource&lt;br/&gt;资源"]
+  SVC --&gt; INS
+  SVC --&gt; EP
+  SVC --&gt;|CALLS| SVC2
+  SVC --&gt;|DEPENDS_ON| RES
+  INS --&gt;|HOSTS| RES</div>
 
 <h3 id="sec-2.2">2.2 采集架构：五类数据源到一张图</h3>
 
 <p>采集链路分四层：数据源、采集层、构建层和存储层。采集层做统一接入、清洗和标准化，目标吞吐十万条每秒以上；构建层做实体匹配、关系构建和去重，时延控制在一分钟以内；存储层用图数据库加缓存承载查询，单次查询低于一秒。五类数据源按优先级排列：Trace 排 P0，来自 APM 系统；服务注册对齐排 P0，读 Kubernetes Service、Consul、etcd；网络流量分析排 P1，读 Flow 日志；日志关联排 P1，从日志里的调用方标识还原依赖；配置解析排 P2，解析 Nginx 与 API Gateway 配置拿路由关系。</p>
-<p>优先级顺序有实际含义：Trace 和服务注册先接，因为这两类数据能覆盖绝大多数服务间调用；网络流量和日志关联补的是 Trace 看不到的部分，比如旁路调用和异步消息；配置解析只补路由入口，放到最后做是因为它只覆盖网关这一层。技术选型上，图数据库选 Neo4j，靠它的 Cypher 查询和成熟生态；缓存用 Redis Cluster；全文检索与聚合用 Elasticsearch；实时流处理用 Flink 保证 Exactly-Once；消息队列用 Kafka。数据量上亿之后，单机 Neo4j 扛不住，企业版分布式或者换 NebulaGraph、JanusGraph 是后话，方案也把「单图 10 万节点到分布式图数据库」列为演进方向之一。</p>
+<p>优先级顺序有实际含义：Trace 和服务注册先接，因为这两类数据能覆盖绝大多数服务间调用；网络流量和日志关联补的是 Trace 看不到的部分，比如旁路调用和异步消息；配置解析只补路由入口，放到最后做是因为它只覆盖网关这一层。</p>
+<div class="mermaid">flowchart LR
+  TR["Trace&lt;br/&gt;P0"] --&gt; ING["统一接入与清洗"]
+  REG["服务注册&lt;br/&gt;P0"] --&gt; ING
+  NET["网络流量&lt;br/&gt;P1"] --&gt; ING
+  LOG["日志关联&lt;br/&gt;P1"] --&gt; ING
+  CFG["配置解析&lt;br/&gt;P2"] --&gt; ING
+  ING --&gt; BUILD["实体匹配与关系构建"]
+  BUILD --&gt; GDB["图数据库与缓存"]</div>
+<p>技术选型上，图数据库选 Neo4j，靠它的 Cypher 查询和成熟生态；缓存用 Redis Cluster；全文检索与聚合用 Elasticsearch；实时流处理用 Flink 保证 Exactly-Once；消息队列用 Kafka。数据量上亿之后，单机 Neo4j 扛不住，企业版分布式或者换 NebulaGraph、JanusGraph 是后话，方案也把「单图 10 万节点到分布式图数据库」列为演进方向之一。</p>
 
 <h3 id="sec-2.3">2.3 查询引擎：从图里问出四类答案</h3>
 
@@ -271,6 +291,12 @@
 
 <p>基于 Trace 的推断是拓扑的主路径。它按固定窗口遍历 span，提取每个 span 的调用方（consumer）与被调方（provider），窗口取 5 分钟；按窗口聚合相同的调用对，计算调用频次和延迟分布；频次低于阈值的调用对作为噪声过滤，方案给的频次阈值是每天 10 次；最后输出带权重和延迟属性的调用图。</p>
 <p>失败分支藏在阈值里。阈值定高了，低频但关键的依赖，比如财务系统每月一次的批处理调用，会被当成噪声删掉；阈值定低了，测试流量和健康检查会被画成边，图越画越胖。采样是另一个坑：APM 通常按比例采样，低频调用在采样数据里更稀疏。代价是每次推断都有延迟，五分钟窗口意味着新依赖刚上线时不一定立刻出现在图上，所以变更评估不能只看实时图，还要结合服务注册与配置。</p>
+<div class="mermaid">flowchart LR
+  SPAN["Span 流"] --&gt; PAIR["提取调用方与被调方"]
+  PAIR --&gt; AGG["按 5 分钟窗口聚合"]
+  AGG --&gt; FILTER{"日调用次数低于 10？"}
+  FILTER --&gt;|是| DROP["作为噪声过滤"]
+  FILTER --&gt;|否| EDGE["输出带权调用边"]</div>
 
 <h3 id="sec-3.2">3.2 服务注册对齐：把不同名字认成同一个实体</h3>
 
@@ -286,6 +312,14 @@
 
 <p>拓扑的实时更新靠四条监听通道。实例变更监听跟着 K8s 和容器平台走，响应要求 1 分钟内；服务上下线监听注册和注销事件，要求 30 秒内；容量状态同步更新实例负载，5 分钟内即可；健康状态联动把节点状态与告警挂在一起，30 秒内完成。</p>
 <p>实时感知的核心设计是增量更新，不做全量重建。全量重建一次，十万级节点和边的图要重算所有关系，耗时不可控，故障时反而拖慢响应。每条变更事件带着实体标识进来，只改动相关的点和边；删除操作要做软删除，留出回溯窗口，否则一次误注销会把整片子图从拓扑里抹掉。方案的「增量更新提升 5 到 10 倍」说的就是这个差别。</p>
+<div class="mermaid">flowchart LR
+  K8S["实例变更&lt;br/&gt;1 分钟内"] --&gt; INC["增量更新"]
+  REG["服务上下线&lt;br/&gt;30 秒内"] --&gt; INC
+  CAP["容量状态&lt;br/&gt;5 分钟内"] --&gt; INC
+  HEALTH["健康状态&lt;br/&gt;30 秒内"] --&gt; INC
+  INC --&gt; PATCH["只改动相关点与边"]
+  PATCH --&gt; SOFT["删除走软删除并留存回溯"]
+  PATCH --&gt; GDB2["图数据库"]</div>
 
 <h3 id="sec-3.5">3.5 查询推理与质量保障：拓扑自己也会失真</h3>
 

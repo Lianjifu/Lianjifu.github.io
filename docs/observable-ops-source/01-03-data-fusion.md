@@ -52,6 +52,14 @@ desc: 数据融合要把指标、日志、链路与事件接成同一个实体�
 
 流水线设计的核心原则是每一步都输出可校验的中间结果。标准化后的数据要能独立抽样验证，实体关联的映射表要能单独回滚，时序对齐的窗口误差要能度量。把整个链路做成黑盒，出了问题只能靠人肉断点，那时候再拆就来不及了。
 
+```mermaid
+flowchart LR
+  RAW["指标 · 日志 · 链路 · 事件"] --> STD["标准化<br/>统一字段与单位"]
+  STD --> ENT["实体关联<br/>服务 · 实例 · 端点 · 资源"]
+  ENT --> TIME["时序对齐<br/>时钟 · 窗口 · 排序"]
+  TIME --> FUSE["跨源融合查询"]
+```
+
 ### 存储分工与融合查询
 
 不同数据按查询形态落到不同存储：指标进 Prometheus 或 Thanos，日志进 Loki 或 Elasticsearch，链路进 Jaeger 或 Tempo，跨源融合查询落到 ClickHouse，靠它的列存和 JOIN 能力。消息队列用 Kafka，流处理用 Flink 保证 Exactly-Once。融合查询接口只有三组：`fuse.search(service=order, time=14:00-14:05, types=[metric,log,trace])` 返回某时段某服务的全部指标、日志与链路；`fuse.trace(slow_span).with_context()` 返回慢请求 Span 连同关联日志和指标；`fuse.service(name=order).dashboard()` 汇总服务全景。接口少而固定，查询才能被缓存、被预计算、被限流。
@@ -72,11 +80,37 @@ desc: 数据融合要把指标、日志、链路与事件接成同一个实体�
 
 只有相似度是不够的。两个不同团队各自建了一个 `order-service`，名字完全相同但属于不同业务域；同一服务的两个历史别名拼写不同，编辑距离又拉得很远。实例交叉验证能把大部分误判挡掉，剩下的冲突进人工复核。映射表要能追溯来源和置信度，新数据源接入时复用同一套流程，不要让每个数据源各自维护一份别名表。
 
+```mermaid
+flowchart TD
+  STEP1["提取各源标识<br/>instance · host · service.name"] --> STEP2["以拓扑标准服务为基准"]
+  STEP2 --> STEP3["编辑距离与包含关系打分"]
+  STEP3 --> STEP4["用 IP · 端口 · 容器 ID 交叉验证"]
+  STEP4 --> STEP5{"仍有冲突？"}
+  STEP5 -->|否| MAP["生成映射表并记录置信度"]
+  STEP5 -->|是| REVIEW["进入人工复核"]
+```
+
 ### Trace 与日志的上下文关联：时间窗加 trace_id 双保险
 
 链路与日志的关联分五步：提取 Span 的起止时间窗；提取 Span 的资源属性 `service.name` 和 `service.instance.id`；在时间窗内检索同属性日志；优先用 `trace_id`、`span_id` 做精确关联；把匹配到的日志挂到 Span 的 `events` 字段。有 `trace_id` 的日志是精确匹配，缺少 `trace_id` 的遗留系统只能靠时间窗加资源属性做近似匹配。
 
 近似匹配是误差的主要来源。同一毫秒内同实例有多条日志，归属判断只能靠时间邻近；时间窗放宽会带入无关日志，收紧会漏掉慢调用期间打印的日志。方案给出的目标有关联准确率不低于 95%、误关联率低于 1%，这两个数字意味着每 100 条关联里最多允许 1 条挂错；超过这条线，后面基于 Span 上下文的根因推理就会被一条挂错的日志带偏。所以每条关联都要留出处，标注是精确命中还是时间窗兜底。
+
+```mermaid
+sequenceDiagram
+  participant APP as 应用服务
+  participant AG as 采集 Agent
+  participant TR as Trace 存储
+  participant LG as 日志存储
+  participant FUS as 融合查询
+  APP->>AG: 上报指标与日志
+  APP->>TR: 上报 Span 与 trace_id
+  AG->>LG: 写入带实例标识的日志
+  FUS->>TR: 查询慢 Span 时间窗
+  FUS->>LG: 按 trace_id 与时间窗查日志
+  LG-->>FUS: 返回关联日志
+  TR-->>FUS: 返回完整调用链
+```
 
 ### 时序对齐：三套时钟怎么落到同一个窗口
 
@@ -89,6 +123,16 @@ desc: 数据融合要把指标、日志、链路与事件接成同一个实体�
 标准化引擎做四件事。格式转换把各数据源的原生格式转成 OpenTelemetry 与 CloudEvents；语义补全补上缺失的元数据，比如某条日志没带服务名，从采集配置和资源属性里回填 `service.name`、实例名和环境；标签规范化统一键名和取值，比如 `env=prod`、`env=production`、`env=生产` 归成同一个值；数据校验检查完整性、准确性和时效性。
 
 最常见的失败是单位不统一。指标里的延迟可能是毫秒，日志里写的是秒，链路里是纳秒，不统一就做不了对比；同一个字段有时是字符串有时是数字，聚合时直接报错。校验也要有明确出口：字段缺失超过阈值直接打回采集端，时效落后超过一分钟走新鲜度告警，而不是静默丢弃。标准化率目标 99%，剩下 1% 主要是异常格式与无法补全语义的长尾数据，需要保留原样供人工排查。
+
+```mermaid
+flowchart LR
+  RAW["原生格式"] --> FMT["格式转换<br/>OTel · CloudEvents"]
+  FMT --> SEM["语义补全<br/>回填 service.name"]
+  SEM --> TAG["标签规范化<br/>统一键名与取值"]
+  TAG --> CHK["数据校验<br/>完整性 · 时效性"]
+  CHK -->|缺失超阈值| BACK["打回采集端"]
+  CHK -->|通过| OUT["标准化数据"]
+```
 
 ### 质量度量与数据对账
 

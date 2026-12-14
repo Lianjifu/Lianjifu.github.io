@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 08 · 影响分析 | LianJiFu'blogs</title>
-  <meta name="description" content="影响分析模块从根因节点沿拓扑正向扩散，把「哪些下游受影响」换算成影响范围、业务损失、级联风险与 MTTR 估算，交出一份决策模块能直接消费的 Impact 报告。">
+  <meta name="description" content="影响分析模块从根因节点沿拓扑正向传播，把受影响节点换算成影响范围、业务损失、级联风险与 MTTR 估算；本篇按职责边界、数据模型、处理链路、部署性能与选型取舍拆开讲。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 08 · 影响分析">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/13/observable-ops-02-08-impact-analysis/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="影响分析模块从根因节点沿拓扑正向扩散，把「哪些下游受影响」换算成影响范围、业务损失、级联风险与 MTTR 估算，交出一份决策模块能直接消费的 Impact 报告。">
+  <meta property="og:description" content="影响分析模块从根因节点沿拓扑正向传播，把受影响节点换算成影响范围、业务损失、级联风险与 MTTR 估算；本篇按职责边界、数据模型、处理链路、部署性能与选型取舍拆开讲。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-13T10:00:00.000Z">
@@ -206,80 +206,123 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody">
 <div class="oc-lead">
-  <p><strong>引言</strong>：一次数据库主从切换只卡了十几秒，值班群却吵了半小时：没人说得清下游到底有多少业务在受影响。订单服务报 5xx，库存服务开始超时，对账任务积压，有人按直接调用方数出 5 个服务，有人把消息队列的消费者也算进来，数字一路涨到 23 个节点。影响面估小了，决策层以为只是局部降级；估大了，又把不相干的业务负责人拉进应急群，几个团队陪着熬夜。</p>
-  <p>影响分析要解的题，是在拓扑、业务权重和传播概率都不完全准确的前提下，给出一个既能被决策模块直接消费、也能在事后被核对的量化影响面。正向传播、业务评分、级联预测、MTTR 估算、损失评估五件事各自回答其中一段，也各自带着误差来源。</p>
+  <p><strong>引言</strong>：影响分析模块的输入只有一行 <code>fault_node_id</code> 和一个故障类型，输出却要回答四个互相牵制的问题：下游到底波及了哪些节点、业务上值多少钱、会不会继续扩散、多久能恢复。节点数从根因图里直接查出来很容易，难的是每条边的传播概率、每个业务的权重、每类故障的恢复基准都带着误差，误差叠在一起，一份影响报告可能在范围上算多，在损失上又算少。</p>
+  <p>更关键的是接口契约。影响报告要同时喂给智能决策、告警系统和看板，三者对时效、精度和字段的要求不一致：决策要的是可以排序的分数和概率，看板要的是秒级刷新的损失数字，告警系统只关心级联风险越过阈值的那条事件。模块内部的算法可以反复调，但只要 <code>impact_score</code>、<code>propagation_probability</code>、<code>business_loss_per_min</code> 这几个字段的含义变了，下游三个消费者都得跟着改。</p>
 </div>
 
-<h2 id="seg-1">1. 现场：到底有多少业务在受影响</h2>
+<h2 id="seg-1">1. 职责边界与接口契约</h2>
 
-<h3 id="sec-1.1">1.1 告警里写着服务名，没人说得出业务损失</h3>
+<h3 id="sec-1.1">1.1 五个子模块与计算职责的切分</h3>
 
-<p>根因分析给出的结论通常很干净：<code>host-042</code> 上的 MySQL 主库不可用，置信度 0.92。下游值班员看到的是另一个世界：二十多个服务名称按字母顺序排在一块拓扑图上，哪个是核心交易，哪个只是后台报表，哪个服务停一小时损失三十万，哪个服务可以等到天亮再修，图上没有标。决策需要一个「影响有多大」的输入，传统监控只能给出「有多少台机器在告警」。</p>
-<p>这就是影响分析这个模块存在的理由。它不负责找根因，也不负责选修复动作，只做一件事：从根因节点出发沿调用方向正向走一遍，把技术节点映射到业务重要性和损失上，再把结果交给决策模块和看板。正向传播与根因分析的逆向传播方向相反，两边拼在一起，才是一张完整的故障视图。</p>
-<p>影响报告的读者有三类：决策模块拿它当优化目标里的影响项，看板拿它画影响范围与实时损失，告警系统拿它把级联预警推给值班员。三类消费者对时效的要求不一样，看板要秒级刷新，决策要一次完整的报告，告警系统只要级联风险超阈值的即时事件。同一份计算结果按 REST、gRPC、Kafka 三种通道分发，先从接口上把快慢分开。</p>
+<p>影响分析属于能力层，上游接根因分析给出的故障节点与拓扑建模维护的依赖图，下游把结果交给智能决策、告警系统和看板。它只回答「影响了什么、有多严重、预计多久恢复」，不回答「该怎么办」；选重启还是切流属于智能决策，图上把哪些节点标红属于看板。把处置建议写进影响报告，决策模块就会把它当既定事实，人工也会跳过复核。</p>
+<p>模块内部拆成五个子模块，按计算顺序各管一段。<code>Propagator</code> 沿 <code>CALLS</code>、<code>ACCESSES</code> 等正向边做图遍历，产出受影响节点与层级；<code>BusinessScorer</code> 给每个节点计算业务关键性分，再与传播概率、层级衰减合成业务影响总分；<code>CascadePredictor</code> 用 PyTorch 时序模型预测级联扩散；<code>RecoveryEstimator</code> 用 XGBoost 在历史基准上修正 MTTR；<code>LossEvaluator</code> 把技术影响折算成订单量、用户量和收入损失。五块拆开的原因不是代码复用，是它们的计算节奏和故障模式完全不同：传播查图，评分读 CMDB 与财务台账，级联预测跑模型，损失评估按分钟滚动更新。放在一个进程里，任何一块变慢都会卡住整份报告；拆开之后各自按 SLO 扩容和降级。</p>
+<p>五块之间只通过约定好的数据结构传值。Propagator 吐出影响节点列表，BusinessScorer 在列表上追加关键性分与合成分，CascadePredictor 读节点列表和容量快照，RecoveryEstimator 读节点类型与故障类型，LossEvaluator 读合成分和损失单价。每块都可以按 <code>incident_id</code> 单独重放：给定同一份故障上下文和同一个 <code>topology_version</code>，重跑任意一块不应该改变其他块的输出。这条约束让准确率归因有了落点——影响范围准确率掉了就查传播边概率，损失准确率掉了就查台账或权重配置，而不是把整条链路当成一个黑盒调参。</p>
+<div class="mermaid">flowchart LR
+  RCA["07 根因分析&lt;br/&gt;FaultContext"] --&gt;|Kafka| SVC["Impact Service"]
+  TOPO["02 拓扑建模&lt;br/&gt;依赖图"] --&gt;|gRPC| PROP["Propagator&lt;br/&gt;正向传播"]
+  SVC --&gt; PROP
+  PROP --&gt; BS["BusinessScorer&lt;br/&gt;业务关键性评分"]
+  BS --&gt; CP["CascadePredictor&lt;br/&gt;级联预测"]
+  BS --&gt; RE["RecoveryEstimator&lt;br/&gt;MTTR 估算"]
+  BS --&gt; LE["LossEvaluator&lt;br/&gt;损失折算"]
+  CP --&gt;|级联告警| ALERT["告警系统"]
+  RE --&gt; DEC["09 智能决策"]
+  LE --&gt; DASH["看板"]</div>
 
-<h3 id="sec-1.2">1.2 两个方向的误判：范围放大与漏算级联</h3>
+<h3 id="sec-1.2">1.2 输入契约：根因结论、故障类型与拓扑版本</h3>
 
-<p>影响面算错有两种典型方式。一种是把所有下游节点都按 100% 受影响来算。微服务里一个实例最坏时确实会拖垮下游，但多数时候有重试、熔断和副本兜底，实际被波及的概率远低于 1。节点数堆到几十个，报表很好看，决策这边却无法分辨先救谁。系统的做法是给每条边标传播概率，再给每个节点乘上被实际影响的概率，影响得分不是一个布尔值。</p>
-<p>另一种是漏掉级联。根因节点本身影响很小，可它下游某个节点依赖度超过 90%、容量使用率已到 95%，这种组合会在几分钟内把局部故障推成二次、三次扩散。等到第二批告警出现才去分析，恢复时间已经被拉长。级联预测把这类隐患单独输出成预警：预测节点、扩散深度、预计扩散时间和置信度。</p>
-<p>时间维度往往比节点数量更要命。故障初期的业务损失是每分钟三万五，拖到二十分钟后可能变成每分钟十万，因为积压的订单、重试的请求和雪崩的下游一起涌进来。影响分析把 <code>business_loss_per_min</code> 和累计损失都放进报告，并按分钟滚动推送更新，决策才能看出「再拖五分钟多亏多少」，而不只是知道「现在很严重」。</p>
+<p>输入来自两处。根因分析通过 Kafka 推来 <code>FaultContext</code>，至少包含 <code>fault_node_id</code>、<code>fault_type</code>、<code>confidence</code> 和一个事件 ID，形如 <code>{"incident_id":"inc-20260607-042","fault_node_id":"host-042","fault_type":"hardware_fault","confidence":0.92,"topology_version":"topo-20260613-1712"}</code>；拓扑建模通过 gRPC 提供图查询，查询请求必须带上调用方看到的 <code>topology_version</code>。这两个字段缺一个，影响报告就失去可追溯性：没有故障类型，恢复时间估算没有依据；没有拓扑版本，事后无法判断报告是按哪一版依赖图算出来的。</p>
+<p>输入里还有一类容易被忽略的元数据：<code>confidence</code>。根因置信度 0.92 时，报告可以直接按这个节点展开；置信度 0.55 时，影响分析仍然做正向传播，但报告里的 <code>root_confidence</code> 字段会显式带上低置信度，建议只对传播深度 2 跳以内的节点做自动推送，更深的节点只写进报告供人工翻阅。把上游的不确定性吃进来，比假装根因总是确定的要诚实，也能避免一条错误根因把整片无关业务标红。</p>
 
-<h3 id="sec-1.3">1.3 依赖矩阵里缺的那条边</h3>
+<h3 id="sec-1.3">1.3 三组对外接口：同步查询、实时计算与异步事件</h3>
 
-<p>影响分析的输入是拓扑，拓扑本身是另一个模块维护的。真实系统里总有一些链路没被记录下来：定时任务读写数据库的连接、运维脚本直接操作中间件、跨集群的镜像同步。拓扑里缺一条边，正向传播就会漏掉整棵子树，影响报告看起来完整，实际上悄悄少算了一片业务。这类误差不会报错，只能靠事后复盘拿真实受影响清单对比预测清单来发现，因此影响范围准确率在基线阶段只有 78%，目标定在 90% 以上，靠的是持续补边和校准，不是一次建模就能到位。</p>
+<p>对外接口按负载形态分成三组。同步查询走 REST，给人和看板用：<code>POST /api/v1/impact/analyze</code> 发起一次分析，<code>GET /api/v1/impact/report/{incident_id}</code> 拉完整报告，<code>GET /api/v1/impact/scope/{node_id}</code> 查单节点影响范围并接受 <code>depth</code> 与 <code>include_critical</code> 参数，<code>GET /api/v1/impact/cascade/{incident_id}</code>、<code>/mttr/{incident_id}</code>、<code>/business-loss/{incident_id}</code> 分别提供三个子结果。</p>
+<p>实时计算走 gRPC，给根因分析和决策模块用：<code>ComputeImpactScope</code> 要求 P99 小于 500 毫秒，<code>PredictCascade</code> 要求 P99 小于 1 秒，<code>StreamImpactUpdate</code> 的推送延迟要低于 100 毫秒。异步通知走 Kafka，报告完成发 <code>impact.report.completed</code>，级联风险越过阈值发 <code>impact.cascade.alert</code>，业务损失变化发 <code>impact.business-loss.updated</code>。这三组通道不能混用：把完整报告塞进 gRPC 的同步返回，一次 200 GB 图上的遍历会把决策请求拖死；把计算改成纯异步，决策又拿不到输入。同步接口只做必要的传播与评分，模型预测和损失滚动更新走异步，各走各的预算。</p>
+<div class="mermaid">sequenceDiagram
+  participant RCA as 07 根因分析
+  participant IA as Impact Service
+  participant GP as Propagator
+  participant CP as CascadePredictor
+  participant K as Kafka
+  RCA-&gt;&gt;IA: FaultContext
+  IA-&gt;&gt;GP: ComputeImpactScope
+  GP--&gt;&gt;IA: 影响节点与业务影响分
+  IA-&gt;&gt;CP: PredictCascade
+  CP--&gt;&gt;IA: 级联风险与置信度
+  IA-&gt;&gt;K: impact.report.completed
+  IA-&gt;&gt;K: impact.cascade.alert</div>
 
-<h2 id="seg-2">2. 核心架构设计</h2>
+<h2 id="seg-2">2. 数据模型与存储设计</h2>
 
-<h3 id="sec-2.1">2.1 五个子模块与一条数据链路</h3>
+<h3 id="sec-2.1">2.1 影响节点与汇总报告的字段</h3>
 
-<p>影响分析拆成五个子模块，职责按计算顺序排开：Propagator 负责沿 <code>CALLS</code>、<code>ACCESSES</code> 等边做正向传播，算出受影响节点及层级；BusinessScorer 给每个节点打业务关键性分；CascadePredictor 预测级联扩散；RecoveryEstimator 估算恢复时间；LossEvaluator 把技术影响换算成订单量、用户量、收入的损失。上游接根因分析给出的故障节点与故障类型，下游把影响报告推给智能决策、告警系统和看板。</p>
-<p>拆成五个子模块而不是一个服务，是因为它们的计算节奏完全不同：传播要查图，评分要读 CMDB 与财务数据，级联预测跑模型，损失评估按分钟滚动更新。放在一个进程里，任意一块慢了都会卡住整份报告；拆开之后各模块可以按自己的 SLO 扩容和降级。</p>
-<p>对外接口也按这个分工切成三组。同步查询走 REST：<code>POST /api/v1/impact/analyze</code> 发起一次分析，<code>GET /api/v1/impact/report/{incident_id}</code> 拉完整报告，<code>GET /api/v1/impact/scope/{node_id}</code> 查某个节点的影响范围并支持 <code>depth</code> 和 <code>include_critical</code> 参数。实时链路上用 gRPC 的 <code>ComputeImpactScope</code> 和 <code>PredictCascade</code>，根因分析一出结论就直接调用，不等人工。异步通知走 Kafka：报告完成后发 <code>impact.report.completed</code>，级联风险超阈值发 <code>impact.cascade.alert</code>，业务损失变化发 <code>impact.business-loss.updated</code>。接口分三组，是因为「实时算」「事后查」「持续推」本来就是三种不同的负载，挤在一个通道里只会互相拖慢。</p>
+<p>一份影响报告由节点级列表和汇总两部分组成。节点级字段包括 <code>node_id</code>、<code>node_name</code>、<code>label</code>、<code>impact_level</code>、<code>impact_score</code>、<code>is_critical</code>、<code>propagation_probability</code> 和 <code>estimated_recovery_time_min</code>。<code>impact_level</code> 取 1 到 5，1 是直接邻居，2 是两跳，依此类推；<code>impact_score</code> 落在 [0,1]，是业务关键性、传播概率与层级衰减的合成值；<code>propagation_probability</code> 是节点实际被波及的概率，不能省略。</p>
+<p>汇总部分有 <code>incident_id</code>、<code>fault_node_id</code>、<code>total_affected</code>、<code>by_label</code>、<code>by_impact_level</code>、<code>critical_count</code> 和 <code>max_propagation_depth</code>。按类型和层级拆分分布不是装饰：一份示例报告里 23 个受影响节点中有 Service 12 个、Database 4 个、Middleware 3 个、Host 4 个，按层级是第 1 层 5 个、第 2 层 8 个、第 3 层 7 个、第 4 层 3 个，最大深度 4 跳。看到这个分布，值班员能判断是应用层被连带还是基础设施整体在抖；只给一个总数，根本看不出先去哪一层止血。</p>
+<p><code>propagation_probability</code> 是这份契约里最值钱的字段。23 个受影响节点里，8 个核心节点的概率在 0.8 以上，其余不到 0.3；节点数相同，处置力度完全不同。没有概率，决策只能按节点数排序；有了概率，同样 23 个节点可以拆成「先救这 8 个」。</p>
+<div class="mermaid">erDiagram
+  IMPACT_REPORT ||--o{ IMPACT_NODE : contains
+  IMPACT_REPORT ||--|| CASCADE_FORECAST : predicts
+  IMPACT_REPORT ||--|| MTTR_ESTIMATE : estimates
+  IMPACT_REPORT ||--o{ LOSS_SAMPLE : accumulates
+  IMPACT_NODE {
+    string node_id
+    int impact_level
+    float impact_score
+    float propagation_probability
+  }
+  IMPACT_REPORT {
+    string incident_id
+    string fault_node_id
+    int total_affected
+    float business_impact_score
+  }</div>
 
-<h3 id="sec-2.2">2.2 影响节点与汇总报告的数据契约</h3>
+<h3 id="sec-2.2">2.2 业务关键性评分与 MTTR 估算模型</h3>
 
-<p>一份影响报告由节点列表和汇总两部分组成。节点级字段包括 <code>node_id</code>、<code>node_name</code>、<code>label</code>、<code>impact_level</code>、<code>impact_score</code>、<code>is_critical</code>、<code>propagation_probability</code> 和 <code>estimated_recovery_time_min</code>；其中 <code>impact_level</code> 从 1 到 5 表示直接邻居与逐跳层级，<code>impact_score</code> 取 [0, 1] 表示综合业务重要性和传播概率后的影响程度。汇总部分给出 <code>total_affected</code>、按类型统计的 <code>by_label</code>、按层级统计的 <code>by_impact_level</code>、<code>critical_count</code> 和 <code>max_propagation_depth</code>。</p>
-<p>这个契约最重要的字段是 <code>propagation_probability</code>。没有它，决策只能看到 23 个受影响节点；有了它，决策能看出其中 8 个核心节点的概率在 0.8 以上，其余节点的概率不到 0.3。同样的节点数，对应的是完全不同的处置力度。</p>
-<p>报告示例里 <code>impact_scope</code> 的分布也值得一看：23 个受影响节点里 Service 12 个、Database 4 个、Middleware 3 个、Host 4 个；按层级分，第 1 层 5 个、第 2 层 8 个、第 3 层 7 个、第 4 层 3 个，最大深度 4 跳。这种按类型和层级的拆法，让值班员一眼看出是应用层被波及还是基础设施整体在抖。只有总数没有分布的报告，看不出该先去哪一层止血。</p>
+<p>业务关键性评分由五个维度归一化后加权求和：业务层级权重 0.30，P0 到 P4 分别映射 1.0、0.8、0.6、0.4、0.2；用户量权重 0.25，按日活归一化到 [0,1]；收入影响权重 0.25，按每分钟停机损失金额归一化；SLA 要求权重 0.15，99.99% 取 1.0、99.9% 取 0.8、99% 取 0.6；可替代性权重 0.05，从无替代的 1.0 到高替代的 0.1。五个权重放在配置中心，不同业务方的台账口径不同，默认值只是起点，上线前要拿最近半年的真实故障回放校准。</p>
+<p>恢复时间模型由 <code>fault_type</code>、<code>fault_node_type</code>、<code>estimated_mttr_min</code>、<code>confidence</code>、<code>factors</code> 和 <code>historical_avg_min</code> 组成。历史基准按「故障类型 × 节点类型」两个维度取值：Host 硬件故障平均 45 分钟，Service 软件崩溃 8 分钟，NetworkDevice 网络中断 20 分钟，Middleware 配置错误 5 分钟，Database 容量不足 15 分钟。XGBoost 用当前故障的额外特征修正基准，<code>factors</code> 里列出拉长或缩短时间的因素，比如「回滚依赖人工审批」「该集群有热备」。</p>
+<p>这里有个容易踩的坑：同类故障的恢复难度并不相同。同样是 Service 软件崩溃，有健康检查和自动拉起机制的服务 8 分钟能恢复，没有的靠值班员上机器手拉可能要 25 分钟。所以估算器会读节点的恢复能力配置，同时输出 <code>confidence</code>，低于阈值时在报告里标「仅供参考」，不让下游把它当成 SLA 承诺。</p>
 
-<h3 id="sec-2.3">2.3 三层评分各自管一段</h3>
+<h3 id="sec-2.3">2.3 存储分工：拓扑图、结果缓存与报告落库</h3>
 
-<p>节点层之上还有两层评分。业务关键性评分决定「这个节点值多少钱」，由五个维度加权：业务层级权重 0.30（P0 取 1.0，P4 取 0.2），用户量 0.25，收入影响 0.25，SLA 要求 0.15，可替代性 0.05。传播层给节点乘上 <code>propagation_probability</code>，再按层级做衰减，Level 1 系数 1.0，Level 2 取 0.8，Level 3 取 0.6。最终汇总出的 <code>business_impact_score</code> 落在 0 到 1 之间，直接对应 P0 到 P4 五个业务影响等级。</p>
-<p>权重放在配置里而不是写死在代码里，因为不同公司的业务台账口径不同：一家把收入权重调到 0.4，另一家可能更看重 SLA。默认权重是一份起点，上线前要拿最近半年的真实故障回放，看看哪些故障被高估、哪些被低估，再调权重和阈值。</p>
-<p>评分流程按四步走：先给每个受影响节点算关键性分，再乘上该节点实际被影响的概率，再按层级做衰减，最后汇总成业务影响总分。这四步的顺序不能换。先乘概率再算关键性，会让低概率的核心节点被提前过滤，赔率型节点反而被忽略；先衰减再乘概率，第二跳的重要节点会被双重惩罚。顺序定死写进代码，配置只动权重和系数。</p>
+<p>拓扑查询落在 Neo4j 上，1 主 2 从、每节点 8 核 32 GB、200 GB SSD，图里存的是拓扑建模模块维护的节点与边。影响分析不写拓扑，只读；它自己的持久化有三类：Redis 缓存影响范围结果，缓存键由「故障节点 ID + 故障类型 + 拓扑版本」组成，TTL 5 分钟；Kafka 事件持久化，报告完成、级联告警、损失更新各用一个 Topic；完整报告按 <code>incident_id</code> 落库，附带 <code>generated_at</code> 和 <code>topology_version</code>，供事后复盘对账。</p>
+<p>缓存键里放拓扑版本是硬性要求。拓扑更新一次，旧版本的影响范围就可能漏节点或多节点；如果缓存键只有故障节点和故障类型，值班员会拿着一份过期报告做决策。版本进键之后，拓扑一变旧缓存自然失配，代价是多一次图查询，换来的是报告和当前拓扑一致。报告落库保留拓扑版本和权重配置快照，复盘时能回答「当时为什么算成 P1」，而不是拿今天的权重重新算一遍。</p>
 
-<h3 id="sec-2.4">2.4 模块边界：只评估，不决策</h3>
+<h2 id="seg-3">3. 处理链路与核心算法</h2>
 
-<p>影响分析只输出「影响了什么、有多严重、预计多久恢复」，不输出「该怎么办」。选重启还是切流，是智能决策模块的职责；在图上显示哪些节点变红，是看板的职责。这个边界必须守住，否则影响分析把处置建议写进报告，决策模块就会把它当既定事实，人工也会跳过复核。</p>
-<p>与根因分析的协同则是一条反向链路：根因分析沿依赖反向追溯，输出根因节点与置信度，通过 Kafka 事件触发影响分析；影响分析沿正向扩散，算出下游的影响清单。两个方向共用同一张拓扑、同一份实体模型，却各自维护自己的算法与缓存。这样拆开的好处是根因错了只影响起点，影响面本身的正向计算仍然可以单独验证；把两件事揉在一个模块里，出错时连哪一段有问题都分不清。</p>
+<h3 id="sec-3.1">3.1 正向传播：边类型、传播概率与剪枝阈值</h3>
 
-<h2 id="seg-3">3. 关键机制拆解</h2>
-
-<h3 id="sec-3.1">3.1 正向传播：边类型决定传播概率</h3>
-
-<p>正向传播从根因节点出发，把故障节点作为 Level 0 放进队列，沿下游方向逐层扩散。每个节点累计影响得分，超过阈值才继续向下扩散；整个过程在图上最多走 10 跳，超出部分按最高层级系数计入汇总，不继续展开。边不是一视同仁的，五类边各有默认传播概率：</p>
+<p>正向传播把故障节点作为 Level 0 放进队列，沿下游方向逐层扩散，每层累计影响得分，得分超过阈值才继续向下一层展开，整张图最多走 10 跳，超出部分按最高层级系数计入汇总。五类边的默认传播概率各不相同：</p>
 <table>
   <thead>
     <tr><th scope="col">边类型</th><th scope="col">传播方向</th><th scope="col">默认概率</th><th scope="col">典型场景</th></tr>
   </thead>
   <tbody>
-      <tr><td><code>DEPLOYED_ON</code></td><td>Host → Service</td><td>0.95</td><td>宿主机宕机，所有部署其上的服务受影响</td></tr>
-      <tr><td><code>CALLS</code></td><td>A → B</td><td>0.9</td><td>服务调用链直接传播</td></tr>
-      <tr><td><code>ACCESSES</code></td><td>A → DB</td><td>0.7</td><td>数据库连接池耗尽</td></tr>
-      <tr><td><code>SUBSCRIBES</code></td><td>Topic → Consumer</td><td>0.6</td><td>消息队列故障传给消费者</td></tr>
-      <tr><td><code>NETWORK_TO</code></td><td>A → B</td><td>0.3</td><td>网络抖动只是弱相关</td></tr>
+      <tr><td><code>DEPLOYED_ON</code></td><td>Host → Service</td><td>0.95</td><td>宿主机宕机，部署其上的服务受强影响</td></tr>
+      <tr><td><code>CALLS</code></td><td>A → B</td><td>0.90</td><td>服务调用链直接传播</td></tr>
+      <tr><td><code>ACCESSES</code></td><td>A → DB</td><td>0.70</td><td>数据库连接池耗尽</td></tr>
+      <tr><td><code>SUBSCRIBES</code></td><td>Topic → Consumer</td><td>0.60</td><td>消息队列故障传给消费者</td></tr>
+      <tr><td><code>NETWORK_TO</code></td><td>A → B</td><td>0.30</td><td>网络抖动，多数被重试和本地缓存吸收</td></tr>
   </tbody>
 </table>
-<p>这些概率来自历史故障传播记录的回归，并非拍脑袋定下的常数。<code>CALLS</code> 给到 0.9，是因为被调用方不可用时上游大多会出现失败；<code>NETWORK_TO</code> 只有 0.3，是因为跨机房链路抖动很多时候被重试和本地缓存吸收了。代价是每张拓扑都需要单独校准，新上线服务没有历史数据时只能先用默认值，前几次故障的影响报告要人工复核。</p>
-<p>传播算法的执行顺序同样重要：从根因分析接收故障节点 ID 与故障类型，把故障节点作为 Level 0 放进传播队列，沿正向边逐层扩散并计算每条边的传播概率，每层扩散时累计业务影响，当某节点的影响得分超过阈值才继续向下一层扩散，最终汇总所有受影响节点及层级。阈值这一步是剪枝，能把长尾低概率节点挡在展开之外，把一次图的遍历从「全图扫一遍」压回 500 毫秒以内。代价是阈值设高了会漏掉小概率但高价值的节点，阈值设低了图遍历膨胀，延迟先爆。</p>
+<p>这些概率来自历史故障传播记录的回归，<code>CALLS</code> 给到 0.9 是因为被调用方不可用时上游大多会出现失败，<code>NETWORK_TO</code> 只给 0.3 是因为跨机房链路抖动多数被重试吸收了。代价是每张拓扑都要单独校准，新上线服务没有历史数据只能先用默认值，前几次故障的影响报告要人工复核。</p>
+<p>阈值剪枝决定延迟和完整性的平衡。阈值设得高，图遍历只展开高概率路径，P99 能压在 500 毫秒以内；设得低，节点数膨胀，图查询先超时。阈值设得过高还会漏掉小概率但高价值的节点，比如概率 0.2 的核心交易库。工程上的折中是把 <code>impact_score</code> 而不是概率作为剪枝依据：一个节点即使传播概率低，只要业务关键性足够高，仍然值得展开一层。</p>
+<p>真实拓扑里有环。服务 A 同步调用 B，B 通过消息队列回写 A 的状态，或者两个服务共享同一个缓存集群，正向遍历很容易绕回已经访问过的节点。传播队列为每个节点维护已访问标记和当前最高得分，同一个节点被多条路径到达时取分数最高的一条继续展开，不把多条路径的得分累加：累加会让一个被十家上游共享的公共组件得分膨胀，Node 数没变，总分先失真。深度上限 10 跳之外不再展开，但仍然按 Level 3 的系数计入汇总，避免长链路被整段丢掉。</p>
 
-<h3 id="sec-3.2">3.2 业务影响评分：关键性权重与层级衰减</h3>
+<h3 id="sec-3.2">3.2 业务影响评分：五维加权与层级衰减</h3>
 
-<p>关键性评分把五个维度归一化后加权求和。业务层级 P0 到 P4 分别映射 1.0、0.8、0.6、0.4、0.2；用户量按日活做 [0,1] 归一化；收入影响按每分钟停机损失金额归一化；SLA 99.99% 取 1.0、99.9% 取 0.8、99% 取 0.6；可替代性分四档，从无替代的 1.0 到高替代的 0.1。</p>
-<p>拿到节点分之后，评分器把传播概率与层级衰减乘进去：直接邻居按 1.0 计，第二跳 0.8，第三跳及以后 0.6。汇总时以最高分节点为主、其余节点做加权补充，不做简单相加，避免一个故障牵连节点多就把总分推爆。汇总分数对应一档处置优先级：</p>
+<p>评分按固定顺序做四步：先算每个受影响节点的业务关键性分，再乘以该节点被实际影响的概率 <code>propagation_probability</code>，再按层级做衰减，Level 1 系数 1.0、Level 2 取 0.8、Level 3 及以后取 0.6，最后汇总成业务影响总分。汇总时以最高分节点为主、其余节点做加权补充，不做简单相加，避免牵连节点多就把总分推爆。</p>
+<div class="mermaid">flowchart LR
+  A["受影响节点"] --&gt; B["业务关键性分&lt;br/&gt;五维加权"]
+  B --&gt; C["乘以传播概率"]
+  C --&gt; D["按层级衰减&lt;br/&gt;L1 1.0 / L2 0.8 / L3+ 0.6"]
+  D --&gt; E["业务影响总分&lt;br/&gt;P0–P4 分级"]
+  E --&gt; F["决策时限与业务损失"]</div>
+<p>四步的顺序写死在代码里，配置只能调权重和系数。原因很实际：先乘概率再算关键性，会让低概率的核心节点被提前过滤，留下的是高概率的中等节点；先衰减再乘概率，第二跳的重要节点会被双重惩罚。顺序一变，同一份拓扑算出的总分就能差出一个等级，复盘时连是谁改的都不知道。</p>
+<p>总分对应五档业务影响等级，直接决定决策时限：</p>
 <table>
   <thead>
-    <tr><th scope="col">等级</th><th scope="col">分数范围</th><th scope="col">含义</th><th scope="col">决策时限</th></tr>
+    <tr><th scope="col">等级</th><th scope="col">分数区间</th><th scope="col">含义</th><th scope="col">决策时限</th></tr>
   </thead>
   <tbody>
       <tr><td>P0 灾难级</td><td>大于 0.9</td><td>核心业务完全中断，影响收入超过 100 万/分钟</td><td>立即处理</td></tr>
@@ -289,56 +332,86 @@
       <tr><td>P4 轻微级</td><td>小于 0.3</td><td>几乎无业务影响</td><td>按计划处理</td></tr>
   </tbody>
 </table>
+<p>示例报告里 8 个核心节点、最大深度 4 跳，业务影响总分 0.78，落在 P1 档，估算 MTTR 25 分钟，每分钟损失 35000 元。这组数字拼在一起，决策模块才能比较「花 10 分钟扩容」和「等 15 分钟观察」哪个更划算。</p>
+<p>节点在图上可能同时属于多条路径，层级取它被触达的最浅一层，关键性分只算一次。汇总时以最高分节点为主、其余节点做加权补充，主分封顶 1.0，这样 23 个节点里有 8 个核心节点和只有 1 个核心节点，总分能拉开差距，又不会被长尾节点的数量淹没。每次汇总同时输出 <code>business_impact_score</code> 和档位，档位给看板做颜色，分数给决策模块做优化目标，两者来自同一个数，不会出现一个系统说 P1、另一个系统说 P2 的情况。</p>
 
-<h3 id="sec-3.3">3.3 级联预测：四个触发条件与提前量</h3>
+<h3 id="sec-3.3">3.3 级联预测：四个阈值同时成立</h3>
 
-<p>级联判定靠四个条件同时成立，不靠猜。单节点故障率高于 80%、下游对该节点的依赖度高于 0.9、下游资源容量使用率高于 95%、上游故障到下游异常的时间间隔小于 5 分钟，四条同时命中才把下游节点列为级联候选。预测器输出 <code>cascade_risk</code>（HIGH/MEDIUM/LOW）、<code>predicted_cascade_nodes</code>、<code>predicted_cascade_depth</code>、<code>estimated_cascade_time_min</code> 和置信度。</p>
-<p>这份输出的价值在提前量。示例里级联风险为 HIGH，预测三个节点会在 8 到 12 分钟内被波及，置信度 0.79 到 0.82，附带的建议是立即扩容 <code>svc-004</code> 阻断扩散。早 8 分钟知道和晚 8 分钟知道，差别就在能不能在扩散之前把容量补上。代价是误报：四个阈值同时满足的情况很少，但一旦同时满足，实际扩散与否仍受流量和冷却策略影响，所以级联预测准确率基线只有 65%，目标 80%，并且这份结果只能作为预警推给告警系统和值班员，不能直接触发扩容。</p>
+<p>级联判定不靠模型猜，靠四个条件同时成立：单节点故障率高于 80%、下游对该节点的依赖度高于 0.9、下游资源容量使用率高于 95%、上游故障到下游异常的时间间隔小于 5 分钟。四条同时命中才把下游节点列为级联候选，预测器输出 <code>cascade_risk</code>（HIGH/MEDIUM/LOW）、<code>predicted_cascade_nodes</code>、<code>predicted_cascade_depth</code>、<code>estimated_cascade_time_min</code> 和 <code>confidence</code>。</p>
+<div class="mermaid">flowchart LR
+  A{"故障率高于 80%?"} --&gt;|是| B{"依赖度高于 0.9?"}
+  B --&gt;|是| C{"容量使用率高于 95%?"}
+  C --&gt;|是| D{"间隔少于 5 分钟?"}
+  D --&gt;|是| E["级联风险 HIGH"]
+  A --&gt;|否| F["不列为级联候选"]
+  B --&gt;|否| F
+  C --&gt;|否| F
+  D --&gt;|否| F
+  E --&gt; G["推送告警与值班员&lt;br/&gt;不触发自动扩容"]</div>
+<p>示例里级联风险为 HIGH，预测 3 个节点会在 8 到 12 分钟内被波及，置信度 0.79 到 0.82，附带的建议是立即扩容 <code>svc-004</code> 阻断扩散。这份输出的价值在提前量：早 8 分钟知道，还能在扩散前把容量补上；晚 8 分钟知道，只能事后救火。代价是误报率，四个阈值同时满足的情况不多，但实际是否扩散还受流量和冷却策略影响，所以级联预测准确率基线只有 65%，目标 80%。</p>
+<p>级联预测只能作为预警推给告警系统和值班员，不能直接触发扩容。这条边界原因很直接：预测的置信度上限摆在那里，自动扩容会改动生产资源，误报的代价由执行侧承担。预测结果里给建议可以，给动作不行，动作要经过智能决策和自动执行两道关。</p>
 
-<h3 id="sec-3.4">3.4 恢复时间估算：从历史六个月里找同类</h3>
+<h3 id="sec-3.4">3.4 恢复时间估算：历史基准加 XGBoost 修正</h3>
 
-<p>MTTR 估算用故障类型和节点类型两个维度去查历史基准，再用 XGBoost 对当前故障的额外因子做修正。早期方案给的历史基准来自过去六个月：Host 硬件故障平均 45 分钟，Service 软件崩溃 8 分钟，网络设备中断 20 分钟，Middleware 配置错误 5 分钟，Database 容量不足 15 分钟。估算结果带 <code>confidence</code> 和 <code>factors</code> 两个字段，前者表示这条估算有多可信，后者列出把时间拉长或缩短的因素，例如「回滚依赖人工审批」「该集群有热备」。</p>
-<p>估算最容易出的错是「同类不同难」：同样是 Service 软件崩溃，有健康检查和自动拉起机制的服务 8 分钟能恢复，没有的要靠值班员上机器手拉，实际可能要 25 分钟。所以估算器把节点的恢复能力配置也读进来，同时给出置信度，置信度低于阈值时在报告里标注「仅供参考」，不让下游把它当 SLA 承诺。</p>
+<p>MTTR 估算先用故障类型和节点类型查历史基准，再用 XGBoost 对当前故障的额外因子做修正。输入特征包括 <code>fault_type</code>、<code>fault_node_type</code>、<code>historical_avg</code>、<code>current_failure_count</code> 和节点恢复能力配置；输出是 <code>estimated_mttr_min</code>、<code>confidence</code>、<code>factors</code> 与 <code>historical_avg_min</code>。对多个受影响节点，报告取最慢恢复的核心节点作为整体 MTTR 的锚点，其余节点按层级做小幅加权。</p>
+<p>估算最容易出的错是「同类不同难」。同样是数据库容量不足，有只读副本的集群 15 分钟能切过去，单点的要停机扩容一小时。模型把依赖关系和恢复方式当成特征修正基准，<code>factors</code> 里写清原因，值班员看到「该库无只读副本」就知道估算值为什么比历史均值长。置信度低于阈值时，报告标注「仅供参考」，不进入 SLA 承诺字段。</p>
 
-<h3 id="sec-3.5">3.5 业务损失：把节点受影响换算成每分钟的钱</h3>
+<h3 id="sec-3.5">3.5 业务损失折算与分钟级滚动更新</h3>
 
-<p>LossEvaluator 把技术影响翻成业务语言。节点级影响乘以该节点的每分钟停机损失，得到 <code>business_loss_per_min</code>，再按分钟滚动累加，通过 <code>impact.business-loss.updated</code> 事件推给看板实时刷新。示例报告里，影响 23 个节点、8 个核心节点、最大深度 4 跳，业务影响分 0.78 落在 P1 档，估算 MTTR 25 分钟，每分钟损失 35000 元，级联风险 MEDIUM。</p>
-<p>损失估算的误差来源很明确：财务口径的损失是直接收入，不含品牌与客服成本；折算系数是财务和业务一起定的，不是模型算出来的。这一块宁可粗一点也要口径统一，因为决策、复盘、汇报三处引用的是同一份数字。业务损失估算准确率的基线为 70%，目标 85%，靠的是每次 P0/P1 故障结束后由财务核对实际数字，回填进模型。</p>
-<p>损失评估按分钟刷新，意味着它要能扛住长故障。一次持续两小时的 P1，<code>impact.business-loss.updated</code> 会推送一百二十次左右，每次都是累计值而不是增量值，下游消费端只做覆盖不做累加，避免网络重试把同一分钟算两次。若某分钟的数据源缺失，评估器沿用上一分钟的斜率外推并在报告里标记，不让看板上的曲线出现断点。</p>
+<p><code>LossEvaluator</code> 把技术影响翻成业务语言：节点级影响乘以该节点的每分钟停机损失，得到 <code>business_loss_per_min</code>，按分钟滚动累加，通过 <code>impact.business-loss.updated</code> 推给看板。示例里每分钟损失 35000 元，持续两小时的 P1 故障会推送一百二十次左右，每次都是累计值而不是增量值，消费端只做覆盖不做累加，避免网络重试把同一分钟算两次。</p>
+<p>缺失分钟的补法也要写死：某一分钟的数据源拿不到，评估器沿用上一分钟的斜率外推，在报告里标记该分钟为估算值，不让看板曲线出现断点，也不把 0 当成真实损失。业务损失估算准确率基线 70%，目标 85%，靠每次 P0/P1 故障结束后由财务核对实际数字回填模型；财务口径只算直接收入，不含品牌与客服成本，这和决策、复盘、汇报三处引用的是同一份数字。</p>
+<p>失败分支还有一个隐蔽点：损失评估依赖的财务台账如果按小时更新，而报告按分钟推送，后到的分钟级数据会覆盖先到的累计值。做法是给台账数据带版本，评估器只用版本更高的记录，版本没变时沿用上次结果并标记 <code>stale</code>。</p>
 
-<h2 id="seg-4">4. 工程落地与反思</h2>
+<h2 id="seg-4">4. 部署架构与性能指标</h2>
 
-<h3 id="sec-4.1">4.1 延迟预算：500 毫秒的同步计算与 1 秒的级联预测</h3>
+<h3 id="sec-4.1">4.1 K8s 部署拓扑与资源配置</h3>
 
-<p>决策模块在等这份报告，所以延迟是硬约束。gRPC 接口 <code>ComputeImpactScope</code> 要求 P99 小于 500 毫秒，<code>PredictCascade</code> 要求 P99 小于 1 秒，流式更新 <code>StreamImpactUpdate</code> 的延迟要低于 100 毫秒。实时计算由 3 个 Propagator Worker 并行承担，Impact Service 双副本主备，Redis 缓存相同节点的影响范围 5 分钟。</p>
-<p>500 毫秒里，图查询占大头。传播深度上限设为 10 跳，一次查询在 200 GB 的 Neo4j 拓扑上跑，超过深度就截断。缓存键用「故障节点 + 故障类型 + 拓扑版本」，拓扑一旦更新就整体失效，避免拿旧图算新影响。级联预测耗时长一些，放在异步链路里，结果通过 <code>impact.cascade.alert</code> 单独推送，不阻塞主报告返回。</p>
-<p>质量指标按两层盯。接口层看 P99 延迟小于 500 毫秒、级联预测延迟小于 1 秒、并发分析能力 50 个任务、可用率 99.9%；业务层看影响范围准确率从 78% 提到 90% 以上、MTTR 估算准确率从 75% 提到 85%、级联预测准确率从 65% 提到 80%、业务损失估算准确率从 70% 提到 85%。另有两项价值指标：故障决策效率提升 40%，级联故障预警覆盖率从 55% 提到 80%，业务损失减少 25%。这些数字是每季度复盘时用来判断这套系统值不值得继续投入的尺子，不承担宣传职能。</p>
+<p>影响分析在 Kubernetes 上以 StatefulSet 部署，对外只暴露 Impact Service，内部计算交给三个无状态 Worker，存储挂 Neo4j、Redis Cluster 和 Kafka：</p>
+<table>
+  <thead>
+    <tr><th scope="col">组件</th><th scope="col">副本数</th><th scope="col">CPU</th><th scope="col">内存</th><th scope="col">存储</th><th scope="col">职责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Impact Service</td><td>2（主备）</td><td>4 核</td><td>8 GB</td><td>——</td><td>接收分析请求、裁决策略</td></tr>
+      <tr><td>Propagator Worker</td><td>3（并行）</td><td>2 核</td><td>4 GB</td><td>——</td><td>正向传播与评分计算</td></tr>
+      <tr><td>CascadePredictor</td><td>2</td><td>4 核</td><td>8 GB</td><td>——</td><td>级联预测模型推理</td></tr>
+      <tr><td>Neo4j</td><td>1 主 + 2 从</td><td>8 核</td><td>32 GB</td><td>200 GB SSD</td><td>拓扑图查询</td></tr>
+      <tr><td>Redis Cluster</td><td>3 节点</td><td>2 核</td><td>8 GB</td><td>——</td><td>影响范围缓存</td></tr>
+  </tbody>
+</table>
+<p>Impact Service 双副本由 Kubernetes 做负载均衡，Propagator Worker 三个副本并行处理不同故障；CascadePredictor 支持 GPU，但默认用 CPU 推理，模型规模不大，瓶颈在图查询而不是矩阵运算。</p>
+<div class="mermaid">flowchart LR
+  KF["Kafka&lt;br/&gt;FaultContext"] --&gt; SVC["Impact Service x2"]
+  SVC --&gt; PW["Propagator Worker x3&lt;br/&gt;正向传播"]
+  SVC --&gt; CP["CascadePredictor x2&lt;br/&gt;级联预测"]
+  PW --&gt; NEO[("Neo4j 1主2从&lt;br/&gt;依赖图")]
+  PW --&gt; RD[("Redis Cluster x3&lt;br/&gt;影响范围缓存")]
+  SVC --&gt; OUT["看板 / 09 智能决策"]
+  CP --&gt; ALERT["impact.cascade.alert&lt;br/&gt;告警系统"]</div>
 
-<h3 id="sec-4.2">4.2 降级与失败路径：先给一份能用的，再补精确的</h3>
+<h3 id="sec-4.2">4.2 延迟预算、降级路径与模块可观测指标</h3>
 
-<p>主要降级点在三处。级联预测模型超时，直接退化为规则预测，按四个触发条件做布尔判断，结果精度下降但报告能按时返回。拓扑查询超时或图数据库不可用，退回上一次缓存的影响范围并标记 <code>stale: true</code>，同时给值班员一条「影响面可能不完整」的提示。业务损失的数据源拿不到，只输出节点影响与分级，损失字段留空并在看板标注待补。</p>
-<p>失败路径里最需要防的是静默错误。Kafka 事件 <code>impact.report.completed</code> 消费失败要重试并告警，不能丢；<code>impact.business-loss.updated</code> 高频推送，看板端要做幂等覆盖，避免旧的累计值把新的值盖掉。所有报告写入时带 <code>generated_at</code> 和拓扑版本，事后复盘可以直接对上是哪一版拓扑、哪一版权重算出的结果。</p>
+<p>延迟预算按接口拆开：<code>ComputeImpactScope</code> 的 P99 小于 500 毫秒，超 1 秒告警；<code>PredictCascade</code> 的 P99 小于 1 秒，超 3 秒告警；流式更新延迟小于 100 毫秒；并发分析能力 50 个任务，低于 20 告警；月度可用率目标 99.9%。500 毫秒里图查询占大头，传播深度上限设为 10 跳，单次查询在 200 GB 的 Neo4j 上跑，超过深度直接截断；级联预测耗时长，放异步链路，结果单独通过 <code>impact.cascade.alert</code> 推送，不阻塞主报告返回。</p>
+<p>降级顺序提前写死。级联预测模型超时，退化成四个阈值的规则判断，精度下降但报告按时返回；拓扑查询超时或 Neo4j 不可用，退回上一次缓存的影响范围并标记 <code>stale: true</code>，同时给值班员「影响面可能不完整」的提示；损失数据源缺失，只输出节点影响与分级，损失字段留空并在看板标「待补」。三条降级路径的共同原则是：宁可报告带缺口，也不让决策模块超时无输入。</p>
+<p>模块自身的可观测指标分两层。接口层看 P99 延迟、级联预测延迟、最大传播深度、并发分析任务数和可用率；业务层看四个准确率：影响范围准确率从 78% 提到 90%、MTTR 估算准确率从 75% 提到 85%、级联预测准确率从 65% 提到 80%、业务损失估算准确率从 70% 提到 85%。另有三个价值指标：故障决策效率提升 40%，级联故障预警覆盖率从 55% 提到 80%，业务损失减少 25%。这些数字每季度复盘一次，用来判断模型和权重是否该重调，不承担宣传职能。</p>
+<p>把整个模块扩容 10 倍，最先撑不住的不是 Worker 数量，而是 Neo4j 的图查询和缓存失效风暴：拓扑更新一次，所有缓存键一起失效，几百个并发分析同时打向图库，P99 从 500 毫秒掉到秒级。工程上要提前做的是把热点故障节点的影响范围缓存更久，把拓扑版本号做成局部失效粒度而不是全量失效，Propagator Worker 按 incident 分片，避免同一时刻的多个根因抢同一个图查询连接。</p>
 
-<h3 id="sec-4.3">4.3 容量、成本与扩容先坏什么</h3>
+<h2 id="seg-5">5. 技术选型与演进取舍</h2>
 
-<p>影响分析的资源账在图上。Neo4j 配 1 主 2 从、8 核 32 GB、200 GB SSD；Propagator Worker 3 个，各 2 核 4 GB；CascadePredictor 2 个，各 4 核 8 GB；并发分析能力目标 50 个任务同时进行。把整个模块扩容 10 倍，最先撑不住的是图数据库查询和缓存失效风暴：拓扑更新一次，全部缓存键一起失效，几百个并发分析同时打向 Neo4j，P99 延迟会从 500 毫秒直接掉到秒级。</p>
-<p>工程上要提前做的准备是把热点故障节点的影响范围单独缓存更久、把拓扑版本号做成局部失效粒度，而不是全量失效；Propagator Worker 按故障 incident 分片，避免同一时刻的多个根因抢同一个图查询连接。级联预测模型扩展反而容易，推理实例无状态，加副本就行。</p>
-<p>部署上，Impact Service 双副本主备挂在 StatefulSet 上接收分析请求，Propagator Worker 三个副本并行处理不同故障，CascadePredictor 两个实例跑模型推理，Redis 集群三个节点缓存影响范围，Kafka 事件持久化后下游消费失败可重试。高可用里最关键的一条是「分析必须能返回」：模型挂了用规则，图库慢了用缓存并标注过期，损失算不出留白，整份报告宁可带缺口也不让决策模块超时无输入。</p>
+<h3 id="sec-5.1">5.1 选型取舍：图遍历、规则兜底与特征存储</h3>
 
-<h3 id="sec-4.4">4.4 哪些决定不可逆</h3>
+<p>传播引擎选 Neo4j 加 GDS 而不是关系库递归 CTE，原因在查询模式：正向传播要按边类型加权逐层遍历，还要在遍历过程中剪枝，图数据库的邻接表存储和 GDS 的路径算法能把这步压进几百毫秒；关系库做 10 跳递归查询，SQL 会随深度指数膨胀，200 GB 的图基本跑不动。代价是图数据库的运维成本和写入约束，所以拓扑写入归拓扑建模模块，影响分析只读，缓存层用 Redis 挡掉重复查询。</p>
+<p>级联预测用时序模型加规则兜底，而不是纯模型判断。四个阈值规则可解释、可回放，模型只在阈值组合给出的候选中做风险排序；模型超时了规则还在，整个模块不会因为一个模型服务挂掉而失能。业务损失评估没有上模型，直接用 <code>业务台账 × 影响概率</code> 的乘法公式，因为财务口径必须统一、可对账，模型给出的 0.83 置信度对财务没有意义。</p>
+<p>影响分析也没有把传播做成常驻的流式计算。一次故障的根因结论只在根因分析收敛时出现一次，后续更新来自拓扑变化和告警状态，频率远低于指标流；为这种低频分析常驻一份图计算拓扑，内存和运维成本都不划算。按需拉起图查询、把结果缓存 5 分钟，更贴近真实负载。真正需要流式处理的是影响更新的推送：节点状态、损失累计、级联风险各自按节奏发事件，由 Kafka 削峰，消费端按各自的需要订阅。</p>
 
-<p>业务关键性评分的权重口径、影响分级的阈值、每分钟损失的计算口径，这三样改动会同时影响决策、复盘报告和事故定责，属于牵一发动全身的决定，定版前应当拿过去半年的真实故障回放校验。传播概率、层级衰减系数、MTTR 基准值可以按季度用新数据重新拟合，属于可调参数，适合灰度调整。另一个不可逆的决定是影响报告的字段契约：一旦决策模块按 <code>business_impact_score</code> 和 <code>impact_level</code> 做分支判断，改字段名或改分档边界就等于改决策逻辑，必须走版本化。</p>
-<p>缓存与重算的边界也要提前定清楚。影响范围缓存 5 分钟，对一份持续半小时的故障意味着同一节点可能命中十次旧结果；如果拓扑在这 5 分钟内变了，这份旧结果就是错的。做法是让拓扑版本进缓存键，版本一变立刻重算，宁可多一次图查询，也不让值班员对着一张过期的红色拓扑图做决策。</p>
+<h3 id="sec-5.2">5.2 不可逆决定与演进方向</h3>
 
-<h2 id="seg-5">5. 总结：影响分析的终点是决策的输入</h2>
-
-<p>影响分析把「故障节点」变成「一份可以排序的影响清单」：正向传播给出范围，业务评分给出轻重，级联预测给出提前量，MTTR 估算给出时间预期，损失评估给出钱。五样东西凑在一起，决策模块才知道先救什么、值得花多大代价去救。没有这份报告，决策只能按告警级别拍脑袋；报告里少任何一个维度，决策的约束就缺一块。</p>
-<p>这套系统里最容易被高估的是模型，最容易被低估的是业务台账。传播概率、级联阈值、MTTR 基准都可以靠历史数据拟合出来，而业务层级、每分钟损失、SLA 档位这些字段往往散落在 CMDB、财务表格和合同文档里，口径不统一，再准的传播算法算出来的也是错账。所以上线前把业务权重数据打通，比多训练一个级联模型更值得排进 P0 清单。</p>
-<p>这个模块最值得守住的纪律是「只评估、不决策」。它能在级联风险高时给出预警，能在报告里写清楚估算置信度，能把损失口径交给财务统一，但不替决策选动作，也不替值班员下结论。预测本身有误差，影响范围准确率从 78% 走到 90%、MTTR 估算准确率从 75% 走到 85%、级联预测准确率从 65% 走到 80%，靠的是每次故障后拿实际影响清单回填校准，而不是一次把模型调到完美。</p>
+<p>业务关键性评分的五个权重、影响分级的分数阈值、每分钟损失的计算口径，这三样改动会同时影响决策排序、复盘报告和事故定责，属于牵一发动全身的决定，定版前应当拿过去半年的真实故障回放校验。传播概率、层级衰减系数、MTTR 历史基准可以按季度用新数据重新拟合，属于可调参数。另一个不可逆的决定是影响报告的字段契约：决策模块一旦按 <code>business_impact_score</code> 和 <code>impact_level</code> 做分支判断，改字段名或分档边界就等于改决策逻辑，必须走版本化。</p>
+<p>演进方向集中在三件事。拓扑补边要从人工复盘驱动转向自动校准：每次故障后用真实受影响清单对比预测清单，偏差集中在哪些边、哪些业务权重，形成回归样本喂给传播概率的拟合。级联预测要从单次阈值判断走向短时窗口预测，把未来 5 到 15 分钟的扩散路径提前算出来，而不是等第二步告警出现。影响报告要从静态快照走向事件流，节点影响、损失、级联风险各自按频率更新，决策模块订阅增量而不是轮询整份报告。</p>
 <blockquote>
-  <p>你们这次故障的影响面报告，事后拿去和实际受影响的业务清单对过吗？偏差集中在漏算的那几条拓扑边，还是业务权重本身就不准？</p>
+  <p>你们现在的故障影响面，事后拿真实受影响的清单对过吗？偏差主要落在拓扑里漏掉的那几条边，还是业务权重本身就对不上？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 现场：到底有多少业务在受影响</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 告警里写着服务名，没人说得出业务损失</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 两个方向的误判：范围放大与漏算级联</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 依赖矩阵里缺的那条边</a><a class="reading-toc-link level-2" href="#seg-2">2. 核心架构设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 五个子模块与一条数据链路</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 影响节点与汇总报告的数据契约</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 三层评分各自管一段</a><a class="reading-toc-link level-3" href="#sec-2.4">2.4 模块边界：只评估，不决策</a><a class="reading-toc-link level-2" href="#seg-3">3. 关键机制拆解</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 正向传播：边类型决定传播概率</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 业务影响评分：关键性权重与层级衰减</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 级联预测：四个触发条件与提前量</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 恢复时间估算：从历史六个月里找同类</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 业务损失：把节点受影响换算成每分钟的钱</a><a class="reading-toc-link level-2" href="#seg-4">4. 工程落地与反思</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 延迟预算：500 毫秒的同步计算与 1 秒的级联预测</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 降级与失败路径：先给一份能用的，再补精确的</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 容量、成本与扩容先坏什么</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4 哪些决定不可逆</a><a class="reading-toc-link level-2" href="#seg-5">5. 总结：影响分析的终点是决策的输入</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 五个子模块与计算职责的切分</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 输入契约：根因结论、故障类型与拓扑版本</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 三组对外接口：同步查询、实时计算与异步事件</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 影响节点与汇总报告的字段</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 业务关键性评分与 MTTR 估算模型</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 存储分工：拓扑图、结果缓存与报告落库</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 正向传播：边类型、传播概率与剪枝阈值</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 业务影响评分：五维加权与层级衰减</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 级联预测：四个阈值同时成立</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 恢复时间估算：历史基准加 XGBoost 修正</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 业务损失折算与分钟级滚动更新</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 K8s 部署拓扑与资源配置</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟预算、降级路径与模块可观测指标</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 选型取舍：图遍历、规则兜底与特征存储</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆决定与演进方向</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-02-07-root-cause/"><small>← 上一篇</small><span>模块 07 · 根因分析</span></a></div><div><a href="/2026/06/13/observable-ops-02-09-decision/"><small>下一篇 →</small><span>模块 09 · 智能决策</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>
