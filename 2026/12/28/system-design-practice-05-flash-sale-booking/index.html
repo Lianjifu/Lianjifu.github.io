@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>业务系统实战 05 · 扛住秒杀与订票的瞬时并发 | 系统设计实战手记</title>
-  <meta name="description" content="一次真实秒杀事故的复盘：DB 条件扣减加分布式锁为什么在 80 万 QPS 下崩溃，以及库存、座位与回补链路是怎么一步步改出来的。">
+  <title>业务系统设计 05 · 扛住秒杀与订票的瞬时并发 | 系统设计实战手记</title>
+  <meta name="description" content="10 万件库存在 80 万 QPS 的入口峰值里怎么做到零超卖：秒杀的一维库存与订票的二维座位共用预扣、排队、回补与对账这条链路。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="业务系统实战 05 · 扛住秒杀与订票的瞬时并发">
+  <meta property="og:title" content="业务系统设计 05 · 扛住秒杀与订票的瞬时并发">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-practice-05-flash-sale-booking/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="一次真实秒杀事故的复盘：DB 条件扣减加分布式锁为什么在 80 万 QPS 下崩溃，以及库存、座位与回补链路是怎么一步步改出来的。">
+  <meta property="og:description" content="10 万件库存在 80 万 QPS 的入口峰值里怎么做到零超卖：秒杀的一维库存与订票的二维座位共用预扣、排队、回补与对账这条链路。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -197,7 +197,7 @@
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
-      <span class="article-kicker">业务系统实战 05 ·</span>
+      <span class="article-kicker">业务系统设计 05 ·</span>
       <h1 class="post-title" itemprop="name headline">扛住秒杀与订票的瞬时并发</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
@@ -207,20 +207,17 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p><strong>引言</strong>：那年大促，10 万件库存，1000 万人预约，开抢第 12 秒数据库连接池打满，第 32 秒监控报出 37 单超卖，客服电话在同一分钟被打爆。</p>
-  <p>事后复盘，技术方案本身没有写错，错的是三笔账：把参与人数当成了 QPS，把 CDN 当成了动态请求的挡箭牌，把分布式锁当成了不超卖的保证。这一篇按那次事故的排查顺序写：先看现场，再看第一版方案死在哪，然后一次只解一个瓶颈，最后把库存、座位与回补三条链路拼回一张图。</p>
-  <p>秒杀和订票共用「有限资源、瞬时高并发、不能超卖」这组约束，但一个是一维库存，一个是二维座位；一个错一次是赔钱，一个错一次是两个人拿着同一张票上车。</p>
+  <p>那年大促，10 万件库存、每人限购 1 件，1000 万人预约。开抢第 12 秒数据库连接池打满，第 32 秒监控报出 37 单超卖，客服电话在同一分钟响成一片。</p>
+  <p>复盘时发现方案每一行代码都没写错，错在三笔账：把参与人数当成 QPS，把 CDN 当成动态请求的挡箭牌，把分布式锁当成不超卖的保证。压测跑到 5000 QPS 时一切平稳，真实入口峰值却是 80 万 QPS。</p>
+  <p>秒杀和订票共享「有限资源、瞬时高并发、结果不能错」这组约束。一个是 10 万件的一维数量，一个是 2000 车次乘 1200 座的二维座位；一个是多卖一件就赔钱赔舆情，一个是同座两人上不了车。</p>
 </blockquote>
 
-<h2 id="sdp-05-1-事故现场-10-万件库存-80-万-qps-砸进来">5.1 事故现场：10 万件库存，80 万 QPS 砸进来</h2>
+<h2 id="sdp-05-1-题目与边界-10-万件库存与-80-万-qps">1. 题目与边界：10 万件库存与 80 万 QPS</h2>
 
-<p>活动规则很简单：10 万件商品，每人限购 1 件，晚上八点开抢。预约人数 1000 万，运营给出的预期是「八成用户会在开抢后十秒内点按钮」。</p>
-<p>第一版方案是最容易想到的那一版：数据库库存表加 <code>count &gt;= 1</code> 条件更新，外面套一层 Redis 分布式锁，抢购接口同步扣减、同步建单，扣成功再发短信。压测环境跑 5000 QPS 很稳，团队判断「大促当天最多十万 QPS，加机器就行」。</p>
-<p>真实峰值是入口 80 万 QPS。请求在网关堆了十几秒，数据库连接池先耗尽，随后锁的过期时间开始生效：业务还没执行完，锁已经释放，第二个请求进来读到同一个库存值。check-then-act 的竞态在 32 秒里卖出了 37 件不存在的商品。</p>
-<blockquote>
-  <p>超卖不是「多卖了几件」，是履约失败、赔偿和舆情三件事同时发生。少卖只是少赚。两者的代价不对称，这决定了后面所有取舍的方向：宁可少卖，不可超卖。</p>
-</blockquote>
-<p>秒杀和订票经常被放在一起讲，因为它们都受同一组约束：有限资源、瞬时高并发、结果必须正确。但资源形态和失败代价完全不同。</p>
+<h3 id="sdp-05-1-1-事故现场与两种资源模型">1.1 事故现场与两种资源模型</h3>
+
+<p>活动规则很直白：晚上八点开抢，10 万件商品，每人限购 1 件，预约人数 1000 万，运营预期八成用户会在开抢后十秒内点按钮。第一版用数据库库存表加 <code>count &gt;= 1</code> 条件更新，外面套一层 Redis 分布式锁，抢购接口同步扣减、同步建单，扣成功再发短信。</p>
+<p>请求在网关堆了十几秒，数据库连接池先耗尽，随后锁的过期时间生效：业务还没执行完锁已经释放，第二个请求进来读到同一个库存值。check-then-act 的竞态在 32 秒里卖出了 37 件不存在的商品。超卖意味着履约失败、赔偿和舆情同时发生，少卖只是少赚，两者的代价完全不对称。</p>
 <table>
   <thead>
     <tr><th scope="col">维度</th><th scope="col">秒杀</th><th scope="col">订票</th></tr>
@@ -229,92 +226,117 @@
       <tr><td>资源形态</td><td>一维数量库存</td><td>二维座位加乘车区间</td></tr>
       <tr><td>流量形态</td><td>秒级脉冲</td><td>分钟到小时的持续高峰</td></tr>
       <tr><td>预占</td><td>一般没有，扣减即占</td><td>必须有，15 分钟未支付释放</td></tr>
-      <tr><td>状态机</td><td>待支付 → 已支付 → 完成</td><td>待支付 → 已支付 → 已出票 → 已使用或退改</td></tr>
+      <tr><td>状态机</td><td>待支付、已支付、完成</td><td>待支付、已支付、已出票、已使用或退改</td></tr>
+      <tr><td>参与规模</td><td>1000 万人</td><td>日查询 5000 万次</td></tr>
+      <tr><td>峰值</td><td>开抢 10 秒 800 万请求，入口 80 万 QPS</td><td>放票瞬时查询 10 万 QPS，锁座 1 万 QPS</td></tr>
+      <tr><td>资源</td><td>10 万件库存</td><td>2000 车次乘 1200 座</td></tr>
+      <tr><td>公平性</td><td>先到先得加限购</td><td>先到先得加实名加排队</td></tr>
       <tr><td>错一次的后果</td><td>超卖，赔钱赔舆情</td><td>重复占座，两个人上不了车</td></tr>
   </tbody>
 </table>
-<p>本篇把两种模型并排写。秒杀的主线是「如何让绝大多数注定失败的请求尽早失败」，订票的主线是「如何让同一座位在重叠区间上不被重复占用」。两条主线的汇合点是：库存与座位都必须有一个不可绕过的事实源，缓存和位图只能是投影。</p>
-<p><strong>系统边界</strong>也在一开始就划清楚：活动配置、库存预热、限流风控、下单支付、座位预占、对账补偿在范围内；商品主数据、供应链、账号安全、支付渠道、铁路调度在范围外。边界外的能力可以外采，边界内的库存模型、订单状态机与预占回补必须自建，因为它们和自家活动规则强耦合。</p>
-<p><strong>SLO 不写成「高可用」这种形容词</strong>，而是几条硬线：超卖数为 0，抢购接口 P99 小于 200ms，下单结果 5 秒内可见，核心链路可用性 99.95%，库存最终一致窗口小于 5 分钟。超卖是硬约束，不能用百分比衡量；「99.99% 的请求不超卖」在业务上等于没有承诺。</p>
+<p>秒杀的主线是让绝大多数注定失败的请求尽早失败，订票的主线是让同一座位在重叠区间上不被重复占用。两条主线的汇合点是库存与座位都必须有一个绕不过去的事实源，缓存和位图只是投影。</p>
 
-<h2 id="sdp-05-2-第一版为什么不行-三笔账全算错了">5.2 第一版为什么不行：三笔账全算错了</h2>
+<h3 id="sdp-05-1-2-边界-slo-与正确性排序">1.2 边界、SLO 与正确性排序</h3>
 
-<p>事故之后我们把监控、网关日志和数据库慢查询摆在一起，发现问题不是某一个组件性能不够，而是三个前提从一开始就错了。</p>
-<p><strong>第一笔账：把参与人数当成了 QPS。</strong> 1000 万人参与，不等于 1000 万 QPS。真正的入口峰值是「参与人数 × 开抢后十秒内的点击比例 ÷ 10 秒」，也就是 1000 万 × 80% ÷ 10 ≈ 80 万 QPS。这个数字再经过网关限流、风控、售罄标记三道闸，落到 Redis 的只有 15 万 QPS，落到数据库的只有 10 万次写。第一版按 10 万 QPS 做容量规划，等于把上游请求数当成了后端负载。</p>
-<p><strong>第二笔账：把 CDN 当成了所有流量的挡箭牌。</strong> 静态资源三千万次请求，CDN 能挡掉 99%；活动页浏览一千万次，CDN 也能挡。但用户点「抢购」按钮发出的是动态 API 请求，CDN 一次都挡不住。把这两类流量混在一起，会得出「源站只剩五万 QPS」的错误结论，而源站实际要独立扛住 80 万 QPS 的动态入口。</p>
-<p><strong>第三笔账：把分布式锁当成了正确性保证。</strong> 锁会超时，业务可能还没跑完；网络分区时两个客户端可能同时认为自己持有锁；释放时还可能误删别人的锁。锁只能降低冲突概率，不能保证不超卖。正确性必须落在原子扣减、条件更新或唯一约束上。</p>
-<p>把这三笔账摊开之后，这一题的核心矛盾才露出来：瞬时流量、有限资源与下游承载能力三者极端不匹配。</p>
-<pre><code>瞬时请求量  &gt;&gt;  库存量          → 绝大多数请求注定失败，必须快速失败
-瞬时请求量  &gt;&gt;  下游承载能力    → 必须削峰或拒绝，不能全部透传
-有效购买请求 &gt;&gt; 真实用户数      → 必须防刷与限购，否则黄牛通吃</code></pre>
-<p>由此得到四条贯穿全篇的原则。第一，宁可少卖，不可超卖。第二，正确性靠原子操作与约束，不靠锁。第三，先失败得快，再失败得准——漏斗的价值是让注定失败的请求尽早失败，而不是让所有请求都成功。第四，Redis 扣的是预留份额，不是真实库存；没有对账就没有可信的库存。</p>
-<p>第一版还犯了几个具体的设计错误，它们后来都变成了独立的护栏：</p>
-<table>
-  <thead>
-    <tr><th scope="col">错误</th><th scope="col">当时的想法</th><th scope="col">实际后果</th><th scope="col">后来的做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>同步扣减再同步建单</td><td>链路短，结果实时</td><td>数据库被瞬时写打穿</td><td>Redis 预扣，MQ 异步建单，DB 条件扣减兜底</td></tr>
-      <tr><td>只用 Redis 计数</td><td>快，扛得住</td><td>主从切换丢数据就超卖</td><td>Redis 只做投影，DB 是事实源</td></tr>
-      <tr><td>锁超时设 3 秒</td><td>防止死锁</td><td>业务没跑完锁就释放</td><td>锁只做辅助，正确性靠条件更新</td></tr>
-      <tr><td>没有库存流水</td><td>订单表够用</td><td>超卖后查不出哪一笔多扣</td><td>每次扣减与回补都写流水</td></tr>
-      <tr><td>没有对账</td><td>觉得异步链路不会错</td><td>Redis 与 DB 偏差越滚越大</td><td>分钟级对账，偏差以 DB 为准</td></tr>
-  </tbody>
-</table>
-<p><strong>正确性优先级</strong>只有一条线：不超卖 &gt; 不重复 &gt; 不少卖 &gt; 低延迟 &gt; 高吞吐。故障时如果无法同时满足，先牺牲吞吐和延迟，再考虑少卖，绝不超卖。这条线不是口号，它决定了降级顺序：Redis 挂了就降级到 DB 条件扣减加强限流，宁可让一部分人买不到，也不能让库存账出错。</p>
+<p>活动配置、库存预热、限流风控、下单支付、座位预占、对账补偿都在范围内；商品主数据、供应链、账号安全、支付渠道、铁路调度在范围外。边界外的能力可以外采，边界内的库存模型、订单状态机与预占回补必须自建，它们和自家活动规则强耦合。</p>
+<p>SLO 写成硬线：超卖数为 0，抢购接口 P99 小于 200ms，下单结果 5 秒内可见，核心链路可用性 99.95%，库存最终一致窗口小于 5 分钟。超卖不能用百分比衡量，「99.99% 的请求不超卖」在业务上等于没有承诺。优先级排成一条线：不超卖 &gt; 不重复 &gt; 不少卖 &gt; 低延迟 &gt; 高吞吐，故障时先牺牲吞吐与延迟，实在保不住再接受少卖。</p>
 
-<h2 id="sdp-05-3-演进-一次只解一个瓶颈">5.3 演进：一次只解一个瓶颈</h2>
+<h3 id="sdp-05-1-3-七项改不动的决策">1.3 七项改不动的决策</h3>
 
-<p>事故后的改造没有推倒重来，而是按「哪一层先坏、就先修哪一层」的顺序推进。每一轮只改一个瓶颈，改完压测，再决定下一轮。</p>
-
-<h3 id="sdp-05-3-1-先把题定死-七个不能再改的锚点">5.3.1 先把题定死：七个不能再改的锚点</h3>
-
-<p>返工最贵的地方不是代码，是那些上线后再改就要停机迁移、数据重灌、全量对账的决策。这一题有七个：</p>
+<p>上线后再改就要停机迁移、数据重灌或全量对账的选择有七项：</p>
 <table>
   <thead>
     <tr><th scope="col">决策</th><th scope="col">为什么改不动</th></tr>
   </thead>
   <tbody>
-      <tr><td>库存模型（整段扣减、分段扣减、令牌）</td><td>预热脚本、Redis 键名、分段路由、已购集合全部依赖它</td></tr>
+      <tr><td>库存模型：整段扣减、分段扣减或令牌</td><td>预热脚本、Redis 键名、分段路由、已购集合全部依赖它</td></tr>
       <tr><td>预扣还是直接扣</td><td>决定同步与异步边界、是否引入 MQ、订单唯一键的语义</td></tr>
-      <tr><td>座位表示（位图、区间计数、区段计数）</td><td>锁座、释放、退改、对账都建立在同一套表示上</td></tr>
+      <tr><td>座位表示：位图、区间计数或区段计数</td><td>锁座、释放、退改、对账都建立在这一套表示上</td></tr>
       <tr><td>MQ 分区键</td><td>决定同一用户或同一活动的顺序保证与消费并行度</td></tr>
-      <tr><td>订单唯一键（<code>user_id + activity_id</code>）</td><td>已购判定、限购、幂等三处共用它</td></tr>
+      <tr><td>订单唯一键 <code>user_id + activity_id</code></td><td>已购判定、限购、幂等三处共用它</td></tr>
       <tr><td>订单状态机的跃迁语义</td><td>幂等、回补、对账全部按状态判断</td></tr>
-      <tr><td>支付幂等键（<code>biz_order_no</code>）</td><td>支付回调、退款、出票共用它</td></tr>
+      <tr><td>支付幂等键 <code>biz_order_no</code></td><td>支付回调、退款、出票共用它</td></tr>
   </tbody>
 </table>
-<p>这七项属于单向门，决策时要多评审、做原型、留迁移方案。分段数、限流阈值、页面样式、MQ 批量大小属于双向门，可以快速试错。第一版的事故里，库存模型和「预扣还是直接扣」两项都选错了，所以后面不是优化，是迁移。</p>
+<p>这七项属于单向门，评审时多花时间做原型和迁移预案；分段数、限流阈值、页面样式、MQ 批量大小属于双向门，可以快速试错。第一版把库存模型和「预扣还是直接扣」都选错了，后面做的就已经是迁移。</p>
 
-<h3 id="sdp-05-3-2-收敛顺序-先定题-再谈组件">5.3.2 收敛顺序：先定题，再谈组件</h3>
+<h2 id="sdp-05-2-核心矛盾与容量账-三笔算错的账">2. 核心矛盾与容量账：三笔算错的账</h2>
 
-<p>改造按 S0 到 S4 的顺序收敛，每一步都要产出一个可以被质疑的结论，而不是罗列组件。</p>
-<pre><code>S0 定题（锚点 + 不可逆清单）
-   → Scenario 定峰值、库存、公平性要求
-      → Service 定同步/异步边界与失败语义
-         → Storage 定库存、订单、座位的存储与一致性
-            → Scale 定分层削峰、分片、降级</code></pre>
+<h3 id="sdp-05-2-1-三笔账指向同一个矛盾">2.1 三笔账指向同一个矛盾</h3>
 
-<h3 id="sdp-05-3-3-场景与规模-先把数字钉死">5.3.3 场景与规模：先把数字钉死</h3>
+<p>流量估算的第一笔账把参与人数当成了 QPS。1000 万人参与不等于 1000 万 QPS，入口峰值是「参与人数乘开抢后十秒内的点击比例除以 10 秒」，即 1000 万 × 80% ÷ 10 ≈ 80 万 QPS。这个数经过网关限流、风控、售罄标记三道闸，落到 Redis 的只有 15 万 QPS，落到数据库的只有 10 万次写。</p>
+<p>第二笔账把 CDN 当成了所有流量的挡箭牌。静态资源 3000 万次请求，CDN 挡掉 99%；活动页浏览 1000 万次，CDN 也能挡。用户点下「抢购」按钮发出的却是动态 API 请求，CDN 一次都挡不住。两类流量混在一起算，会得出「源站只剩五万 QPS」的错误结论，源站实际要独立扛住 80 万 QPS 的动态入口。</p>
+<p>第三笔账把分布式锁当成了正确性保证。锁会超时，网络分区时两个客户端可能同时认为自己持有锁，释放时还可能误删别人的锁。锁只能降低冲突概率，正确性必须落在原子扣减、条件更新或唯一约束上。</p>
+<pre><code class="language-text">瞬时请求量  &gt;&gt;  库存量          → 绝大多数请求注定失败，必须快速失败
+瞬时请求量  &gt;&gt;  下游承载能力    → 必须削峰或拒绝，不能全部透传
+有效购买请求 &gt;&gt; 真实用户数      → 必须防刷与限购，否则黄牛通吃</code></pre>
+<p>四条原则由此立住：宁可少卖，不可超卖；正确性靠原子操作与约束；先失败得快，再失败得准；Redis 扣的是预留份额，真实库存只在数据库。</p>
 
+<h3 id="sdp-05-2-2-五层漏斗与各层放行量">2.2 五层漏斗与各层放行量</h3>
+
+<p>改造后的主链路是一条五层漏斗，每一层只放行下一层接得住的量。第四层性价比最高：本地售罄标记与 Redis 预校验成本几乎为零，却能挡掉一半流量。</p>
+<pre><code class="language-text">① CDN 与静态页       挡掉 99% 的静态资源与页面浏览流量
+② 网关限流与风控     挡掉超量与恶意请求
+③ 本地加 Redis 预校验 售罄标记、重复请求快速失败
+④ Redis Lua 原子预扣  决定谁能买到
+⑤ MQ 加 DB           削峰、异步落库、最终一致</code></pre>
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">秒杀</th><th scope="col">订票</th></tr>
+    <tr><th scope="col">层</th><th scope="col">放行量</th><th scope="col">手段</th></tr>
   </thead>
   <tbody>
-      <tr><td>参与规模</td><td>1000 万人</td><td>日查询 5000 万次</td></tr>
-      <tr><td>峰值</td><td>开抢 10 秒 800 万请求，入口 80 万 QPS</td><td>放票瞬时查询 10 万 QPS、锁座 1 万 QPS</td></tr>
-      <tr><td>资源</td><td>10 万件库存</td><td>2000 车次 × 1200 座</td></tr>
-      <tr><td>窗口</td><td>秒级</td><td>分钟到小时</td></tr>
-      <tr><td>公平性</td><td>先到先得加限购</td><td>先到先得加实名加排队</td></tr>
-      <tr><td>失败语义</td><td>快速失败，返回售罄或排队</td><td>锁座失败可重选，支付超时释放</td></tr>
+      <tr><td>静态资源</td><td>3000 万次，源站不到 1%</td><td>CDN</td></tr>
+      <tr><td>入口</td><td>80 万 QPS</td><td>客户端倒计时加按钮防抖</td></tr>
+      <tr><td>网关</td><td>50 万 QPS</td><td>多级限流，超限返回 429</td></tr>
+      <tr><td>风控与防重</td><td>30 万 QPS</td><td>实名、限购、设备指纹、行为模型</td></tr>
+      <tr><td>售罄标记</td><td>15 万 QPS</td><td>已售罄活动直接失败</td></tr>
+      <tr><td>Lua 预扣</td><td>成功 10 万，售罄 5 万</td><td>库存约束</td></tr>
+      <tr><td>MQ 与 DB</td><td>10 万条订单</td><td>异步落库</td></tr>
   </tbody>
 </table>
-<p>所有后续估算都以这张表为准。入口 80 万 QPS，经网关放行后 50 万，业务层承接 15 万。三个数字对应三层不同的机器，不能混着做容量规划。</p>
+<p>每一层的放行比例是业务决策，风控层放 30 万还是 40 万，取决于愿意牺牲多少转化来挡多少黄牛。每层都要有独立监控，某一层放行量异常下降往往比总量异常更早暴露问题。</p>
 
-<h3 id="sdp-05-3-4-服务怎么切-同步只做到预扣为止">5.3.4 服务怎么切：同步只做到预扣为止</h3>
+<h3 id="sdp-05-2-3-容量估算与三个数字">2.3 容量估算与三个数字</h3>
 
-<p>第一版把扣减、建单、发短信塞在一条同步链路里，这是数据库被打穿的直接原因。改造后服务边界按「用户是否在等」来切：</p>
+<p>按 1000 万人参与、开抢十秒内 800 万请求、库存 10 万件来算：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>静态资源请求</td><td>1000 万 × 3</td><td>3000 万次，CDN 承担 99%</td></tr>
+      <tr><td>入口抢购 API QPS</td><td>1000 万 × 80% ÷ 10 秒</td><td>80 万</td></tr>
+      <tr><td>网关放行</td><td>漏斗第二层</td><td>50 万</td></tr>
+      <tr><td>业务层承接</td><td>售罄标记之后</td><td>15 万</td></tr>
+      <tr><td>Redis 分片下限</td><td>15 万 ÷ 8 万每分片</td><td>至少 2 分片</td></tr>
+      <tr><td>Redis 分段数</td><td>按 50% 水位</td><td>4 段，单段约 3.75 万 QPS</td></tr>
+      <tr><td>预扣成功率上限</td><td>10 万 ÷ 150 万</td><td>约 6.7%</td></tr>
+      <tr><td>MQ 消息量</td><td>预扣成功数</td><td>10 万条</td></tr>
+      <tr><td>MQ 清空时间</td><td>10 万 ÷ 5000 每秒</td><td>约 20 秒</td></tr>
+      <tr><td>同步 DB 写</td><td>10 万 × 2 ÷ 3000 TPS</td><td>约 67 秒</td></tr>
+      <tr><td>入口带宽</td><td>80 万 × 1KB</td><td>约 800MB/s，约 6.4Gbps</td></tr>
+  </tbody>
+</table>
+<p>入口 80 万、网关 50 万、业务 15 万对应三层不同的机器，混在一起做容量规划会买多或买少。分段数按业务层 15 万计算，多出来的机器不会带来任何成交；入口带宽只由入口请求数与单请求大小决定，网关压缩与限流要在容量评审里单列。10 万件对 150 万次预扣请求，成功率上限就是 6.7%，把正常的售罄误判成系统故障，会在流量最高的一刻触发最贵的扩容。</p>
+<p>订票侧按 2000 车次、每车次 1200 座、锁座 1 万 QPS、成功率 10% 算：座位总量 240 万，锁座成功 60 万次，订单写入约 1000 TPS，位图每车次约 150 字节。一次成功预扣会引发多次下游写，Redis 扣减、MQ 投递、消费端订单插入、库存流水、索引更新、通知各一次，容量必须按 2 次同步数据库写加 2 次异步下游写来算。</p>
+
+<h2 id="sdp-05-3-架构与链路-同步只做到预扣与投递">3. 架构与链路：同步只做到预扣与投递</h2>
+
+<h3 id="sdp-05-3-1-主架构与同步异步边界">3.1 主架构与同步异步边界</h3>
+
+<div class="mermaid">flowchart LR
+  U["客户端"] --&gt; CDN["CDN 静态页"]
+  U --&gt; GW["API 网关"]
+  GW --&gt; SK["秒杀服务"]
+  SK --&gt; RD["Redis 分段库存"]
+  SK --&gt; MQ["MQ 削峰"]
+  MQ --&gt; OD["订单服务"]
+  OD --&gt; DB["MySQL 事实源"]
+  OD --&gt; DL["延迟消息"]
+  DL --&gt; INV["库存回补"]
+  OD --&gt; PAY["支付服务"]
+  OD --&gt; REC["对账补偿"]</div>
+<p>服务按调用方是否在等这一次返回切分。同步链路只做限购校验、库存预扣、投递消息三件事，建单、通知、写流水、更新报表、释放预占全部异步。</p>
 <table>
   <thead>
     <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th></tr>
@@ -330,12 +352,91 @@
       <tr><td>Risk Service</td><td>风控、限购、黑名单</td><td>同步加异步</td></tr>
   </tbody>
 </table>
-<p>同步链路只做三件事：限购校验、库存预扣、投递消息。建单、通知、写流水、更新报表、释放预占全部异步。判断标准很朴素：用户在等的、失败能立刻告诉他的、影响不超卖的，放同步；其余的都可以晚一点。</p>
-<p>核心 API 也围绕这个边界收敛：抢购接口返回排队凭证而不是订单号，查询接口只读，支付回调与锁座接口必须幂等。</p>
+<p>核心 API 围绕这条边界收敛：抢购接口返回排队凭证而不是订单号，查询接口只读，支付回调与锁座接口必须幂等。</p>
 
-<h3 id="sdp-05-3-5-数据放哪-事实源只能有一个">5.3.5 数据放哪：事实源只能有一个</h3>
+<h3 id="sdp-05-3-2-抢购预扣与异步建单时序">3.2 抢购预扣与异步建单时序</h3>
 
-<p>改造后最重要的一条纪律是区分事实源与投影。库存的真相在 MySQL 的 <code>stock</code> 表，Redis 里的库存、位图、售罄标记、排队区全部是投影。投影可以丢、可以重建、可以与事实源短暂不一致；事实源不能。</p>
+<div class="mermaid">sequenceDiagram
+  participant U as 用户
+  participant G as 网关
+  participant S as 秒杀服务
+  participant R as Redis
+  participant M as MQ
+  participant O as 订单服务
+  participant D as MySQL
+  U-&gt;&gt;G: POST /seckill
+  G-&gt;&gt;S: 限流后转发
+  S-&gt;&gt;R: Lua 查重 校验库存 扣减
+  R--&gt;&gt;S: 0 成功 或 -1 售罄 或 -2 重复
+  S-&gt;&gt;M: 投递预扣成功事件
+  S--&gt;&gt;U: 返回排队凭证
+  M-&gt;&gt;O: 消费事件
+  O-&gt;&gt;D: 幂等建单 条件扣减库存
+  D--&gt;&gt;O: 影响行数 1 或 0
+  O-&gt;&gt;M: 投递延迟消息 15 分钟
+  U-&gt;&gt;O: 轮询下单结果
+  O--&gt;&gt;U: 订单号或失败原因</div>
+<p>本地售罄标记先做快速失败，通过后 Lua 原子执行查重、校验库存、扣减、记录已购，成功则投递消息并返回排队凭证。脚本返回码固定为五个，客户端据此展示不同状态。</p>
+<table>
+  <thead>
+    <tr><th scope="col">返回</th><th scope="col">含义</th><th scope="col">客户端行为</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>0</td><td>预扣成功</td><td>展示排队中，轮询结果</td></tr>
+      <tr><td>-1</td><td>库存不足</td><td>展示售罄</td></tr>
+      <tr><td>-2</td><td>重复购买</td><td>展示已参与</td></tr>
+      <tr><td>-3</td><td>参数或活动无效</td><td>提示错误</td></tr>
+      <tr><td>-4</td><td>队列已满</td><td>提示稍后再试或转预约</td></tr>
+  </tbody>
+</table>
+<p>MQ 生产者开启确认，失败重试，本地消息表兜底；分区键用 <code>activity_id</code> 或 <code>user_id</code> 保证同一用户顺序；消费端以 <code>order_id</code> 或 <code>(user_id, activity_id)</code> 唯一键幂等；建单失败走重试、死信、落库失败回补与对账；消费能力按数据库承载设上限，必要时降速。</p>
+
+<h3 id="sdp-05-3-3-排队只解决顺序公平">3.3 排队只解决顺序公平</h3>
+
+<p>纯限流把超出的请求直接 429，用户只知道自己没抢到，分不清排在第 800 位还是第 8 位。虚拟排队把拒绝翻译成等待：请求取号，Lua 原子保证同一活动一人一号，返回 ticket 与当前位置；客户端轮询或长连接等待叫号；叫号服务按库存水位批量放行，放行后的请求进入预扣与投递。</p>
+<p>队列长度约等于放行速率乘以可接受等待时长，长度与库存的比值大约在 1 到 3 倍之间。库存 10 万却排 100 万人，意味着九成的人注定失败，白占连接、白耗内存。队列满了直接拒绝或降级为预约抽签，硬塞进去只会把等待变成超时，叫号服务不可用时降级为按时间片轮询放行。</p>
+<p>排队保证顺序公平，保证不了机会公平。黄牛用脚本在同一毫秒抢走大量号，靠实名、限购、设备指纹和行为风控拦截，排队本身不承担反黄牛职责。</p>
+
+<h3 id="sdp-05-3-4-订票的二维座位与订单状态机">3.4 订票的二维座位与订单状态机</h3>
+
+<p>座位承载的是一段乘车区间，同一座位在北京到济南、济南到上海两段行程里可以复用，库存维度因此变成车次乘区间乘席别，选座时必须检查该座位在所有重叠区间上是否冲突。</p>
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">做法</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>区间计数表</td><td><code>(train_id, from, to, seat_type, available)</code></td><td>查询简单</td><td>区间组合多，更新放大</td></tr>
+      <tr><td>座位位图加区间</td><td>每个座位记录已占区间</td><td>精确、可复用</td><td>查询与更新复杂</td></tr>
+      <tr><td>分段库存</td><td>把线路切成小区间分别计数</td><td>实现简单</td><td>跨段组合需校验</td></tr>
+  </tbody>
+</table>
+<p>余票查询读 Redis 快照，短 TTL，页面上的余票只是估算值，锁座时以实时校验为准。锁座先校验实名与限购，再用 Lua 检查位图、置位、写 ZSet 到期时间、返回 <code>hold_id</code>，最后写数据库预占记录，唯一约束兜底。</p>
+<pre><code class="language-text">-- KEYS[1] seatmap, KEYS[2] hold zset
+-- ARGV[1] seat_no, ARGV[2] expire_ts
+if redis.call('GETBIT', KEYS[1], ARGV[1]) == 1 then
+  return 0
+end
+redis.call('SETBIT', KEYS[1], ARGV[1], 1)
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+return 1</code></pre>
+<p>确认时先做支付回调幂等校验，再条件更新 <code>LOCKED</code> 到 <code>PAID</code>，移除 ZSet、保留位图、生成票号。释放前必须校验座位归属，避免误放他人座位；超时由定时任务扫描到期集合并检查订单状态。订单状态机把所有跃迁收进一条可校验的规则：</p>
+<div class="mermaid">stateDiagram-v2
+  [*] --&gt; CREATED
+  CREATED --&gt; LOCKED: 锁座成功
+  CREATED --&gt; CANCELLED: 用户取消
+  LOCKED --&gt; PAID: 支付成功
+  LOCKED --&gt; EXPIRED: 15 分钟未支付
+  PAID --&gt; TICKETED: 出票
+  TICKETED --&gt; USED: 核验使用
+  TICKETED --&gt; REFUNDING: 申请退票
+  REFUNDING --&gt; REFUNDED: 退款完成</div>
+<p>所有写操作都带 <code>WHERE status = ?</code>，重复事件不会造成非法跃迁。区间库存的三档做法里，按车次乘席别计数会少卖，按座位记录已占区间最精确但复杂，切区段计数复杂度居中；跨段校验失败时宁可拒绝，错误复用会导致两人同座，那是安全事故而不是少卖。</p>
+
+<h2 id="sdp-05-4-数据与接口-库存真相只在数据库">4. 数据与接口：库存真相只在数据库</h2>
+
+<h3 id="sdp-05-4-1-事实源-表结构与分片">4.1 事实源、表结构与分片</h3>
+
+<p>库存的真相在 MySQL 的 <code>stock</code> 表，订单真相在 <code>seckill_orders</code>，每次扣减与回补在 <code>stock_flow</code> 留一条流水。Redis 里的库存、已购集合、位图、售罄标记、排队区与预占到期集合全部是投影，可以丢、可以重建、可以与事实源短暂不一致。</p>
 <table>
   <thead>
     <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">角色</th></tr>
@@ -349,12 +450,11 @@
       <tr><td>库存流水</td><td>MySQL</td><td>事实源，每次扣减与回补一条</td></tr>
       <tr><td>座位占用与预占</td><td>MySQL</td><td>事实源，<code>hold_id</code> 唯一</td></tr>
       <tr><td>座位位图</td><td>Redis Bitmap</td><td>投影</td></tr>
-      <tr><td>预占到期 ZSet</td><td>Redis ZSet</td><td>投影，score 为过期时间</td></tr>
+      <tr><td>预占到期集合</td><td>Redis ZSet</td><td>投影，score 为过期时间</td></tr>
       <tr><td>支付流水</td><td>MySQL</td><td>事实源，<code>biz_order_no</code> 唯一</td></tr>
   </tbody>
 </table>
-<p>订单表与库存表的关键约束如下，唯一索引和版本号是后面所有补偿逻辑的地基：</p>
-<pre><code class="language-sql">CREATE TABLE seckill_orders (
+<pre><code class="language-text">CREATE TABLE seckill_orders (
   order_id     BIGINT PRIMARY KEY,
   user_id      BIGINT NOT NULL,
   activity_id  BIGINT NOT NULL,
@@ -382,62 +482,58 @@ CREATE TABLE stock_flow (
   created_at  BIGINT NOT NULL,
   UNIQUE KEY uk_order_reason (order_id, reason)
 );</code></pre>
-<p>分片键的选择同样是单向门。秒杀订单按 <code>user_id</code> 分片，因为查询主要按用户；库存按活动加段号分片，把热点拆开；座位按 <code>train_id</code> 分片，因为查询按车次。代价写在后面：按活动查全部订单要跨片，库存汇总要遍历所有段。</p>
+<p>分片键同样属于单向门：秒杀订单按 <code>user_id</code> 分片，库存按活动加段号分片，座位按 <code>train_id</code> 分片。代价也得写明，按活动查全部订单要跨片，库存汇总要遍历所有段，所以分段汇总与对账必须单独做。</p>
 
-<h3 id="sdp-05-3-6-扩展与兜底-每个动作都有触发阈值">5.3.6 扩展与兜底：每个动作都有触发阈值</h3>
+<h3 id="sdp-05-4-2-回补窗口-三种通道与对账">4.2 回补窗口、三种通道与对账</h3>
 
+<p>从 Redis 预扣成功到数据库条件扣减成功，中间有几秒到几十秒的窗口。窗口内三个数字并存：Redis 可用数最小，数据库可用数居中，真实可售数等于初始库存减已落库减待落库。数据库条件扣减是唯一的超卖防线，Redis 扣了而数据库扣失败的那一份必须在之后归还，否则就是少卖。</p>
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">手段</th><th scope="col">触发条件</th></tr>
+    <tr><th scope="col">类型</th><th scope="col">触发</th><th scope="col">幂等键</th><th scope="col">顺序保证</th></tr>
   </thead>
   <tbody>
-      <tr><td>流量</td><td>CDN、静态页、网关限流</td><td>入口 QPS 超过网关额定值的 80%</td></tr>
-      <tr><td>热点</td><td>库存分段、本地缓存、请求合并</td><td>单 key QPS 超过单分片能力的 50%</td></tr>
-      <tr><td>写</td><td>MQ 削峰、批量落库</td><td>Kafka lag 超过 60 秒，或消费速率低于生产速率</td></tr>
-      <tr><td>读</td><td>读写分离、缓存、位图</td><td>查询 QPS 超过单副本安全水位</td></tr>
-      <tr><td>分片</td><td>按活动、车次、用户分片</td><td>单库写入超过 5k TPS，或单表超过 1 亿行</td></tr>
-      <tr><td>降级</td><td>售罄快速失败、排队页、DB 兜底</td><td>Redis 错误率超过 1%，或预扣 P99 超过 100ms</td></tr>
-      <tr><td>多活</td><td>单元化、就近接入、区域配额</td><td>单地域承载不足，或容灾等级要求提升</td></tr>
+      <tr><td>落库失败回补</td><td>MQ 消费建单失败，或 DB 条件扣减失败</td><td><code>(order_id, 'DB_FAIL')</code></td><td>version CAS</td></tr>
+      <tr><td>超时未支付回补</td><td>延迟消息到期且订单仍为待支付</td><td><code>(order_id, 'TIMEOUT')</code></td><td>version CAS</td></tr>
+      <tr><td>对账修正回补</td><td>定时对账发现 Redis 与 DB 偏差</td><td><code>(activity_id, reconcile_seq)</code></td><td>停售窗口内批量修正</td></tr>
   </tbody>
 </table>
-<p>这张表的价值不在手段，在阈值。没有阈值的「持续优化」等于没有方案；涨到多少先坏哪里，决定了下一轮该先改什么。</p>
-
-<h3 id="sdp-05-3-7-五层漏斗-让注定失败的请求尽早失败">5.3.7 五层漏斗：让注定失败的请求尽早失败</h3>
-
-<p>改造后的主链路是一条五层漏斗，每一层只放行下一层能处理的量。</p>
-<pre><code>① CDN / 静态页       挡掉 99% 的静态资源与页面浏览流量
-② 网关限流 / 风控     挡掉超量与恶意请求
-③ 本地 + Redis 预校验 售罄标记、重复请求快速失败
-④ Redis Lua 原子预扣  决定谁能买到
-⑤ MQ + DB            削峰、异步落库、最终一致</code></pre>
-<p>按 1000 万人参与、80% 在十秒内点击来算，各层放行量如下：</p>
+<p>回补最常出的事故是超发，漏补反而少见。回补加一还没执行，新一轮扣减先执行，中间态库存比真实值大 1；回补再执行，库存比真实值大 2，超发就发生了，根因是回补与扣减并发时缺少顺序保证。version CAS 最常用，库存带版本号，回补时校验期望版本，失败重试；先 DB 后 Redis 加信号驱动允许短暂落后；只写流水交由对账修正代价是回补延迟到分钟级，少卖持续更久。</p>
+<p>回补有四条硬规则：必须条件更新，只回补未成交的预留；必须幂等，流水唯一键保证重复执行不生效；不得自动清除售罄标记；补偿本身不得造成超卖。超时关单的链路把这三条约束落到代码里：过期消息查订单状态，已支付或已取消直接结束，待支付条件更新为已取消，写 <code>(order_id,'TIMEOUT')</code> 流水，按 version CAS 恢复 DB 库存，异步回补 Redis，清理已购集合，售罄标记保持不动。</p>
+<p>对账与补偿给出最后一道防线，修正一律走上面三条回补通道，不另开旁路：</p>
 <table>
   <thead>
-    <tr><th scope="col">层</th><th scope="col">放行</th><th scope="col">手段</th></tr>
+    <tr><th scope="col">对账项</th><th scope="col">频率</th><th scope="col">处理</th></tr>
   </thead>
   <tbody>
-      <tr><td>静态资源</td><td>3000 万次，源站不到 1%</td><td>CDN</td></tr>
-      <tr><td>入口</td><td>80 万 QPS</td><td>客户端倒计时加按钮防抖</td></tr>
-      <tr><td>网关</td><td>50 万 QPS</td><td>多级限流，超限返回 429</td></tr>
-      <tr><td>风控与防重</td><td>30 万 QPS</td><td>实名、限购、设备指纹、行为模型</td></tr>
-      <tr><td>售罄标记</td><td>15 万 QPS</td><td>已售罄活动直接失败</td></tr>
-      <tr><td>Lua 预扣</td><td>成功 10 万，售罄 5 万</td><td>库存约束</td></tr>
-      <tr><td>MQ 与 DB</td><td>10 万条订单</td><td>异步落库</td></tr>
+      <tr><td>Redis 库存与 DB 库存</td><td>分钟级</td><td>以 DB 为准修正 Redis</td></tr>
+      <tr><td>订单数与扣减流水</td><td>小时级</td><td>补建订单或回补库存</td></tr>
+      <tr><td>支付流水与订单状态</td><td>分钟级</td><td>主动查询支付渠道</td></tr>
+      <tr><td>座位占用与订单</td><td>分钟级</td><td>释放无主占用</td></tr>
+      <tr><td>已售库存与出票数</td><td>天级</td><td>人工核查</td></tr>
+      <tr><td>分段库存总量与总配额</td><td>分钟级</td><td>段间不均时重路由或回收配额</td></tr>
   </tbody>
 </table>
-<p>漏斗设计有三个判断。每一层的放行比例是业务决策，不是技术参数：风控层放 30 万还是 40 万，取决于愿意牺牲多少转化来挡多少黄牛。第四层性价比最高：一个本地缓存判断挡掉一半流量，成本几乎为零。每一层都要有独立监控：某一层放行量异常下降，往往比总量异常更早暴露问题。</p>
-<blockquote>
-  <p>漏斗的目标不是让所有人都买到，而是让注定失败的人尽快知道结果。10 万件库存对 150 万次预扣请求，成功率上限就是 6.7%。把正常的售罄误判成系统故障，等于在流量最高的一刻去做最贵的扩容。</p>
-</blockquote>
 
-<h3 id="sdp-05-3-8-排队不是防黄牛-它只解决顺序公平">5.3.8 排队不是防黄牛：它只解决顺序公平</h3>
+<h3 id="sdp-05-4-3-幂等与核心接口">4.3 幂等与核心接口</h3>
 
-<p>纯限流把超出的请求直接 429，用户只知道自己没抢到，不知道排在第 800 位还是第 8 位。虚拟排队把拒绝翻译成等待，同时给用户位置感和预期。</p>
-<p>排队链路是：请求取号，Lua 原子保证同一活动一人一号，返回 ticket 与当前位置；客户端轮询或长连接等待叫号；叫号服务按库存水位批量放行；放行后的请求进入预扣与投递。</p>
-<p>三个问题必须在设计时回答。队列放多少人？容量约等于放行速率乘以可接受等待时长。队列长度和库存什么关系？大约是库存的 1 到 3 倍；库存 10 万却排 100 万人，意味着 90% 的人注定失败，白占连接、白耗内存、白拉高并发。队列满了怎么办？直接拒绝或降级为预约抽签，硬塞进去只会把等待变成超时。</p>
-<p>排队能保证顺序公平，保证不了机会公平。黄牛用脚本在同一毫秒抢走大量号，靠的是实名、限购、设备指纹和行为风控，不是排队本身。把排队当防黄牛手段，是这一题最常见的误解之一。</p>
+<p>抢购、查结果、取号、查排队位置、支付五个接口撑起主路径，写接口全部带幂等约束。幂等三件套是唯一索引、状态机与幂等 Token，分别防住重复提交、重复消费与重复回调，少一层就留下一种重复路径。</p>
+<table>
+  <thead>
+    <tr><th scope="col">层</th><th scope="col">方案</th><th scope="col">防住什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>接口</td><td>幂等 Token</td><td>同一次意图的多次提交</td></tr>
+      <tr><td>数据库</td><td>唯一索引</td><td>重复下单、重复支付</td></tr>
+      <tr><td>状态机</td><td>条件更新</td><td>非法状态跃迁</td></tr>
+      <tr><td>消息</td><td>去重表</td><td>重复消费</td></tr>
+      <tr><td>回补</td><td>流水唯一键</td><td>重复回补</td></tr>
+      <tr><td>排队</td><td>取号唯一</td><td>同一活动同一用户多号</td></tr>
+  </tbody>
+</table>
 
-<h3 id="sdp-05-3-9-库存扣减的六种写法-从-db-到分段">5.3.9 库存扣减的六种写法：从 DB 到分段</h3>
+<h2 id="sdp-05-5-取舍与兜底-六种扣减写法与回补顺序">5. 取舍与兜底：六种扣减写法与回补顺序</h2>
+
+<h3 id="sdp-05-5-1-库存扣减的六种写法">5.1 库存扣减的六种写法</h3>
 
 <table>
   <thead>
@@ -452,113 +548,29 @@ CREATE TABLE stock_flow (
       <tr><td>令牌或排队</td><td>入口受控</td><td>高</td><td>无</td><td>中</td><td>公平性要求高</td></tr>
   </tbody>
 </table>
-<p>最终真相永远在数据库条件扣减这一行：</p>
-<pre><code class="language-sql">UPDATE stock
+<p>最终真相始终落在数据库条件扣减这一行：</p>
+<pre><code class="language-text">UPDATE stock
 SET count = count - #{qty}, version = version + 1
 WHERE sku_id = #{skuId} AND count &gt;= #{qty};</code></pre>
-<p>影响行数为 0 就是库存不足。它不需要显式锁，靠数据库行锁与条件判断保证原子性。</p>
-<p>抗量的那一层是 Redis Lua。查重、校验库存、扣减、记录已购四步在一个脚本里完成，Redis 单线程执行，中间不会插入其他命令：</p>
-<pre><code class="language-lua">-- KEYS[1] stock key, KEYS[2] bought set
+<p>影响行数为 0 就是库存不足，不需要显式加锁，靠数据库行锁与条件判断保证原子性。抗量的那一层是 Redis Lua，查重、校验库存、扣减、记录已购四步在同一个脚本里完成，Redis 单线程执行，中间不会插入其他命令：</p>
+<pre><code class="language-text">-- KEYS[1] stock key, KEYS[2] bought set
 -- ARGV[1] user_id, ARGV[2] qty
 if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
-  return -2                      -- 重复购买
+  return -2
 end
 local stock = tonumber(redis.call('GET', KEYS[1]) or '-1')
 if stock &lt; tonumber(ARGV[2]) then
-  return -1                      -- 库存不足
+  return -1
 end
 redis.call('DECRBY', KEYS[1], ARGV[2])
 redis.call('SADD', KEYS[2], ARGV[1])
 return stock - tonumber(ARGV[2])</code></pre>
-<p>热点再往上走就是分段：<code>seg = hash(user_id) % N</code>，每段独立扣减，段内不超卖。代价是跨段可能少卖——某段售罄而其他段还有库存。优化手段是售罄段标记加请求重路由，或者用全局计数器兜底。分段不是免费的，它把「一个热点」变成「N 个热点加一套汇总逻辑」。</p>
-<p>为什么不能只用 Redis？因为 Redis 可能丢数据，因为 Redis 扣减成功不代表订单创建成功，因为 Redis 扣的是预留份额而不是真实库存。数据库条件扣减必须做最终兜底，Redis 只是加速层。</p>
+<p>热点再往上走就是分段：<code>seg = hash(user_id) % N</code>，每段独立扣减，段内不超卖。代价是某段售罄而其他段还有库存时少卖，优化手段是售罄段标记加请求重路由，或用全局计数器兜底。分段把一个热点拆成 N 个热点加一套汇总逻辑，汇总、重路由与对账的复杂度都要算进成本。</p>
+<p>Redis 扣减成功不代表订单创建成功，Redis 扣的也只是预留份额，所以数据库条件扣减必须做最终兜底。预热分四步：按分段结论写入 Redis 并设置与活动一致的 TTL，清空已购集合，校验 Redis 与 DB 库存一致，灰度打开活动开关。</p>
 
-<h3 id="sdp-05-3-10-预留窗口与三种回补-库存为什么会变多">5.3.10 预留窗口与三种回补：库存为什么会变多</h3>
+<h3 id="sdp-05-5-2-分布式锁与分布式事务的边界">5.2 分布式锁与分布式事务的边界</h3>
 
-<p>从 Redis 预扣成功到数据库条件扣减成功，中间有一段窗口，通常是几秒到几十秒。窗口内三个数字并存：Redis 可用数最小，数据库可用数居中，真实可售数等于初始库存减已落库减待落库。</p>
-<blockquote>
-  <p>数据库条件扣减是唯一的超卖防线。Redis 预扣成功不代表一定能卖；反过来，Redis 扣了但数据库扣失败时，那一份必须在之后被归还，否则就是少卖。</p>
-</blockquote>
-<p>回补分三种，触发条件、幂等键和并发风险都不同：</p>
-<table>
-  <thead>
-    <tr><th scope="col">类型</th><th scope="col">触发</th><th scope="col">幂等键</th><th scope="col">顺序保证</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>落库失败回补</td><td>MQ 消费建单失败，或 DB 条件扣减失败</td><td><code>(order_id, 'DB_FAIL')</code></td><td>version CAS</td></tr>
-      <tr><td>超时未支付回补</td><td>延迟消息到期且订单仍为待支付</td><td><code>(order_id, 'TIMEOUT')</code></td><td>version CAS</td></tr>
-      <tr><td>对账修正回补</td><td>定时对账发现 Redis 与 DB 偏差</td><td><code>(activity_id, reconcile_seq)</code></td><td>停售窗口内批量修正</td></tr>
-  </tbody>
-</table>
-<p>回补最容易出的问题不是漏补，是超发。回补加一还没执行，新一轮扣减先执行，中间态库存比真实值大 1；回补再执行，库存比真实值大 2，超发就发生了。根因是回补与扣减并发时缺少顺序保证。</p>
-<p>三种解法各有代价。version CAS 最常用：库存带版本号，回补时校验期望版本，失败重试。先 DB 后 Redis 加信号驱动，数据库先确认并写流水，Redis 的回补由信号驱动，允许短暂落后。只写流水、由对账修正 Redis，主链路不回补，代价是回补延迟到分钟级，少卖持续时间更长。</p>
-<p>回补有四条硬规则：必须条件更新，只回补未成交的预留；必须幂等，流水唯一键保证重复执行不生效；不得自动清除售罄标记；补偿本身不得造成超卖。第四条听起来像废话，但在「尽量不少卖」的压力下，最容易写出的就是一条会造成超卖的补偿逻辑。</p>
-<p>一次成功预扣会引发多次下游写：Redis 扣减一次，MQ 投递一条，消费端订单插入、库存流水、索引更新、通知各一次。算容量时必须按 2 次同步数据库写加 2 次异步下游写来算，不能按「一次下单一次写」算。</p>
-
-<h3 id="sdp-05-3-11-分布式事务-秒杀链路里没有-2pc-的位置">5.3.11 分布式事务：秒杀链路里没有 2PC 的位置</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">一致性</th><th scope="col">性能</th><th scope="col">侵入性</th><th scope="col">适用</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>2PC</td><td>强</td><td>低</td><td>中</td><td>跨库强一致，少用</td></tr>
-      <tr><td>TCC</td><td>强或最终</td><td>中</td><td>高</td><td>资金、库存，要写三个接口</td></tr>
-      <tr><td>Saga</td><td>最终</td><td>中</td><td>中</td><td>长流程编排</td></tr>
-      <tr><td>本地消息表</td><td>最终</td><td>高</td><td>低</td><td>业务落库加发消息</td></tr>
-      <tr><td>事务消息</td><td>最终</td><td>高</td><td>中</td><td>支持事务消息的 MQ</td></tr>
-  </tbody>
-</table>
-<p>Redis 预扣不是数据库事务，无法与订单落库放进同一个事务。所以这一题采用的是「预扣 → 可靠投递 → 幂等落库 → 失败回补 → 对账」的最终一致链路，而不是硬套 2PC。本地消息表负责生产侧的可靠投递：业务表与消息表在同一个本地事务里写，Relay 轮询未发送消息，投递成功后标记，消费端幂等处理，失败重试、进死信、最后对账。</p>
-
-<h3 id="sdp-05-3-12-幂等-重复路径不止一条">5.3.12 幂等：重复路径不止一条</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">层</th><th scope="col">方案</th><th scope="col">防住什么</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>接口</td><td>幂等 Token</td><td>同一次意图的多次提交</td></tr>
-      <tr><td>数据库</td><td>唯一索引</td><td>重复下单、重复支付</td></tr>
-      <tr><td>状态机</td><td>条件更新</td><td>非法状态跃迁</td></tr>
-      <tr><td>消息</td><td>去重表</td><td>重复消费</td></tr>
-      <tr><td>回补</td><td>流水唯一键</td><td>重复回补</td></tr>
-      <tr><td>排队</td><td>取号唯一</td><td>同一活动同一用户多号</td></tr>
-  </tbody>
-</table>
-<p>幂等三件套是唯一索引、状态机与幂等 Token。三者分别防住重复提交、重复回调和重复消费，缺一层就留下一种重复路径。唯一索引不依赖应用逻辑，即使代码有 bug 也拦得住；状态机防的是状态跃迁非法；Token 防的是同一次意图被提交多次。</p>
-
-<h3 id="sdp-05-3-13-座位预占与订单状态机-一维模型搬不过去">5.3.13 座位预占与订单状态机：一维模型搬不过去</h3>
-
-<p>订票和秒杀最大的区别，是座位不是一个商品，而是一段区间。同一座位可以被多个短途乘客复用：北京到济南、济南到上海可以坐同一个座位。库存维度因此变成车次 × 区间 × 席别，选座时必须检查该座位在所有重叠区间上是否冲突。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">做法</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>区间计数表</td><td><code>(train_id, from, to, seat_type, available)</code></td><td>查询简单</td><td>区间组合多，更新放大</td></tr>
-      <tr><td>座位位图加区间</td><td>每个座位记录已占区间</td><td>精确、可复用</td><td>查询与更新复杂</td></tr>
-      <tr><td>分段库存</td><td>把线路切成小区间分别计数</td><td>实现简单</td><td>跨段组合需校验</td></tr>
-  </tbody>
-</table>
-<p>锁座用位图加 Lua 原子置位，预占用 ZSet 记录到期时间：</p>
-<pre><code class="language-lua">-- KEYS[1] seatmap, KEYS[2] hold zset
--- ARGV[1] seat_no, ARGV[2] expire_ts
-if redis.call('GETBIT', KEYS[1], ARGV[1]) == 1 then
-  return 0
-end
-redis.call('SETBIT', KEYS[1], ARGV[1], 1)
-redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
-return 1</code></pre>
-<p>释放前必须校验座位归属，确认时保留位图、移除 ZSet，超时由定时任务扫描到期集合并检查订单状态。状态机是：</p>
-<pre><code>CREATED → LOCKED → PAID → TICKETED → USED
-              ↘ EXPIRED（超时释放）
-              ↘ CANCELLED（用户取消）
-TICKETED → REFUNDING → REFUNDED</code></pre>
-<p>所有写操作都带 <code>WHERE status = ?</code>，重复事件不会造成非法跃迁。状态机的价值不在画得漂亮，在于它把「这一单现在能做什么」变成一条可以校验的规则。</p>
-
-<h3 id="sdp-05-3-14-分布式锁的边界-只降低冲突-不承担正确性">5.3.14 分布式锁的边界：只降低冲突，不承担正确性</h3>
-
+<p>分布式锁适合降低重复计算、避免缓存重建风暴，锁超时、误删、网络分区、主从切换任何一项都会让它失去保证，库存正确性不能压在锁上。</p>
 <table>
   <thead>
     <tr><th scope="col">问题</th><th scope="col">说明</th><th scope="col">对策</th></tr>
@@ -571,29 +583,45 @@ TICKETED → REFUNDING → REFUNDED</code></pre>
       <tr><td>惊群</td><td>大量请求争抢</td><td>本地锁加队列加限流</td></tr>
   </tbody>
 </table>
-<p>结论只有一句：分布式锁适合降低重复计算、避免缓存重建风暴，不适合作为库存正确性的唯一保障。第一版事故的直接原因，就是把辅助手段当成了正确性保证。</p>
-
-<h3 id="sdp-05-3-15-限流算法-三个独立的桶">5.3.15 限流算法：三个独立的桶</h3>
-
+<p>Redis 预扣无法与订单落库放进同一个数据库事务，链路采用「预扣、可靠投递、幂等落库、失败回补、对账」的最终一致方案，不硬套 2PC。</p>
 <table>
   <thead>
-    <tr><th scope="col">算法</th><th scope="col">特点</th><th scope="col">适用</th></tr>
+    <tr><th scope="col">方案</th><th scope="col">一致性</th><th scope="col">性能</th><th scope="col">侵入性</th><th scope="col">适用</th></tr>
   </thead>
   <tbody>
-      <tr><td>固定窗口</td><td>简单，临界点突刺</td><td>粗粒度限流</td></tr>
-      <tr><td>滑动窗口</td><td>平滑，需要存储</td><td>精确限流</td></tr>
-      <tr><td>令牌桶</td><td>允许突发，容量可控</td><td>网关入口</td></tr>
-      <tr><td>漏桶</td><td>恒定速率，削峰</td><td>下游保护</td></tr>
+      <tr><td>2PC</td><td>强</td><td>低</td><td>中</td><td>跨库强一致，少用</td></tr>
+      <tr><td>TCC</td><td>强或最终</td><td>中</td><td>高</td><td>资金、库存，要写三个接口</td></tr>
+      <tr><td>Saga</td><td>最终</td><td>中</td><td>中</td><td>长流程编排</td></tr>
+      <tr><td>本地消息表</td><td>最终</td><td>高</td><td>低</td><td>业务落库加发消息</td></tr>
+      <tr><td>事务消息</td><td>最终</td><td>高</td><td>中</td><td>支持事务消息的 MQ</td></tr>
   </tbody>
 </table>
-<p>分布式限流用 Redis 加 Lua 实现滑动窗口或令牌桶，按用户、IP、接口、SKU 四个维度计数。全局限流、单用户限流与单 SKU 限流是三个独立的桶。缺了单用户限流，一个黄牛账号就能吃掉整个全局额度；缺了单 SKU 限流，一个爆款就能把整个活动打满。</p>
+<p>本地消息表负责生产侧的可靠投递：业务表与消息表在同一个本地事务里写，Relay 轮询未发送消息，投递成功后标记，消费端幂等处理，失败重试、进死信，最后交给对账。</p>
 
-<h3 id="sdp-05-3-16-读写扩展-静态化-读写分离与分片">5.3.16 读写扩展：静态化、读写分离与分片</h3>
+<h3 id="sdp-05-5-3-降级-限流与失败矩阵">5.3 降级、限流与失败矩阵</h3>
 
-<p>静态化和 CDN 解决的是「不让浏览流量进源站」：商品详情页与活动页预渲染成带 hash 的静态 HTML，图片、JS、CSS 上 CDN，页面上的库存只是快照，以提交结果为准。开抢前按钮置灰加本地倒计时，减少无效请求；非核心模块延迟加载，减少 RTT。</p>
-<p>读写分离解决读扩展，写扩展靠分片。主从复制下，主库写、从库读，主从延迟会导致写后读不到，关键读走主库或做会话粘滞。半同步复制在一致性与性能之间折中。分库分表按 <code>user_id</code>、<code>order_id</code> 或 <code>activity_id</code> 分片，路由键决定查询效率。</p>
+<p>限流按用户、IP、接口、SKU 四个维度计数，全局限流、单用户限流与单 SKU 限流是三个独立的桶。缺了单用户桶，一个黄牛账号就能吃掉整个全局额度；缺了单 SKU 桶，一个爆款就能把整个活动打满。网关入口用令牌桶允许突发、漏桶恒定速率保护下游，Redis 加 Lua 实现分布式滑动窗口或令牌桶。</p>
+<p>静态化解决浏览流量不进源站：商品详情页与活动页预渲染成带 hash 的静态 HTML，图片、JS、CSS 上 CDN，页面库存只是快照；开抢前按钮置灰加本地倒计时，减少无效请求。读写分离解决读扩展，写扩展靠分片，主从延迟会让写后读不到，关键读走主库或做会话粘滞。</p>
+<table>
+  <thead>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">降级</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Redis 不可用</td><td>无法预扣</td><td>降级 DB 条件扣减加强限流，宁可少卖</td></tr>
+      <tr><td>Redis 主节点故障</td><td>预扣失败</td><td>主从切换，切换期间限流加 DB 兜底</td></tr>
+      <tr><td>Redis 数据丢失</td><td>库存偏差</td><td>以 DB 为准重建，活动暂停</td></tr>
+      <tr><td>MQ 不可用</td><td>无法异步下单</td><td>限流后同步落库加本地消息表</td></tr>
+      <tr><td>MQ 积压</td><td>下单延迟</td><td>扩容消费者、降速、优先处理已支付</td></tr>
+      <tr><td>DB 不可用</td><td>无法建单</td><td>停止下单，排队页，保护数据</td></tr>
+      <tr><td>风控不可用</td><td>无法识别黄牛</td><td>提高验证强度或限流</td></tr>
+      <tr><td>支付渠道不可用</td><td>无法支付</td><td>保留订单，延长支付窗口</td></tr>
+      <tr><td>支付回调重复</td><td>重复出票</td><td><code>biz_order_no</code> 唯一加状态机</td></tr>
+      <tr><td>跨地域配额倾斜</td><td>某些地域卖光</td><td>配额再平衡加跨地域看板</td></tr>
+      <tr><td>对账延迟</td><td>数据偏差</td><td>告警加人工介入，禁止盲目回补</td></tr>
+  </tbody>
+</table>
 
-<h3 id="sdp-05-3-17-跨地域库存-只能分配-不能复制">5.3.17 跨地域库存：只能分配，不能复制</h3>
+<h3 id="sdp-05-5-4-跨地域库存与规则护栏">5.4 跨地域库存与规则护栏</h3>
 
 <p>单元化之后每个地域有自己的 Redis 库存与数据库库存。秒杀库存是一次性的、总量固定的，跨地域只能分配，不能复制。</p>
 <table>
@@ -602,197 +630,23 @@ TICKETED → REFUNDING → REFUNDED</code></pre>
   </thead>
   <tbody>
       <tr><td>全局库存中心</td><td>所有地域扣同一个中心库存</td><td>无</td><td>低</td><td>库存极贵、总量小</td></tr>
-      <tr><td>区域配额分配</td><td>库存预先切成 N 份分配给各地域</td><td>无</td><td>中</td><td>主流秒杀</td></tr>
-      <tr><td>售出后异步回收</td><td>各地域独立卖，超配额部分事后回收</td><td>有</td><td>低</td><td>体验优先、可容忍补偿</td></tr>
+      <tr><td>区域配额分配</td><td>库存预先切成 N 份分给各地域</td><td>无</td><td>中</td><td>主流秒杀</td></tr>
+      <tr><td>售出后异步回收</td><td>各地域独立卖，超配额事后回收</td><td>有</td><td>低</td><td>体验优先、可容忍补偿</td></tr>
   </tbody>
 </table>
-<p>配额分配的少卖是真实成本：热门地域五分钟卖光，冷门地域库存躺着。再平衡可以缓解，依据实时销售速率动态回收或追加配额，但再平衡是异步的，存在滞后。订票的票源通常集中在单一票务系统，多为单地域加全国库存，两种方案不能互相套用。</p>
-
-<h3 id="sdp-05-3-18-容量估算-三个数字对应三层机器">5.3.18 容量估算：三个数字对应三层机器</h3>
-
-<p>按 1000 万参与、开抢十秒内 800 万请求、库存 10 万件来算：</p>
-<table>
-  <thead>
-    <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>静态资源请求</td><td>1000 万 × 3</td><td>3000 万次，CDN 承担 99%</td></tr>
-      <tr><td>入口抢购 API QPS</td><td>1000 万 × 80% ÷ 10 秒</td><td>80 万</td></tr>
-      <tr><td>网关放行</td><td>漏斗第二层</td><td>50 万</td></tr>
-      <tr><td>业务层承接</td><td>售罄标记之后</td><td>15 万</td></tr>
-      <tr><td>Redis 分片下限</td><td>15 万 ÷ 8 万每分片</td><td>至少 2 分片</td></tr>
-      <tr><td>Redis 分段数</td><td>按 50% 水位</td><td>4 段，单段约 3.75 万 QPS</td></tr>
-      <tr><td>预扣成功率上限</td><td>10 万 ÷ 150 万</td><td>约 6.7%</td></tr>
-      <tr><td>MQ 消息量</td><td>预扣成功数</td><td>10 万条</td></tr>
-      <tr><td>MQ 清空时间</td><td>10 万 ÷ 5000 每秒</td><td>约 20 秒</td></tr>
-      <tr><td>同步 DB 写</td><td>10 万 × 2 ÷ 3000 TPS</td><td>约 67 秒</td></tr>
-      <tr><td>入口带宽</td><td>80 万 × 1KB</td><td>约 800MB/s，约 6.4Gbps</td></tr>
-  </tbody>
-</table>
-<p>两个结论会直接改变采购口径。分段数按业务层 15 万计算，不按入口 80 万计算，多出来的机器不会带来任何成交。入口带宽与业务 QPS 无关，它由入口请求数与单请求大小决定，网关压缩与限流要在容量评审里单列。</p>
-<p>订票侧按 2000 车次、每车次 1200 座、锁座 1 万 QPS、成功率 10% 算，座位总量 240 万，锁座成功 60 万次，订单写入约 1000 TPS，位图每车次约 150 字节。估算最常见的坑是只算平均不算峰值、把参与人数当 QPS、把 CDN 挡掉的浏览流量和动态抢购流量混为一谈、把网关 QPS 当成 Redis QPS、忽略 Redis 单分片上限、把库存当订单量。</p>
-
-<h3 id="sdp-05-3-19-对账与补偿-没有对账就没有可信库存">5.3.19 对账与补偿：没有对账就没有可信库存</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">对账项</th><th scope="col">频率</th><th scope="col">处理</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 库存与 DB 库存</td><td>分钟级</td><td>以 DB 为准修正 Redis</td></tr>
-      <tr><td>订单数与扣减流水</td><td>小时级</td><td>补建订单或回补库存</td></tr>
-      <tr><td>支付流水与订单状态</td><td>分钟级</td><td>主动查询支付渠道</td></tr>
-      <tr><td>座位占用与订单</td><td>分钟级</td><td>释放无主占用</td></tr>
-      <tr><td>已售库存与出票数</td><td>天级</td><td>人工核查</td></tr>
-      <tr><td>分段库存总量与总配额</td><td>分钟级</td><td>段间不均时重路由或回收配额</td></tr>
-  </tbody>
-</table>
-<p>所有补偿操作必须幂等，允许少卖，不允许因补偿造成超卖。对账修正走前面那三种回补通道，不另开旁路。旁路一开，就等于承认主链路不可信，后面的账只会越来越乱。</p>
-
-<h2 id="sdp-05-4-最后落成的写法-把每条失败路径都写进代码">5.4 最后落成的写法：把每条失败路径都写进代码</h2>
-
-<h3 id="sdp-05-4-1-全链路架构">5.4.1 全链路架构</h3>
-
-<pre><code>用户 / App / 浏览器
-  │ CDN 静态页、按钮置灰、验证码、本地倒计时
-  ▼
-API 网关
-  │ 鉴权、黑名单、多级限流、风控
-  ▼
-秒杀服务
-  │ 本地售罄标记 → 排队取号 → Redis Lua 预扣 → 投递 MQ → 返回排队凭证
-  ▼
-消息队列
-  │ 削峰、顺序、重试、死信
-  ▼
-订单服务
-  │ 幂等建单 → DB 条件扣减 → 发延迟消息
-  ▼
-支付 / 超时关单
-  │ 支付回调幂等；超时释放库存
-  ▼
-对账与补偿</code></pre>
-<p>图里有两个快失败位置：业务层入口的售罄标记，与流量入口的网关限流。挡掉注定失败的请求是这套架构的主要工作量，不是兜底。第一版把这两层都省了，所以所有压力都落在了数据库上。</p>
-
-<h3 id="sdp-05-4-2-前端与网关-把无效流量提前消掉">5.4.2 前端与网关：把无效流量提前消掉</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">层</th><th scope="col">措施</th><th scope="col">目的</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>页面</td><td>静态化、CDN、倒计时</td><td>减少源站压力</td></tr>
-      <tr><td>交互</td><td>按钮置灰、防抖、请求合并</td><td>防连点，把风控层的无效流量提前消掉</td></tr>
-      <tr><td>验证</td><td>滑块、验证码、设备指纹</td><td>防黄牛</td></tr>
-      <tr><td>网关</td><td>全局、接口、用户、IP、SKU 多级限流</td><td>控制入口</td></tr>
-      <tr><td>风控</td><td>黑名单、限购、行为评分</td><td>拦截异常</td></tr>
-      <tr><td>失败</td><td>429 加友好提示加排队页</td><td>快速失败</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-4-3-库存预热与-lua-预扣">5.4.3 库存预热与 Lua 预扣</h3>
-
-<p>预热有四步：活动开始前把库存按分段结论写入 Redis，设置与活动一致的 TTL；清空已购集合；校验 Redis 与 DB 库存一致；打开活动开关并灰度。</p>
-<p>预扣的顺序是：本地售罄标记快速失败；Lua 原子执行查重、校验库存、扣减、记录已购；成功则投递消息并返回排队凭证；失败返回明确原因。</p>
-<table>
-  <thead>
-    <tr><th scope="col">返回</th><th scope="col">含义</th><th scope="col">客户端行为</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>0</td><td>预扣成功</td><td>展示排队中，轮询结果</td></tr>
-      <tr><td>-1</td><td>库存不足</td><td>展示售罄</td></tr>
-      <tr><td>-2</td><td>重复购买</td><td>展示已参与</td></tr>
-      <tr><td>-3</td><td>参数或活动无效</td><td>提示错误</td></tr>
-      <tr><td>-4</td><td>队列已满</td><td>提示稍后再试或转预约</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-4-4-mq-异步下单">5.4.4 MQ 异步下单</h3>
-
-<p>同步链路只做预扣与投递，不等待建单。生产者开启确认，失败重试，本地消息表兜底；分区键用 <code>activity_id</code> 或 <code>user_id</code>，保证同一用户顺序；消费端以 <code>order_id</code> 或 <code>(user_id, activity_id)</code> 唯一键幂等；建单失败走重试、死信、落库失败回补、对账；消费能力按数据库承载设置上限，必要时降速。</p>
-
-<h3 id="sdp-05-4-5-订单超时与回补">5.4.5 订单超时与回补</h3>
-
-<pre><code>下单成功 → 投递延迟消息（15 分钟）
-  → 到期查订单状态
-      ├→ 已支付：确认消费，结束
-      ├→ 已取消：确认消费，结束
-      └→ 待支付：条件更新为已取消
-            → 写库存流水（唯一键 (order_id,'TIMEOUT') 防重）
-            → 恢复 DB 库存（version CAS）
-            → 异步回补 Redis
-            → 清理已购集合
-            → 不清除售罄标记</code></pre>
-<p>这里三个坑都在 3.3.10 讲过：回补与新一轮扣减乱序、重复回补、已售罄状态被覆盖。代码里对应三行约束：版本号校验、流水唯一键、售罄标记不清除。</p>
-
-<h3 id="sdp-05-4-6-订票选座实现">5.4.6 订票选座实现</h3>
-
-<p>查询余票读 Redis 快照，短 TTL，余票只是估算值，锁座时以实时校验为准。锁座先校验实名与限购，再用 Lua 检查位图、置位、写 ZSet 到期时间、返回 <code>hold_id</code>，最后写数据库预占记录，唯一约束兜底。确认时先做支付回调幂等校验，再条件更新 <code>LOCKED</code> 到 <code>PAID</code>，移除 ZSet、保留位图、生成票号。释放时条件更新状态，清位图、移除 ZSet，释放前校验占用归属，避免误放他人座位。</p>
-
-<h3 id="sdp-05-4-7-幂等与状态机落地">5.4.7 幂等与状态机落地</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">场景</th><th scope="col">幂等手段</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>重复点击抢购</td><td>前端置灰加 <code>(user_id, activity_id)</code> 唯一</td></tr>
-      <tr><td>重复消费消息</td><td>消息去重表加订单唯一索引</td></tr>
-      <tr><td>重复支付回调</td><td><code>biz_order_no</code> 唯一加状态机条件更新</td></tr>
-      <tr><td>重复回补</td><td>流水唯一键 <code>(order_id, reason)</code></td></tr>
-      <tr><td>重复锁座</td><td><code>hold_id</code> 幂等加座位归属校验</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-4-8-降级矩阵-每个依赖挂了-用户看到什么">5.4.8 降级矩阵：每个依赖挂了，用户看到什么</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">降级</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 不可用</td><td>无法预扣</td><td>降级 DB 条件扣减加强限流，宁可少卖</td></tr>
-      <tr><td>MQ 不可用</td><td>无法异步下单</td><td>同步落库（限流后）加本地消息表</td></tr>
-      <tr><td>DB 不可用</td><td>无法建单</td><td>停止下单，排队页，保护数据</td></tr>
-      <tr><td>风控不可用</td><td>无法识别黄牛</td><td>提高验证强度或限流</td></tr>
-      <tr><td>支付渠道不可用</td><td>无法支付</td><td>保留订单，延长支付窗口</td></tr>
-      <tr><td>叫号服务不可用</td><td>队列无人放行</td><td>降级为按时间片轮询放行</td></tr>
-      <tr><td>对账延迟</td><td>数据偏差</td><td>告警加人工介入，禁止盲目回补</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-4-9-观测与压测-总量正常不代表没问题">5.4.9 观测与压测：总量正常不代表没问题</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>入口</td><td>网关 QPS、限流拒绝率、风控拦截率、漏斗各层放行量</td></tr>
-      <tr><td>预扣</td><td>Lua 成功率、售罄失败率、重复率、P99、Redis 单段 QPS</td></tr>
-      <tr><td>消息</td><td>生产失败率、消费 lag、重试率、死信数</td></tr>
-      <tr><td>订单</td><td>建单成功率、幂等命中率、超时关单数</td></tr>
-      <tr><td>库存</td><td>Redis 与 DB 偏差、回补失败数</td></tr>
-      <tr><td>座位</td><td>锁座冲突率、释放及时率、重复占用数</td></tr>
-      <tr><td>排队</td><td>排队人数、平均等待时长、放弃率、队列长度与库存比</td></tr>
-  </tbody>
-</table>
-<p>漏斗各层的放行量必须独立成指标。总量正常但某一层放行骤降，例如风控层从 30 万掉到 3 万，说明该层服务假死或规则误杀，这种故障在只看总量时完全不可见。</p>
-<p>压测要覆盖开抢瞬时峰值、单 SKU 热点、单分片打满、Redis 主从切换、MQ 积压与恢复、数据库连接池耗尽、重复消息与重复回调、回补与新一轮扣减并发、队列打满与叫号服务不可用。只压正常路径的压测，等于没压。</p>
-
-<h3 id="sdp-05-4-10-规则护栏清单">5.4.10 规则护栏清单</h3>
-
+<p>配额分配的少卖是真实成本，热门地域五分钟卖光，冷门地域库存还躺着。再平衡依据实时销售速率动态回收或追加配额，异步执行存在滞后。订票票源通常集中在单一票务系统，多为单地域加全国库存，两种方案不能互相套用。</p>
+<p>护栏清单按风险优先级落下，库存正确性与安全同为 P0，黄牛超买与系统超卖在业务后果上等价：</p>
 <table>
   <thead>
     <tr><th scope="col">领域</th><th scope="col">护栏</th><th scope="col">优先级</th></tr>
   </thead>
   <tbody>
-      <tr><td>库存正确性</td><td>任何减少可用库存的路径必须写流水；任何增加可用库存的路径必须幂等加状态校验</td><td>P0</td></tr>
+      <tr><td>库存正确性</td><td>任何减少可用库存的路径必须写流水，任何增加路径必须幂等加状态校验</td><td>P0</td></tr>
       <tr><td>超卖红线</td><td>履约前必须有 DB 侧条件扣减成功，无 DB 确认不得标记已售</td><td>P0</td></tr>
-      <tr><td>风控与防刷</td><td>实名、限购、设备指纹、行为模型；风控不可用时走保守策略</td><td>P0</td></tr>
-      <tr><td>安全</td><td>最小权限、凭证管理、输入校验、审计留痕；支付回调必须验签</td><td>P0</td></tr>
+      <tr><td>风控防刷</td><td>实名、限购、设备指纹、行为模型，风控不可用时走保守策略</td><td>P0</td></tr>
+      <tr><td>安全</td><td>最小权限、凭证管理、输入校验、审计留痕，支付回调必须验签</td><td>P0</td></tr>
       <tr><td>数据隔离</td><td>跨用户、跨地域的数据访问必须校验归属</td><td>P0</td></tr>
-      <tr><td>幂等与状态机</td><td>所有写路径带唯一键或 <code>WHERE status=?</code></td><td>P1</td></tr>
+      <tr><td>幂等与状态机</td><td>所有写路径带唯一键或 <code>WHERE status = ?</code></td><td>P1</td></tr>
       <tr><td>库存余量保护</td><td>不得把库存余量写入静态页并作为可售依据</td><td>P1</td></tr>
       <tr><td>回补安全</td><td>回补不得自动清除售罄标记</td><td>P1</td></tr>
       <tr><td>限流公平性</td><td>全局桶与单用户桶独立</td><td>P1</td></tr>
@@ -800,153 +654,10 @@ API 网关
       <tr><td>成本</td><td>单活动机器成本、Redis 内存、出口带宽纳入活动准入评审</td><td>P2</td></tr>
   </tbody>
 </table>
-<p>安全和库存正确性同为 P0。秒杀场景下，黄牛超买与系统超卖在业务后果上等价，都是赔钱加舆情。</p>
 
-<h3 id="sdp-05-4-11-上线检查-十个问题">5.4.11 上线检查：十个问题</h3>
+<h2 id="sdp-05-6-演进与验收-涨十倍先坏哪一层">6. 演进与验收：涨十倍先坏哪一层</h2>
 
-<ol>
-<li>库存预热与 DB 一致吗？分段数与容量估算一致吗？</li>
-<li>Lua 脚本覆盖查重、库存、扣减了吗？并发下的原子性压测过吗？</li>
-<li>售罄标记与本地缓存会误杀吗？误杀后怎么恢复？</li>
-<li>MQ 生产确认、重试、死信、对账就绪了吗？</li>
-<li>订单唯一索引与状态机生效了吗？</li>
-<li>三条回补通道各自幂等吗？都校验状态了吗？</li>
-<li>Redis 挂了降级路径演练过吗？降级后用户看到什么？</li>
-<li>限流阈值与风控策略压测过吗？三个桶独立吗？</li>
-<li>座位释放会误放他人座位吗？归属校验在哪一层？</li>
-<li>监控看板、告警、值班人明确吗？漏斗各层放行量有独立看板吗？</li>
-</ol>
-
-<h2 id="sdp-05-5-把方案放回线上走一遍">5.5 把方案放回线上走一遍</h2>
-
-<h3 id="sdp-05-5-1-需求与假设">5.5.1 需求与假设</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">锚点</th><th scope="col">本案例的答案</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>业务目标与成功标准</td><td>10 万件库存卖完，超卖 0、重复下单 0</td></tr>
-      <tr><td>规模量级</td><td>1000 万参与，入口峰值 80 万 QPS，日常 5000 QPS</td></tr>
-      <tr><td>质量属性优先级</td><td>不超卖 &gt; 不重复 &gt; 不少卖 &gt; 低延迟 &gt; 高吞吐</td></tr>
-      <tr><td>硬约束</td><td>每人限购 1 件，抢购接口 P99 小于 200ms，结果 5 秒内可见</td></tr>
-      <tr><td>核心路径与事实源</td><td>开抢、预扣、建单、支付；事实源是 <code>stock</code> 与 <code>seckill_orders</code></td></tr>
-      <tr><td>竞争与协作边界</td><td>支付渠道、短信、风控画像外采；库存、订单、履约自建</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-5-2-容量估算">5.5.2 容量估算</h3>
-
-<p>完整推导在 3.3.18，这里只留决策相关结论：入口 80 万 QPS 与业务层 15 万 QPS 不是同一个数；Redis 只需 4 段，单段约 3.75 万 QPS；只产生 10 万订单，MQ 约 20 秒、同步 DB 写约 67 秒可消化；入口带宽约 6.4Gbps，必须 CDN 加网关分层；预扣成功率上限约 6.7%，是正常现象，不是故障。</p>
-
-<h3 id="sdp-05-5-3-4s-结论">5.5.3 4S 结论</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">结论</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Scenario</td><td>瞬时 100 倍流量、库存极少、失败必须快速</td></tr>
-      <tr><td>Service</td><td>同步预扣加异步下单加超时回补，风控前置，排队可选</td></tr>
-      <tr><td>Storage</td><td>Redis 分段库存与已购集合做投影；MySQL 订单、流水、唯一索引做事实源</td></tr>
-      <tr><td>Scale</td><td>五层漏斗、库存分段、MQ 削峰、DB 兜底、降级矩阵</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-5-4-总体架构">5.5.4 总体架构</h3>
-
-<pre><code>CDN/静态页
-  → API 网关（限流、风控、鉴权）
-  → 秒杀服务（本地售罄标记 → 排队取号 → Redis Lua → MQ）
-  → Kafka/RocketMQ
-  → 订单服务（幂等建单 → DB 条件扣减）
-  → 支付 / 延迟消息 / 超时关单
-  → 对账与补偿
-
-旁路：监控、告警、风控画像、库存流水</code></pre>
-
-<h3 id="sdp-05-5-5-数据模型与-api">5.5.5 数据模型与 API</h3>
-
-<p>订单表带 <code>UNIQUE(user_id, activity_id)</code>，库存表带 <code>version</code>，流水表带 <code>UNIQUE(order_id, reason)</code>；Redis 侧有 <code>stock:{activity_id}:{seg}</code>、<code>bought:{activity_id}</code>、<code>soldout:{activity_id}</code>、<code>queue:{activity_id}</code>。接口只保留五个：抢购、查结果、取号、查排队位置、支付。</p>
-
-<h3 id="sdp-05-5-6-抢购时序与四条被证伪的假设">5.5.6 抢购时序与四条被证伪的假设</h3>
-
-<p>成功路径是：用户过网关，秒杀服务确认未售罄，可选排队叫号，Lua 查重与扣减，投递 MQ，返回 token，消费者幂等建单并做 DB 条件扣减，用户轮询拿到订单号。售罄路径在本地标记处直接返回。重复路径在 Lua 查重处返回。失败回补路径走死信、落库失败回补、流水、对账。</p>
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>CDN 挡住了大部分流量，源站压力有限</td><td>把静态资源、页面浏览、抢购 API 三条流量分开重算</td><td>证伪：抢购 API 800 万次全部是动态请求，源站要独立扛 80 万 QPS</td></tr>
-      <tr><td>分布式锁能保证不超卖</td><td>把锁超时、误删、网络分区、主从切换四种失效套进 10 万件库存</td><td>证伪：任一模式都会让库存多卖，正确性必须落在 DB 条件扣减与唯一索引上</td></tr>
-      <tr><td>一维库存模型可以直接搬到订票</td><td>把 2000 车次 × 1200 座代进一维扣减</td><td>证伪：座位是一段区间，一维计数会把可复用座位判成不可用，造成少卖；判错则会导致两人同座</td></tr>
-      <tr><td>Redis 预扣加 DB 兜底能扛住峰值</td><td>按 15 万 QPS、4 段、10 万订单、2 次同步写重算</td><td>证实：Redis 单段约 3.75 万 QPS，MQ 20 秒清空，DB 约 67 秒消化，超卖 0</td></tr>
-  </tbody>
-</table>
-<p>四条假设里三条被证伪。一份只写「跑通了」的案例证明不了任何东西；能推翻自己结论的案例，才是可迁移的工程经验。</p>
-
-<h3 id="sdp-05-5-7-订票变体">5.5.7 订票变体</h3>
-
-<p>需求是 2000 车次、每车次 1200 座，支持选座、15 分钟预占、支付出票、退票。关键设计是：余票用 Redis 快照短 TTL，锁座用位图加 Lua 原子置位，预占用 ZSet 到期加定时扫描，重复占用靠 DB 唯一约束加归属校验，区间复用靠座位乘区间冲突检查，退票走状态机加释放座位加退款对账。</p>
-<p>区间库存有三档做法：按车次乘席别计数，简单但会少卖；按座位乘已占区间记录，精确但查询与更新复杂；把线路切成区段计数，复杂度居中，跨段组合时要校验。选哪一档取决于少卖的代价。错误复用会导致无法上车，那是安全事故，所以折中方案必须保证跨段校验失败时宁可拒绝。</p>
-
-<h3 id="sdp-05-5-8-故障与兜底">5.5.8 故障与兜底</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 主节点故障</td><td>预扣失败</td><td>主从切换；切换期间限流加 DB 兜底</td></tr>
-      <tr><td>Redis 数据丢失</td><td>库存偏差</td><td>以 DB 为准重建，活动暂停</td></tr>
-      <tr><td>MQ 积压</td><td>下单延迟</td><td>扩容消费者、降速、优先处理已支付</td></tr>
-      <tr><td>DB 连接耗尽</td><td>建单失败</td><td>限流、排队、保护 DB</td></tr>
-      <tr><td>重复消费</td><td>重复下单</td><td>唯一索引加去重表</td></tr>
-      <tr><td>超时回补失败</td><td>少卖</td><td>对账补偿，二次开售</td></tr>
-      <tr><td>支付回调重复</td><td>重复出票</td><td><code>biz_order_no</code> 唯一加状态机</td></tr>
-      <tr><td>跨地域配额倾斜</td><td>某些地域卖光</td><td>配额再平衡加跨地域看板</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-05-5-9-扩容十倍-哪里先坏">5.5.9 扩容十倍，哪里先坏</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">触发指标</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>网关</td><td>连接数打满、429 飙升</td><td>入口 QPS 超过额定值 80%</td><td>水平扩容、CDN 前置、静态化</td></tr>
-      <tr><td>2</td><td>Redis 单段</td><td>单 key CPU 打满</td><td>单段 QPS 超过 8 万</td><td>4 段扩到 16 段、本地缓存、请求合并</td></tr>
-      <tr><td>3</td><td>MQ</td><td>生产失败、积压</td><td>lag 超过 60 秒</td><td>扩分区、批量、限速</td></tr>
-      <tr><td>4</td><td>DB 写</td><td>连接池耗尽、慢查询</td><td>同步写超过 3000 TPS</td><td>分库分表、批量插入、异步落库</td></tr>
-      <tr><td>5</td><td>风控</td><td>延迟上升</td><td>风控 P99 超过 50ms</td><td>异步风控加本地规则</td></tr>
-      <tr><td>6</td><td>入口带宽</td><td>网关出向打满</td><td>带宽超过 64Gbps</td><td>压缩、就近接入、区域配额</td></tr>
-      <tr><td>7</td><td>对账</td><td>数据偏差扩大</td><td>偏差持续超过 5 分钟</td><td>分片对账、增量校验</td></tr>
-  </tbody>
-</table>
-<p>带宽排在第 6 位，在十倍量级下从「不显眼」变成「压倒性瓶颈」：它与流量线性相关，无法用业务代码优化，容量评审必须单列这一行。</p>
-
-<h3 id="sdp-05-5-10-取舍复盘">5.5.10 取舍复盘</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 预扣加 DB 兜底</td><td>实现复杂、可能少卖</td><td>抗 15 万 QPS、不超卖</td><td>流量降到 1 万以下可回归 DB</td></tr>
-      <tr><td>库存分 4 段</td><td>汇总与对账复杂</td><td>单 key 热点打散</td><td>单分片能力到 20 万，或业务 QPS 超过 30 万</td></tr>
-      <tr><td>异步下单</td><td>结果非实时</td><td>削峰、保护 DB</td><td>流量小可同步</td></tr>
-      <tr><td>宁可少卖</td><td>少量库存浪费</td><td>绝不超卖</td><td>履约能力提升后可补偿</td></tr>
-      <tr><td>分布式锁只做辅助</td><td>需要额外原子保障</td><td>避免锁失效导致超卖</td><td>不适用于关键正确性</td></tr>
-      <tr><td>页面库存快照</td><td>显示可能不准</td><td>静态化、低成本</td><td>库存极少时可实时</td></tr>
-      <tr><td>排队可选</td><td>多一套叫号服务</td><td>公平与体验</td><td>库存极多、拼手速可接受时可去掉</td></tr>
-      <tr><td>单地域部署</td><td>单地域容量与容灾上限</td><td>少一层跨地域配额复杂度</td><td>承载不足或容灾等级提升</td></tr>
-  </tbody>
-</table>
-
-<h2 id="sdp-05-6-复盘-哪些账当时算错了">5.6 复盘：哪些账当时算错了</h2>
-
-<h3 id="sdp-05-6-1-演进路线">5.6.1 演进路线</h3>
+<h3 id="sdp-05-6-1-演进路线与涨十倍先坏哪一层">6.1 演进路线与涨十倍先坏哪一层</h3>
 
 <table>
   <thead>
@@ -963,8 +674,24 @@ API 网关
       <tr><td>平台化</td><td>大促中台、配置化</td><td>活动常态化</td><td>活动编排、压测平台</td></tr>
   </tbody>
 </table>
+<p>每个手段都配量化阈值：入口 QPS 超过网关额定值 80% 时上 CDN 与静态页；单 key QPS 超过单分片能力 50% 时上库存分段、本地缓存与请求合并；Kafka lag 超过 60 秒或消费速率低于生产速率时扩容消费者与批量落库；Redis 错误率超过 1% 或预扣 P99 超过 100ms 时切到售罄快速失败、排队页与 DB 兜底。</p>
+<table>
+  <thead>
+    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">触发指标</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1</td><td>网关</td><td>连接数打满、429 飙升</td><td>入口 QPS 超过额定值 80%</td><td>水平扩容、CDN 前置、静态化</td></tr>
+      <tr><td>2</td><td>Redis 单段</td><td>单 key CPU 打满</td><td>单段 QPS 超过 8 万</td><td>4 段扩到 16 段、本地缓存、请求合并</td></tr>
+      <tr><td>3</td><td>MQ</td><td>生产失败、积压</td><td>lag 超过 60 秒</td><td>扩分区、批量、限速</td></tr>
+      <tr><td>4</td><td>DB 写</td><td>连接池耗尽、慢查询</td><td>同步写超过 3000 TPS</td><td>分库分表、批量插入、异步落库</td></tr>
+      <tr><td>5</td><td>风控</td><td>延迟上升</td><td>风控 P99 超过 50ms</td><td>异步风控加本地规则</td></tr>
+      <tr><td>6</td><td>入口带宽</td><td>网关出向打满</td><td>带宽超过 64Gbps</td><td>压缩、就近接入、区域配额</td></tr>
+      <tr><td>7</td><td>对账</td><td>数据偏差扩大</td><td>偏差持续超过 5 分钟</td><td>分片对账、增量校验</td></tr>
+  </tbody>
+</table>
+<p>带宽排在第 6 位，十倍量级下从不起眼变成压倒性瓶颈，它与流量线性相关，业务代码无从优化，容量评审必须单列。扩容时先坏网关与 Redis 单段，前者靠水平扩容，后者靠分段与请求合并；到第 4 位 DB 写仍是条件扣减的终点，只能靠分片和批量把写摊薄。</p>
 
-<h3 id="sdp-05-6-2-指标体系-技术达标不等于业务没事">5.6.2 指标体系：技术达标不等于业务没事</h3>
+<h3 id="sdp-05-6-2-观测量-压测与演练">6.2 观测量、压测与演练</h3>
 
 <table>
   <thead>
@@ -976,57 +703,35 @@ API 网关
       <tr><td>转化</td><td>预扣成功率、建单成功率、支付转化率、售罄率</td><td>判断链路健康</td></tr>
       <tr><td>库存</td><td>少卖率、回补及时率、Redis 与 DB 偏差</td><td>判断一致性</td></tr>
       <tr><td>体验</td><td>P99、排队时长、结果可见时延</td><td>判断用户体验</td></tr>
-      <tr><td>公平性</td><td>队列长度与库存比、放弃率、各地域售出比例与配额比例</td><td>判断公平机制是否有效</td></tr>
+      <tr><td>公平性</td><td>队列长度与库存比、放弃率、各地域售出比例与配额比例</td><td>判断公平机制</td></tr>
       <tr><td>成本</td><td>单活动机器成本、Redis 内存、出口带宽</td><td>判断可持续性</td></tr>
-      <tr><td>信号</td><td>告警有效率、漏斗层异常检出率、降级命中率</td><td>判断工具是否真的帮上忙</td></tr>
+      <tr><td>信号</td><td>告警有效率、漏斗层异常检出率、降级命中率</td><td>判断工具是否有效</td></tr>
   </tbody>
 </table>
-<p>漏斗各层放行量正常、预扣成功率也正常，但支付转化率从 40% 掉到 15%，问题在支付环节，不在秒杀链路。把售罄率与下单成功率分开看，才能避免把正常的售罄误判成故障。</p>
+<p>漏斗各层的放行量必须独立成指标。总量正常而某一层骤降，比如风控层从 30 万掉到 3 万，说明该层服务假死或规则误杀，只看总量完全看不到。漏斗各层与预扣成功率都正常，支付转化率从 40% 掉到 15%，问题在支付环节，把售罄率与下单成功率分开看，才不会把正常售罄误判成故障。</p>
+<p>压测覆盖开抢瞬时峰值、单 SKU 热点、单分片打满、Redis 主从切换、MQ 积压与恢复、数据库连接池耗尽、重复消息与重复回调、回补与新一轮扣减并发、队列打满与叫号服务不可用。演练以峰值 1.5 倍全链路压测为底，逐级验证降级开关，复盘落到目标、实际峰值、瓶颈点、数据偏差、根因、改进项、负责人和验证结果，缺了负责人和验证的复盘只是情绪总结。</p>
 
-<h3 id="sdp-05-6-3-大促演练与复盘">5.6.3 大促演练与复盘</h3>
-
-<p>演练清单包括全链路压测（峰值 1.5 倍）、Redis 主从切换与主节点故障、MQ 积压与消费恢复、数据库故障与限流、重复消息与重复回调、超时回补与对账、回补与扣减并发、降级开关逐级验证。</p>
-<p>复盘模板是：目标、实际峰值、瓶颈点、故障与止损、数据偏差、根因、改进项、负责人、验证结果、下次演练验证。末尾必须有「行动项、负责人、验证结果」。没有责任人与验证环节的复盘，只是情绪总结。</p>
-
-<h3 id="sdp-05-6-4-方案对比">5.6.4 方案对比</h3>
+<h3 id="sdp-05-6-3-一页纸速查">6.3 一页纸速查</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">场景</th><th scope="col">库存方案</th><th scope="col">订单方案</th><th scope="col">关键风险</th></tr>
+    <tr><th scope="col">环节</th><th scope="col">要钉住的动作</th><th scope="col">自检问题</th><th scope="col">合格线</th></tr>
   </thead>
   <tbody>
-      <tr><td>电商秒杀</td><td>Redis 分段加 Lua</td><td>MQ 异步加 DB 兜底</td><td>热点、少卖</td></tr>
-      <tr><td>火车票订票</td><td>区间库存加座位预占</td><td>状态机加超时释放</td><td>区间复用、锁座冲突</td></tr>
-      <tr><td>演唱会抢票</td><td>座位位图加 Lua</td><td>异步建单</td><td>黄牛、重复占座</td></tr>
-      <tr><td>优惠券领取</td><td>Redis 计数加唯一索引</td><td>同步或异步</td><td>超发、重复领</td></tr>
-      <tr><td>红包雨</td><td>预分配加随机</td><td>异步入账</td><td>超发、少发</td></tr>
-      <tr><td>库存拍卖</td><td>出价加延时</td><td>状态机</td><td>并发出价、履约</td></tr>
+      <tr><td>定题</td><td>七项不可逆决策、正确性排序、非目标</td><td>哪几项上线后改不动？</td><td>不超卖 &gt; 不重复 &gt; 不少卖 &gt; 延迟 &gt; 吞吐</td></tr>
+      <tr><td>算账</td><td>入口 80 万、业务 15 万、2 次同步加 2 次异步写</td><td>把参与人数当成 QPS 了吗？</td><td>每层数字对得上机器</td></tr>
+      <tr><td>漏斗</td><td>CDN、网关、风控、售罄标记、Lua、MQ</td><td>哪一层先让注定失败的请求失败？</td><td>五层放行量各自有监控</td></tr>
+      <tr><td>库存</td><td>Redis Lua 分段预扣，DB 条件扣减兜底</td><td>谁才是事实源？</td><td>超卖靠 DB 条件更新，不靠锁</td></tr>
+      <tr><td>回补</td><td>落库失败、超时未支付、对账修正三条通道</td><td>回补会不会超发？</td><td>version CAS 加流水唯一键</td></tr>
+      <tr><td>订票</td><td>位图锁座、区间冲突、状态机条件更新</td><td>区间复用会判错吗？</td><td>归属校验加宁可拒绝</td></tr>
+      <tr><td>兜底</td><td>失败矩阵、限流三桶、跨地域配额分配</td><td>Redis 挂了用户看到什么？</td><td>降级演练过且行为明确</td></tr>
+      <tr><td>验收</td><td>1.5 倍演练、涨十倍先坏清单</td><td>涨十倍先坏哪一层？</td><td>每级都有量化阈值</td></tr>
   </tbody>
 </table>
-
-<h3 id="sdp-05-6-5-常见误区-三类风险要在三个地方兜">5.6.5 常见误区：三类风险要在三个地方兜</h3>
-
-<p>会出事故的风险，例如 check-then-act 超卖、锁超时后双持有、支付回调重复导致重复出票，要兜在护栏与降级矩阵里，靠事前拦截。会算错钱的风险，例如把 6.7% 的预扣成功率当故障、回补与扣减乱序导致账实不符，要兜在对账与指标体系里，靠事后发现。会答错题的风险，例如把网关 QPS 当 Redis QPS、把排队当反黄牛、把分布式锁当正确性，要靠认知纠偏。</p>
-<p>三类风险的发现机制完全不同，混用就会出事：只做对账不做护栏，每次都在超卖的赔款里交学费；只做护栏不做对账，售罄率与少卖率混在一起，谁也说不清少掉的部分去了哪；只读误区表不做前两者，认知提高了，开抢那一刻照样超卖。</p>
-<p>这一题最常见的误区有：只用 Redis 不落 DB、用分布式锁代替原子扣减、把网关 QPS 当成 Redis QPS、把 CDN 浏览流量和抢购流量混为一谈、页面显示有货就能买、不做幂等、超时回补不校验状态、回补不幂等、回补不做顺序控制、把排队当防黄牛、队列长度远超库存、跨地域复制库存、只压测正常路径、忽略风控、库存分片后不做汇总、过度追求不少卖、静态页库存写死、没有对账。</p>
-
-<h3 id="sdp-05-6-6-几个绕不过去的问题">5.6.6 几个绕不过去的问题</h3>
-
-<p>如何防超卖？Redis Lua 原子预扣加 DB 条件扣减兜底加唯一约束加对账。Redis 挂了怎么办？降级 DB 条件扣减加强限流，宁可少卖。Redis 扣了但消息发失败？本地消息表加重试加对账。消息重复消费？订单唯一索引加消息去重表加状态机。分布式锁够不够？不够，锁只降低冲突。超时回补会不会超发？会，必须条件更新加流水唯一键加 version CAS。库存分片后怎么保证总量？段内原子加全局汇总加对账，接受少卖。怎么防黄牛？实名、限购、设备指纹、行为风控、验证码、黑名单。跨地域怎么不重复卖？只能分配配额，不能复制。订票区间库存怎么算？座位乘区间冲突检查。少卖怎么处理？对账发现后二次开售，不在主链路盲目补偿。页面库存能保证准确吗？不能，只能快照加提交校验加售罄标记。后端真实负载是多少？入口 80 万，业务 15 万，Redis 15 万，同步 DB 写约 3000 TPS。</p>
-
-<h3 id="sdp-05-6-7-把这一篇压成一页">5.6.7 把这一篇压成一页</h3>
-
-<p>S0 定题：落七锚点，写清楚不做什么、哪几个决策不可逆；优先级是不超卖 &gt; 不重复 &gt; 不少卖 &gt; 延迟 &gt; 吞吐。</p>
-<p>S1 建模：同步只做到预扣与投递；库存真相在 DB 的 <code>stock</code> 表，Redis 全部是投影；订单唯一键是 <code>(user_id, activity_id)</code>，状态机所有写操作带 <code>WHERE status=?</code>。</p>
-<p>S2 决策：库存用 Redis Lua 加 DB 条件扣减兜底；三种回补各带幂等键与 version CAS；座位用位图加区间冲突检查，或区段折中。</p>
-<p>S3 论证：入口 80 万、业务 15 万、Redis 4 段；一次成功预扣是 2 次同步加 2 次异步写；入口带宽 6.4Gbps，需要压缩与分层。</p>
-<p>S4 兜底：六类故障各有明确行为；库存正确性、风控防刷、安全都是 P0；上线十问全过，包含并发回补压测。</p>
-<p>S5 闭环：涨十倍先坏网关、Redis 单段、MQ、DB 写、风控、带宽、对账，每一级都有量化阈值；指标要含售罄率、漏斗分层与信号类指标；复盘要有行动项、负责人与验证结果。</p>
 <blockquote>
-  <p><strong>总结</strong>：这次事故真正教给我们的，不是「秒杀要用 Redis」，而是「先算清楚请求会死在哪一层，再决定把机器和代码放在哪一层」。超卖的根因从来不是某个中间件不够快，而是把辅助手段当成了正确性保证。</p>
+  <p>如果重做这套链路，你会把排队做成必选，还是让业务方自己配库存分段？在「宁可少卖」和「用户体验」之间，那条线应该画在 6.7% 的预扣成功率上，还是画在网关限流层？</p>
 </blockquote>
-<p>如果让你重新设计这套链路，你会先砍掉哪一层？是把排队做成必选，还是把库存分段交给业务方自己配？欢迎把你踩过的坑发给我，尤其是那些「压测都过了，上线还是炸了」的现场。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-05-1-事故现场-10-万件库存-80-万-qps-砸进来">5.1 事故现场：10 万件库存，80 万 QPS 砸进来</a><a class="reading-toc-link level-2" href="#sdp-05-2-第一版为什么不行-三笔账全算错了">5.2 第一版为什么不行：三笔账全算错了</a><a class="reading-toc-link level-2" href="#sdp-05-3-演进-一次只解一个瓶颈">5.3 演进：一次只解一个瓶颈</a><a class="reading-toc-link level-2" href="#sdp-05-4-最后落成的写法-把每条失败路径都写进代码">5.4 最后落成的写法：把每条失败路径都写进代码</a><a class="reading-toc-link level-2" href="#sdp-05-5-把方案放回线上走一遍">5.5 把方案放回线上走一遍</a><a class="reading-toc-link level-2" href="#sdp-05-6-复盘-哪些账当时算错了">5.6 复盘：哪些账当时算错了</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-05-1-题目与边界-10-万件库存与-80-万-qps">1. 题目与边界：10 万件库存与 80 万 QPS</a><a class="reading-toc-link level-2" href="#sdp-05-2-核心矛盾与容量账-三笔算错的账">2. 核心矛盾与容量账：三笔算错的账</a><a class="reading-toc-link level-2" href="#sdp-05-3-架构与链路-同步只做到预扣与投递">3. 架构与链路：同步只做到预扣与投递</a><a class="reading-toc-link level-2" href="#sdp-05-4-数据与接口-库存真相只在数据库">4. 数据与接口：库存真相只在数据库</a><a class="reading-toc-link level-2" href="#sdp-05-5-取舍与兜底-六种扣减写法与回补顺序">5. 取舍与兜底：六种扣减写法与回补顺序</a><a class="reading-toc-link level-2" href="#sdp-05-6-演进与验收-涨十倍先坏哪一层">6. 演进与验收：涨十倍先坏哪一层</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-04-news-feed/"><small>← 上一篇</small><span>走进 News Feed 的推拉模型</span></a></div><div><a href="/2026/12/28/system-design-practice-06-user-system/"><small>下一篇 →</small><span>守住用户系统的鉴权与唯一性</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

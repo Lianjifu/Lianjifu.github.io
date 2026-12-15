@@ -1,34 +1,38 @@
 'use strict';
-/* 从冻结的源稿生成「系统设计实战手记」专题的文章页。
+/* 从源稿生成「系统设计实战手记」专题的文章页。
  *
  * 用法：
  *   node scripts/system-design-practice/build.cjs          全部 25 篇
- *   node scripts/system-design-practice/build.cjs 12       只生成第 12 篇
+ *   node scripts/system-design-practice/build.cjs 04       只生成第 04 篇
+ *   node scripts/system-design-practice/build.cjs --all    全部 25 篇
  *
  * 输入：
- *   docs/system-design-practice-source/<NN>-<slug>.md   源稿
- *   scripts/system-design-practice/series.cjs            篇号 ↔ 标题 ↔ URL ↔ 日期
+ *   docs/system-design-practice-source/<NN>-<slug>.md
+ *   scripts/system-design-practice/series.cjs
  *
- * 输出：
- *   2026/12/DD/system-design-practice-NN-<slug>/index.html
+ * 源稿格式：
+ *   ---
+ *   title: ...
+ *   desc: ...
+ *   type: method | design
+ *   ---
+ *   > 引言引用块（2–3 段）
+ *   ## 不带编号的小节标题（构建时补 1. 2. …）
+ *   ### 不带编号的子小节（构建时补 1.1）
  *
- * 标题层级：文章大标题是 h1，源稿的「### x.y」落到 h2，「#### x.y.z」落到 h3，
- * 小节编号（2.1、2.3.1…）原样留在标题文字里，正文里的 §x.y.z 引用因此仍然对得上。
+ * 每篇的编号从 1 重新开始，不继承任何外部章节号。
  */
 const fs = require('fs');
 const path = require('path');
-const { mdToHtml, esc } = require('../system-design/md.cjs');
-const { rewriteRefs, rewriteSecs, rewriteShorthand, rewriteSelf } = require('./refs.cjs');
+const { mdToHtml, esc } = require('./md.cjs');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-practice-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
+const SERIES_CSS_V = 2;
 
-/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，重建时把整站降回旧版本 */
 const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
-
-/* ---------- 源稿解析 ---------- */
 
 function parseFrontMatter(text) {
   const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
@@ -52,15 +56,22 @@ function slugify(title) {
     .slice(0, 40);
 }
 
-/* 返回 { lead, sections: [{ no, title, id, body, subs: [{ no, title, id, body }] }] } */
 function parseSource(text) {
   const lines = text.split('\n');
   const lead = [];
   const sections = [];
   let cur = null;
   let sub = null;
+  let subsub = null;
 
+  const flushSubsub = () => {
+    if (sub && subsub) {
+      sub.children.push(subsub);
+      subsub = null;
+    }
+  };
   const flushSub = () => {
+    flushSubsub();
     if (cur && sub) {
       cur.subs.push(sub);
       sub = null;
@@ -72,86 +83,76 @@ function parseSource(text) {
     cur = null;
   };
 
+  let inFence = false;
   for (const l of lines) {
-    const h3 = l.match(/^###\s+(.+?)\s*$/);
-    if (h3) {
-      flushSec();
-      const title = h3[1];
-      const num = title.match(/^(\d+(?:\.\d+)*)/);
-      cur = { no: num ? num[1] : '', title, id: '', body: [], subs: [] };
-      continue;
+    if (/^```/.test(l)) inFence = !inFence;
+    if (!inFence) {
+      const h2 = l.match(/^##\s+(.+?)\s*$/);
+      if (h2 && !/^###/.test(l)) {
+        flushSec();
+        cur = { title: h2[1], body: [], subs: [] };
+        continue;
+      }
+      const h3 = l.match(/^###\s+(.+?)\s*$/);
+      if (h3 && !/^####/.test(l)) {
+        flushSub();
+        if (!cur) throw new Error('### 出现在 ## 之前：' + l);
+        sub = { title: h3[1], body: [], children: [] };
+        continue;
+      }
+      const h4 = l.match(/^####\s+(.+?)\s*$/);
+      if (h4) {
+        flushSubsub();
+        if (!sub) throw new Error('#### 出现在 ### 之前：' + l);
+        subsub = { title: h4[1], body: [] };
+        continue;
+      }
     }
-    const h4 = l.match(/^####\s+(.+?)\s*$/);
-    if (h4) {
-      flushSub();
-      if (!cur) throw new Error('h4 出现在 h3 之前：' + l);
-      const title = h4[1];
-      const num = title.match(/^(\d+(?:\.\d+)*)/);
-      sub = { no: num ? num[1] : '', title, id: '', body: [] };
-      continue;
-    }
-    if (sub) sub.body.push(l);
+    if (subsub) subsub.body.push(l);
+    else if (sub) sub.body.push(l);
     else if (cur) cur.body.push(l);
     else lead.push(l);
   }
   flushSec();
-  if (!sections.length) throw new Error('源稿里没有小节');
+  if (!sections.length) throw new Error('源稿里没有 ## 小节');
   return { lead, sections };
 }
 
-/* ---------- 正文上下文 ---------- */
-
-const ctx = {
-  rewriteRefs: (t) =>
-    rewriteSelf(rewriteShorthand(rewriteSecs(rewriteRefs(t, series), series), series)),
-};
-
-/* 代码块里的「§2.3.7」也要换：ASCII 图里的小节号是给人看的标签 */
-function rewriteCodeBlocks(html) {
-  return html.replace(/<pre><code([^>]*)>([\s\S]*?)<\/code><\/pre>/g, (m, attrs, code) =>
-    '<pre><code' + attrs + '>' + rewriteSelf(rewriteSecs(code, series)) + '</code></pre>'
-  );
-}
-
-/* 小节标题里的编号也跟着换：总纲第 02 章的「2.3.1」在本专题里是第 04 篇的「4.3.1」 */
-function remapTitle(title, src) {
-  let t = title;
-  if (typeof src === 'number') {
-    const flat = series.FLAT_OF_SRC[src];
-    if (flat) t = t.replace(/^\d+(\.\d+)*/, (m) => m.replace(/^\d+/, String(flat)));
-  }
-  return rewriteSelf(t);
-}
-
-/* ---------- 组装正文 ---------- */
-
-function buildBody(src, no, srcChapter) {
+function buildBody(src, chapter) {
   const out = [];
   const toc = [];
+  const leadHtml = mdToHtml(src.lead);
+  if (!leadHtml.trim()) throw new Error('缺少引言引用块');
+  out.push(leadHtml);
 
   src.sections.forEach((sec, si) => {
-    const title = remapTitle(sec.title, srcChapter);
-    sec.id = 'sdp-' + no + '-' + (si + 1) + '-' + slugify(title);
-    out.push('<h2 id="' + sec.id + '">' + esc(title) + '</h2>');
-    toc.push({ level: 2, id: sec.id, text: title });
-    const body = rewriteCodeBlocks(mdToHtml(sec.body, ctx));
+    if (/^\d/.test(sec.title)) throw new Error('源稿标题不要自己写编号：' + sec.title);
+    const secNo = si + 1;
+    const secTitle = secNo + '. ' + sec.title;
+    const secId = 'sdp-' + chapter.no + '-' + secNo + '-' + slugify(sec.title);
+    out.push('<h2 id="' + secId + '">' + esc(secTitle) + '</h2>');
+    toc.push({ level: 2, id: secId, text: secTitle });
+    const body = mdToHtml(sec.body);
     if (body.trim()) out.push(body);
     sec.subs.forEach((sub, sj) => {
-      const subTitle = remapTitle(sub.title, srcChapter);
-      sub.id = 'sdp-' + no + '-' + (si + 1) + '-' + (sj + 1) + '-' + slugify(subTitle);
-      out.push('<h3 id="' + sub.id + '">' + esc(subTitle) + '</h3>');
-      const sbody = rewriteCodeBlocks(mdToHtml(sub.body, ctx));
+      if (/^\d/.test(sub.title)) throw new Error('源稿子标题不要自己写编号：' + sub.title);
+      const subNo = sj + 1;
+      const subTitle = secNo + '.' + subNo + ' ' + sub.title;
+      const subId = 'sdp-' + chapter.no + '-' + secNo + '-' + subNo + '-' + slugify(sub.title);
+      out.push('<h3 id="' + subId + '">' + esc(subTitle) + '</h3>');
+      const sbody = mdToHtml(sub.body);
       if (sbody.trim()) out.push(sbody);
+      sub.children.forEach((ch, cj) => {
+        const chTitle = secNo + '.' + subNo + '.' + (cj + 1) + ' ' + ch.title;
+        out.push('<h4 id="' + subId + '-' + (cj + 1) + '">' + esc(chTitle) + '</h4>');
+        const cbody = mdToHtml(ch.body);
+        if (cbody.trim()) out.push(cbody);
+      });
     });
   });
 
-  const lead = rewriteCodeBlocks(mdToHtml(src.lead, ctx));
-  if (lead.trim()) out.unshift(lead);
-
   return { body: out.join('\n\n'), toc };
 }
-
-/* ---------- 组装整页 ---------- */
 
 function buildPage(chapter, body, toc, prev, next, desc) {
   const date = series.dateOf(chapter.no);
@@ -211,7 +212,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=${SERIES_CSS_V}">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -240,9 +241,8 @@ ${body}
 ${footer}`;
 }
 
-/* ---------- 入口 ---------- */
-
-const only = process.argv[2];
+const arg = process.argv[2];
+const only = arg && arg !== '--all' ? arg : null;
 const targets = only
   ? series.CHAPTERS.filter((c) => c.no === only || String(c.flat) === only)
   : series.CHAPTERS;
@@ -255,22 +255,25 @@ targets.forEach((chapter) => {
     const srcFile = path.join(SRC_DIR, chapter.source + '.md');
     if (!fs.existsSync(srcFile)) throw new Error('缺源稿：' + path.relative(ROOT, srcFile));
     const { meta, body: text } = parseFrontMatter(fs.readFileSync(srcFile, 'utf8'));
+    if (!meta.desc) throw new Error('front matter 缺 desc');
     const src = parseSource(text);
-    const { body, toc } = buildBody(src, chapter.no, chapter.src);
+    const { body, toc } = buildBody(src, chapter);
     const i = series.CHAPTERS.findIndex((c) => c.no === chapter.no);
     const prev = i > 0 ? { url: series.urlOf(series.CHAPTERS[i - 1].no), title: series.CHAPTERS[i - 1].title } : null;
     const next =
       i < series.CHAPTERS.length - 1
         ? { url: series.urlOf(series.CHAPTERS[i + 1].no), title: series.CHAPTERS[i + 1].title }
         : null;
-    const page = buildPage(chapter, body, toc, prev, next, meta.desc || '');
+    const page = buildPage(chapter, body, toc, prev, next, meta.desc);
     const outDir = path.join(ROOT, series.dirOf(chapter.no), series.slugOf(chapter.no));
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'index.html'), page);
+    const diagrams = (body.match(/class="mermaid"/g) || []).length;
     console.log(
       '写入 ' + path.relative(ROOT, outDir) + '/index.html' +
         '  小节 ' + src.sections.length +
-        ' · 目录 ' + toc.length +
+        ' · 小节锚点 ' + (body.split('<h3 ').length - 1) +
+        ' · 图 ' + diagrams +
         ' · 正文 ' + body.length + ' 字符'
     );
   } catch (err) {
@@ -280,6 +283,6 @@ targets.forEach((chapter) => {
 });
 
 if (failed) {
-  console.error('\n' + failed + ' 篇失败');
+  console.error('\n× ' + failed + ' 篇生成失败');
   process.exit(1);
 }

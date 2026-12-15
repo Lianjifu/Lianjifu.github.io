@@ -1,35 +1,165 @@
 'use strict';
-/* 「系统设计实战手记」专题结构体检：锚点、链接、交叉引用与页面外壳。
+/* 「系统设计实战手记」专题结构体检：源稿文体、页面外壳、锚点、图文与独立成篇。
  *
  * 用法：node scripts/system-design-practice/check.cjs
  *
- * 查四件事：
+ * 查五件事：
  *   1. 25 篇文章页齐全，外壳（标题、面包屑、目录、上一篇/下一篇）完整
- *   2. 正文里的 §x.y.z 引用只指向本篇小节，且能落到真实的小节标题上
- *   3. 正文不出现「第 NN 篇」「第 NN 章」这类跨章节引用（每篇必须独立成篇）
- *   4. 正文不出现指向同系列其它篇目的站内链接
+ *   2. 源稿按两类文体各守六段结构：method（方法论）/ design（独立系统设计）
+ *   3. Mermaid 图、表格、小节数量与篇幅在约定范围内
+ *   4. 正文不出现跨篇编号引用、外部总纲说法与同系列链接
+ *   5. 篇内 § 引用只指向本篇真实小节
  */
-
 const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
+const SRC_DIR = path.join(ROOT, 'docs/system-design-practice-source');
+
+const args = process.argv.slice(2).filter((a) => !a.startsWith('--'));
+const targets = args.length
+  ? series.CHAPTERS.filter((c) => args.includes(c.no) || args.includes(String(c.flat)))
+  : series.CHAPTERS;
 
 const errors = [];
 const notes = [];
 
-/* ---------- 页面外壳 ---------- */
+const METHOD_PREFIXES = ['现场与误区', '方法本体', '操作步骤', '完整走一遍', '误用与失效前提', '一页纸速查'];
+const DESIGN_PREFIXES = ['题目与边界', '核心矛盾与容量账', '架构与链路', '数据与接口', '取舍与兜底', '演进与验收'];
+
+function parseFrontMatter(text) {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
+  if (!m) return { meta: {}, body: text };
+  const meta = {};
+  m[1].split('\n').forEach((l) => {
+    const i = l.indexOf(':');
+    if (i > 0) meta[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  });
+  return { meta, body: text.slice(m[0].length) };
+}
 
 function bodyOf(html) {
   const i = html.indexOf('<div class="post-body"');
-  const j = html.indexOf('</div>', i);
-  return html.slice(i, j);
+  const j = html.indexOf('<aside class="article-toc-aside">', i);
+  return html.slice(i, j > i ? j : undefined);
+}
+
+function headingMatches(title, prefix) {
+  if (prefix === '一页纸速查') return title === prefix || title.startsWith(prefix + '：') || title.startsWith(prefix + ':');
+  return title === prefix || title.startsWith(prefix + '：') || title.startsWith(prefix + ':');
 }
 
 const built = [];
 
-series.CHAPTERS.forEach((chapter) => {
+targets.forEach((chapter) => {
+  const rel = path.join('docs/system-design-practice-source', chapter.source + '.md');
+  const srcFile = path.join(ROOT, rel);
+  if (!fs.existsSync(srcFile)) {
+    errors.push(chapter.no + ' 缺源稿：' + rel);
+    return;
+  }
+  const raw = fs.readFileSync(srcFile, 'utf8');
+  const { meta, body: text } = parseFrontMatter(raw);
+  if (!meta.desc) errors.push(chapter.no + ' front matter 缺 desc');
+  if (!meta.type || !['method', 'design'].includes(meta.type)) {
+    errors.push(chapter.no + ' front matter 的 type 必须是 method 或 design');
+  }
+  const type = meta.type === 'method' ? 'method' : 'design';
+  const prefixes = type === 'method' ? METHOD_PREFIXES : DESIGN_PREFIXES;
+
+  /* 源稿标题解析：只看围栏外的 ## / ### */
+  const lines = text.split('\n');
+  let inFence = false;
+  const h2 = [];
+  const h3 = [];
+  const lead = [];
+  let seenH2 = false;
+  lines.forEach((l) => {
+    if (/^```/.test(l)) inFence = !inFence;
+    if (inFence) return;
+    if (!seenH2) {
+      if (/^##\s+/.test(l) && !/^###/.test(l)) {
+        seenH2 = true;
+      } else {
+        lead.push(l);
+        return;
+      }
+    }
+    let m;
+    if ((m = l.match(/^##\s+(.+?)\s*$/)) && !/^###/.test(l)) h2.push(m[1]);
+    else if ((m = l.match(/^###\s+(.+?)\s*$/)) && !/^####/.test(l)) h3.push(m[1]);
+  });
+
+  if (!lead.join('\n').includes('>')) errors.push(chapter.no + ' 缺少引言引用块');
+  if ((lead.join('\n').match(/^>/gm) || []).length < 3) errors.push(chapter.no + ' 引言不足 3 行引用');
+  h2.concat(h3).forEach((t) => {
+    if (/^\d+(?:\.\d+)*[.、\s]/.test(t)) errors.push(chapter.no + ' 源稿标题里残留编号：' + t);
+  });
+  if (h2.length !== 6) errors.push(chapter.no + ' 应有 6 个 ## 小节，实际 ' + h2.length + ' 个');
+  h2.slice(0, 6).forEach((title, i) => {
+    if (!headingMatches(title, prefixes[i])) {
+      errors.push(chapter.no + ' 第 ' + (i + 1) + ' 段标题应以「' + prefixes[i] + '」开头：' + title);
+    }
+  });
+  if (h3.length < 8 || h3.length > 26) errors.push(chapter.no + ' ### 小节 ' + h3.length + ' 个，应为 8–26 个');
+
+  /* 图表与篇幅 */
+  const mermaid = [...text.matchAll(/```mermaid\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const minFig = type === 'method' ? 1 : 3;
+  const maxFig = type === 'method' ? 4 : 6;
+  if (mermaid.length < minFig || mermaid.length > maxFig) {
+    errors.push(chapter.no + ' Mermaid 图 ' + mermaid.length + ' 张，应为 ' + minFig + '–' + maxFig + ' 张');
+  }
+  mermaid.forEach((m, i) => {
+    if (!m.trim()) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 图为空');
+    if (/\b(style|classDef|class|click)\b/.test(m)) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 不要写样式或点击指令');
+  });
+  const tableCount = lines.filter((l) => /^\|[^\n]+\|\s*$/.test(l) && !/^\|[\s:|-]+\|$/.test(l.trim())).length;
+  const minTable = type === 'method' ? 2 : 2;
+  if (tableCount < minTable) errors.push(chapter.no + ' 表格行 ' + tableCount + ' 行，至少需要 ' + minTable + ' 行');
+  const plainLen = raw.replace(/^---\n[\s\S]*?\n---\n/, '').replace(/```[\s\S]*?```/g, '').replace(/\s/g, '').length;
+  if (plainLen < 5500) errors.push(chapter.no + ' 正文约 ' + plainLen + ' 字，低于 5500 字');
+  if (plainLen > 18000) errors.push(chapter.no + ' 正文约 ' + plainLen + ' 字，超过 18000 字');
+
+  /* 编号引用与禁用痕迹 */
+  const validNos = new Set();
+  let sNo = 0;
+  let subNo = 0;
+  let subsubNo = 0;
+  inFence = false;
+  lines.forEach((l) => {
+    if (/^```/.test(l)) inFence = !inFence;
+    if (inFence) return;
+    if (/^##\s+/.test(l) && !/^###/.test(l)) {
+      sNo += 1;
+      subNo = 0;
+      subsubNo = 0;
+      validNos.add(String(sNo));
+    } else if (/^###\s+/.test(l) && !/^####/.test(l)) {
+      subNo += 1;
+      subsubNo = 0;
+      validNos.add(sNo + '.' + subNo);
+    } else if (/^####\s+/.test(l)) {
+      subsubNo += 1;
+      validNos.add(sNo + '.' + subNo + '.' + subsubNo);
+    }
+  });
+  [...text.matchAll(/§(\d+(?:\.\d+)*)/g)].forEach((m) => {
+    if (!validNos.has(m[1])) errors.push(chapter.no + ' 引用了本篇不存在的 §' + m[1]);
+  });
+
+  const forbid = [
+    [/第\s*[0-9一二三四五六七八九十]{1,3}\s*[篇章]/g, '跨章节引用'],
+    [/原书|系统设计知识点总纲|本章/g, '外部总纲/旧称呼'],
+    [/\]\((https?:|\/2026\/|\/categories\/)/g, '正文链接'],
+  ];
+  forbid.forEach(([re, label]) => {
+    const hits = text.match(re);
+    if (hits) errors.push(chapter.no + ' 源稿残留' + label + '：' + [...new Set(hits)].slice(0, 3).join('、'));
+  });
+
+  /* 页面外壳 */
   const file = path.join(ROOT, series.fileOf(chapter.no));
   if (!fs.existsSync(file)) {
     errors.push('缺页面：' + series.fileOf(chapter.no));
@@ -37,121 +167,50 @@ series.CHAPTERS.forEach((chapter) => {
   }
   const html = fs.readFileSync(file, 'utf8');
   const body = bodyOf(html);
-
-  if (!html.includes('<title>' + series.SERIES + '</title>') && !html.includes(series.SERIES)) {
-    errors.push(chapter.no + ' 页面没写专题名');
-  }
-  if (!html.includes('href="/categories/' + series.CAT + '/"')) {
-    errors.push(chapter.no + ' 没有回到专题页的链接');
-  }
+  if (!html.includes('<title>') || !html.includes(series.SERIES)) errors.push(chapter.no + ' 页面没写专题名');
+  if (!html.includes('href="/categories/' + series.CAT + '/"')) errors.push(chapter.no + ' 没有回到专题页的链接');
   if (!html.includes('class="article-kicker">' + series.groupOfNo(chapter.no).name + ' ' + chapter.no)) {
     errors.push(chapter.no + ' 缺少分组与编号的 kicker');
   }
-
-  /* 目录：条目数与正文里的小节数一致 */
   const tocIds = [...html.matchAll(/class="reading-toc-link level-\d" href="#([^"]+)"/g)].map((m) => m[1]);
   const h2Count = (html.match(/<h2 id="sdp-/g) || []).length;
-  if (tocIds.length !== h2Count) {
-    errors.push(chapter.no + ' 目录条目 ' + tocIds.length + ' 条，正文小节 ' + h2Count + ' 个');
-  }
-  if (h2Count < 4) errors.push(chapter.no + ' 小节只有 ' + h2Count + ' 个，结构不完整');
-
-  /* 锚点唯一 */
-  const anchorIds = [...html.matchAll(/<(?:h2|h3) id="([^"]+)"/g)].map((m) => m[1]);
+  if (tocIds.length !== h2Count) errors.push(chapter.no + ' 目录条目 ' + tocIds.length + ' 条，正文小节 ' + h2Count + ' 个');
+  if (h2Count !== 6) errors.push(chapter.no + ' 页面 h2 ' + h2Count + ' 个，应为 6 个');
+  const anchorIds = [...html.matchAll(/<(?:h2|h3|h4) id="([^"]+)"/g)].map((m) => m[1]);
   const dup = anchorIds.filter((v, i) => anchorIds.indexOf(v) !== i);
   if (dup.length) errors.push(chapter.no + ' 锚点重复：' + [...new Set(dup)].join('、'));
   tocIds.forEach((id) => {
     if (!anchorIds.includes(id)) errors.push(chapter.no + ' 目录指向不存在的锚点：' + id);
   });
+  const builtFigs = (body.match(/class="mermaid"/g) || []).length;
+  if (builtFigs !== mermaid.length) errors.push(chapter.no + ' 页面图 ' + builtFigs + ' 张，与源稿 ' + mermaid.length + ' 张不一致');
+  const crossLinks = [...body.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => /^\/(2026|categories\/system-design-practice)/.test(h));
+  if (crossLinks.length) errors.push(chapter.no + ' 页面出现指向其它文章或专题的链接：' + crossLinks[0]);
+  const book = body.match(/原书|系统设计知识点总纲|第\s*\d+\s*[篇章]/g);
+  if (book) errors.push(chapter.no + ' 页面残留跨篇或总纲说法：' + [...new Set(book)].slice(0, 2).join('、'));
 
-  /* 标题编号表：4.1 / 4.3.1 …（两篇方法论附录的标题不带编号） */
-  const numbers = [...html.matchAll(/<(?:h2|h3) id="[^"]+">(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
-
-  built.push({ chapter, html, body, numbers, anchorIds });
+  built.push({ chapter, html, body, type, mermaid: mermaid.length, plainLen });
 });
 
-/* ---------- §x.y.z 引用 ---------- */
+const counts = built.reduce(
+  (acc, b) => {
+    acc[b.type] += 1;
+    acc.figs += b.mermaid;
+    acc.anchors += 1;
+    return acc;
+  },
+  { method: 0, design: 0, figs: 0, anchors: 0 }
+);
 
-let refCount = 0;
-built.forEach((item) => {
-  const { chapter, body, numbers } = item;
-  /* 「原书 §NN.x」指向本辑之外，不校验 */
-  const refs = [...body.matchAll(/§(\d+(?:\.\d+)*)/g)]
-    .filter((m) => body.slice(Math.max(0, m.index - 3), m.index) !== '原书 ')
-    .map((m) => m[1]);
-  refs.forEach((ref) => {
-    refCount++;
-    const target = parseInt(ref.split('.')[0], 10);
-    if (target !== chapter.flat) {
-      errors.push(chapter.no + ' 引用其它章节的 §' + ref + '，每篇必须独立成篇');
-      return;
-    }
-    /* 只写篇号的引用（如 §12）指整篇；带小节的引用要落到本篇具体小节 */
-    if (ref.indexOf('.') < 0) return;
-    if (!item.numbers.includes(ref)) {
-      errors.push(chapter.no + ' 引用 §' + ref + '，本篇没有这个小节');
-    }
-  });
-});
-notes.push('§引用 ' + refCount + ' 处，全部落到真实小节');
-
-/* ---------- 交叉引用与站内链接 ---------- */
-
-const links = new Set();
-built.forEach((item) => {
-  [...item.body.matchAll(/href="(\/[^"#]*)"/g)].forEach((m) => links.add(m[1]));
-});
-let crossRefs = 0;
-links.forEach((href) => {
-  const target = href.replace(/\/$/, '') + '/index.html';
-  const abs = path.join(ROOT, target);
-  if (!fs.existsSync(abs)) {
-    /* 目录类链接指向专题页，也允许 */
-    if (fs.existsSync(path.join(ROOT, href.replace(/\/$/, '') + '/index.html'))) return;
-    errors.push('站内链接指向不存在的文件：' + href);
-  }
-});
-built.forEach((item) => {
-  const hits = [...item.body.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => /^(\/2026\/|https?:\/\/[^"]*system-design-practice-)/.test(h));
-  crossRefs += hits.length;
-  hits.forEach((h) => errors.push(item.chapter.no + ' 正文出现指向其它文章或篇目的链接：' + h + '，每篇必须独立成篇'));
-});
-notes.push('本专题跨篇链接 ' + crossRefs + ' 处');
-
-/* ---------- 残留的章号与总纲引用 ---------- */
-/* 本专题是独立的博客文章，不依附任何外部总纲：正文里不该再出现「第 NN 章」，
- * 也不该出现「原书」「系统设计知识点总纲」这类外部出处。 */
-
-let leftover = 0;
-let bookRefs = 0;
-built.forEach((item) => {
-  const hits = [...item.body.matchAll(/第\s*[0-9一二三四五六七八九十]{1,3}(?:\s*[–—\-]\s*[0-9一二三四五六七八九十]{1,3})?\s*[章篇]/g)];
-  if (hits.length) {
-    leftover += hits.length;
-    errors.push(item.chapter.no + ' 正文里还有跨章节引用：' + hits.map((h) => h[0]).join('、') + '，每篇必须独立成篇');
-  }
-  const book = [...item.html.matchAll(/原书|系统设计知识点总纲/g)];
-  if (book.length) {
-    bookRefs += book.length;
-    errors.push(item.chapter.no + ' 页面里还有指向外部总纲的说法：' + book.map((h) => h[0]).join('、'));
-  }
-});
-notes.push('正文里残留的章号引用 ' + leftover + ' 处');
-notes.push('指向外部总纲的残留 ' + bookRefs + ' 处');
-
-/* ---------- 结果 ---------- */
+notes.push('方法论篇 ' + counts.method + ' 篇，独立系统设计篇 ' + counts.design + ' 篇');
+notes.push('Mermaid 图合计 ' + counts.figs + ' 张');
+notes.push('源稿与页面外壳逐篇核对完成');
 
 notes.forEach((n) => console.log('  ' + n));
 if (errors.length) {
   console.error('\n× ' + errors.length + ' 处问题：');
-  errors.slice(0, 40).forEach((e) => console.error('  - ' + e));
-  if (errors.length > 40) console.error('  … 还有 ' + (errors.length - 40) + ' 处');
+  errors.slice(0, 60).forEach((e) => console.error('  - ' + e));
+  if (errors.length > 60) console.error('  … 还有 ' + (errors.length - 60) + ' 处');
   process.exit(1);
 }
-console.log(
-  '\n' +
-    series.CHAPTERS.length +
-    ' 篇，' +
-    built.reduce((n, b) => n + b.anchorIds.length, 0) +
-    ' 个锚点，全部通过'
-);
+console.log('\n' + targets.length + ' 篇，两类文体与独立成篇检查全部通过');

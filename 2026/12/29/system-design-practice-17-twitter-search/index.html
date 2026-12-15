@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算底座 17 · 用倒排索引在推特里搜 | 系统设计实战手记</title>
-  <meta name="description" content="突发事件把一个热词搜到 2 秒，新推文一分钟还搜不到，删掉的内容仍挂在结果里：推特搜索的四个答案，各管一段。">
+  <title>存储与计算系统 17 · 用倒排索引在推特里搜 | 系统设计实战手记</title>
+  <meta name="description" content="5 亿条推文、30 万峰值查询与 1000 个分片：从热词击穿、索引延迟到删除残留，推演一套以 Twitter Search 为参照的实时搜索系统。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算底座 17 · 用倒排索引在推特里搜">
+  <meta property="og:title" content="存储与计算系统 17 · 用倒排索引在推特里搜">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-17-twitter-search/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="突发事件把一个热词搜到 2 秒，新推文一分钟还搜不到，删掉的内容仍挂在结果里：推特搜索的四个答案，各管一段。">
+  <meta property="og:description" content="5 亿条推文、30 万峰值查询与 1000 个分片：从热词击穿、索引延迟到删除残留，推演一套以 Twitter Search 为参照的实时搜索系统。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=1">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -197,7 +197,7 @@
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
-      <span class="article-kicker">存储与计算底座 17 ·</span>
+      <span class="article-kicker">存储与计算系统 17 ·</span>
       <h1 class="post-title" itemprop="name headline">用倒排索引在推特里搜</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
@@ -207,196 +207,79 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p><strong>引言</strong>：突发新闻出来后的第七分钟，搜索 P99 从 180ms 涨到 2.1 秒。值班先扩容查询服务，曲线没动；再看分片，发现请求全压在同一批节点上，因为热词命中的倒排就分布在那几个分片。同一时间，运营反馈刚发的推文一分钟还搜不到，已删除的内容却仍出现在结果第一页。</p>
-  <p>三个问题看起来是缓存、延迟和删除，根因分别落在搜索链路的三个位置：热词没有预计算，扇出把尾延迟放大；refresh 间隔过长，segment 迟迟不可见；删除只写了 tombstone，查询侧没有过滤，merge 也还没跑完。</p>
-  <p>这一篇按那次故障的排查顺序写：先看现场，再看第一版为什么只做了「倒排」这一件事，然后一次只解一个瓶颈，最后把索引、分片、排序与降级拼回一张图。</p>
+  <p>突发新闻出现后的第七分钟，搜索 P99 从 180ms 涨到 2.1 秒。值班先扩容查询服务，曲线没有变化；再看分片水位，请求全压在少数节点上，热词的倒排就分布在那里。同一时间，运营反馈刚发布的推文一分钟还搜不到，已经删除的内容仍挂在结果第一页。</p>
+  <p>三个现象分属链路的不同位置。热词没有预计算，一次查询扇出到 1000 个分片，最慢的分片决定尾延迟；refresh 间隔 60 秒，新文档停在不可见的 segment 里；删除只写了 tombstone，查询侧没有过滤，merge 又限速，已删内容在合并完成前持续返回。</p>
+  <p>以 Twitter Search 为参照做这道设计题，规模先压过来：日增 5 亿条推文、峰值 2 万次写入每秒、30 万次查询每秒。下面的方案从边界与容量账出发，再落到正排倒排、segment、分片扇出、排序与降级。</p>
 </blockquote>
 
-<h2 id="sdp-17-1-事故现场-热词-延迟与删除同时找上门">17.1 事故现场：热词、延迟与删除同时找上门</h2>
+<h2 id="sdp-17-1-题目与边界-以-twitter-search-为参照的实时搜索">1. 题目与边界：以 Twitter Search 为参照的实时搜索</h2>
 
-<p>先看量级。日新增推文 5 亿，平均 200B，约 100GB 每天原文，索引膨胀 3 倍后约 300GB 每天，一年约 110TB；写入 QPS 约 5800，峰值约 2 万每秒；查询 QPS 10 万，峰值 30 万；分片 1000 个，每分片 3 副本；索引可见延迟要求小于 5 秒；单查询召回 Top 1000，排序输出 Top 50。</p>
-<p>查询峰值是写入峰值的 15 倍，单查询还要扇出 1000 个分片。这两个数决定了整篇的重心：先把读路径的扇出压住，再谈写入吞吐。</p>
-<p>第一版把搜索当成「建好倒排就能查」：写入直接进索引，refresh 间隔 60 秒；查询广播到全部分片；排序只按 BM25；删除只写 tombstone，没有查询侧过滤；热词没有缓存。它在日常查询上跑得不错，遇到突发事件就同时暴露三个问题。</p>
-<p><strong>扇出放大尾延迟。</strong> 峰值 30 万 QPS 乘 1000 分片等于 3 亿 sub-query 每秒，缓存命中 50% 才把回源降到 1.5 亿。热词没有预计算，缓存又在冷启动时全部失效，所有请求一起回源，最慢的分片决定整体延迟。</p>
-<p><strong>索引延迟。</strong> refresh 间隔 60 秒，加上 MQ 积压，新推文一分钟才可见，远超 5 秒的 SLO。用户搜不到刚发生的事，搜索就失去了「实时入口」的价值。</p>
-<p><strong>删除不生效。</strong> 删除只写 tombstone，查询侧没有过滤，merge 又限速，已删内容在合并完成前继续被搜到。删除的可见性与空间回收是两件事：前者靠查询侧过滤与缓存失效，后者靠 merge。</p>
-<p>搜索系统读侧的算力需求比写侧高一个数量级以上。成本大头不在把 5 亿条推文存进去，在把它搜出来。所以「搜索贵是因为数据多」读错了对象：贵的是扇出。成本优化的第一刀因此落在缓存与减少无效召回上，而不是索引压缩。</p>
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">这一题的答案</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>谁买单</td><td>平台与用户共同承担；用户买的是搜得到、搜得准，平台的钱花在索引与查询上</td></tr>
-      <tr><td>买的是什么</td><td>秒级可见、相关且新鲜、可降级：索引可见延迟小于 5 秒，BM25 加时间衰减加社交信号加 LTR，查询 P99 小于 300ms，超时返回部分结果，排序失败退化为 BM25 加时间</td></tr>
-      <tr><td>为什么不能只用数据库 LIKE</td><td>LIKE 走 B+ 树或无索引，给不了近实时可见，给不了 BM25 相关性，也扛不住峰值 30 万 QPS 乘 1000 分片的扇出</td></tr>
-      <tr><td>为什么不能只用开源方案</td><td>通用引擎能倒排，但给不了本平台要的三件定制：写入、MQ、构建 segment、每秒 refresh 的近实时链路；每分片超时预算；删除后查询侧过滤 tombstone 加缓存失效即刻生效</td></tr>
-      <tr><td>成本结构</td><td>索引存储与查询算力都大，索引构建与网络居中；峰值 3 亿 sub-query 每秒，缓存命中 50% 才把回源降到 1.5 亿；写入侧日增 5 亿，峰值约 2 万每秒</td></tr>
-      <tr><td>供给约束</td><td>分片数与副本数受上游算力约束；1000 分片乘 3 副本意味着每次查询都要扇出全部副本组，副本只抗读与容灾，不降低扇出</td></tr>
-      <tr><td>失败形态</td><td>搜索退化成能搜到但没人信：索引延迟到分钟级，新推文搜不到，删除后仍在结果里，深分页把分片拖垮</td></tr>
-  </tbody>
-</table>
-<p>系统边界要划清：分词、倒排、索引构建、查询解析、召回、排序、分片、副本、缓存、反垃圾与过滤在范围内；底层存储与硬件、推荐算法、CDN、内容审核模型在范围外。</p>
-<p>SLO 是几条硬线：查询 P99 小于 300ms，索引可见延迟小于 5 秒，可用性 99.95%，超时返回部分结果 100%，反垃圾拦截率大于 99%。</p>
+<h3 id="sdp-17-1-1-业务目标与系统边界">1.1 业务目标与系统边界</h3>
 
-<h2 id="sdp-17-2-第一版为什么不行-只做了倒排这一件事">17.2 第一版为什么不行：只做了倒排这一件事</h2>
+<p>搜索承接用户对突发事件、话题与账号的即时查询，是时间线之外的第二入口。业务目标写三条：刚发布的内容在 5 秒内可搜，相关且新鲜的结果排在前面，高峰或单点故障时宁可少给结果也要显式标记。平台与用户共同承担成本，用户买的是搜得到、搜得准，平台的钱花在索引存储与查询算力上。</p>
+<p>范围包括分词、倒排、索引构建、查询解析、召回、排序、分片、副本、缓存、反垃圾与可见性过滤。底层存储与硬件、推荐算法、CDN 与内容审核模型不在范围内。SLO 写成五条硬线：查询 P99 小于 300ms，索引可见延迟小于 5 秒，可用性 99.95%，超时返回部分结果的比例 100%，反垃圾拦截率大于 99%。</p>
 
-<p>第一版的四个假设，后来全被证伪。</p>
-<p><strong>假设一：扇出是资源问题，加机器就能扛住峰值。</strong> 30 万乘 1000 等于 3 亿 sub-query 每秒，缓存命中 50% 才回落到 1.5 亿；扩容十倍先坏的第 1 位是查询扇出，第 2 位才是索引写入。缓存命中率是能线性削峰的杠杆，热词 Top-N 预计算与查询缓存是必备项。</p>
-<p><strong>假设二：索引延迟与热词压力都是资源问题。</strong> 延迟的根因是 MQ 积压与 refresh 过慢，加索引节点不改变积压；热词的根因是无缓存加单分片热点，普通查询缓存在冷启动或失效瞬间全部回源，必须做 Top-N 预计算与限流。</p>
-<p><strong>假设三：删除交给 merge 自然生效，查询侧不用管。</strong> 旧版本在 merge 前仍占空间、仍会被返回。删除必须靠查询侧过滤 tombstone 加缓存失效，merge 只负责回收空间。</p>
-<p><strong>假设四：只按 BM25 排就够，相关性不需要多信号。</strong> 纯 BM25 会让旧热帖压过新内容，新鲜度差；排序必须多信号融合，且排序服务故障时要能退化为 BM25 加时间。</p>
-<p>搜索系统的核心矛盾有两对：实时性与索引效率，相关性与新鲜度。索引越大越难实时更新，排序越复杂延迟越高。</p>
-<pre><code>写入放大：每条推文要建多字段索引 → 索引构建与合并压力
-查询放大：一次查询扫全部 shard   → 尾延迟与超时
-热点放大：突发事件热词           → 单分片与缓存击穿</code></pre>
-<p>由此得到六条原则：正排与倒排分工，倒排召回，正排取详情；分段不可变，segment 只追加，删除用标记；查询扇出可控，分片数、超时、副本三者联动；两阶段排序，先低成本召回，再重排 Top-N；冷热分离，热数据内存或 SSD，冷数据对象存储；一切可降级，超时返回部分结果，缓存兜底。</p>
+<h3 id="sdp-17-1-2-规模与质量指标">1.2 规模与质量指标</h3>
 
-<h2 id="sdp-17-3-演进-一次只解一个瓶颈">17.3 演进：一次只解一个瓶颈</h2>
-
-<p>改造按索引可见性、查询扇出、热词、删除可见性、排序质量的顺序推进。每一轮只改一个瓶颈，改完压测，再决定下一轮。</p>
-
-<h3 id="sdp-17-3-1-4s-总览">17.3.1 4S 总览</h3>
-
-<pre><code>Scenario 定推文量、查询 QPS、热词分布、索引延迟、排序要求
-   → Service 定写入、索引、查询、排序、缓存、反垃圾的边界
-      → Storage 定正排、倒排、segment、冷热分层的存储
-         → Scale 定分片、副本、scatter-gather、缓存与降级</code></pre>
-
-<h3 id="sdp-17-3-2-场景与规模">17.3.2 场景与规模</h3>
-
+<p>把量级摊开，查询峰值是写入峰值的 15 倍，单次查询还要扇出到全部 1000 个分片。这两个数把重心钉在读路径：先压住扇出，再谈写入吞吐。每分片 3 副本只承担高并发读与故障接管，副本数不会减少一次查询要访问的分片个数，所以分片规模必须克制。</p>
 <table>
   <thead>
     <tr><th scope="col">维度</th><th scope="col">数值</th></tr>
   </thead>
   <tbody>
       <tr><td>日新增推文</td><td>5 亿</td></tr>
-      <tr><td>写入峰值</td><td>2 万每秒</td></tr>
+      <tr><td>平均推文长度</td><td>200B</td></tr>
+      <tr><td>写入 QPS</td><td>约 5800</td></tr>
+      <tr><td>峰值写入</td><td>约 2 万每秒</td></tr>
       <tr><td>查询 QPS</td><td>10 万</td></tr>
-      <tr><td>查询峰值</td><td>30 万</td></tr>
+      <tr><td>查询峰值</td><td>30 万每秒</td></tr>
       <tr><td>分片数</td><td>1000</td></tr>
       <tr><td>每分片副本</td><td>3</td></tr>
       <tr><td>索引可见延迟</td><td>小于 5 秒</td></tr>
       <tr><td>单查询召回</td><td>Top 1000</td></tr>
       <tr><td>排序输出</td><td>Top 50</td></tr>
+      <tr><td>查询 P99</td><td>小于 300ms</td></tr>
   </tbody>
 </table>
 
-<h3 id="sdp-17-3-3-服务与接口">17.3.3 服务与接口</h3>
+<h3 id="sdp-17-1-3-不可逆决策">1.3 不可逆决策</h3>
 
+<p>正排与倒排的分工、segment 的不可变语义、分片键与删除过滤位置都属于上线后很难改的单向门。缓存 TTL、字段权重、排序特征可以随时调参，索引布局与协议字段一旦被查询侧和客户端依赖，迁移就要停机、双写与回填。</p>
 <table>
   <thead>
-    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th></tr>
+    <tr><th scope="col">决策</th><th scope="col">选择</th><th scope="col">改动代价</th></tr>
   </thead>
   <tbody>
-      <tr><td>写入服务</td><td>校验、落库、发 MQ</td><td>同步</td></tr>
-      <tr><td>索引服务</td><td>构建 segment、refresh</td><td>异步</td></tr>
-      <tr><td>查询服务</td><td>解析、路由、聚合</td><td>同步</td></tr>
-      <tr><td>排序服务</td><td>特征、LTR 重排</td><td>同步</td></tr>
-      <tr><td>缓存服务</td><td>热查询、热点词</td><td>同步</td></tr>
-      <tr><td>反垃圾</td><td>过滤、降权</td><td>同步或异步</td></tr>
-      <tr><td>运维服务</td><td>重建、迁移</td><td>异步</td></tr>
+      <tr><td>正排与倒排分工</td><td>倒排召回，正排取详情与过滤</td><td>重建全部索引与查询路径</td></tr>
+      <tr><td>segment 语义</td><td>不可变，refresh 可见，merge 回收</td><td>在线写入与可见性模型重写</td></tr>
+      <tr><td>删除过滤位置</td><td>查询侧过滤 tombstone</td><td>存量字段回填与缓存语义重建</td></tr>
+      <tr><td>分片键</td><td><code>tweet_id</code> 哈希为主，时间窗口用于降级路由</td><td>全量数据重分布</td></tr>
+      <tr><td>排序分层</td><td>两阶段召回加 LTR 重排 Top-N</td><td>特征平台与在线服务改造</td></tr>
+      <tr><td>分页语义</td><td>不透明游标，不用 offset</td><td>客户端强制升级</td></tr>
   </tbody>
 </table>
-<p>核心 API 只有五个：发布推文、删除推文、搜索、联想词、分片健康。写入同步返回、索引进 MQ 异步构建，是 5 秒可见与写入不阻塞两个目标的折中。查询侧的超时预算必须从入口一层层分到分片，否则扇出会把尾延迟放大到不可控。</p>
 
-<h3 id="sdp-17-3-4-数据模型">17.3.4 数据模型</h3>
+<h2 id="sdp-17-2-核心矛盾与容量账-扇出-写入与热词">2. 核心矛盾与容量账：扇出、写入与热词</h2>
 
+<h3 id="sdp-17-2-1-三组放大与公式">2.1 三组放大与公式</h3>
+
+<p>搜索系统的压力不只在数据量，还在三组放大：写入放大、查询放大与热点放大。每条推文要建正文、作者与话题等多个字段的索引，原文 200B 经过分词、位置与权重记录，索引体积膨胀约 3 倍；一次查询要扇出到全部分片，单查询的后端工作量乘以分片数；突发事件让同一个热词在几秒内吸走大部分请求，命中的分片与倒排同时发热。</p>
+<p>搜索还有两对长期矛盾：实时性与索引效率、相关性与新鲜度。索引更新越频繁，小 segment 越多，查询与合并成本越高；排序信号越丰富，单次查询越难压在 300ms 预算内。两者相乘，决定了容量账不能只算存储。</p>
 <table>
   <thead>
-    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
+    <tr><th scope="col">放大项</th><th scope="col">计算</th><th scope="col">后果</th></tr>
   </thead>
   <tbody>
-      <tr><td>正排文档表</td><td>KV 或列存</td><td><code>tweet_id</code> 主键</td></tr>
-      <tr><td>倒排索引</td><td>搜索引擎分片</td><td>term 到 posting list</td></tr>
-      <tr><td>Segment</td><td>本地 SSD 或内存</td><td>不可变、定期 Merge</td></tr>
-      <tr><td>热数据</td><td>内存或 SSD</td><td>近期推文</td></tr>
-      <tr><td>冷数据</td><td>对象存储</td><td>历史归档</td></tr>
-      <tr><td>查询缓存</td><td>Redis</td><td>查询指纹加 TTL</td></tr>
-  </tbody>
-</table>
-<p>正排与倒排是同一份数据的两种访问路径：倒排回答「哪些文档命中」，正排回答「命中的文档长什么样」。把详情放进倒排会让索引体积失控，把召回逻辑压到正排则退化成扫描。</p>
-
-<h3 id="sdp-17-3-5-扩展与兜底">17.3.5 扩展与兜底</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">手段</th><th scope="col">触发条件</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写入</td><td>MQ 削峰、批量建索引</td><td>峰值写入</td></tr>
-      <tr><td>查询</td><td>分片副本、查询缓存</td><td>QPS 上升</td></tr>
-      <tr><td>热点</td><td>热词缓存、限流</td><td>突发事件</td></tr>
-      <tr><td>索引</td><td>合并、冷热分层</td><td>segment 过多</td></tr>
-      <tr><td>故障</td><td>副本接管、重建</td><td>节点故障</td></tr>
-      <tr><td>降级</td><td>只搜近期或缓存</td><td>超时</td></tr>
+      <tr><td>写入放大</td><td>每条推文建多字段索引，索引约 3 倍于原文</td><td>索引构建与合并压力</td></tr>
+      <tr><td>查询放大</td><td>一次查询乘 1000 个分片</td><td>尾延迟与超时，协调节点聚合压力</td></tr>
+      <tr><td>热点放大</td><td>突发事件热词集中到少数分片</td><td>单分片过载与缓存击穿</td></tr>
   </tbody>
 </table>
 
-<h3 id="sdp-17-3-6-架构">17.3.6 架构</h3>
+<h3 id="sdp-17-2-2-容量估算-从日增推文到每秒-sub-query">2.2 容量估算：从日增推文到每秒 sub-query</h3>
 
-<pre><code>写入：推文服务 → MQ → 索引构建（segment）→ refresh → 可搜
-查询：客户端 → 查询解析 → 路由（1000 shard）
-        → scatter-gather（每 shard Top-N）→ 聚合
-        → 重排（BM25 + 时间 + 社交 + LTR）→ 去重与反垃圾 → Top 50
-存储：正排（详情）+ 倒排（召回）+ 冷热分层</code></pre>
-<p>写入与查询在索引边界交汇：写入只保证 segment 被构建并 refresh，查询只读已 refresh 的 segment。两者之间没有共享锁，新内容的可见性完全由 refresh 间隔决定。</p>
-
-<h3 id="sdp-17-3-7-文档表-正排">17.3.7 文档表（正排）</h3>
-
-<p>正排以 <code>tweet_id</code> 为主键，存作者、内容、时间与展示所需字段，按 <code>tweet_id</code> 分片。它用于取详情、展示与过滤，不参与召回。按 <code>tweet_id</code> 分片保证详情读取均匀；热门作者的内容可以另建索引，但正排本身不做二次排序。</p>
-
-<h3 id="sdp-17-3-8-倒排索引与-posting-list">17.3.8 倒排索引与 Posting List</h3>
-
-<p>倒排是 term 到 posting list，每条 posting 记录 <code>tweet_id</code>、位置与权重；索引由多个 segment 组成，定期合并。查询时对多个 term 的 posting list 求交或求并，再按位置判断短语匹配。posting list 常带跳表与压缩，delta 加 varint，在求交速度与空间之间取平衡。</p>
-
-<h3 id="sdp-17-3-9-分词与归一化">17.3.9 分词与归一化</h3>
-
-<p>Tokenizer 做分词、词干还原、同义词与停用词处理，输出 term 到文档 ID、位置、权重的映射，支持关键词、标签与布尔组合。中文需要分词，英文需要小写化与词干还原，表情、话题与 @ 单独处理。停用词能降低索引体积，但会影响短语匹配，需按查询类型区别对待。</p>
-
-<h3 id="sdp-17-3-10-查询执行-求交-求并与跳表">17.3.10 查询执行：求交、求并与跳表</h3>
-
-<p>查询先分词、归一化、去停用词，再对倒排求交或求并，跳表用于跳过不可能命中的文档。短语查询需要位置信息，布尔查询按 AND、OR、NOT 组合。长查询先按词频或 IDF 排序求交，尽早剪枝，避免把低频词放在最后才排除。</p>
-
-<h3 id="sdp-17-3-11-segment-与近实时索引">17.3.11 Segment 与近实时索引</h3>
-
-<p>写入经 MQ 进入索引服务，构建 segment 后每秒 refresh，使新内容可见；删除写 tombstone，后台 merge 清理。segment 不可变，refresh 只让新 segment 对搜索可见，merge 才合并与回收。refresh 越频繁越实时，但小 segment 越多，查询与合并成本越高。5 秒可见的 SLO 就是在这个折中上取的。</p>
-
-<h3 id="sdp-17-3-12-删除-更新与合并">17.3.12 删除、更新与合并</h3>
-
-<p>删除写 tombstone，查询时过滤，merge 时物理清除。更新等于删除加新增，旧版本在 merge 前仍占空间。merge 要限速，避免影响在线查询。删除的可见性与空间回收是两件事：前者靠查询侧过滤与缓存失效，后者靠 merge；只做 merge 会让已删内容在合并完成前继续被搜到。</p>
-
-<h3 id="sdp-17-3-13-分片-副本与-scatter-gather">17.3.13 分片、副本与 scatter-gather</h3>
-
-<p>分片按文档 ID 哈希或时间窗口切分，每分片多副本承担高并发读与故障接管。查询 scatter-gather 到所有分片，每个分片返回 Top-N，协调节点聚合；超时则返回已完成分片的部分结果并显式标记。按时间分片利于「只搜近期」的降级，按 ID 哈希利于均匀。副本只抗读与容灾，不降低扇出，这是分片数必须克制的根本原因。</p>
-
-<h3 id="sdp-17-3-14-冷热分层与存储">17.3.14 冷热分层与存储</h3>
-
-<p>热层保留近期与高互动内容，放在内存或 SSD；冷层放对象存储，按需加载。生命周期上定期把冷 segment 下沉，查询侧按时间路由。分层降低的是存储成本与内存压力，不改变扇出：一次查询仍然要访问所有相关分片，除非查询本身带了时间范围。</p>
-
-<h3 id="sdp-17-3-15-相关性-tf-idf-与-bm25">17.3.15 相关性：TF-IDF 与 BM25</h3>
-
-<p>文本相关性用 TF-IDF 或 BM25，按字段加权：作者、正文、话题的权重不同。BM25 的公式是 <code>score = Σ IDF(qi) · f(qi,D)(k1+1) / (f(qi,D) + k1(1-b+b·|D|/avgdl))</code>。k1 控制词频饱和，b 控制长度归一化。作者名与话题标签的命中通常应高于正文，因为它们更能代表文档主题；字段权重需要离线评估校准，不能凭直觉拍。</p>
-
-<h3 id="sdp-17-3-16-时间衰减与社交信号">17.3.16 时间衰减与社交信号</h3>
-
-<p>混合排序由相关性、新鲜度、互动热度组成。衰减函数常用指数或分段线性；社交信号要防刷量，粉丝数与互动数都可能被操纵。实时流还要处理索引可见性延迟：刚发布的内容可能尚未进入索引，排序层不能假设「搜不到就是没有」。</p>
-
-<h3 id="sdp-17-3-17-两阶段召回与-ltr">17.3.17 两阶段召回与 LTR</h3>
-
-<p>召回阶段只做低成本匹配，重排阶段只对 Top-N 计算昂贵特征。最终排序可以用 LTR 模型融合文本相关性、时间衰减、社交信号与个性化特征。两阶段的分界是成本：召回阶段每多算一个特征，都要乘以全部候选；重排阶段只乘 Top-N，可以承担更复杂的模型。</p>
-
-<h3 id="sdp-17-3-18-多样性-去重与反垃圾">17.3.18 多样性、去重与反垃圾</h3>
-
-<p>去重按内容指纹与转发关系；多样性避免同一作者或话题刷屏，可用配额或 MMR；反垃圾结合账号信誉、文本特征与链接黑名单，分级拦截或降权。三者都在排序之后、返回之前执行，顺序不能反：先去重再多样性，最后反垃圾，避免把有限的名额浪费在会被过滤掉的结果上。</p>
-
-<h3 id="sdp-17-3-19-事件-原因码与可观测">17.3.19 事件、原因码与可观测</h3>
-
-<p>统一事件 Envelope 带 <code>trace_id</code>、<code>query_id</code>、<code>user_id</code>、<code>shard_id</code>、<code>segment_id</code>、<code>term_count</code>、<code>recall_count</code>、<code>rank_count</code>、<code>cache_hit</code>、<code>shard_latency_ms</code>、<code>total_latency_ms</code>、<code>timed_out</code>、<code>reason_code</code>、<code>degraded</code>。</p>
-<p>核心事件按阶段分：写入有 <code>doc.received</code>、<code>index.segment_created</code>、<code>index.refreshed</code>；查询有 <code>query.parsed</code>、<code>shard.searched</code>、<code>query.timeout</code>、<code>query.partial</code>；排序有 <code>rank.scored</code>、<code>rank.reranked</code>、<code>result.deduped</code>；运维有 <code>merge.started</code>、<code>shard.rebuilt</code>、<code>index.corrupted</code>。</p>
-<p>原因码按前缀分组：<code>IDX_*</code> 索引问题，<code>QRY_*</code> 查询问题，<code>SHD_*</code> 分片问题，<code>RANK_*</code> 排序问题。原因码要能直接回答「这次查询为什么慢、为什么少」。<code>SHD_PARTIAL</code> 与 <code>QRY_TIMEOUT</code> 必须区分：前者是分片没回来，后者是整体预算耗尽，处理动作不同。</p>
-
-<h3 id="sdp-17-3-20-容量估算">17.3.20 容量估算</h3>
-
+<p>容量估算要把三个数换算到同一个口径。原文每天约 100GB，索引按 3 倍膨胀约 300GB，一年约 110TB；写入平均 5800 每秒，峰值约 2 万每秒，约为平均的 3.4 倍。查询峰值 30 万每秒乘 1000 个分片，是 3 亿 sub-query 每秒，缓存命中 50% 才把回源降到 1.5 亿。成本大头落在索引存储与查询算力上，索引构建与网络居中。</p>
+<p>两个常见算错的地方在表里最显眼：按原文 100GB 估索引会漏掉 3 倍膨胀，把存储算成三分之一；按 30 万 QPS 估查询算力会漏掉 1000 分片扇出，把后端压力低估三个数量级。查询成本高于写入成本，优化的第一刀落在缓存与减少无效召回上，而不是先做索引压缩。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
@@ -406,175 +289,189 @@
       <tr><td>索引体积</td><td>100GB × 3</td><td>约 300GB 每天</td></tr>
       <tr><td>年索引量</td><td>300GB × 365</td><td>约 110TB 每年</td></tr>
       <tr><td>写入 QPS</td><td>5 亿 ÷ 86400</td><td>约 5800</td></tr>
-      <tr><td>峰值写入</td><td>约 2 万每秒</td><td>3.4 倍峰</td></tr>
+      <tr><td>峰值写入</td><td>平均的 3.4 倍</td><td>约 2 万每秒</td></tr>
       <tr><td>分片查询</td><td>30 万 × 1000</td><td>3 亿 sub-query 每秒</td></tr>
-      <tr><td>缓存命中 50%</td><td>15 万回源</td><td>1.5 亿 sub-query</td></tr>
+      <tr><td>缓存命中 50%</td><td>15 万回源 × 1000</td><td>1.5 亿 sub-query 每秒</td></tr>
   </tbody>
 </table>
-<p>查询扇出是最大压力，缓存与副本决定能否扛住峰值。索引体积容易按原文大小估算，漏掉 3 倍膨胀会把存储算成三分之一；查询压力容易按 30 万 QPS 估算，漏掉 1000 分片会把算力算成三千分之一。</p>
 
-<h3 id="sdp-17-3-21-缓存与热门查询">17.3.21 缓存与热门查询</h3>
+<h3 id="sdp-17-2-3-第一版为什么同时坏在三处">2.3 第一版为什么同时坏在三处</h3>
 
-<p>查询缓存 key 由归一化查询、排序参数与时间窗组成。热词缓存带短 TTL，10 到 30 秒，兼顾新鲜度；突发热词可预计算 Top-N，避免击穿分片；空结果也要缓存，防止穿透。缓存是能线性削减扇出的手段，因此它的命中率比 TTL 长短更值得监控。</p>
+<p>第一版把搜索当成「建好倒排就能查」：写入直接进索引，refresh 间隔 60 秒；查询广播到全部分片；排序只按 BM25；删除只写 tombstone，没有查询侧过滤；热词没有缓存。日常查询跑得不错，遇到突发事件同时暴露三个问题。</p>
+<p>扇出放大尾延迟。峰值 30 万 QPS 乘 1000 分片等于 3 亿 sub-query 每秒，缓存命中 50% 才把回源降到 1.5 亿；热词没有预计算，冷启动时缓存又一起失效，所有请求回源，最慢的分片决定整体延迟。索引延迟来自两段：MQ 积压让文档迟迟进不了索引服务，refresh 间隔过长让已构建的 segment 迟迟不可见。删除不生效则因为 tombstone 没有在查询侧过滤，merge 又限速，已删内容在合并完成前继续被搜到。</p>
+<p>数据库 <code>LIKE</code> 走不上合适的索引，给不了 5 秒近实时可见，也给不了 BM25 相关性，扛不住 30 万 QPS 乘 1000 分片的扇出。通用搜索引擎能建倒排，但缺本平台需要的三件定制：写入、MQ、构建 segment、每秒 refresh 的近实时链路，每分片超时预算，以及删除后查询侧过滤加缓存失效的即刻生效。三项都要在架构里自己补齐。</p>
 
-<h2 id="sdp-17-4-最后落成的写法-让每次查询都有退路">17.4 最后落成的写法：让每次查询都有退路</h2>
+<h2 id="sdp-17-3-架构与链路-写入异步-查询扇出">3. 架构与链路：写入异步、查询扇出</h2>
 
-<h3 id="sdp-17-4-1-端到端链路">17.4.1 端到端链路</h3>
+<h3 id="sdp-17-3-1-主架构与服务边界">3.1 主架构与服务边界</h3>
+
+<div class="mermaid">flowchart LR
+  U["客户端"] --&gt; QS["查询解析与入口"]
+  QS --&gt; QC["查询缓存"]
+  QS --&gt; CO["协调节点"]
+  CO --&gt; SA["分片组A副本"]
+  CO --&gt; SB["分片组B副本"]
+  CO --&gt; RS["排序与LTR服务"]
+  RS --&gt; FL["去重 多样性 反垃圾"]
+  FL --&gt; U
+  TS["推文写入服务"] --&gt; MQ["消息队列"]
+  MQ --&gt; IX["索引构建与refresh"]
+  IX --&gt; SA
+  IX --&gt; SB
+  IX --&gt; FD["正排文档表"]</div>
+<p>写入与查询在索引边界交汇：写入只保证 segment 被构建并 refresh，查询只读已 refresh 的 segment，两者之间没有共享锁，新内容的可见性完全由 refresh 间隔与 MQ 消费速度决定。按职责切服务之后，同步链路只保留查询解析与聚合，索引构建、快照、复制与运维全部异步。</p>
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>写入服务</td><td>校验、落库、发 MQ</td><td>同步</td></tr>
+      <tr><td>索引服务</td><td>构建 segment、refresh、merge</td><td>异步</td></tr>
+      <tr><td>查询服务</td><td>解析、路由、聚合</td><td>同步</td></tr>
+      <tr><td>排序服务</td><td>特征计算、LTR 重排</td><td>同步</td></tr>
+      <tr><td>缓存服务</td><td>热查询、热词缓存</td><td>同步</td></tr>
+      <tr><td>反垃圾</td><td>过滤、降权</td><td>同步或异步</td></tr>
+      <tr><td>运维服务</td><td>重建、迁移、副本补齐</td><td>异步</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sdp-17-3-2-写入到可见-segment-与-refresh">3.2 写入到可见：segment 与 refresh</h3>
+
+<div class="mermaid">flowchart TD
+  A["推文发布请求"] --&gt; B["写入服务 幂等校验与落库"]
+  B --&gt; C["投递索引MQ"]
+  C --&gt; D["索引构建 生成不可变segment"]
+  D --&gt; E["每秒refresh 开放可见"]
+  E --&gt; F["分片可召回的文档"]
+  G["删除请求"] --&gt; H["写tombstone并失效缓存"]
+  H --&gt; I["查询侧过滤已删文档"]
+  I --&gt; J["后台限速merge物理清理"]</div>
+<p>发布请求同步落库并发 MQ，索引服务按批消费、构建不可变 segment，每秒 refresh 让新 segment 对查询可见。refresh 越频繁越实时，小 segment 也越多，查询要扫的文件与后台合并成本一起上升；5 秒可见的 SLO 就是在这个折中上取的。refresh 频率与 segment 大小联动，避免小文件爆炸；merge 限速并避开查询高峰。</p>
+<p>删除写 tombstone，查询时过滤，merge 时物理清除；更新等价于删除加新增，旧版本在 merge 前仍占空间。删除的可见性与空间回收分开处理：前者靠查询侧过滤与缓存失效，后者靠 merge，只等 merge 会让已删内容在合并完成前持续露出。</p>
+
+<h3 id="sdp-17-3-3-查询聚合链路">3.3 查询聚合链路</h3>
+
+<div class="mermaid">sequenceDiagram
+  participant U as 客户端
+  participant Q as 查询服务
+  participant R as 路由与分片
+  participant S as 分片副本
+  participant K as 排序服务
+  U-&gt;&gt;Q: 搜索词 排序参数 游标
+  Q-&gt;&gt;Q: 归一化 解析 查缓存
+  Q-&gt;&gt;R: 解析后的查询
+  R-&gt;&gt;S: 扇出每分片Top-N
+  S--&gt;&gt;R: 命中与本地分数
+  R--&gt;&gt;Q: 聚合候选Top 1000
+  Q-&gt;&gt;K: BM25 时间 社交与LTR
+  K--&gt;&gt;Q: Top 50 或降级结果
+  Q--&gt;&gt;U: 结果 游标 部分标记 降级标记</div>
+<p>查询先分词、归一化、去停用词，再查缓存，未命中则路由到全部分片做 scatter-gather，每个分片返回本地 Top-N，协调节点聚合成 Top 1000 候选，再进入排序与 LTR 重排得到 Top 50。超时预算从入口一层层分到分片，单分片超时预算等于总超时按分片层级折算；分片没回来时聚合已完成分片的部分结果并显式标记，不让整体请求挂死。</p>
+<p>查询长度与词数设上限，深分页用游标不用 offset。排序服务超时则退化为 BM25 加时间；分片超时返回部分结果标记 <code>SHD_PARTIAL</code>，整体预算耗尽标记 <code>QRY_TIMEOUT</code>，两种原因码分开记录，因为前者是分片没回来，后者是协调层预算已用尽。</p>
+
+<h2 id="sdp-17-4-数据与接口-正排-倒排与分段">4. 数据与接口：正排、倒排与分段</h2>
+
+<h3 id="sdp-17-4-1-正排-倒排与分段">4.1 正排、倒排与分段</h3>
+
+<p>正排与倒排是同一份数据的两种访问路径：倒排回答「哪些文档命中」，正排回答「命中的文档长什么样」。把详情塞进倒排会让索引体积失控，把召回压到正排则退化成扫描。倒排是 term 到 posting list 的映射，每条 posting 记录 <code>tweet_id</code>、位置与权重；多个 term 的 posting list 求交或求并，短语查询靠位置判断；posting list 带跳表与 delta 加 varint 压缩，在求交速度与空间之间取平衡。</p>
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>正排文档表</td><td>KV 或列存</td><td><code>tweet_id</code> 主键，存作者、内容、时间与展示字段</td></tr>
+      <tr><td>倒排索引</td><td>搜索引擎分片</td><td>term 到 posting list，含位置与权重</td></tr>
+      <tr><td>Segment</td><td>本地 SSD 或内存</td><td>不可变，定期 merge</td></tr>
+      <tr><td>热数据</td><td>内存或 SSD</td><td>近期与高互动内容</td></tr>
+      <tr><td>冷数据</td><td>对象存储</td><td>历史归档，按需加载</td></tr>
+      <tr><td>查询缓存</td><td>Redis</td><td>查询指纹加短 TTL</td></tr>
+  </tbody>
+</table>
+<p>正排按 <code>tweet_id</code> 分片，负责详情读取、展示与过滤，不参与召回。热门作者可以另建索引，正排本身不做二次排序。segment 只追加，删除以 tombstone 标记，merge 合并小段并回收空间；segment 数、堆内存与 merge 时长是资源侧最需要盯的三项。</p>
+
+<h3 id="sdp-17-4-2-分词-归一化与查询执行">4.2 分词、归一化与查询执行</h3>
+
+<p>Tokenizer 做分词、词干还原、同义词与停用词处理，输出 term 到文档 ID、位置、权重的映射，支持关键词、标签与布尔组合。中文需要分词，英文做小写化与词干还原，表情、话题与 <code>@</code> 单独切分。停用词能降低索引体积，却会影响短语匹配，按查询类型区别处理：短查询保留停用词位置，长查询可以省略。</p>
+<p>查询执行依次做分词、归一化、去停用词，再对倒排求交或求并，跳表跳过不可能命中的文档；短语查询依赖位置信息，布尔查询按 <code>AND</code>、<code>OR</code>、<code>NOT</code> 组合。长查询按词频或 IDF 排序后先求交，把低频词放在前面尽早剪枝，避免最后一步才排除掉大部分文档。</p>
+
+<h3 id="sdp-17-4-3-bm25-与多信号排序">4.3 BM25 与多信号排序</h3>
+
+<p>文本相关性用 BM25 加字段权重计算：</p>
+<pre><code class="language-text">score = Σ IDF(qi) · f(qi,D)(k1+1) / (f(qi,D) + k1(1-b+b·|D|/avgdl))</code></pre>
+<p><code>k1</code> 控制词频饱和，<code>b</code> 控制长度归一化；作者名与话题标签的命中通常高于正文，因为它们更能代表文档主题，字段权重需要离线评估校准。混合排序由文本相关性、新鲜度与互动热度组成，时间衰减用指数或分段线性函数，社交信号中的粉丝数与互动数可能被操纵，必须配合反刷量。实时流还要处理可见性延迟，刚发布的内容可能尚未进入索引，排序层不能把「搜不到」当成「不存在」。</p>
+<p>两阶段排序的分界是成本：召回阶段只做低成本匹配，每多算一个特征都要乘以全部候选；重排阶段只对 Top-N 计算昂贵特征。LTR 模型融合文本相关性、时间衰减、社交信号与个性化特征，作用在已经收窄的候选集上。</p>
+
+<h3 id="sdp-17-4-4-分片-副本与冷热分层">4.4 分片、副本与冷热分层</h3>
+
+<p>分片按文档 ID 哈希或时间窗口切分，1000 个分片每组 3 副本，跨机架分布。哈希利于均匀写入与详情定位，时间窗口利于「只搜近期」的降级路由；一次查询 scatter-gather 到所有相关分片，每分片返回 Top-N，协调节点聚合。副本只抗读与容灾，不降低扇出，这是分片数必须克制的根本原因。</p>
+<p>冷热分层把近期与高互动内容放内存或 SSD，冷层放对象存储按需加载，生命周期定期把冷 segment 下沉。分层降低的是存储成本与内存压力，只要查询没带时间范围，它就不改变一次查询要访问的分片数。</p>
+
+<h3 id="sdp-17-4-5-接口契约与缓存键">4.5 接口契约与缓存键</h3>
+
+<p>核心 API 收敛成五个：发布推文、删除推文、搜索、联想词与分片健康。发布幂等，重复提交不产生重复文档；搜索请求带归一化后的查询、排序参数、时间窗与不透明游标，响应显式返回部分结果与降级标记：</p>
+<pre><code class="language-text">GET /search?q=...&amp;cursor=...&amp;window=...&amp;rank=...
+response: items[tweet_id, score, highlight], next_cursor,
+          partial, degraded, took_ms</code></pre>
+<p>查询缓存 key 由归一化查询、排序参数与时间窗组成，热词缓存用 10 到 30 秒短 TTL 兼顾新鲜度，空结果也缓存以防穿透。缓存是能线性削减扇出的杠杆，命中率比 TTL 长短更值得监控；突发热词要提前预计算 Top-N，冷启动或失效瞬间所有请求一起回源，普通查询缓存救不了这种集中压力。</p>
+
+<h2 id="sdp-17-5-取舍与兜底-热词-删除与降级">5. 取舍与兜底：热词、删除与降级</h2>
+
+<h3 id="sdp-17-5-1-方案对比与参照实现">5.1 方案对比与参照实现</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">阶段</th><th scope="col">动作</th><th scope="col">关键校验</th></tr>
+    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用与代价</th></tr>
   </thead>
   <tbody>
-      <tr><td>发布</td><td>落库加发 MQ</td><td>幂等</td></tr>
-      <tr><td>索引</td><td>构建 segment 加 refresh</td><td>延迟</td></tr>
-      <tr><td>查询</td><td>解析加路由</td><td>超时预算</td></tr>
-      <tr><td>召回</td><td>每分片 Top-N</td><td>超时部分结果</td></tr>
-      <tr><td>重排</td><td>特征加 LTR</td><td>Top-N 限制</td></tr>
-      <tr><td>过滤</td><td>去重与反垃圾</td><td>规则版本</td></tr>
-      <tr><td>返回</td><td>分页加高亮</td><td>光标一致</td></tr>
+      <tr><td>自建倒排</td><td>可控、可定制 NRT 与超时预算</td><td>大规模搜索，研发与运维成本高</td></tr>
+      <tr><td>Elasticsearch</td><td>生态成熟、开箱即用</td><td>通用检索，定制链路需补插件与外围</td></tr>
+      <tr><td>向量检索</td><td>语义召回</td><td>语义搜索，词面精确匹配弱</td></tr>
+      <tr><td>混合检索</td><td>关键词加向量</td><td>现代搜索，复杂度与延迟上升</td></tr>
+      <tr><td>数据库全文索引</td><td>简单</td><td>小规模，扛不住高扇出与近实时</td></tr>
   </tbody>
 </table>
+<p>Twitter Search 这条路选择自建倒排加 MQ、segment、每秒 refresh、每分片超时与查询侧 tombstone 过滤。向量与混合检索可以作为语义召回的补充源，不替代词面倒排承担主召回。方案选择的关键在于写路径的近实时流水线、查询侧的每分片超时预算、删除可见性的即时过滤三件事是否能被直接控制。</p>
 
-<h3 id="sdp-17-4-2-写入与索引护栏">17.4.2 写入与索引护栏</h3>
+<h3 id="sdp-17-5-2-热词-删除与排序护栏">5.2 热词、删除与排序护栏</h3>
 
-<p>写入幂等，重复发布不产生重复文档；MQ 积压告警，索引延迟纳入 SLO；refresh 频率与 segment 大小联动，避免小文件爆炸；merge 限速，避开高峰。</p>
+<p>热词治理靠三条并行：突发词 Top-N 预计算、短 TTL 缓存与入口限流，配合热词监控与自动预热。普通查询缓存无法覆盖冷启动，热词一旦失效，回源会瞬间打满命中分片，所以预计算要按热词榜持续刷新，入口限流按查询词维度单独设桶。</p>
+<p>删除的生效时间由查询侧决定，不由 merge 决定。每次删除写 tombstone，同时广播事件失效受影响缓存，查询阶段按 tombstone 过滤；merge 只负责空间回收。删除过滤不能降级，已删内容返回是正确性事故，部分结果只是体验下降。更新走删除加新增，旧版本在合并前占空间但不该被搜到。</p>
+<p>排序护栏包括特征版本化与回放、离线 NDCG 与 MRR 评估、线上 A/B、反垃圾规则灰度上线与多样性指标监控。去重按内容指纹与转发关系，多样性用作者或话题配额、MMR，反垃圾结合账号信誉、文本特征与链接黑名单分级拦截或降权。三者都在排序之后、返回之前执行，顺序固定为先去重、再多样性、最后反垃圾，避免名额浪费在会被过滤掉的结果上。纯 BM25 会让旧热帖压过新内容，排序必须多信号融合，并能在超时或模型不可用时退化为 BM25 加时间。</p>
 
-<h3 id="sdp-17-4-3-查询护栏">17.4.3 查询护栏</h3>
+<h3 id="sdp-17-5-3-降级矩阵与失败兜底">5.3 降级矩阵与失败兜底</h3>
 
-<p>查询长度与词数上限；每分片超时预算等于总超时除以分片层级；部分结果必须显式标记；深分页用游标，不用 offset。</p>
-
-<h3 id="sdp-17-4-4-分片与副本护栏">17.4.4 分片与副本护栏</h3>
-
-<p>副本数不少于 3，跨机架分布；分片健康检查与自动摘除；重建时先补副本再切流量；热点分片可拆分或加缓存。</p>
-
-<h3 id="sdp-17-4-5-排序与质量护栏">17.4.5 排序与质量护栏</h3>
-
-<p>排序特征版本化，可回放；离线评估看 NDCG 与 MRR，线上做 A/B；反垃圾规则灰度上线；结果多样性指标纳入监控。</p>
-
-<h3 id="sdp-17-4-6-降级与熔断">17.4.6 降级与熔断</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>索引分片</td><td>故障</td><td>副本接管</td><td>部分结果</td></tr>
-      <tr><td>查询服务</td><td>过载</td><td>限流</td><td>只返回缓存或近 7 天</td></tr>
-      <tr><td>排序服务</td><td>超时</td><td>降级</td><td>只用 BM25 加时间</td></tr>
-      <tr><td>缓存</td><td>故障</td><td>跳过</td><td>直查分片</td></tr>
-      <tr><td>反垃圾</td><td>超时</td><td>旁路</td><td>异步补过滤</td></tr>
-      <tr><td>索引构建</td><td>积压</td><td>限流</td><td>延迟可见，先写正排</td></tr>
-  </tbody>
-</table>
-<p>降级方向按「少给结果」而不是「给错结果」排序。排序服务超时可以退化为 BM25 加时间，反垃圾超时可以异步补过滤，但删除过滤不能降级：已删内容返回是一次正确性事故，部分结果不是。</p>
-
-<h3 id="sdp-17-4-7-观测与压测">17.4.7 观测与压测</h3>
-
-<p>观测分五组：延迟看查询 P99、分片 P99、扇出耗时；覆盖看索引延迟、召回率；质量看 NDCG、CTR、零结果率；稳定看超时率、降级率、错误率；资源看堆内存、segment 数、merge 时长。</p>
-<p>压测覆盖热词洪峰、1000 分片扇出、单分片故障、索引重建、深分页。热词压测要构造真实的集中分布，均匀查询测不出扇出问题。</p>
-
-<h3 id="sdp-17-4-8-上线检查-十个问题">17.4.8 上线检查：十个问题</h3>
-
-<ol>
-<li>正排与倒排分离了吗？</li>
-<li>segment 不可变、删除用 tombstone 吗？</li>
-<li>refresh 与 merge 限速了吗？</li>
-<li>查询有超时预算与部分结果吗？</li>
-<li>分片副本跨机架了吗？</li>
-<li>深分页用游标了吗？</li>
-<li>排序特征版本化可回放吗？</li>
-<li>反垃圾灰度了吗？</li>
-<li>热词有缓存与限流吗？</li>
-<li>压测过扇出与分片故障吗？</li>
-</ol>
-
-<h2 id="sdp-17-5-放回线上走一遍">17.5 放回线上走一遍</h2>
-
-<h3 id="sdp-17-5-1-案例-设计推特搜索">17.5.1 案例：设计推特搜索</h3>
-
-<p>写入阶段推文落库并投递 MQ，索引服务批量构建 segment；索引阶段每秒 refresh，5 秒内可搜，删除写 tombstone；分片按 <code>tweet_id</code> 哈希 1000 分片，3 副本；查询阶段解析词项，并行查所有分片 Top 1000，再聚合；排序用 BM25 加字段权重加时间衰减加社交信号，LTR 重排 Top 50；过滤阶段去重、反垃圾、可见性；缓存热词 Top-N 30 秒，空结果也缓存；降级时分片超时返回部分结果，排序失败退化为 BM25。</p>
-<p>常见失败有三类：新推文长时间搜不到；删除后仍出现在缓存里；深分页把分片拖垮。</p>
-<p>这套设计验证了四条假设，其中三条被证伪：</p>
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>扇出是最大压力，缓存与副本决定能否扛住峰值</td><td>证实：30 万乘 1000 等于 3 亿 sub-query 每秒，缓存命中 50% 才回落到 1.5 亿；扩容十倍先坏查询扇出，再坏索引写入</td></tr>
-      <tr><td>索引延迟与热词压力都是资源问题</td><td>证伪：延迟根因是 MQ 积压与 refresh 过慢；热词根因是无缓存加单分片热点</td></tr>
-      <tr><td>删除交给 merge 自然生效，查询侧不用管</td><td>证伪：旧版本在 merge 前仍占空间、仍会被返回；删除必须查询侧过滤加缓存失效</td></tr>
-      <tr><td>只按 BM25 排就够</td><td>证伪：纯 BM25 会让旧热帖压过新内容；排序必须多信号融合，且能退化为 BM25 加时间</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-17-5-2-变体-a-索引延迟高">17.5.2 变体 A：索引延迟高</h3>
-
-<p>新推文一分钟才可搜，定位到 MQ 积压与 refresh 过慢：积压让文档迟迟进不了索引服务，refresh 间隔过长让已构建的 segment 迟迟不可见。处置是扩索引服务、提高 refresh 频率、优化批量构建；护栏是索引延迟告警，把「新内容多久可见」当成 SLO，而不是后台任务。</p>
-
-<h3 id="sdp-17-5-3-变体-b-热词打爆分片">17.5.3 变体 B：热词打爆分片</h3>
-
-<p>突发事件让查询 P99 超过 2 秒，定位到该热词没有缓存，且命中的分片集中在少数节点。处置是热词 Top-N 预计算、查询缓存与限流；护栏是热词监控与自动预热。普通查询缓存救不了冷启动，因为失效瞬间所有请求会一起回源。</p>
-
-<h3 id="sdp-17-5-4-变体-c-删除不生效">17.5.4 变体 C：删除不生效</h3>
-
-<p>已删推文仍返回，定位到 tombstone 未在查询侧过滤，merge 尚未完成。处置是查询侧过滤、缓存失效与 merge 物理清除；护栏是删除可见性抽检。删除的生效时间由查询侧决定，不由 merge 决定。</p>
-
-<h3 id="sdp-17-5-5-变体-d-排序失准">17.5.5 变体 D：排序失准</h3>
-
-<p>相关推文排在后面，定位到字段权重失衡与社交信号刷量。处置是离线评估调权、反作弊与灰度；护栏是 NDCG 与人工评估。排序问题不能靠线上点击率单独判断，点击率会把旧热帖的曝光偏差一起带进来。</p>
-
-<h3 id="sdp-17-5-6-故障与兜底">17.5.6 故障与兜底</h3>
-
+<div class="mermaid">flowchart TD
+  A["查询进入300ms预算"] --&gt; B{"分片在预算内返回"}
+  B --&gt;|是| C["聚合并重排Top 50"]
+  B --&gt;|否| D{"已返回分片达到最低覆盖"}
+  D --&gt;|是| E["返回部分结果并标记降级"]
+  D --&gt;|否| F{"命中热词缓存"}
+  F --&gt;|是| G["返回缓存Top-N"]
+  F --&gt;|否| H["限流并只搜近7天"]
+  C --&gt; I{"排序服务可用"}
+  I --&gt;|是| J["输出结果"]
+  I --&gt;|否| K["退化为BM25加时间"]
+  K --&gt; J</div>
+<p>降级方向按「少给结果」而不是「给错结果」排序：部分结果显式标记，排序失效退化 BM25 加时间，反垃圾超时先返回后异步补过滤，删除过滤永不降级。缓存故障时跳过缓存直查分片，查询过载时入口限流并只返回缓存或近 7 天结果。</p>
 <table>
   <thead>
     <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
   </thead>
   <tbody>
-      <tr><td>分片宕机</td><td>部分结果缺失</td><td>副本接管</td></tr>
+      <tr><td>分片宕机</td><td>部分结果缺失</td><td>副本接管，返回部分结果</td></tr>
       <tr><td>索引损坏</td><td>结果异常</td><td>副本加重建</td></tr>
-      <tr><td>MQ 积压</td><td>新内容延迟</td><td>扩容、限流</td></tr>
+      <tr><td>MQ 积压</td><td>新内容延迟可见</td><td>扩容、限流，先写正排</td></tr>
       <tr><td>排序服务故障</td><td>排序降级</td><td>BM25 加时间</td></tr>
       <tr><td>缓存故障</td><td>延迟上升</td><td>直查分片</td></tr>
-      <tr><td>反垃圾超时</td><td>垃圾内容露出</td><td>异步补删</td></tr>
+      <tr><td>反垃圾超时</td><td>垃圾内容露出</td><td>异步补过滤与删除</td></tr>
   </tbody>
 </table>
+<p>三类现场变体的定位动作各不相同。新推文长时间搜不到时，先看 MQ 积压再看 refresh 间隔，扩索引服务与提高 refresh 频率只解决其中一段；热词把 P99 拉过 2 秒时，直接查热词缓存命中与分片水位，临时限流并预热 Top-N；已删内容仍返回时，先核查询侧 tombstone 过滤与缓存失效，再排 merge 进度。排序失准则回到字段权重、社交信号反作弊与离线 NDCG，线上点击率会把旧热帖的曝光偏差带进来，不能单独作为判断依据。</p>
+<p>事件统一带 <code>trace_id</code>、<code>query_id</code>、<code>user_id</code>、<code>shard_id</code>、<code>segment_id</code>、<code>term_count</code>、<code>recall_count</code>、<code>rank_count</code>、<code>cache_hit</code>、<code>shard_latency_ms</code>、<code>total_latency_ms</code>、<code>timed_out</code>、<code>reason_code</code> 与 <code>degraded</code>。写入关注 <code>doc.received</code>、<code>index.segment_created</code>、<code>index.refreshed</code>，查询关注 <code>query.parsed</code>、<code>shard.searched</code>、<code>query.timeout</code>、<code>query.partial</code>，排序关注 <code>rank.scored</code>、<code>rank.reranked</code>、<code>result.deduped</code>，运维关注 <code>merge.started</code>、<code>shard.rebuilt</code>、<code>index.corrupted</code>。原因码按 <code>IDX_</code>、<code>QRY_</code>、<code>SHD_</code>、<code>RANK_</code> 前缀分组，回答一次查询为什么慢、为什么少。</p>
 
-<h3 id="sdp-17-5-7-扩容十倍-哪里先坏">17.5.7 扩容十倍，哪里先坏</h3>
+<h2 id="sdp-17-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</h2>
 
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>查询扇出</td><td>尾延迟</td><td>缓存、减少分片、副本</td></tr>
-      <tr><td>2</td><td>索引写入</td><td>延迟上升</td><td>批量、扩容</td></tr>
-      <tr><td>3</td><td>热词分片</td><td>单点过载</td><td>预计算、拆分</td></tr>
-      <tr><td>4</td><td>内存与 segment</td><td>GC 或加载慢</td><td>合并、冷热分层</td></tr>
-      <tr><td>5</td><td>排序算力</td><td>重排慢</td><td>两阶段、特征裁剪</td></tr>
-      <tr><td>6</td><td>存储</td><td>成本</td><td>压缩、归档</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-17-5-8-取舍复盘">17.5.8 取舍复盘</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>NRT 秒级 refresh</td><td>小 segment 多</td><td>新鲜度</td><td>历史检索可批量</td></tr>
-      <tr><td>1000 分片</td><td>扇出大</td><td>并行高</td><td>小规模可减少</td></tr>
-      <tr><td>3 副本</td><td>存储成本</td><td>可用性</td><td>冷数据可 2 副本</td></tr>
-      <tr><td>LTR 重排</td><td>算力</td><td>相关性</td><td>低峰可扩大 Top-N</td></tr>
-      <tr><td>查询缓存</td><td>一致性</td><td>成本与延迟</td><td>强实时缩短 TTL</td></tr>
-      <tr><td>时间分片</td><td>跨期查询复杂</td><td>易降级</td><td>均匀场景用哈希</td></tr>
-  </tbody>
-</table>
-
-<h2 id="sdp-17-6-复盘-哪些账当时没算">17.6 复盘：哪些账当时没算</h2>
-
-<h3 id="sdp-17-6-1-演进路线">17.6.1 演进路线</h3>
+<h3 id="sdp-17-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
 <table>
   <thead>
@@ -583,61 +480,51 @@
   <tbody>
       <tr><td>L0</td><td>数据库 LIKE</td><td>起步</td><td>简单匹配</td></tr>
       <tr><td>L1</td><td>倒排索引</td><td>数据增长</td><td>分词与 posting</td></tr>
-      <tr><td>L2</td><td>分片加副本</td><td>QPS 上升</td><td>scatter-gather</td></tr>
-      <tr><td>L3</td><td>NRT 加缓存</td><td>实时要求</td><td>segment 与 refresh</td></tr>
-      <tr><td>L4</td><td>多信号排序加 LTR</td><td>质量要求</td><td>特征与重排</td></tr>
-      <tr><td>L5</td><td>冷热分层加个性化</td><td>规模化</td><td>分层与在线学习</td></tr>
+      <tr><td>L2</td><td>分片加副本</td><td>QPS 上升</td><td>scatter-gather 与超时</td></tr>
+      <tr><td>L3</td><td>NRT 加缓存</td><td>实时要求</td><td>segment、refresh、热词缓存</td></tr>
+      <tr><td>L4</td><td>多信号排序加 LTR</td><td>质量要求</td><td>特征与两阶段重排</td></tr>
+      <tr><td>L5</td><td>冷热分层加个性化</td><td>规模化</td><td>生命周期与在线学习</td></tr>
   </tbody>
 </table>
-<p>L2 与 L3 的顺序不能颠倒：先分片再上 NRT，是因为 NRT 的小 segment 会放大查询成本，没有分片与副本兜底时，refresh 越频繁尾延迟越差。</p>
+<p>L2 与 L3 的顺序不能颠倒：NRT 的小 segment 会放大查询成本，没有分片与副本兜底时，refresh 越频繁尾延迟越差。量化阈值同样按链路分层：索引可见延迟 P99 超过 5 秒就检查 MQ 积压与 refresh；查询 P99 超过 300ms 先看扇出与缓存命中；单分片 QPS 超过节点容量一半就评估拆分或预计算；segment 数或 merge 时长超阈值就调 refresh 间隔与合并限速。</p>
 
-<h3 id="sdp-17-6-2-指标体系">17.6.2 指标体系</h3>
-
-<p>延迟看查询与分片 P99；覆盖看索引延迟、召回；质量看 NDCG、CTR；稳定看超时、降级；成本看单查询成本。</p>
-
-<h3 id="sdp-17-6-3-评测与演练">17.6.3 评测与演练</h3>
-
-<p>热词洪峰与缓存击穿演练；单分片或机架故障演练；索引重建与副本补齐；删除可见性抽检；排序 A/B 与人工评估。</p>
-
-<h3 id="sdp-17-6-4-成本优化">17.6.4 成本优化</h3>
-
-<p>查询缓存与热词预计算；冷热分层与索引压缩；减少无效召回与深分页；特征裁剪，只对 Top-N 重排。缓存与热词预计算排在最前，因为它们直接削扇出；冷热分层与压缩降的是存储和内存，不改变一次查询要访问多少个分片。</p>
-
-<h3 id="sdp-17-6-5-方案对比">17.6.5 方案对比</h3>
+<h3 id="sdp-17-6-2-十倍扩容的失效顺序与验收">6.2 十倍扩容的失效顺序与验收</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用</th></tr>
+    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
   </thead>
   <tbody>
-      <tr><td>自建倒排</td><td>可控、可定制</td><td>大规模搜索</td></tr>
-      <tr><td>Elasticsearch</td><td>生态成熟</td><td>通用检索</td></tr>
-      <tr><td>向量检索</td><td>语义召回</td><td>语义搜索</td></tr>
-      <tr><td>混合检索</td><td>关键词加向量</td><td>现代搜索</td></tr>
-      <tr><td>数据库全文索引</td><td>简单</td><td>小规模</td></tr>
+      <tr><td>1</td><td>查询扇出</td><td>尾延迟上升</td><td>缓存、减少分片、副本、预计算</td></tr>
+      <tr><td>2</td><td>索引写入</td><td>可见延迟上升</td><td>批量构建、扩容索引服务</td></tr>
+      <tr><td>3</td><td>热词分片</td><td>单点过载</td><td>预计算、拆分热点分片</td></tr>
+      <tr><td>4</td><td>内存与 segment</td><td>GC 或加载慢</td><td>合并、冷热分层</td></tr>
+      <tr><td>5</td><td>排序算力</td><td>重排超时</td><td>两阶段、特征裁剪</td></tr>
+      <tr><td>6</td><td>存储</td><td>成本超线</td><td>压缩、归档</td></tr>
   </tbody>
 </table>
+<p>观测分五组：延迟看查询 P99、分片 P99 与扇出耗时；覆盖看索引延迟与召回率；质量看 NDCG、CTR 与零结果率；稳定看超时率、降级率与错误率；资源看堆内存、segment 数与 merge 时长。压测覆盖热词洪峰、1000 分片扇出、单分片故障、索引重建与深分页；热词压测要构造真实的集中分布，均匀查询测不出扇出问题。上线前做删除可见性抽检、副本重建演练、排序 A/B 与人工评估，冷热与压缩放在缓存和热词预计算之后，因为后者直接削扇出，前者只降存储与内存。</p>
 
-<h3 id="sdp-17-6-6-常见误区">17.6.6 常见误区</h3>
+<h3 id="sdp-17-6-3-一页纸速查">6.3 一页纸速查</h3>
 
-<p>三类风险要在三个地方兜。会出事故的风险，例如新推文长时间搜不到、已删推文仍返回、深分页把 1000 个分片一起拖垮，要兜在护栏与降级矩阵里，靠事前拦截。会算错钱的风险，例如把 100GB 每天原文直接当索引体积、漏掉 3 倍膨胀、把 30 万 QPS 乘 1000 分片按 30 万算，要兜在容量估算与指标体系里，靠事后发现。会答错题的风险，例如频繁 refresh、倒排存全文、offset 深分页、无超时预算、只按 BM25、缓存不失效，要靠认知纠偏。</p>
-<p>这一题最常见的误区有十条：倒排存全文；频繁 refresh；删除不 merge；offset 深分页；无超时预算；单副本；只按 BM25；无去重；反垃圾同步阻塞；缓存不失效。</p>
-
-<h3 id="sdp-17-6-7-几个绕不过去的问题">17.6.7 几个绕不过去的问题</h3>
-
-<p>正排与倒排怎么分工？倒排召回，正排取详情与过滤。如何保证新推文可搜索？写扩散到索引队列，NRT 构建 segment，接受秒级延迟。segment 与 refresh 什么关系？segment 不可变，refresh 使其可见，merge 合并回收。为什么查询要扇出？数据分片存储，需并行查询后聚合。BM25 的 k1 与 b？k1 控词频饱和，b 控长度归一化。如何平衡实时性与相关性？NRT 加时间衰减加热查询缓存。删除怎么立刻生效？查询侧过滤 tombstone 加缓存失效。如何防热词击穿？预计算、缓存、限流。排序怎么做？召回、BM25 与多信号、LTR 重排 Top-N。部分结果怎么返回？超时后聚合已完成分片并标记。如何反垃圾？账号信誉加文本特征加分級拦截。分片按时间还是 ID？时间便于降级，ID 便于均匀。</p>
-
-<h3 id="sdp-17-6-8-把这一篇压成一页">17.6.8 把这一篇压成一页</h3>
-
-<p>索引与打分：正排存详情，倒排是 term 到 posting list；segment 不可变，refresh 可见，merge 回收。多 term 求交或求并，位置判短语；BM25 的 k1 控词频饱和，b 控长度归一化。</p>
-<p>近实时与分片：写入 MQ、构建 segment、每秒 refresh；删除 tombstone 加 merge。分片按 ID 哈希或时间，3 副本，scatter-gather 加超时部分结果。</p>
-<p>排序与降级：BM25 加字段权重加时间衰减加社交信号加个性化，LTR 重排；质量靠去重、多样性、反垃圾；降级只搜近期、缓存兜底、排序退化 BM25。</p>
-<p>常见扣分点：倒排存全文、频繁 refresh、删除不 merge、offset 深分页、无超时预算、单副本、只按 BM25、无去重。</p>
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">关键做法</th><th scope="col">合格线</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>边界</td><td>5 亿日增、30 万查询峰值、1000 分片、3 副本</td><td>规模与 SLO 落表</td></tr>
+      <tr><td>容量</td><td>原文 100GB 每天、索引 3 倍膨胀、3 亿 sub-query</td><td>不漏膨胀与扇出</td></tr>
+      <tr><td>索引</td><td>正排取详情、倒排召回、segment 不可变、每秒 refresh</td><td>5 秒内可见</td></tr>
+      <tr><td>删除</td><td>tombstone 查询侧过滤加缓存失效，merge 回收空间</td><td>删除不可降级</td></tr>
+      <tr><td>排序</td><td>BM25 加时间与社交，两阶段加 LTR，特征版本化</td><td>Top 50 在预算内</td></tr>
+      <tr><td>兜底</td><td>超时返回部分结果，排序退化 BM25 加时间</td><td>显式标记部分与降级</td></tr>
+  </tbody>
+</table>
+<p>正排存详情，倒排是 term 到 posting list；segment 不可变，refresh 可见，merge 回收。查询扇出靠缓存、热词 Top-N 预计算与限流压住；分片按 ID 哈希或时间窗口，副本只抗读与容灾；排序两阶段收敛，超时或故障显式标记并退化；删除可见性、权限与反垃圾规则不能降级。</p>
 <blockquote>
-  <p><strong>总结</strong>：搜索系统的四个答案各管一段：倒排解决找得到，近实时解决刚发的也能搜到，多信号排序解决排得准，scatter-gather 与降级解决撑不撑得住。真正贵的不是把内容存进去，是把它搜出来；真正难的不是建索引，是让删除、热词和尾延迟同时可控。</p>
+  <p>如果重做这套搜索，你会先加查询缓存，还是先减少分片数？在热词击穿与 1000 分片扇出之间，哪一个更值得优先改？</p>
 </blockquote>
-<p>如果让你重做这套搜索，你会先加缓存，还是先减少分片？你遇到过最难受的一次热词击穿是什么形态？欢迎留言，我挑几个典型的补进容量评审。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-17-1-事故现场-热词-延迟与删除同时找上门">17.1 事故现场：热词、延迟与删除同时找上门</a><a class="reading-toc-link level-2" href="#sdp-17-2-第一版为什么不行-只做了倒排这一件事">17.2 第一版为什么不行：只做了倒排这一件事</a><a class="reading-toc-link level-2" href="#sdp-17-3-演进-一次只解一个瓶颈">17.3 演进：一次只解一个瓶颈</a><a class="reading-toc-link level-2" href="#sdp-17-4-最后落成的写法-让每次查询都有退路">17.4 最后落成的写法：让每次查询都有退路</a><a class="reading-toc-link level-2" href="#sdp-17-5-放回线上走一遍">17.5 放回线上走一遍</a><a class="reading-toc-link level-2" href="#sdp-17-6-复盘-哪些账当时没算">17.6 复盘：哪些账当时没算</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-17-1-题目与边界-以-twitter-search-为参照的实时搜索">1. 题目与边界：以 Twitter Search 为参照的实时搜索</a><a class="reading-toc-link level-2" href="#sdp-17-2-核心矛盾与容量账-扇出-写入与热词">2. 核心矛盾与容量账：扇出、写入与热词</a><a class="reading-toc-link level-2" href="#sdp-17-3-架构与链路-写入异步-查询扇出">3. 架构与链路：写入异步、查询扇出</a><a class="reading-toc-link level-2" href="#sdp-17-4-数据与接口-正排-倒排与分段">4. 数据与接口：正排、倒排与分段</a><a class="reading-toc-link level-2" href="#sdp-17-5-取舍与兜底-热词-删除与降级">5. 取舍与兜底：热词、删除与降级</a><a class="reading-toc-link level-2" href="#sdp-17-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-16-mapreduce/"><small>← 上一篇</small><span>走进 MapReduce 的 Shuffle</span></a></div><div><a href="/2026/12/29/system-design-practice-18-collaborative-editing/"><small>下一篇 →</small><span>协同编辑的 OT 与 CRDT</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
