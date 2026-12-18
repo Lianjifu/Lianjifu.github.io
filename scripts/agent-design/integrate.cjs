@@ -56,24 +56,24 @@ const PARTS = [
 
 /* 归档页上每篇的一句话 */
 const ARCHIVE_DESC = {
-  '01': '语义层、Schema 裁剪、权限重写与结果集下推：四道让数字可信的防线。',
-  '02': '宽召回、窄注入、可点开的引用，以及一个敢拒答的产品设计。',
-  '03': '答疑之外还要能代办：状态机、幂等键与转人工的边界。',
-  '04': '从自然语言目标到可圈选、可频控、可归因的一次触达。',
-  '05': '导购、交易、售后三条链路共享同一套资金与幂等护栏。',
-  '06': '行程规划、资源预订与旅中动态重排：时空约束下的多段编排。',
-  '07': '先降噪再调查、先只读后写：把告警风暴收敛成一次受控止血。',
-  '08': '跨身份、终端、网络与云审计拼出攻击链，再用最小可逆动作遏制。',
-  '09': '逐条可判定的审查结论：漏检与误报的代价并不对称。',
-  '10': '文档、PPT 与周报的生成：模板、引用与事实一致性怎么守。',
-  '11': '需求预测、安全库存与约束求解：错一次的代价 45 天后才兑现。',
-  '12': '时效一条不漏、引用一条不虚、意见一份能签：三道闸门与一块签字闸。',
-  '13': '红旗、分级、用药三条确定性判定链：模型只做归一与问诊组织。',
-  '14': '跨品牌口径对齐、参数与主观标签分离、断言检测：只给对比表，不代下单。',
-  '15': '讲解稿三审与注意力预算：讲得让人记得住，而不是讲得更多。',
-  '16': '提示层级、掌握度证据链与代做检测：不给答案，给一条可验证的学习路径。',
-  '17': '带出处的答复、可回放的假期口径、群体公平性闸门：决定谁被休几天假。',
-  '18': '依据链、差异定位与口径版本：判断依据与敢不敢自动放行是两件事。',
+  '01': '八步受控管线：意图路由、按需澄清、语义检索、查询计划、安全注入、执行自纠错与反馈沉淀。',
+  '02': '查询改写、混合检索、重排收敛、充分性判断、提示构建与引用输出：六步受控循环。',
+  '03': '六步受控代办：意图与风险预判、AI 自主处理、边界判断、完整上下文转人工、人机协作与工单沉淀。',
+  '04': '六步受控营销：洞察与人群、预算预检、离线内容、原子频控、Holdout 归因与复盘回流。',
+  '05': '五步权限动作链：导购读操作自主、交易写操作受控、售后查询自动资金人工、跨域状态兜底。',
+  '06': '六步行程闭环：约束提取、宏观剪枝、微观资源校验、执行监测、局部重排与版本管理。',
+  '07': '七步受控止血：风暴降解、收敛降噪、代码取数、交叉验证、分级预案、可回滚执行与复盘。',
+  '08': '七步取证与最小遏制：证据独立性闸门、爆炸半径分级、幂等 TTL 执行与审计前置。',
+  '09': '六步逐条判定：解析切分、规则与证据、结构化比对项、τ 收敛、升级地板与律师签字。',
+  '10': '六步把素材编译成可核验文档：交付分级、证据绑定、确定性渲染、页级闸门与人工终审。',
+  '11': '四步约束决策：分位数预测、动态安全库存、产能可见求解、履约重排与三条对账线。',
+  '12': '六步受控法律服务：冲突检查、双时点检索、结构化草稿、合规校验、律师复核与责任留痕。',
+  '13': '五步数字医生：红线拦截、风险分层、用药信号、标准化服务与医生签字，AI 只做辅助。',
+  '14': '六步跨品牌导购：软硬约束分离、多源拉平、归一校验、可核验评分、理由输出与偏好重排。',
+  '15': '六步数字导游：场景感知、游客分型、RAG grounding、多模态输出、情绪适配与轨迹迭代。',
+  '16': '六步教学 Agent：认知诊断、策略选择、单问引导、状态更新、掌握度验证与画像沉淀。',
+  '17': '五步数字 HR：多 Agent 处理事务查询，重大劳动决定过代码级人工复核硬闸门。',
+  '18': '六步财务审核：影像提取、规则校验、异常归因、分级授权、对账定位与审计留痕。',
 };
 
 /* 归档页的分篇卡：类名 / 中英标题 / 一句话 */
@@ -291,14 +291,15 @@ ${items}
   let s = read(file);
   const anchor = '  <entry>\n    <title>OpenClaw 是什么——概览与心智模型</title>';
   let added = 0;
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   built.forEach((c) => {
     const m = meta[c.no];
     const re = new RegExp(
-      '(<title>' + m.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title>\\n    <url>' +
-        m.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</url>\\n    <content><!\\[CDATA\\[)[\\s\\S]*?(\\]\\]></content>)'
+      '(<entry>\\n    <title>)[^<]*(</title>\\n    <url>' + escRe(m.url) +
+        '</url>\\n    <content><!\\[CDATA\\[)[\\s\\S]*?(\\]\\]></content>)'
     );
     if (re.test(s)) {
-      s = s.replace(re, (_, a, b) => a + m.desc + b);
+      s = s.replace(re, (_, a, b, d) => a + m.title + b + m.desc + d);
     } else {
       const entry = `  <entry>
     <title>${m.title}</title>
@@ -323,14 +324,15 @@ ${items}
   let s = read(file);
   const anchor = '<entry><title>OpenClaw 是什么——概览与心智模型</title>';
   let added = 0;
+  const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   built.forEach((c) => {
     const m = meta[c.no];
     const re = new RegExp(
-      '(<title>' + m.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title><link href="http://lianjifu\\.cn' +
-        m.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"/><id>[^<]*</id><published>[^<]*</published><updated>[^<]*</updated><summary type="html">)[\\s\\S]*?(</summary>)'
+      '(<entry><title>)[^<]*(</title><link href="http://lianjifu\\.cn' + escRe(m.url) +
+        '"/><id>[^<]*</id><published>[^<]*</published><updated>[^<]*</updated><summary type="html">)[\\s\\S]*?(</summary>)'
     );
     if (re.test(s)) {
-      s = s.replace(re, (_, a, b) => a + m.desc.replace(/&/g, '&amp;') + b);
+      s = s.replace(re, (_, a, b, d) => a + m.title + b + m.desc.replace(/&/g, '&amp;') + d);
     } else {
       const entry = `<entry><title>${m.title}</title><link href="http://lianjifu.cn${m.url}"/><id>http://lianjifu.cn${m.url}</id><published>${series.dateOf(m.no)}T10:00:00.000Z</published><updated>${series.dateOf(m.no)}T12:00:00.000Z</updated><summary type="html">${m.desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="agent-design"/></entry>\n`;
       if (!s.includes(anchor)) throw new Error('atom.xml 找不到锚点');

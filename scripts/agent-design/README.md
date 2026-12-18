@@ -12,7 +12,7 @@
 
 | 文件 | 作用 |
 | --- | --- |
-| `md.cjs` | Markdown → HTML（表格、代码块、引用、列表、粗体、行内代码、`<a>` 锚点） |
+| `md.cjs` | Markdown → HTML（表格、代码块、引用、列表、粗体、行内代码、`<a>` 锚点、```mermaid 图块与 SVG 插图） |
 | `series.cjs` | 专题总表：博客篇号 ↔ 源稿文件 ↔ 标题 ↔ URL |
 | `build.cjs` | 生成器：解析 front matter / 引言 / 标题，自动补编号与锚点，套文章页外壳 |
 | `check.cjs` | 结构自检 |
@@ -55,6 +55,7 @@ desc: 一句 meta description，进搜索索引与订阅摘要
 - `##` 自动编号为「篇.段」（如 `1.1`），`###` 自动编号为「篇.段.节」（如 `1.1.1`）；标题文字里不要自己写编号。
 - 每篇恰好四个 `##`，最后一段标题含「总结」或「结语」；正文末尾要有一个带问号的引用块。
 - `md.cjs` 会转义所有 HTML，只放行 `<a>` 标签。不要写内联 HTML；`<` `>` 在正文里由生成器转义。
+- 插图写成独立一行的 `![图注](figs/01-xxx.svg)`，文件放在 `images/agent-design/01-xxx.svg`；Mermaid 用 ```` ```mermaid ```` 代码块，页面加载 `js/article-diagrams.js` 渲染。SVG 可用 `node scripts/agent-design/check-svg.cjs` 做几何体检。
 
 ## 锚点 id
 

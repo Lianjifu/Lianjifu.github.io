@@ -55,7 +55,7 @@
 - 开头 front matter 只有一行 `desc:`（搜索索引与订阅摘要用）；
 - 第一个 `##` 之前是 `>` 引用块写的引言（生成时渲染为 `.oc-lead`，第一段带「引言」标签）；
 - 正文用 `##` / `###` / `####` 三级标题，不写编号；
-- 表格、代码块、引用块、粗体、行内代码由 `scripts/agent-design/md.cjs` 渲染。
+- 表格、代码块、引用块、粗体、行内代码、`![图注](figs/x.svg)` 插图与 ```mermaid 图块由 `scripts/agent-design/md.cjs` 渲染；插图文件放在 `images/agent-design/`。
 
 十八篇由 `scripts/agent-design/` 生成，不手工写 HTML：
 
@@ -123,8 +123,8 @@ node scripts/verify-links.cjs
 
 | 博客篇号 | 标题 | 源稿文件 |
 | --- | --- | --- |
-| 01 | 问数 Agent——从模糊提问到可信结论 | `23-text2sql.md` |
-| 02 | 问答 Agent——从知识库到可核验答案 | `24-rag.md` |
+| 01 | 设计问数 Agent 系统——把口径、权限与结果集变成执行约束 | `23-text2sql.md` |
+| 02 | 设计问答 Agent 系统 | `24-rag.md` |
 | 03 | 客服 Agent——从答疑到受控代办 | `22-customer-service.md` |
 | 04 | 营销 Agent——从自然语言目标到可归因的触达 | `25-marketing.md` |
 | 05 | 电商 Agent——导购、交易与售后的受控编排 | `26-ecommerce.md` |

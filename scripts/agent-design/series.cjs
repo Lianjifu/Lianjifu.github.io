@@ -17,13 +17,13 @@ const CAT = 'agent-design';
 const CHAPTERS = [  {
     no: '01',
     source: '23-text2sql',
-    title: '问数 Agent——从模糊提问到可信结论',
+    title: '设计问数 Agent 系统——把口径、权限与结果集变成执行约束',
     kicker: '第 1 篇：问数 Agent',
   },
   {
     no: '02',
     source: '24-rag',
-    title: '问答 Agent——从知识库到可核验答案',
+    title: '设计问答 Agent 系统',
     kicker: '第 2 篇：问答 Agent',
   },
   {

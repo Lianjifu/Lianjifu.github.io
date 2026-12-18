@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 500" role="img" aria-label="电商写操作三波次：只读并行、校验居中、写入串行，订单级锁与幂等键">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#5b7f95"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1040" height="500" fill="#f4f8fb"/>
+  <text x="520" y="34" text-anchor="middle" font-size="18" font-weight="600" fill="#1f4f6a">三波次依赖：只读并行、校验居中、写入串行</text>
+  <text x="520" y="58" text-anchor="middle" font-size="12" fill="#5b7480">后一个写操作依赖前一个最终状态，不能把三个写工具并发发出去</text>
+
+  <rect x="30" y="86" width="300" height="236" rx="10" fill="#eef6fa" stroke="#8fb4c8"/>
+  <text x="48" y="114" font-size="13" font-weight="600" fill="#1f4f6a">第一波：只读并行</text>
+  <rect x="48" y="130" width="264" height="34" rx="6" fill="#ffffff" stroke="#cbdce6"/>
+  <text x="60" y="152" font-size="11" fill="#36566b">get_order · get_logistics</text>
+  <rect x="48" y="174" width="264" height="34" rx="6" fill="#ffffff" stroke="#cbdce6"/>
+  <text x="60" y="196" font-size="11" fill="#36566b">get_price_history</text>
+  <rect x="48" y="218" width="264" height="34" rx="6" fill="#ffffff" stroke="#cbdce6"/>
+  <text x="60" y="240" font-size="11" fill="#36566b">get_refund_policy</text>
+  <text x="48" y="276" font-size="10.5" fill="#5b7480">相互独立，可并发；只读工具允许短暂缓存</text>
+  <text x="48" y="298" font-size="10.5" fill="#5b7480">查单类 P95 目标 500ms</text>
+
+  <rect x="365" y="86" width="300" height="236" rx="10" fill="#ffffff" stroke="#cbdce6"/>
+  <text x="383" y="114" font-size="13" font-weight="600" fill="#1f4f6a">第二波：校验居中</text>
+  <rect x="383" y="130" width="264" height="34" rx="6" fill="#f4f8fb" stroke="#cbdce6"/>
+  <text x="395" y="152" font-size="11" fill="#36566b">check_refund_eligibility</text>
+  <rect x="383" y="174" width="264" height="34" rx="6" fill="#f4f8fb" stroke="#cbdce6"/>
+  <text x="395" y="196" font-size="11" fill="#36566b">calculate_refund_amount</text>
+  <rect x="383" y="218" width="264" height="34" rx="6" fill="#f4f8fb" stroke="#cbdce6"/>
+  <text x="395" y="240" font-size="11" fill="#36566b">check_price_protection</text>
+  <text x="383" y="276" font-size="10.5" fill="#5b7480">依赖第一波事实，必须等前置结果回来</text>
+  <text x="383" y="298" font-size="10.5" fill="#5b7480">资格、金额与规则由服务端裁决</text>
+
+  <rect x="700" y="86" width="310" height="236" rx="10" fill="#fdf6ec" stroke="#e2c9a4"/>
+  <text x="718" y="114" font-size="13" font-weight="600" fill="#9a5b1e">第三波：写入串行</text>
+  <rect x="718" y="130" width="274" height="34" rx="6" fill="#ffffff" stroke="#e2c9a4"/>
+  <text x="730" y="152" font-size="11" fill="#6b5234">submit_refund / submit_price_protection</text>
+  <rect x="718" y="174" width="274" height="34" rx="6" fill="#ffffff" stroke="#e2c9a4"/>
+  <text x="730" y="196" font-size="11" fill="#6b5234">change_address</text>
+  <rect x="718" y="218" width="274" height="34" rx="6" fill="#ffffff" stroke="#e2c9a4"/>
+  <text x="730" y="240" font-size="11" fill="#6b5234">submit_reship（核验证据后）</text>
+  <text x="718" y="276" font-size="10.5" fill="#7a6650">订单级锁串行，前一个状态确认后再做下一个</text>
+  <text x="718" y="298" font-size="10.5" fill="#7a6650">写操作 P99 目标 2s，超时先查状态</text>
+
+  <line x1="331" y1="204" x2="362" y2="204" stroke="#5b7f95" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="666" y1="204" x2="697" y2="204" stroke="#5b7f95" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <rect x="30" y="344" width="980" height="90" rx="10" fill="#ffffff" stroke="#cbdce6"/>
+  <text x="48" y="372" font-size="13" font-weight="600" fill="#1f4f6a">幂等键与状态条件更新：唯一键插入处理中记录，重复请求返回第一次结果</text>
+  <text x="48" y="396" font-size="11" fill="#36566b">退款 refund:{order_id}:{request_id} · 价保 pp:{order_id}:{sku_id}:{price_version} · 改地址 addr:{order_id}:{attempt_no} · 补发 reship:{order_id}:{evidence_id}</text>
+  <text x="48" y="418" font-size="11" fill="#36566b">UPDATE refund_orders SET status='SUBMITTED' WHERE id=? AND status='APPROVED' 影响行数为 0，表示状态已被推进</text>
+
+  <rect x="30" y="448" width="980" height="36" rx="8" fill="#eef6fa" stroke="#8fb4c8"/>
+  <text x="520" y="471" text-anchor="middle" font-size="11" fill="#1f4f6a">Saga 补偿：退款成功但权益回收失败只重试回收并转人工，订单保持已退款，绝不重放退款</text>
+</svg>

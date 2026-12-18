@@ -98,7 +98,9 @@ function buildBody(srcText, chapter, desc) {
 
   const flush = () => {
     if (!buf.length) return;
-    const html = mdToHtml(buf);
+    const html = mdToHtml(buf, {
+      imgHref: (src) => (src.startsWith('figs/') ? '/images/agent-design/' + src.slice(5) : src),
+    });
     if (html.trim()) out.push(html);
     buf = [];
   };
@@ -210,7 +212,7 @@ function buildPage(chapter, desc, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/agent-design.css?v=2">
+  <link rel="stylesheet" href="/css/agent-design.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>

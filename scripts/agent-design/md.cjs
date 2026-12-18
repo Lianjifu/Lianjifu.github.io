@@ -1,10 +1,12 @@
 'use strict';
 /* Markdown → HTML。
-   源稿是干净的 Markdown：无链接、无图片、无内联 HTML，
-   只有段落、表格、代码块、引用、列表、粗体与行内代码。 */
+   源稿是干净的 Markdown：无链接、无内联 HTML，
+   支持段落、表格、代码块、引用、列表、粗体、行内代码、
+   ```mermaid 图块与独立成段的 SVG 插图 `![图注](figs/x.svg)`。 */
 
 const esc = (s) =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
 
 function inline(text) {
   // 先摘出行内代码，换成占位符，避免代码里的 * 和 _ 被当成强调
@@ -47,6 +49,7 @@ function renderTable(header, rows) {
     })
     .join('\n');
   return [
+    '<div class="ad-table-wrap">',
     '<table>',
     '  <thead>',
     '    <tr>' + th + '</tr>',
@@ -55,6 +58,7 @@ function renderTable(header, rows) {
     body,
     '  </tbody>',
     '</table>',
+    '</div>',
   ].join('\n');
 }
 
@@ -63,6 +67,7 @@ function isBlockStart(l) {
     /^```/.test(l) ||
     /^>\s?/.test(l) ||
     /^#{1,6}\s/.test(l) ||
+    /^!\[[^\]]*\]\([^)]+\)\s*$/.test(l) ||
     isTableRow(l) ||
     /^\s*[-*]\s+/.test(l) ||
     /^\s*\d+\.\s+/.test(l)
@@ -100,12 +105,26 @@ function parseList(lines, i) {
   return { html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>', next: i };
 }
 
-function mdToHtml(lines) {
+function mdToHtml(lines, opts) {
+  opts = opts || {};
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
+      i++;
+      continue;
+    }
+    const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
+    if (image) {
+      const rawSrc = image[2];
+      const href = opts.imgHref ? opts.imgHref(rawSrc) : rawSrc;
+      const alt = image[1];
+      out.push(
+        '<figure class="ad-figure"><img src="' + escAttr(href) + '" alt="' + escAttr(alt) + '" loading="lazy">' +
+          (alt ? '<figcaption>' + esc(alt) + '</figcaption>' : '') +
+          '</figure>'
+      );
       i++;
       continue;
     }
@@ -119,8 +138,12 @@ function mdToHtml(lines) {
         i++;
       }
       i++;
-      const cls = lang ? ' class="language-' + lang + '"' : '';
-      out.push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>');
+      if (lang.toLowerCase() === 'mermaid') {
+        out.push('<div class="mermaid">' + esc(buf.join('\n')) + '</div>');
+      } else {
+        const cls = lang ? ' class="language-' + lang + '"' : '';
+        out.push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>');
+      }
       continue;
     }
     // 表格
@@ -142,7 +165,7 @@ function mdToHtml(lines) {
         buf.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      out.push('<blockquote>\n' + mdToHtml(buf).replace(/^/gm, '  ') + '\n</blockquote>');
+      out.push('<blockquote>\n' + mdToHtml(buf, opts).replace(/^/gm, '  ') + '\n</blockquote>');
       continue;
     }
     // 标题（分段处理时已剥离，此处兜底）
@@ -175,4 +198,4 @@ function mdToHtml(lines) {
   return out.join('\n');
 }
 
-module.exports = { mdToHtml, inline, esc };
+module.exports = { mdToHtml, inline, esc, escAttr };

@@ -66,6 +66,23 @@ const ulCount = (body.match(/<ul>/g) || []).length;
 if (ulCount > 2) problems.push('无序列表 ' + ulCount + ' 组，超过 2 组（改用段落或表格）');
 const listItems = (body.match(/<li>/g) || []).length;
 
+// 7. SVG 插图与 Mermaid 图块：源稿与页面一致，插图文件存在
+const srcFile = path.join(ROOT, 'docs/agent-design-source', chapter.source + '.md');
+const source = fs.readFileSync(srcFile, 'utf8');
+const srcFigures = [...source.matchAll(/^!\[[^\]]*\]\((figs\/[^)]+)\)\s*$/gm)].map((m) => m[1]);
+const builtFigures = (body.match(/class="ad-figure"/g) || []).length;
+if (builtFigures !== srcFigures.length)
+  problems.push('页面插图 ' + builtFigures + ' 张 ≠ 源稿 ' + srcFigures.length + ' 张');
+srcFigures.forEach((ref) => {
+  const img = path.join(ROOT, 'images/agent-design', ref.replace(/^figs\//, ''));
+  if (!fs.existsSync(img)) problems.push('缺少 SVG 插图：' + ref);
+});
+const srcMermaid = (source.match(/^```mermaid\s*$/gm) || []).length;
+const builtMermaid = (body.match(/class="mermaid"/g) || []).length;
+if (builtMermaid !== srcMermaid)
+  problems.push('页面 Mermaid ' + builtMermaid + ' 张 ≠ 源稿 ' + srcMermaid + ' 张');
+if (body.includes('![') || /```mermaid/.test(body)) problems.push('正文里有未渲染的 Markdown 图块');
+
 notes.push(
   '目录 ' +
     tocCount +
