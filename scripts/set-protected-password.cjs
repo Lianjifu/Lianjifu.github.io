@@ -1,0 +1,34 @@
+'use strict';
+/* 修改受保护专题的访问密码：
+ *   node scripts/set-protected-password.cjs <专题目录名> <新密码>
+ * 只写入新的随机盐与 PBKDF2 哈希，不保存明文。
+ */
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const file = path.join(__dirname, '..', 'js', 'protected-access-config.js');
+const [category, password] = process.argv.slice(2);
+
+if (!category || !password) {
+  console.error('用法: node scripts/set-protected-password.cjs <ai-agent|agent-design|system-design|system-design-practice> <新密码>');
+  process.exit(1);
+}
+
+const source = fs.readFileSync(file, 'utf8');
+const match = source.match(/window\.PROTECTED_SERIES\s*=\s*(\{[\s\S]*\});/);
+if (!match) throw new Error('找不到 js/protected-access-config.js 中的配置对象');
+
+const configuration = JSON.parse(match[1]);
+if (!configuration[category]) {
+  console.error('未知专题：' + category + '。可选：' + Object.keys(configuration).join('、'));
+  process.exit(1);
+}
+
+const salt = crypto.randomBytes(16).toString('hex');
+const iterations = 120000;
+const hash = crypto.pbkdf2Sync(password, Buffer.from(salt, 'hex'), iterations, 32, 'sha256').toString('hex');
+
+configuration[category] = { ...configuration[category], salt, iterations, hash };
+fs.writeFileSync(file, 'window.PROTECTED_SERIES = ' + JSON.stringify(configuration, null, 2) + ';\n');
+console.log('已更新「' + configuration[category].name + '」的访问密码。');

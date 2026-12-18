@@ -10,6 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 const catalog = require('../series-catalog.cjs');
+const { injectGate } = require('../protected-gate.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
@@ -205,7 +206,7 @@ ${items}
       built.length +
       ' <span>个业务领域</span>'
   );
-  write(file, s);
+  write(file, injectGate(s, series.CAT));
 }
 
 /* ---------- 2. 归档页 ---------- */

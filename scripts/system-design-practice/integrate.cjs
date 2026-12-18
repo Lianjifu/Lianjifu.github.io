@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 const catalog = require('../series-catalog.cjs');
+const { injectGate } = require('../protected-gate.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-practice-source');
@@ -225,7 +226,7 @@ function buildCategoryPage() {
   ].join('\n');
 }
 
-write('categories/' + series.CAT + '/index.html', buildCategoryPage());
+write('categories/' + series.CAT + '/index.html', injectGate(buildCategoryPage(), series.CAT));
 
 /* ---------- 2. 全站博客面板：十个入口整块重建 ---------- */
 function syncPanel(file) {
