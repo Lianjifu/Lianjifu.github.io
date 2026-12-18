@@ -1,26 +1,26 @@
 window.PROTECTED_SERIES = {
   "ai-agent": {
     "name": "AI 编程工程实践手记",
-    "salt": "00dc5ba005df71f16dceae23ae96469c",
+    "salt": "4755caae28beaa31f9a590368bfdddd1",
     "iterations": 120000,
-    "hash": "c9794568f3c66b3808065c1c1960c3e7a6584901e457f45fffc436e4ea5aee97"
+    "hash": "55fed1efbc0c52f885b49a1ca8011b64a560cc9745d037d19195b0b8144ffa8c"
   },
   "agent-design": {
     "name": "AI 智能体系统设计手记",
-    "salt": "66e33f2bf50152d76f748b4928a8a9c0",
+    "salt": "4f2e0f6afc1721cf76186d5700222ca4",
     "iterations": 120000,
-    "hash": "0e093be739a1d8e14d904420e8dc92a2a451226cafa436ca7994217d91c12db3"
+    "hash": "cb2f20c6fcf03b910b8b0c23d82ed8e298c81024fabd1e61dc8618b3b9370498"
   },
   "system-design": {
     "name": "软件系统设计手记",
-    "salt": "d375411bbdbed60e9125a7658031a165",
+    "salt": "782993d63e0aab7fd67159cfa87084cf",
     "iterations": 120000,
-    "hash": "0516779edfd19e762bf4b9aece5eccff1d4ae8f8643b1ae19a1689438e27158d"
+    "hash": "365793706d75b59ff4af04659ea8032de3fa258f89738eb84450f41c628ab8c3"
   },
   "system-design-practice": {
     "name": "系统设计实战手记",
-    "salt": "fbf7ff316e05f596623c906a819e773d",
+    "salt": "08dd8193364415224739d2aa573660f9",
     "iterations": 120000,
-    "hash": "c454cf38b1b8a16f2f781cee7744b8d7884281af95e634795be0f2ce17aeece5"
+    "hash": "53ed8325089d73af99c6929853cd7745ac1f96058daef9dbfafc5d0db0871ea6"
   }
 };

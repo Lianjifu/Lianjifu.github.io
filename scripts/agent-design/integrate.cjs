@@ -10,7 +10,7 @@ const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 const catalog = require('../series-catalog.cjs');
-const { injectGate } = require('../protected-gate.cjs');
+const { injectGate, injectArchivesGate } = require('../protected-gate.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
@@ -265,7 +265,7 @@ ${items}
     /<span>AI Agent 系统设计<\/span><small>\d+<\/small>/g,
     '<span>AI Agent 系统设计</span><small>' + String(built.length).padStart(2, '0') + '</small>'
   );
-  write(file, s);
+  write(file, injectArchivesGate(s));
 }
 
 /* ---------- 3. 首页篇数 ---------- */

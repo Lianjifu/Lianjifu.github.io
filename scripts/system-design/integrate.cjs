@@ -18,7 +18,7 @@ const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
 const catalog = require('../series-catalog.cjs');
-const { injectGate } = require('../protected-gate.cjs');
+const { injectGate, injectArchivesGate } = require('../protected-gate.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-source');
@@ -405,7 +405,7 @@ ${cards}
       s = s.slice(0, at) + section + s.slice(at);
     }
   }
-  write('archives/index.html', s);
+  write('archives/index.html', injectArchivesGate(s));
 }
 
 /* ---------- 4c. 各专题页的「探索其他专题」网格 ---------- */

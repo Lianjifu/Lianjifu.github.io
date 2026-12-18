@@ -3,7 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { PROTECTED, injectGate } = require('./protected-gate.cjs');
+const { PROTECTED, ARCHIVE_SERIES, injectGate, injectArchivesGate } = require('./protected-gate.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const problems = [];
@@ -42,8 +42,29 @@ for (const asset of ['js/protected-access.js', 'js/protected-access-config.js', 
   if (!fs.existsSync(path.join(ROOT, asset))) problems.push(`缺少资源文件 ${asset}`);
 }
 
+const archivesFile = path.join(ROOT, 'archives', 'index.html');
+if (!fs.existsSync(archivesFile)) {
+  problems.push('archives: 缺少阅读目录页');
+} else {
+  const html = fs.readFileSync(archivesFile, 'utf8');
+  if (!html.includes('/css/protected-access.css')) problems.push('archives: 缺少门禁样式');
+  if (!html.includes('/js/protected-access-config.js')) problems.push('archives: 缺少门禁配置脚本');
+  if (!html.includes('/js/protected-access.js')) problems.push('archives: 缺少门禁逻辑脚本');
+  for (const [sectionId, category] of Object.entries(ARCHIVE_SERIES)) {
+    const sectionPattern = new RegExp(`<section\\b[^>]*\\bid=["']${sectionId}["'][^>]*>`, 'i');
+    const tag = (html.match(sectionPattern) || [''])[0];
+    if (!tag) problems.push(`archives: 缺少分区 #${sectionId}`);
+    else {
+      if (!tag.includes('protected-archive-section')) problems.push(`archives: #${sectionId} 缺少 protected-archive-section`);
+      if (!tag.includes(`data-protected-archive="${category}"`)) problems.push(`archives: #${sectionId} 缺少 data-protected-archive`);
+    }
+    if (!html.includes(`data-protected-gate="${category}"`)) problems.push(`archives: ${category} 缺少分区门禁表单`);
+  }
+  if (injectArchivesGate(html) !== html) problems.push('archives: 门禁注入不幂等');
+}
+
 if (problems.length) {
   console.error('受保护专题门禁体检失败：\n  - ' + problems.join('\n  - '));
   process.exit(1);
 }
-console.log(`受保护专题门禁体检：${PROTECTED.length} 个专题页与密码配置全部通过`);
+console.log(`受保护专题门禁体检：${PROTECTED.length} 个专题页、归档页阅读目录与密码配置全部通过`);
