@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>业务系统设计 07 · 走一遍从 DNS 到数据库的链路 | 系统设计实战手记</title>
-  <meta name="description" content="一次早高峰短链 504 的排查复盘：把 DNS、TCP、TLS、CDN、网关、缓存到数据库的八段链路拆开算预算，再把 API 契约与 302 短链逐层钉死。">
+  <title>业务系统设计 07 · 设计短链与开放 API 系统 | 系统设计实战手记</title>
+  <meta name="description" content="一次早高峰短链 504 的排查复盘：把 DNS、TCP、TLS、CDN、负载均衡、网关、应用、缓存到数据库的九跳链路拆开算预算，再把短链、API 契约与 302 跳转逐层钉死。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="业务系统设计 07 · 走一遍从 DNS 到数据库的链路">
+  <meta property="og:title" content="业务系统设计 07 · 设计短链与开放 API 系统">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-practice-07-site-api-short-url/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="一次早高峰短链 504 的排查复盘：把 DNS、TCP、TLS、CDN、网关、缓存到数据库的八段链路拆开算预算，再把 API 契约与 302 短链逐层钉死。">
+  <meta property="og:description" content="一次早高峰短链 504 的排查复盘：把 DNS、TCP、TLS、CDN、负载均衡、网关、应用、缓存到数据库的九跳链路拆开算预算，再把短链、API 契约与 302 跳转逐层钉死。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">业务系统设计 07 ·</span>
-      <h1 class="post-title" itemprop="name headline">走一遍从 DNS 到数据库的链路</h1>
+      <h1 class="post-title" itemprop="name headline">设计短链与开放 API 系统</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -207,17 +207,18 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p>早上九点零七分，开放平台的短链开始零星 504。值班先看数据库，CPU 35%，连接池没满；再看应用，P99 从 180ms 涨到 4.2 秒。真正的问题散在链路上：DNS 的 TTL 刚被改短，CDN 回源带宽打满，一张证书还有 6 天到期，网关的租户配额没有上限，最后才是那条 <code>OFFSET 100000</code> 的慢查询。</p>
-  <p>一次请求要穿过 DNS、TCP、TLS、CDN、网关、应用、缓存与数据库八段，负载均衡夹在 CDN 与网关之间，每一段都能单独成为瓶颈。第一版把九成精力压在应用层，把 CDN 当成所有流量的挡箭牌，把 API 契约当成内部约定，三笔账同时算错。</p>
-  <p>重做这套系统时，先按跳拆延迟预算，再按每跳写超时与降级，最后把短链的存储、发码、302 与 API 版本钉进契约。</p>
+  <p>早上九点零七分，开放平台的短链开始零星返回 504。数据库 CPU 只有 35%，连接池用了不到一半，应用自身的 CPU 与 GC 也正常；可同一条请求的端到端 P99 已从 180ms 涨到 4.2 秒。</p>
+  <p>排障从数据库一路往回走，问题并不集中在某一跳：DNS 的 TTL 刚被改短，递归缓存集体回源；TLS 证书链多了一次 OCSP 查询；CDN 缓存键带了随机查询参数，命中率从 82% 掉到 41%；单个租户没有配额上限，网关 429 开始上升；深分页 <code>OFFSET 100000</code> 在缓存失效后直接压到数据库。几跳各自只超一点预算，叠在同一条请求上就是约 3.3 秒。</p>
+  <p>一次请求要穿过 DNS、TCP、TLS、CDN、负载均衡、网关、应用、缓存与数据库九跳。第一版把九成精力压在应用层，把 CDN 当成所有流量的挡箭牌，把 API 契约当成内部约定，三笔账同时算错。</p>
+  <p>下面先按跳拆开延迟预算，再定短链容量与缓存分层，给出从域名解析到 302 跳转的九跳链路、<code>/v1/</code> 契约、游标分页与逐跳降级，最后回答涨十倍时先坏哪一跳。</p>
 </blockquote>
 
-<h2 id="sdp-07-1-业务场景与边界-走一遍从-dns-到数据库的链路">1. 业务场景与边界：走一遍从 DNS 到数据库的链路</h2>
+<h2 id="sdp-07-1-业务场景与边界-一次短链-504-与九跳链路">1. 业务场景与边界：一次短链 504 与九跳链路</h2>
 
 <h3 id="sdp-07-1-1-事故现场与九跳预算">1.1 事故现场与九跳预算</h3>
 
-<p>那天早上九点零七分，监控报的是短链 5xx，数据库却一切平静。DB 的 CPU 只有 35%，连接池用了不到一半，慢查询日志里只有一条平时也在跑的 <code>OFFSET 100000</code> 报表查询。应用层 P99 从 180ms 涨到 4.2 秒，应用自身的 CPU 与 GC 都正常。故障不在某一跳的绝对负载，整条链路的预算已经透支。</p>
-<p>我们把一次请求拆成九跳，用 Resource Timing 取浏览器侧的 DNS、TCP、TLS、TTFB，用边缘访问日志补 CDN 命中与回源，用 <code>trace_id</code> 串起网关与应用，缓存和 DB 用客户端埋点。填完一张时间轴，问题才显形：实测 3.2 秒，超出的部分来自几跳同时越界，并没有平均摊在九跳上。</p>
+<p>早上九点零七分之后，开放平台的短链开始零星返回 504。值班先看数据库：CPU 只有 35%，连接池用了不到一半，慢查询日志里只有一条平时也在跑的 <code>OFFSET 100000</code> 报表查询；应用自身的 CPU 与 GC 也正常，但端到端 P99 已从 180ms 涨到 4.2 秒。抽一条慢请求拆开看，故障不在某一跳的绝对负载，整条链路的预算已经透支。</p>
+<p>一次请求被拆成九跳：DNS、TCP、TLS、CDN、负载均衡、网关、应用、缓存与数据库。浏览器侧用 Resource Timing 取 DNS、TCP、TLS、TTFB，边缘访问日志补 CDN 命中与回源，<code>trace_id</code> 串起网关与应用，缓存和 DB 用客户端埋点。填完时间轴，这条代表性请求累计约 3.3 秒，超出的部分来自几跳同时越界。</p>
 <table>
   <thead>
     <tr><th scope="col">跳</th><th scope="col">首次访问预算</th><th scope="col">已建连预算</th><th scope="col">那天实测</th><th scope="col">主要风险</th></tr>
@@ -234,11 +235,12 @@
       <tr><td>数据库</td><td>10–40ms</td><td>10–40ms</td><td>1.8s</td><td>慢查询、锁等待、连接池</td></tr>
   </tbody>
 </table>
-<p>首次访问的预算合计 120–410ms，已建连的预算合计 50–170ms，对应 TTFB 小于 500ms 与 API P99 小于 200ms 两条 SLO。那天几跳一起越界：前一天切流把 DNS TTL 从 300 秒改成 60 秒，递归缓存集体过期；证书链多了一次 OCSP 查询；CDN 缓存键里带了一个随机查询参数，命中率从 82% 掉到 41%；单个租户没有配额上限，把共享入口打满；深分页查询在缓存失效后直接落到主库。单独看每一跳的监控都只是略高，放在同一条时间轴上才看出它们在同一分钟互相踩踏。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-nine-hop-budget.svg" alt="九跳预算与事故当天实测：多跳同时越界，累计约 3.3 秒" loading="lazy"><figcaption>九跳预算与事故当天实测：多跳同时越界，累计约 3.3 秒</figcaption></figure>
+<p>首次访问预算合计约 120–410ms，已建连预算合计约 60–170ms，分别对应页面 TTFB 小于 500ms 与已建连 API P99 小于 200ms 两条 SLO。那天几跳一起越界：前一天切流把 DNS TTL 从 300 秒改成 60 秒，递归缓存集体回源；证书链多了一次 OCSP 查询；CDN 缓存键里带了一个随机查询参数，命中率从 82% 掉到 41%；单个租户没有配额上限，把共享入口打满，网关 429 上升；深分页查询在缓存失效后直接落到主库。单独看每一跳的监控都只是略高，放在同一条时间轴上才看出它们在同一分钟互相踩踏。</p>
 
-<h3 id="sdp-07-1-2-规模-slo-与不可逆决策">1.2 规模、SLO 与不可逆决策</h3>
+<h3 id="sdp-07-1-2-边界-六项-slo-与不可逆决策">1.2 边界、六项 SLO 与不可逆决策</h3>
 
-<p>这道题的规模是千万 DAU，读 QPS 十万级，读写比常见 10:1 到 100:1，页面 TTFB 小于 500ms，API P99 小于 200ms，可用性 99.99%，静态资源由 CDN 承载 80% 以上；短链日新增 1 亿、保留 5 年，多端覆盖 Web、iOS、Android 与第三方开发者。短链的账付在存量存储上，5 年后约 1.8×10^11 条，每条 500B，存储是成本主体；网站与 API 的账付在用户时间上。商业上的失败形态是退化成能跳转的外链服务：接口无版本、短码可枚举、目标 URL 不校验，外部开发者不再敢接。</p>
+<p>这道题的规模是千万 DAU，读 QPS 十万级，读写比常见 10:1 到 100:1；页面 TTFB 小于 500ms，API P99 小于 200ms，可用性 99.99%，静态资源由 CDN 承载 80% 以上。短链日新增 1 亿、保留 5 年，多端覆盖 Web、iOS、Android 与第三方开发者；短链的账主要付在存量存储上，5 年后约 1.8×10^11 条，每条约 500B，网站与 API 的账付在用户时间上。商业上的失败形态是退化成能跳转的外链服务：接口无版本、短码可枚举、目标 URL 不校验，外部开发者不再敢接。</p>
 <table>
   <thead>
     <tr><th scope="col">边界项</th><th scope="col">本系统的答案</th></tr>
@@ -252,48 +254,30 @@
       <tr><td>协作边界</td><td>DNS、CDN、LB 外采；契约、链路治理与短链状态自建</td></tr>
   </tbody>
 </table>
-<p>SLO 写成六条硬线：API 可用性 99.99%，读接口 P99 小于 200ms，写接口 P99 小于 500ms，短链跳转 P99 小于 100ms，缓存命中率大于 90%，5xx 比例小于 0.1%。可用性指返回正确结构与状态码，进程活着不算达标。范围包含 DNS、CDN、LB 的链路治理，网关认证、限流、路由，API 契约、版本与错误模型，短链发码、存储、跳转，以及分页、缓存与降级；范围外是运营商骨干、身份提供商内部、第三方 SDK、浏览器实现与数据库内核。</p>
-<table>
-  <thead>
-    <tr><th scope="col">不可逆决策</th><th scope="col">为什么改不动</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>契约版本与错误模型：<code>/v1/</code> 前缀、统一 <code>{code, message, trace_id}</code></td><td>外部客户端按文档写死</td><td>全量调用方升级与双跑</td></tr>
-      <tr><td>短码主键与唯一索引：<code>short_code</code> 做主键并按哈希分片</td><td>发码、路由、缓存键全部依赖</td><td>全量数据重分布</td></tr>
-      <tr><td>游标语义：<code>(created_at, id)</code> 复合游标并签名</td><td>客户端与分页接口强耦合</td><td>客户端强制升级</td></tr>
-      <tr><td>跳转码：默认 302</td><td>统计链路与下线语义共同依赖</td><td>历史链接点击不可恢复</td></tr>
-      <tr><td>限流与鉴权位置：网关统一做</td><td>所有接口的错误码与配额口径依赖</td><td>逐服务接入改造</td></tr>
-  </tbody>
-</table>
+<p>SLO 写成六条硬线：API 可用性 99.99%，读接口 P99 小于 200ms，写接口 P99 小于 500ms，短链跳转缓存命中路径 P99 小于 100ms，缓存命中率大于 90%，5xx 比例小于 0.01%。可用性指返回正确结构与状态码，进程活着不算达标；0.1% 的 5xx 只作为告警线，不能拿告警线当可用性承诺。范围包含 DNS、CDN、LB 的链路治理，网关认证、限流、路由，API 契约、版本与错误模型，短链发码、存储、跳转，以及分页、缓存与降级；范围外是运营商骨干、身份提供商内部、第三方 SDK、浏览器实现与数据库内核。</p>
+<p>身份与契约一旦发出去就收不回来，下面五项决策属于单向门：</p>
+<ol>
+<li><strong>契约版本与错误模型</strong>：<code>/v1/</code> 前缀、统一 <code>{code, message, trace_id}</code>。外部客户端按文档写死，改一次要全量调用方升级与双跑。</li>
+<li><strong>短码主键与唯一索引</strong>：<code>short_code</code> 做主键并按哈希分片。发码、路由、缓存键全部依赖它，换模型要全量数据重分布。</li>
+<li><strong>游标语义</strong>：<code>(created_at, id)</code> 复合游标并签名。客户端与分页接口强耦合，改语义要客户端强制升级。</li>
+<li><strong>跳转码</strong>：默认 302。统计链路与下线语义共同依赖，历史链接点击不可恢复。</li>
+<li><strong>限流与鉴权位置</strong>：网关统一做。所有接口的错误码与配额口径依赖，后改要逐服务接入改造。</li>
+</ol>
 <p>单向门先评审、做原型、留迁移方案；缓存层级、TTL、限流阈值、灰度比例是双向门，可以快速试错。DNS、CDN 与负载均衡选择外采，厂商的核心资产是 GSLB 调度、节点健康检查与带宽成本摊薄；业务方不能直连后端，直连省一次转发，却要换来模型变更改代码、密钥下沉、错误码各写一套、故障时没有统一的超时与熔断预算。</p>
 
-<h2 id="sdp-07-2-核心矛盾与容量-一次请求穿过八段">2. 核心矛盾与容量：一次请求穿过八段</h2>
+<h2 id="sdp-07-2-核心矛盾与容量-九跳预算透支与短链容量账">2. 核心矛盾与容量：九跳预算透支与短链容量账</h2>
 
 <h3 id="sdp-07-2-1-三笔算错的账">2.1 三笔算错的账</h3>
 
-<p>第一笔把应用层当成整条链路。应用 P99 从 300ms 压到 80ms，用户感知的 1.2 秒里应用只占 80ms，DNS 解析 180ms、TLS 握手 220ms、CDN 回源 900ms 都不在应用代码里。容量评审全按应用 QPS 做，网关、CDN 回源、数据库连接池各自先坏。</p>
-<p>第二笔把 CDN 当成所有流量的挡箭牌。静态资源可以在 CDN 命中 80% 以上，短链跳转与 API 是动态请求，CDN 一次都挡不住。把两类流量混算，会得出源站只剩两成压力的错误结论，而源站要独立扛住全部动态入口。事故那天 CDN 命中率一掉，静态与动态回源一起压到网关，网关原样透传给应用。</p>
+<p>第一笔把应用层当成整条链路。应用 P99 从 300ms 压到 80ms，用户感知的约 1.4 秒里应用只占 80ms，DNS 解析 180ms、TLS 握手 220ms、CDN 回源 900ms 都不在应用代码里。容量评审全按应用 QPS 做，网关、CDN 回源、数据库连接池各自先坏。</p>
+<p>第二笔把 CDN 当成所有流量的挡箭牌。静态资源可以在 CDN 命中 80% 以上，短链跳转与 API 的回源路径却要分开算：热点短链的 302 可以在边缘短 TTL 缓存，写接口与个性化 API 不进共享缓存。把两类流量混算，会得出源站只剩两成压力的错误结论；事故那天 CDN 命中率一掉，静态与动态回源一起压到网关，网关原样透传给应用。</p>
 <p>第三笔把 API 契约当成内部约定。第一版没有版本号，字段改名直接上线；没有幂等键，超时重试就重复创建短链；错误统一返 200，第三方只能靠猜。内部调用能忍，外部开发者接入后，每次随意变更都变成客户的线上事故。</p>
-<table>
-  <thead>
-    <tr><th scope="col">错误</th><th scope="col">实际后果</th><th scope="col">后来的做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>只压应用层 P99</td><td>DNS、TLS、CDN 的超时叠加</td><td>按跳做预算，每跳单独观测</td></tr>
-      <tr><td>静态与动态流量混算</td><td>API 回源打满网关</td><td>静态长缓存，动态接口不进 CDN 缓存</td></tr>
-      <tr><td>接口无版本</td><td>第三方客户端批量崩溃</td><td><code>/v1/</code> 加弃用期与双跑</td></tr>
-      <tr><td>写接口无幂等</td><td>重复创建短链</td><td><code>Idempotency-Key</code> 加唯一索引</td></tr>
-      <tr><td>错误统一返 200</td><td>监控失真，排障靠猜</td><td>HTTP 状态加业务码加 <code>trace_id</code></td></tr>
-      <tr><td>offset 做无限滚动</td><td><code>OFFSET 100000</code> 慢查询</td><td>cursor 加复合索引</td></tr>
-      <tr><td>短码哈希不建唯一索引</td><td>碰撞跳错</td><td>唯一索引加加盐重试</td></tr>
-      <tr><td>短链默认 301</td><td>点击统计全丢</td><td>302 加统计旁路</td></tr>
-  </tbody>
-</table>
 
 <h3 id="sdp-07-2-2-三个放大器与缓存漏斗">2.2 三个放大器与缓存漏斗</h3>
 
 <p>链路越长，三个放大器越明显。流量放大来自热点短链与热点接口，单 key 过载会拖垮全局；依赖放大来自一次请求串行调用多个下游，尾延迟叠加，一个下游抖动就会雪崩；变更放大来自接口、域名、证书的改动，一次变更全量客户端同时受影响。第一版在这三处都没有缓冲，任何一跳抖动都直接传到用户。</p>
-<p>缓存分层是把流量挡在源站之外的漏斗：浏览器放首屏快照与静态资源，静态资源用指纹文件名加长缓存，动态接口不进 CDN 缓存；边缘 CDN 放媒体与静态文件，缓存键不能带随机查询参数；网关做鉴权、限流与路由，挡掉超量请求；应用本地缓存放热点短码与空值；Redis 放短码映射与会话；数据库是最后的事实源。应用层的本地缓存、Redis、DB 是读路径的三级漏斗，任何一级穿透，压力都会落到下一级。短链跳转只走缓存与 302，不碰主库；创建短链才写库，读写路径在架构上分开。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-static-dynamic-cache.svg" alt="静态与动态流量分层：CDN 承载静态资源与热点短链 302，写接口和个性化 API 独立进入动态链路" loading="lazy"><figcaption>静态与动态流量分层：CDN 承载静态资源与热点短链 302，写接口和个性化 API 独立进入动态链路</figcaption></figure>
+<p>缓存分层是把流量挡在源站之外的漏斗：浏览器放首屏快照与静态资源，静态资源用指纹文件名加长缓存；边缘 CDN 放媒体、静态文件与热点短链的 302，缓存键不能带随机查询参数，写接口与个性化 API 不进共享缓存；网关做鉴权、限流与路由，挡掉超量请求；应用本地缓存放热点短码与空值；Redis 放短码映射与会话；数据库是最后的事实源。应用层的本地缓存、Redis、DB 是读路径的三级漏斗，任何一级穿透，压力都会落到下一级。短链跳转只走缓存与 302，不碰主库；创建短链才写库，读写路径在架构上分开。</p>
 
 <h3 id="sdp-07-2-3-短链容量与存储账">2.3 短链容量与存储账</h3>
 
@@ -309,16 +293,18 @@
       <tr><td>峰值读 QPS</td><td>11.6 万 × 3</td><td>≈35 万</td></tr>
       <tr><td>5 年记录数</td><td>1 亿 × 365 × 5</td><td>≈1.8×10^11</td></tr>
       <tr><td>7 位 Base62 容量</td><td>62^7</td><td>≈3.5×10^12</td></tr>
-      <tr><td>存储（含索引）</td><td>1.8×10^11 × 500B × 2</td><td>≈180TB</td></tr>
+      <tr><td>存储（单副本含索引）</td><td>1.8×10^11 × 500B × 2</td><td>≈180TB</td></tr>
+      <tr><td>三副本存储</td><td>180TB × 3</td><td>≈540TB</td></tr>
       <tr><td>缓存热点</td><td>20% 链接命中 70% 读</td><td>约 24.5 万 QPS</td></tr>
       <tr><td>号段拉取</td><td>3500 ÷ 1000/段</td><td>≈4 次/s</td></tr>
   </tbody>
 </table>
-<p>读写比与峰值系数决定入口带宽，热点比例决定缓存命中率。20% 的热点必须上 CDN 与本地缓存，缓存命中率必须大于 90%；7 位 Base62 足够 5 年，日增 1 亿可用约 95 年，容量从来不是约束，唯一性才是。存储成本按 <code>short_code</code> 分片并做冷热分层与 TTL。把日增 1 亿直接当成 QPS，或把 180TB 当成单副本容量而漏掉索引与副本，都是常见算错。带宽与 CDN 是最大的成本项，计算与数据库居中，短链存储在日增 1 亿、保留 5 年的量级下成为主项，靠分片、冷热分层与 TTL 压下来。</p>
+<p>读写比与峰值系数决定入口带宽，热点比例决定缓存命中率。20% 的热点链接承担 70% 读，约 24.5 万 QPS，必须上 CDN 与本地缓存，缓存命中率必须大于 90%；7 位 Base62 足够 5 年，日增 1 亿可用约 96 年，容量从来不是约束，唯一性才是。存储成本按 <code>short_code</code> 分片并做冷热分层与 TTL：单副本含索引约 180TB，三副本约 540TB；把日增 1 亿直接当成 QPS，或把单副本数字当成多副本容量，都是常见算错。带宽与 CDN 是最大的成本项，计算与数据库居中，短链存储在日增 1 亿、保留 5 年的量级下成为主项，靠分片、冷热分层与 TTL 压下来。</p>
+<p>把容量账和事故现场收在一起，设计答案可以落成几条：<strong>九跳各自有预算、超时与降级；静态资源长缓存在 CDN，热点短链 302 做边缘短 TTL 缓存，写接口直连动态链路；短链创建与跳转读写分离，发号加唯一索引，跳转只读本地与 Redis；API 用 <code>/v1/</code> 契约、统一错误结构与 <code>Idempotency-Key</code>，分页统一签名游标；统计旁路异步，降级优先保跳转。</strong> 后面的架构、数据模型、契约与降级都在落地这套答案。</p>
 
 <h2 id="sdp-07-3-系统架构与链路-从解析到-302-的走法">3. 系统架构与链路：从解析到 302 的走法</h2>
 
-<h3 id="sdp-07-3-1-分层链路与-4s-边界">3.1 分层链路与 4S 边界</h3>
+<h3 id="sdp-07-3-1-分层链路与服务边界">3.1 分层链路与服务边界</h3>
 
 <div class="mermaid">flowchart LR
   C["客户端"] --&gt; DNS["DNS 与 GSLB"]
@@ -332,23 +318,23 @@
   APP --&gt; RPC["下游 RPC"]
   APP --&gt; MQ["消息队列"]
   MQ --&gt; STAT["统计与对象存储"]</div>
-<p>4S 的顺序是先定场景再谈组件：Scenario 钉死峰值、读写比与延迟；Service 划接入、网关、应用与短链、Feed、Mention 的边界；Storage 定会话、短码、分页索引与缓存；Scale 定缓存、分片、限流与降级。链路本身是 DNS → CDN → 负载均衡 → 网关 → 应用 → 缓存 → 数据库 → 消息队列与对象存储，分成接入、无状态应用、数据与支撑四层。无状态化把会话外置到 Redis 或 JWT、文件外置到对象存储、配置外置到配置中心，水平扩展才成立。</p>
+<p>4S 的顺序是先定场景再谈组件：Scenario 钉死峰值、读写比与延迟；Service 划接入、网关、应用与短链 API 的边界；Storage 定会话、短码、分页索引与缓存；Scale 定缓存、分片、限流与降级。链路本身是 DNS → CDN → 负载均衡 → 网关 → 应用 → 缓存 → 数据库 → 消息队列与对象存储，分成接入、无状态应用、数据与支撑四层。无状态化把会话外置到 Redis 或 JWT、文件外置到对象存储、配置外置到配置中心，水平扩展才成立。</p>
 <table>
   <thead>
     <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th><th scope="col">关键点</th></tr>
   </thead>
   <tbody>
       <tr><td>DNS 与 GSLB</td><td>域名解析与调度</td><td>同步</td><td>TTL 与 Anycast</td></tr>
-      <tr><td>CDN</td><td>静态资源与边缘缓存</td><td>同步</td><td>回源与命中率</td></tr>
+      <tr><td>CDN</td><td>静态资源与热点 302 缓存</td><td>同步</td><td>回源与命中率</td></tr>
       <tr><td>负载均衡</td><td>L4/L7 转发</td><td>同步</td><td>健康检查与摘除</td></tr>
-      <tr><td>网关</td><td>认证、限流、路由、灰度</td><td>同步</td><td>统一入口与配额</td></tr>
+      <tr><td>网关</td><td>认证、限流、路由、灰度</td><td>同步</td><td>统一入口与租户配额</td></tr>
       <tr><td>Web/API 服务</td><td>业务逻辑</td><td>同步</td><td>无状态、幂等</td></tr>
       <tr><td>Shortlink 服务</td><td>发码、跳转、统计</td><td>同步跳转，异步统计</td><td>缓存与风控</td></tr>
-      <tr><td>Feed 与 Mention</td><td>时间线、联想与通知</td><td>同步或异步</td><td>cursor 与权限</td></tr>
+      <tr><td>Feed 与 Mention</td><td>复用同一套契约与游标分页示例</td><td>同步或异步</td><td>cursor 与权限</td></tr>
       <tr><td>Cache 与 DB</td><td>多级缓存与事实源</td><td>同步</td><td>穿透与分片</td></tr>
   </tbody>
 </table>
-<p>对外只保留六个入口：<code>POST /v1/links</code> 创建短链，<code>GET /{code}</code> 短链跳转，<code>GET /v1/feed</code> Feed 游标分页，<code>GET /v1/users/search</code> Mention 联想，<code>POST /v1/posts</code> 发帖并携带 mentions，<code>GET /v1/links/{code}/stats</code> 短链统计。入口少，版本、鉴权与限流的组合才守得住。</p>
+<p>对外只保留六个入口：<code>POST /v1/links</code> 创建短链，<code>GET /{code}</code> 短链跳转，<code>GET /v1/feed</code> Feed 游标分页，<code>GET /v1/users/search</code> Mention 联想，<code>POST /v1/posts</code> 发帖并携带 mentions，<code>GET /v1/links/{code}/stats</code> 短链统计。前两个与统计接口是主线，Feed、Mention 与发帖是同一套契约、鉴权与游标分页的复用示例。</p>
 
 <h3 id="sdp-07-3-2-访问域名的六步">3.2 访问域名的六步</h3>
 
@@ -358,6 +344,7 @@
 
 <h3 id="sdp-07-3-3-短链跳转的读写分流与超时">3.3 短链跳转的读写分流与超时</h3>
 
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-shortlink-rw-paths.svg" alt="短链读写分流：创建走发号与唯一索引，跳转走本地缓存、Redis 与 302，统计经 MQ 异步聚合" loading="lazy"><figcaption>短链读写分流：创建走发号与唯一索引，跳转走本地缓存、Redis 与 302，统计经 MQ 异步聚合</figcaption></figure>
 <p>跳转与创建在架构上分开。创建走网关鉴权、参数校验、目标 URL 白名单与信誉库校验、发号器取 ID 转 Base62、唯一索引写入 <code>url_mapping</code>，返回短链接；点击统计写 MQ 后异步聚合到 OLAP，不阻塞跳转。跳转路径是短码校验、本地缓存、Redis、数据库逐级读取、返回 302、旁路记录点击。热点短码放本地缓存与 CDN 边缘，不存在的短码写入空值缓存并配合布隆过滤器，过期链接返回 404 或 410，同时用定时清理加读取时惰性判断。</p>
 <div class="mermaid">sequenceDiagram
   participant U as 客户端
@@ -380,42 +367,13 @@
   S-&gt;&gt;S: 校验 expires_at 与 status
   S--&gt;&gt;U: 302 Location 加缓存头
   S-)Q: 异步写点击事件</div>
-<div class="mermaid">flowchart TD
-  A["请求到达网关"] --&gt; B{"限流与配额"}
-  B --&gt;|超限| R429["429 加 Retry-After"]
-  B --&gt;|通过| C["认证与签名校验"]
-  C --&gt;|失败| R401["401 或 403 加 trace_id"]
-  C --&gt;|通过| E{"本地缓存命中"}
-  E --&gt;|命中| F["校验状态与过期"]
-  E --&gt;|未命中| G{"Redis 命中"}
-  G --&gt;|命中| F
-  G --&gt;|未命中| H{"空值缓存或布隆过滤"}
-  H --&gt;|可能不存在| I["返回 404 或 410"]
-  H --&gt;|可能存在| J["限流保护下查分片库"]
-  J --&gt; F
-  F --&gt; K["302 跳转与异步统计"]</div>
-<p>每跳的预算与硬超时要分别写下：DNS 缓存命中 0–20ms、未命中 20–120ms，TTL 变更先等递归缓存自然过期再切流；TLS 优先会话复用与 OCSP Stapling，证书到期 30 天前告警；CDN 命中 5–20ms，回源超时用 stale 缓存兜底；网关认证与限流 10–20ms，超时直接拒绝并返回 <code>Retry-After</code>；应用下游 RPC 配置独立超时、重试上限与熔断，缓存故障时熔断直查 DB 必须限流；数据库查询 P99 目标 10–40ms，深分页查询一律改游标。端到端 TTFB 目标 500ms 以内，跳转 P99 目标 100ms 以内。</p>
+<p>每跳的预算与硬超时要分别写下：DNS 缓存命中 0–20ms、未命中 20–120ms，TTL 变更先等递归缓存自然过期再切流；TLS 优先会话复用与 OCSP Stapling，证书到期 30 天前告警；CDN 命中 5–20ms，回源超时用 stale 缓存兜底；网关认证与限流 10–20ms，超时直接拒绝并返回 <code>Retry-After</code>；应用下游 RPC 配置独立超时、重试上限与熔断，缓存故障时熔断直查 DB 必须限流；数据库查询 P99 目标 10–40ms，深分页查询一律改游标。端到端 TTFB 目标 500ms 以内，跳转 P99 目标 100ms 以内，后者按缓存命中主路径统计。</p>
 
 <h2 id="sdp-07-4-数据模型与接口-契约与短码存储">4. 数据模型与接口：契约与短码存储</h2>
 
 <h3 id="sdp-07-4-1-事实源-短链表与短码生成">4.1 事实源、短链表与短码生成</h3>
 
-<p>事实源与投影分开是前提：会话、短码映射、Feed 列表、Mention 与配置各自有唯一事实源，缓存、索引、计数、统计都是可丢可重建的投影。会话放 Redis 或 JWT，关键在 TTL 与续期；短链映射放 MySQL 分片，<code>short_code</code> 做主键与唯一索引；热短码放本地或 Redis 缓存；Feed 放 MySQL 或 Redis，用 <code>(created_at, id)</code> 复合索引；Mention 放 MySQL，用 <code>(post_id, user_id)</code> 唯一索引防重；点击统计放 OLAP 或时序库异步聚合；配置放配置中心，带版本与灰度。</p>
-<table>
-  <thead>
-    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">事实源或投影</th><th scope="col">关键设计</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>短链映射</td><td>MySQL 分片</td><td>事实源</td><td><code>short_code</code> 主键与唯一索引，按哈希分片</td></tr>
-      <tr><td>短链缓存</td><td>本地缓存与 Redis</td><td>投影</td><td>热 short_code、空值缓存、短 TTL</td></tr>
-      <tr><td>会话</td><td>JWT 或 Redis</td><td>会话事实源</td><td>TTL 与续期，支持撤销</td></tr>
-      <tr><td>Feed 列表</td><td>MySQL 或 Redis</td><td>事实源</td><td><code>(created_at, id)</code> 复合索引与游标</td></tr>
-      <tr><td>Mention</td><td>MySQL</td><td>事实源</td><td><code>(post_id, user_id)</code> 唯一索引</td></tr>
-      <tr><td>点击统计</td><td>MQ 加 OLAP</td><td>投影</td><td>异步聚合，不阻塞跳转</td></tr>
-      <tr><td>网关配置</td><td>配置中心</td><td>事实源</td><td>版本、灰度、按租户配额</td></tr>
-  </tbody>
-</table>
-<p>短链表结构是 <code>url_mapping(short_code PK, long_url, user_id, created_at, expires_at, status)</code>，按 <code>short_code</code> 哈希分片。<code>short_code</code> 做主键，唯一索引是短码冲突的最后一道防线；<code>expires_at</code> 支持 TTL，<code>status</code> 支持封禁与下线。</p>
+<p>事实源与投影分开是前提：会话、短码映射、Feed 列表、Mention 与配置各自有唯一事实源，缓存、索引、计数、统计都是可丢可重建的投影。会话放 Redis 或 JWT，关键在 TTL 与续期；短链映射放 MySQL 分片，<code>short_code</code> 做主键；热短码放本地或 Redis 缓存；Feed 放 MySQL 或 Redis，用 <code>(created_at, id)</code> 复合索引；Mention 放 MySQL，用 <code>(post_id, user_id)</code> 唯一索引防重；点击统计放 OLAP 或时序库异步聚合；配置放配置中心，带版本与灰度。</p>
 <pre><code class="language-sql">CREATE TABLE url_mapping (
   short_code VARCHAR(8) PRIMARY KEY,
   long_url   VARCHAR(2048) NOT NULL,
@@ -423,10 +381,10 @@
   created_at BIGINT NOT NULL,
   expires_at BIGINT DEFAULT NULL,
   status     TINYINT NOT NULL DEFAULT 1,
-  UNIQUE KEY uk_short_code (short_code),
   KEY idx_user_time (user_id, created_at DESC)
 );</code></pre>
-<p>发码有三条路线：Base62 发号把自增 ID 转 62 进制，无冲突、长度可控，依赖发号器；哈希用 MD5 或 MurmurHash 取位转 Base62，无状态，6 位约 568 亿种组合，但会碰撞，需要查库或加盐重试；自定义别名品牌友好，要查保留词与唯一索引。纯自增发号可预测，需要号段打散或混淆。发号器可选 DB 自增、Redis <code>INCR</code>、号段模式 Leaf 与雪花 ID，取舍在发号器高可用要求与对可预测性的容忍度。7 位 Base62 可表示 <code>62^7 ≈ 3.5 万亿</code> 个链接，日增 1 亿可用约 95 年，容量从来不是约束，唯一性才是。</p>
+<p>短链表结构是 <code>url_mapping(short_code PK, long_url, user_id, created_at, expires_at, status)</code>，按 <code>short_code</code> 哈希分片。<code>short_code</code> 做主键并按哈希分片，主键本身承担唯一性兜底，不再重复建同名唯一索引；<code>expires_at</code> 支持 TTL，<code>status</code> 支持封禁与下线。</p>
+<p>发码有三条路线：Base62 发号把自增 ID 转 62 进制，无冲突、长度可控，依赖发号器；哈希用 MD5 或 MurmurHash 取位转 Base62，无状态，6 位约 568 亿种组合，但会碰撞，需要查库或加盐重试；自定义别名品牌友好，要查保留词与唯一索引。纯自增发号可预测，需要号段打散或混淆。发号器可选 DB 自增、Redis <code>INCR</code>、号段模式 Leaf 与雪花 ID，取舍在发号器高可用要求与对可预测性的容忍度。7 位 Base62 可表示 <code>62^7 ≈ 3.5 万亿</code> 个链接，日增 1 亿可用约 96 年，容量从来不是约束，唯一性才是。</p>
 <p>短链记录有活跃、过期、封禁三种状态，过期与封禁都要在跳转时读取校验，不能只靠定时清理。</p>
 <div class="mermaid">stateDiagram-v2
   [*] --&gt; ACTIVE: 创建并写入唯一索引
@@ -440,35 +398,33 @@
 <h3 id="sdp-07-4-2-api-契约-版本与错误模型">4.2 API 契约、版本与错误模型</h3>
 
 <p>API 按资源建模：URI 用名词复数、层级不超过两三层、不把动词塞进路径；方法语义按 GET 安全幂等、PUT 全量替换且幂等、PATCH 局部更新、DELETE 幂等、POST 创建或动作且可带 <code>Idempotency-Key</code>；状态码按 200/201/204 成功、400 参数错误、401/403 未认证或无权限、404 不存在、409 冲突或幂等冲突、429 限流、500/502/503/504 服务端或网关错误。业务错误码与 HTTP 状态分离，统一错误结构是 <code>{code, message, trace_id}</code>，失败响应带原因码。版本化用 URL 的 <code>/v1/</code> 前缀，配套弃用公告、并行与迁移期；写接口支持 <code>Idempotency-Key</code> 加结果表防重复创建，批量查询限制 <code>limit ≤ 100</code> 防 N+1。认证回答是谁，鉴权回答能看哪一条：OAuth2/JWT、API Key、HMAC 签名、资源级鉴权、nonce 加 timestamp 防重放、输入校验与参数化查询防注入、敏感字段脱敏。</p>
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">REST</th><th scope="col">gRPC</th><th scope="col">GraphQL</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>传输</td><td>HTTP/JSON</td><td>HTTP/2 与 Protobuf</td><td>HTTP/JSON</td></tr>
-      <tr><td>性能</td><td>中</td><td>高</td><td>中</td></tr>
-      <tr><td>缓存</td><td>强</td><td>中</td><td>弱</td></tr>
-      <tr><td>契约</td><td>OpenAPI</td><td>proto</td><td>schema</td></tr>
-      <tr><td>适用</td><td>开放 API</td><td>内部服务</td><td>多端聚合</td></tr>
-  </tbody>
-</table>
-<p>开放 API 用 REST，内部高性能用 gRPC，多端聚合用 GraphQL；REST 的六约束是 Client-Server、Stateless、Cacheable、Uniform Interface、Layered System 与可选 Code on Demand，Richardson 成熟度从 Level 0 到 Level 3，多数开放 API 停在 Level 2，契约测试与版本管理比 HATEOAS 更实在。</p>
+<p>协议选型按场景定：开放 API 用 REST，内部高性能服务用 gRPC，多端聚合用 GraphQL。REST 依赖 HTTP/JSON、契约落 OpenAPI，缓存能力强，性能中等；gRPC 走 HTTP/2 与 Protobuf，性能高但缓存与调试成本更高；GraphQL 一份 schema 聚合多端但缓存弱。REST 的六约束是 Client-Server、Stateless、Cacheable、Uniform Interface、Layered System 与可选 Code on Demand，Richardson 成熟度从 Level 0 到 Level 3，多数开放 API 停在 Level 2，契约测试与版本管理比 HATEOAS 更实在。</p>
 
-<h3 id="sdp-07-4-3-游标分页-feed-与-mention">4.3 游标分页、Feed 与 Mention</h3>
+<h3 id="sdp-07-4-3-游标分页与-feed-mention-复用">4.3 游标分页与 Feed/Mention 复用</h3>
 
-<p>分页三种方案：offset/limit 简单可跳页，但深分页慢、数据漂移时会重复或漏行；cursor/seek 按 <code>(created_at, id)</code> 定位，稳定且可走索引，不能随机跳页；page token 由服务端编码并签名，灵活但实现复杂。无限滚动用 cursor，后台报表才用 offset，总数统计昂贵，用近似值或异步计算。两种 SQL 的差别很直接：</p>
+<p>分页三种方案：offset/limit 简单可跳页，但深分页慢、数据漂移时会重复或漏行；cursor/seek 按 <code>(created_at, id)</code> 定位，稳定且可走索引，不能随机跳页；page token 由服务端编码并签名，灵活但实现复杂。无限滚动用 cursor，后台报表才用 offset，总数统计昂贵，用近似值或异步计算。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-cursor-pagination.svg" alt="游标分页：OFFSET 100000 扫掉前 10 万行，复合游标按 created_at 与 id 成对比较直接定位" loading="lazy"><figcaption>游标分页：OFFSET 100000 扫掉前 10 万行，复合游标按 created_at 与 id 成对比较直接定位</figcaption></figure>
 <pre><code class="language-sql">-- offset：扫描并丢弃前 100000 行
-SELECT * FROM feed ORDER BY id DESC LIMIT 20 OFFSET 100000;
+SELECT * FROM feed ORDER BY created_at DESC, id DESC LIMIT 20 OFFSET 100000;
 
--- cursor：复合索引直接定位
+-- cursor：按 (created_at, id) 成对比较，复合索引直接定位
 SELECT * FROM feed
-WHERE created_at &lt; ? AND id &lt; ?
+WHERE created_at &lt;= ? AND (created_at &lt; ? OR id &lt; ?)
 ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
-<p>游标编码 <code>(created_at, id)</code> 并签名，对外 Base64 透出，服务端校验防篡改，单一时间戳会重复。Feed 接口是 <code>GET /v1/feed?cursor=&lt;token&gt;&amp;limit=20</code>，返回 <code>{items, next_cursor, has_more}</code>，支持 <code>since_id</code> 增量、<code>ETag</code> 与 <code>If-None-Match</code> 省流量，字段裁剪、压缩、弱网重试与客户端去重。Feed 走推拉混合：普通用户 Push、头部大 V Pull，聚合层合并去重；推荐失败时降级为时间线，广告与推荐混排做已读与曝光去重。Mention 的难点在重名、改名、跨行与权限：文本解析时前端同时维护纯文本与结构化实体 <code>mentions: [{userId, offset, length}]</code>，服务端校验用户存在、可见性与权限，<code>(post_id, user_id)</code> 唯一索引防重复，通知走 MQ 异步并在发送前按可见性过滤，被屏蔽或无权限不通知，单条 @ 数量与频率受限，删除帖子时清理 mention；输入联想在 @ 后做前缀匹配，优先好友、常互动与关注对象，用 Trie、倒排索引或 Redis 有序集合做到毫秒级。</p>
+<p>游标编码 <code>(created_at, id)</code> 并签名，对外 Base64 透出，服务端校验防篡改，单一时间戳会重复；条件必须按 <code>(created_at, id)</code> 成对比较，常见错误 <code>created_at &lt; ? AND id &lt; ?</code> 会漏掉同一秒内 id 更小的记录。Feed 接口是 <code>GET /v1/feed?cursor=&lt;token&gt;&amp;limit=20</code>，返回 <code>{items, next_cursor, has_more}</code>，支持 <code>since_id</code> 增量、<code>ETag</code> 与 <code>If-None-Match</code> 省流量，字段裁剪、压缩、弱网重试与客户端去重。</p>
+<p>Feed 与 Mention 是同一套契约与游标分页的复用示例。Feed 走推拉混合：普通用户 Push、头部大 V Pull，聚合层合并去重；推荐失败时降级为时间线，广告与推荐混排做已读与曝光去重。Mention 的难点在重名、改名、跨行与权限：前端同时维护纯文本与结构化实体 <code>mentions: [{userId, offset, length}]</code>，服务端校验用户存在、可见性与权限，<code>(post_id, user_id)</code> 唯一索引防重复，通知走 MQ 异步并在发送前按可见性过滤，被屏蔽或无权限不通知，单条 @ 数量与频率受限，删除帖子时清理 mention；输入联想在 @ 后做前缀匹配，优先好友、常互动与关注对象，用 Trie、倒排索引或 Redis 有序集合做到毫秒级。</p>
 
 <h3 id="sdp-07-4-4-事件-envelope-与原因码">4.4 事件 Envelope 与原因码</h3>
 
-<p>排障最贵的是日志串不起来。统一事件 Envelope 至少包含 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>method</code>、<code>path</code>、<code>status_code</code>、<code>latency_ms</code>、<code>cache_hit</code>、<code>upstream</code>、<code>retry_count</code>、<code>short_code</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：接入有 <code>request.received</code>、<code>rate_limited</code>、<code>auth.failed</code>；路由有 <code>route.selected</code>、<code>canary.routed</code>；处理有 <code>cache.hit</code>、<code>cache.miss</code>、<code>upstream.timeout</code>；返回有 <code>response.sent</code>、<code>error.mapped</code>、<code>degraded</code>。原因码按前缀分组：<code>AUTH_*</code> 管认证授权，如 <code>AUTH_INVALID_TOKEN</code>、<code>AUTH_FORBIDDEN</code>；<code>RATE_*</code> 管限流，如 <code>RATE_LIMITED</code>、<code>RATE_QUOTA_EXCEEDED</code>；<code>VALID_*</code> 管参数；<code>LINK_*</code> 管短链，如 <code>LINK_NOT_FOUND</code>、<code>LINK_EXPIRED</code>、<code>LINK_BLOCKED</code>；<code>UPSTREAM_*</code> 管下游，如 <code>UPSTREAM_TIMEOUT</code>、<code>UPSTREAM_5XX</code>。</p>
+<p>排障最贵的是日志串不起来。统一事件 Envelope 至少包含 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>method</code>、<code>path</code>、<code>status_code</code>、<code>latency_ms</code>、<code>cache_hit</code>、<code>upstream</code>、<code>retry_count</code>、<code>short_code</code>、<code>reason_code</code>、<code>degraded</code>。</p>
+<p>核心事件按阶段分：</p>
+<ul>
+<li>接入：<code>request.received</code>、<code>rate_limited</code>、<code>auth.failed</code></li>
+<li>路由：<code>route.selected</code>、<code>canary.routed</code></li>
+<li>处理：<code>cache.hit</code>、<code>cache.miss</code>、<code>upstream.timeout</code></li>
+<li>返回：<code>response.sent</code>、<code>error.mapped</code>、<code>degraded</code></li>
+</ul>
+<p>原因码按前缀分组：<code>AUTH_*</code> 管认证授权，如 <code>AUTH_INVALID_TOKEN</code>、<code>AUTH_FORBIDDEN</code>；<code>RATE_*</code> 管限流，如 <code>RATE_LIMITED</code>、<code>RATE_QUOTA_EXCEEDED</code>；<code>VALID_*</code> 管参数；<code>LINK_*</code> 管短链，如 <code>LINK_NOT_FOUND</code>、<code>LINK_EXPIRED</code>、<code>LINK_BLOCKED</code>；<code>UPSTREAM_*</code> 管下游，如 <code>UPSTREAM_TIMEOUT</code>、<code>UPSTREAM_5XX</code>。</p>
 
 <h2 id="sdp-07-5-方案取舍与兜底-302-游标与分层降级">5. 方案取舍与兜底：302、游标与分层降级</h2>
 
@@ -486,7 +442,7 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
       <tr><td>适用</td><td>静态归档、降压、不关心统计</td><td>短链默认、动态下线或换目标</td></tr>
   </tbody>
 </table>
-<p>短链默认 302，换来每一次点击可统计、每一个目标可下线，代价是每次跳转都经过短链服务，跳转链路与统计旁路要一起扩容。不关心统计的归档链接可以改 301 降压。301 被浏览器永久缓存，跳转一次后再也不回到服务端，统计链路直接归零；验证时把两条路径各跑一遍点击落库就能复现。</p>
+<p>短链默认 302，换来每一次点击可统计、每一个目标可下线，代价是每次跳转都经过短链服务或边缘缓存，跳转链路与统计旁路要一起扩容。不关心统计的归档链接可以改 301 降压。301 被浏览器永久缓存，跳转一次后再也不回到服务端，统计链路直接归零；验证时把两条路径各跑一遍点击落库就能复现。</p>
 
 <h3 id="sdp-07-5-2-缓存-网关限流与安全护栏">5.2 缓存、网关限流与安全护栏</h3>
 
@@ -496,6 +452,7 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 <h3 id="sdp-07-5-3-降级顺序与失败矩阵">5.3 降级顺序与失败矩阵</h3>
 
 <p>降级的原则是短链跳转优先于统计：统计链路挂了，跳转照常；缓存挂了，限流后直查 DB；DB 主库挂了，只读降级先保查询；下游 RPC 超时则熔断返回兜底。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-degradation-chain.svg" alt="逐跳降级链：短链跳转优先于统计，缓存不可用时限流直查 DB，主库故障只读降级" loading="lazy"><figcaption>逐跳降级链：短链跳转优先于统计，缓存不可用时限流直查 DB，主库故障只读降级</figcaption></figure>
 <table>
   <thead>
     <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
@@ -519,36 +476,20 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 
 <h2 id="sdp-07-6-演进路线与验收-涨十倍先坏入口">6. 演进路线与验收：涨十倍先坏入口</h2>
 
-<h3 id="sdp-07-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
+<h3 id="sdp-07-6-1-演进路线与十倍先坏">6.1 演进路线与十倍先坏</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单体加单库</td><td>起步</td><td>分层与缓存</td></tr>
-      <tr><td>L1</td><td>接入层分离</td><td>流量上升</td><td>CDN、LB、网关</td></tr>
-      <tr><td>L2</td><td>服务无状态化</td><td>扩容需求</td><td>会话外置</td></tr>
-      <tr><td>L3</td><td>读写分离与分片</td><td>单库瓶颈</td><td>分片键与路由</td></tr>
-      <tr><td>L4</td><td>API 平台化</td><td>多端或第三方</td><td>OpenAPI、版本、配额</td></tr>
-      <tr><td>L5</td><td>全链路治理</td><td>规模与合规</td><td>可观测、灰度、混沌</td></tr>
-  </tbody>
-</table>
-<p>L1 到 L2 的分界是扩容需求，L3 之后才谈分片；跳过无状态化直接分片，会把会话粘滞带进分片层。L4 之后版本与配额变成商业约束。每轮只改一个瓶颈，改完压测再决定下一轮：先加缓存与字段裁剪，再读写分离与索引优化，然后异步化与批量，再分片，多地域放到收尾；每一层配独立的触发条件，避免一有抖动就全站扩容。放回真实流量走一遍，几条假设会被证伪：按日增 1 亿、7 位 Base62 约 3.5 万亿算容量够用，但哈希碰撞会跳错，唯一索引加加盐重试或发号器才能压住冲突；把默认 302 与 301 两条路径各跑一遍点击落库，301 的统计链路归零；把 <code>OFFSET 100000</code> 与 keyset 条件放进同一张索引对比，前者扫描并丢弃前 N 行且数据漂移时漏行重行；短码枚举被限流挡住一部分，最终仍靠号段发码与目标白名单兜底。</p>
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>CDN 与带宽</td><td>回源上升</td><td>提高命中、压缩</td></tr>
-      <tr><td>2</td><td>网关</td><td>CPU 与连接数打满</td><td>水平扩展、限流</td></tr>
-      <tr><td>3</td><td>缓存</td><td>热点、击穿</td><td>本地缓存、分片</td></tr>
-      <tr><td>4</td><td>数据库读</td><td>慢查询</td><td>读写分离、索引</td></tr>
-      <tr><td>5</td><td>短链发号</td><td>号段争用</td><td>多号段、预取</td></tr>
-      <tr><td>6</td><td>统计链路</td><td>积压</td><td>采样、异步批处理</td></tr>
-  </tbody>
-</table>
-<p>先坏的是 CDN 与网关，数据库排在后面。读流量先打入口与缓存，短链发号只有写入放大到 10 倍才成为瓶颈；在短链这种读远大于写、缓存命中率高的系统里，入口与缓存是第一道承压点。先把 180TB 的冷热分层做好，比省计算资源更值。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/07-evolution-roadmap.svg" alt="演进路线：L0 单体到 L5 全链路治理的六个阶段" loading="lazy"><figcaption>演进路线：L0 单体到 L5 全链路治理的六个阶段</figcaption></figure>
+<p>L0 到 L5 依次是单体加单库、接入层分离、无状态化、读写分离与分片、API 平台化、全链路治理，每个阶段都写了触发条件。L1 到 L2 的分界是扩容需求，L3 之后才谈分片；跳过无状态化直接分片，会把会话粘滞带进分片层。L4 之后版本与配额变成商业约束。每轮只改一个瓶颈，改完压测再决定下一轮：先加缓存与字段裁剪，再读写分离与索引优化，然后异步化与批量，再分片，多地域放到收尾；每一层配独立的触发条件，避免一有抖动就全站扩容。</p>
+<p>放回真实流量走一遍，几条假设会被证伪：按日增 1 亿、7 位 Base62 约 3.5 万亿算容量够用，但哈希碰撞会跳错，唯一索引加加盐重试或发号器才能压住冲突；把默认 302 与 301 两条路径各跑一遍点击落库，301 的统计链路归零；把 <code>OFFSET 100000</code> 与 keyset 条件放进同一张索引对比，前者扫描并丢弃前 N 行且数据漂移时漏行重行；短码枚举被限流挡住一部分，最终仍靠号段发码与目标白名单兜底。</p>
+<ol>
+<li><strong>CDN 与带宽</strong>：回源上升；提高命中、压缩静态资源。</li>
+<li><strong>网关</strong>：CPU 与连接数打满；水平扩展、限流。</li>
+<li><strong>缓存</strong>：热点、击穿；本地缓存、分片。</li>
+<li><strong>数据库读</strong>：慢查询；读写分离、索引。</li>
+<li><strong>短链发号</strong>：号段争用；多号段、预取。</li>
+<li><strong>统计链路</strong>：积压；采样、异步批处理。</li>
+</ol>
+<p>先坏的是 CDN 与网关，数据库排在后面。读流量先打入口与缓存，短链发号只有写入放大到 10 倍才成为瓶颈；在短链这种读远大于写、缓存命中率高的系统里，入口与缓存是第一道承压点。先把单副本 180TB、三副本 540TB 的冷热分层做好，比省计算资源更值。</p>
 
 <h3 id="sdp-07-6-2-压测-契约测试与灰度">6.2 压测、契约测试与灰度</h3>
 
@@ -562,11 +503,11 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
     <tr><th scope="col">维度</th><th scope="col">关键动作</th><th scope="col">合格线</th></tr>
   </thead>
   <tbody>
-      <tr><td>链路</td><td>八段逐跳预算加负载均衡</td><td>每跳有预算、观测、超时与降级</td></tr>
+      <tr><td>链路</td><td>九跳逐跳预算与超时降级</td><td>每跳有预算、观测、超时与降级</td></tr>
       <tr><td>DNS 与证书</td><td>多 NS、HTTPDNS、TTL 计划、自动续期</td><td>TTL 变更不撞递归过期，证书 30 天前告警</td></tr>
-      <tr><td>接入</td><td>静态长缓存加指纹，动态不进 CDN 缓存</td><td>静态 CDN 承载 80% 以上，动态回源独立扛</td></tr>
+      <tr><td>接入</td><td>静态长缓存加指纹，热点 302 短缓存，写接口不进 CDN</td><td>静态 CDN 承载 80% 以上，动态回源独立扛</td></tr>
       <tr><td>契约</td><td><code>/v1/</code> 版本、统一错误、<code>Idempotency-Key</code></td><td>兼容变更，旧客户端不崩</td></tr>
-      <tr><td>短链</td><td>号段发号加唯一索引，302 加统计旁路</td><td>7 位 Base62 够 95 年，点击可统计</td></tr>
+      <tr><td>短链</td><td>号段发号加唯一索引，302 加统计旁路</td><td>7 位 Base62 够 96 年，点击可统计</td></tr>
       <tr><td>分页</td><td><code>(created_at, id)</code> 签名游标加复合索引</td><td>第 1 页与第 10000 页同一量级</td></tr>
       <tr><td>缓存与安全</td><td>空值缓存、布隆、互斥重建、网关限流配额</td><td>缓存命中大于 90%，单租户不打满入口</td></tr>
       <tr><td>兜底</td><td>跳转优先于统计，逐层熔断降级</td><td>统计挂了跳转照常，DB 挂了只读降级</td></tr>
@@ -575,9 +516,9 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 <blockquote>
   <p>如果重新走一遍这条链路，你会先把哪一跳收进上线门禁：是把 DNS 与证书的到期检查自动化，还是先把 API 版本、幂等与游标签名做成不可绕过的契约测试？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-07-1-业务场景与边界-走一遍从-dns-到数据库的链路">1. 业务场景与边界：走一遍从 DNS 到数据库的链路</a><a class="reading-toc-link level-2" href="#sdp-07-2-核心矛盾与容量-一次请求穿过八段">2. 核心矛盾与容量：一次请求穿过八段</a><a class="reading-toc-link level-2" href="#sdp-07-3-系统架构与链路-从解析到-302-的走法">3. 系统架构与链路：从解析到 302 的走法</a><a class="reading-toc-link level-2" href="#sdp-07-4-数据模型与接口-契约与短码存储">4. 数据模型与接口：契约与短码存储</a><a class="reading-toc-link level-2" href="#sdp-07-5-方案取舍与兜底-302-游标与分层降级">5. 方案取舍与兜底：302、游标与分层降级</a><a class="reading-toc-link level-2" href="#sdp-07-6-演进路线与验收-涨十倍先坏入口">6. 演进路线与验收：涨十倍先坏入口</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-07-1-业务场景与边界-一次短链-504-与九跳链路">1. 业务场景与边界：一次短链 504 与九跳链路</a><a class="reading-toc-link level-2" href="#sdp-07-2-核心矛盾与容量-九跳预算透支与短链容量账">2. 核心矛盾与容量：九跳预算透支与短链容量账</a><a class="reading-toc-link level-2" href="#sdp-07-3-系统架构与链路-从解析到-302-的走法">3. 系统架构与链路：从解析到 302 的走法</a><a class="reading-toc-link level-2" href="#sdp-07-4-数据模型与接口-契约与短码存储">4. 数据模型与接口：契约与短码存储</a><a class="reading-toc-link level-2" href="#sdp-07-5-方案取舍与兜底-302-游标与分层降级">5. 方案取舍与兜底：302、游标与分层降级</a><a class="reading-toc-link level-2" href="#sdp-07-6-演进路线与验收-涨十倍先坏入口">6. 演进路线与验收：涨十倍先坏入口</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-06-user-system/"><small>← 上一篇</small><span>守住用户系统的鉴权与唯一性</span></a></div><div><a href="/2026/12/28/system-design-practice-08-coupon-system/"><small>下一篇 →</small><span>算清优惠券的核销与分摊</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-06-user-system/"><small>← 上一篇</small><span>设计用户系统的鉴权与唯一性</span></a></div><div><a href="/2026/12/28/system-design-practice-08-coupon-system/"><small>下一篇 →</small><span>算清优惠券的核销与分摊</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">
