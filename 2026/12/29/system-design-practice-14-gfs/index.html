@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算系统 14 · 走进 GFS 的三副本与租约 | 系统设计实战手记</title>
+  <title>存储与计算系统 14 · 设计分布式文件系统的副本、租约与恢复 | 系统设计实战手记</title>
   <meta name="description" content="1PB 数据切成约 1600 万个 64MB chunk，单 Master 管元数据、客户端直连 ChunkServer；三副本加校验、租约与限速再复制，才撑得起大文件顺序读写。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算系统 14 · 走进 GFS 的三副本与租约">
+  <meta property="og:title" content="存储与计算系统 14 · 设计分布式文件系统的副本、租约与恢复">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-14-gfs/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="1PB 数据切成约 1600 万个 64MB chunk，单 Master 管元数据、客户端直连 ChunkServer；三副本加校验、租约与限速再复制，才撑得起大文件顺序读写。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">存储与计算系统 14 ·</span>
-      <h1 class="post-title" itemprop="name headline">走进 GFS 的三副本与租约</h1>
+      <h1 class="post-title" itemprop="name headline">设计分布式文件系统的副本、租约与恢复</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -212,9 +212,9 @@
   <p>设计一套以 GFS 为参照的分布式大文件存储，难点在于把控制面与数据面切开之后，租约、校验、再复制与限速如何把「三副本」从冗余变成真正的耐久性，以及哪些一致性成本必须明确交还给上层应用。</p>
 </blockquote>
 
-<h2 id="sdp-14-1-业务场景与边界-1pb-的大文件存储">1. 业务场景与边界：1PB 的大文件存储</h2>
+<h2 id="sdp-14-1-业务场景与边界-1pb-大文件存储">1. 业务场景与边界：1PB 大文件存储</h2>
 
-<h3 id="sdp-14-1-1-业务场景与规模">1.1 业务场景与规模</h3>
+<h3 id="sdp-14-1-1-事故现场与业务规模">1.1 事故现场与业务规模</h3>
 
 <p>数据平台每天承接日志采集、离线计算与训练数据读写。输入以批量追加为主，读取以大文件顺序扫为主，单文件动辄数百 MB 到数 GB，总量 1PB，跑在数百台廉价机器上。文件系统要在磁盘、节点、机架随时出错的前提下，让批处理作业持续读到完整数据，并且加机器就能加容量。</p>
 <table>
@@ -232,32 +232,29 @@
       <tr><td>小文件</td><td>占比升高时形成元数据压力</td></tr>
   </tbody>
 </table>
+<p>凌晨的校验错误来自静默坏块：节点在线、磁盘在线、副本数也对得上，三份副本里有一份在 64KB 块上坏掉了，过去半年没有任何一次读取或后台巡检碰到它。同一周 Master 宕机让命名空间停了四十七秒；日志采集任务追加重试把同一批记录写了两遍，下游报表多算了一截。三件事分别落在数据校验、元数据可用性与追加语义上，背后的交换是用大 chunk 换吞吐，用单 Master 换实现简单，用弱一致换规模。</p>
 
 <h3 id="sdp-14-1-2-目标-slo-与非目标">1.2 目标、SLO 与非目标</h3>
 
 <p>单客户端读带宽目标大于 100MB/s，元数据操作 P99 小于 10ms，单副本恢复 P95 小于 10 分钟，Master 切换小于 60 秒，数据年丢失率小于 0.0001%。SLO 里的「读带宽」按客户端实际拿到有效数据的速率计算；「副本恢复」从心跳判定失效或副本数跌破 3 开始计时，到健康副本重新达标为止。</p>
 <p>非目标写清楚：不支持文件内原地随机写与小的随机覆盖，不提供跨文件事务，不做 SQL、索引与计算调度，也不按对象存储的方式优化海量小对象 HTTP 访问。硬件选型、机架供电、计算框架、冷存储介质与上层数据治理都在系统边界之外。硬约束有三条：机器与磁盘按常见故障率持续失效；跨机架带宽是稀缺资源；元数据集中在一个 Master 上，换取实现与运维简单。</p>
 
-<h3 id="sdp-14-1-3-上线后改不动的决策">1.3 上线后改不动的决策</h3>
+<h3 id="sdp-14-1-3-不可逆决策与边界">1.3 不可逆决策与边界</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">为什么改不动</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Chunk 固定 64MB</td><td>文件偏移到 chunk 的换算、校验和布局、客户端缓存都依赖这个粒度</td><td>改大小需要全量重写与迁移 chunk</td></tr>
-      <tr><td>单 Master 管元数据，客户端直连 ChunkServer</td><td>客户端 SDK、地址解析与元数据协议都按这个边界实现</td><td>拆命名空间或联邦要做元数据重分片</td></tr>
-      <tr><td>租约授予 primary 决定写入顺序</td><td>写 pipeline、偏移分配与故障恢复都以 primary 为准</td><td>换成单写者或多数派要重写写路径</td></tr>
-      <tr><td>Record Append 为至少一次语义</td><td>上游采集与下游计算按幂等与去重设计</td><td>改成恰好一次需要额外事务或去重层</td></tr>
-      <tr><td>删除延迟回收，chunk 位置不持久化</td><td>垃圾回收与 Master 启动恢复依赖这套状态</td><td>改成立即物理删除或持久化位置会改变恢复流程</td></tr>
-      <tr><td>三副本跨机架</td><td>耐久性目标与放置策略已经固化</td><td>冷数据转纠删码需要独立生命周期</td></tr>
-  </tbody>
-</table>
-<p>这六项属于单向门，评审时要拿出压测与迁移方案；缓存 TTL、复制并发度、修复限速、巡检周期属于双向门，可以灰度调参。</p>
+<p>上线后改不动的决策有六项，评审时要拿出压测与迁移方案：</p>
+<ol>
+<li><strong>Chunk 固定 64MB</strong>：文件偏移到 chunk 的换算、校验和布局、客户端缓存都依赖这个粒度，改大小需要全量重写与迁移 chunk。</li>
+<li><strong>单 Master 管元数据，客户端直连 ChunkServer</strong>：客户端 SDK、地址解析与元数据协议都按这个边界实现，拆命名空间或联邦要做元数据重分片。</li>
+<li><strong>租约授予 primary 决定写入顺序</strong>：写 pipeline、偏移分配与故障恢复都以 primary 为准，换成单写者或多数派要重写写路径。</li>
+<li><strong>Record Append 为至少一次语义</strong>：上游采集与下游计算按幂等与去重设计，改成恰好一次需要额外事务或去重层。</li>
+<li><strong>删除延迟回收，chunk 位置不持久化</strong>：垃圾回收与 Master 启动恢复依赖这套状态，改成立即物理删除或持久化位置会改变恢复流程。</li>
+<li><strong>三副本跨机架</strong>：耐久性目标与放置策略已经固化，冷数据转纠删码需要独立生命周期。</li>
+</ol>
+<p>缓存 TTL、复制并发度、修复限速、巡检周期属于双向门，可以灰度调参；上面六项属于单向门，任何一项改动都会牵动客户端、数据布局与恢复流程。</p>
 
 <h2 id="sdp-14-2-核心矛盾与容量-元数据轻-数据重-故障是常态">2. 核心矛盾与容量：元数据轻、数据重、故障是常态</h2>
 
-<h3 id="sdp-14-2-1-容量账">2.1 容量账</h3>
+<h3 id="sdp-14-2-1-容量账与资源估算">2.1 容量账与资源估算</h3>
 
 <table>
   <thead>
@@ -278,29 +275,22 @@
 
 <h3 id="sdp-14-2-2-放大项与朴素方案">2.2 放大项与朴素方案</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">放大项</th><th scope="col">公式或来源</th><th scope="col">量级示例</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>元数据放大</td><td>文件与 chunk 数量 × 单条元数据</td><td>1600 万 chunk 约 3.2GB；1 亿小文件超过 20GB</td><td>Master 内存与创建延迟吃紧</td></tr>
-      <tr><td>热点放大</td><td>热点文件集中在少量 chunk 与节点</td><td>读取集中到个别 ChunkServer</td><td>单节点带宽打满</td></tr>
-      <tr><td>修复放大</td><td>失效副本数 × 块体积 ÷ 修复带宽</td><td>单盘 100MB/s，1TB 约 3 小时</td><td>故障潮打满跨机架带宽</td></tr>
-      <tr><td>链式写放大</td><td>pipeline 长度 × 重试次数</td><td>副本越多链越长，重试越贵</td><td>写延迟与重复数据风险</td></tr>
-  </tbody>
-</table>
+<p>四个放大项决定了系统的主要压力来源。元数据放大来自文件与 chunk 数量乘单条元数据：1600 万 chunk 约 3.2GB，1 亿小文件超过 20GB，Master 内存与创建延迟一起吃紧。热点放大来自热点文件集中在少量 chunk 与节点，读取集中到个别 ChunkServer，单节点带宽打满。修复放大来自失效副本数乘块体积除修复带宽：单盘 100MB/s，1TB 约 3 小时，故障潮会打满跨机架带宽。链式写放大来自 pipeline 长度乘重试次数：副本越多链越长，重试越贵，写延迟与重复数据风险一起上升。</p>
 <p>朴素做法把 chunk 设小，元数据条目随 chunk 数等比膨胀，1600 万个 chunk 的 3.2GB 会迅速越过内存预算；让 Master 转发数据，所有读写带宽压在元数据节点上，单点立刻成为吞吐瓶颈；把文件直接放进对象存储，海量小对象与 HTTP 访问更顺手，但缺少顺序大写入、Record Append 与弱一致加应用幂等这套批处理语义。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-chunk-capacity.svg" alt="1PB 大文件存储容量账：元数据约 3.2GB、三副本 3PB、约 300 台与修复带宽暗账" loading="lazy"><figcaption>1PB 大文件存储容量账：元数据约 3.2GB、三副本 3PB、约 300 台与修复带宽暗账</figcaption></figure>
 
 <h3 id="sdp-14-2-3-第一版假设与证伪">2.3 第一版假设与证伪</h3>
 
-<p><strong>三副本跨机架就够，不需要校验和。</strong> 副本会坏，坏的是数据本身。没有校验和，三份副本同时损坏时读到的是正常返回的错误数据；64KB 块配 32 位校验和才能发现静默损坏，并拒绝把坏块交给读请求。</p>
-<p><strong>Master 只是元数据服务，挂了可以直连 ChunkServer 继续读。</strong> 客户端必须先向 Master 要 chunk 位置与租约令牌，Master 不可用则命名空间不可用，切换期间可能短暂只读。直连只解决数据面，解决不了元数据面。</p>
-<p><strong>ChunkServer 故障只是容量波动，等它自愈就行。</strong> 副本数下降会继续跌破 3，故障不会自愈。心跳超时必须立即标记失效，把缺失副本放进再复制队列，按稀缺度排序并限速；读请求自动切到其他副本。</p>
-<p><strong>元数据开销可忽略，chunk 越大越省事。</strong> 单看大文件，3.2GB 装得进内存；真正的压力是小文件数量把元数据占比推高，1 亿个小文件带来 20GB 以上元数据，Master 内存与创建延迟同时吃紧。</p>
+<ul>
+<li><strong>三副本跨机架就够，不需要校验和</strong>：副本会坏，坏的是数据本身；没有校验和，三份副本同时损坏时读到的是正常返回的错误数据。64KB 块配 32 位校验和才能发现静默损坏，并拒绝把坏块交给读请求。</li>
+<li><strong>Master 只是元数据服务，挂了可以直连 ChunkServer 继续读</strong>：客户端必须先向 Master 要 chunk 位置与租约令牌，Master 不可用则命名空间不可用，切换期间可能短暂只读；直连只解决数据面，解决不了元数据面。</li>
+<li><strong>ChunkServer 故障只是容量波动，等它自愈就行</strong>：副本数下降会继续跌破 3，故障不会自愈；心跳超时必须立即标记失效，把缺失副本放进再复制队列，按稀缺度排序并限速，读请求自动切到其他副本。</li>
+<li><strong>元数据开销可忽略，chunk 越大越省事</strong>：单看大文件，3.2GB 装得进内存；真正的压力是小文件数量把元数据占比推高，1 亿个小文件带来 20GB 以上元数据，Master 内存与创建延迟同时吃紧。</li>
+</ul>
 
-<h2 id="sdp-14-3-系统架构与链路-master-只答元数据-客户端直连数据面">3. 系统架构与链路：Master 只答元数据，客户端直连数据面</h2>
+<h2 id="sdp-14-3-系统架构与链路-控制面与数据面分离">3. 系统架构与链路：控制面与数据面分离</h2>
 
-<h3 id="sdp-14-3-1-服务边界与同步异步">3.1 服务边界与同步异步</h3>
+<h3 id="sdp-14-3-1-服务边界与核心接口">3.1 服务边界与核心接口</h3>
 
 <table>
   <thead>
@@ -318,7 +308,7 @@
 </table>
 <p>核心接口收敛成六类：创建文件、打开文件取元数据、读数据、写数据、原子追加、删除。删除进入延迟回收，不立即物理删除；后台复制、巡检与快照都属于主链路的一部分，不能当成可选的运维脚本。</p>
 
-<h3 id="sdp-14-3-2-主架构">3.2 主架构</h3>
+<h3 id="sdp-14-3-2-主架构与读路径">3.2 主架构与读路径</h3>
 
 <div class="mermaid">flowchart LR
   CL["客户端 SDK"] --&gt;|元数据请求| M["Master 命名空间与块映射"]
@@ -333,9 +323,6 @@
   RS["Replication 服务"] --&gt; B
   SC["Scrubber 后台校验"] --&gt; C</div>
 <p>Master 保存文件命名空间、文件到 chunk 的有序列表、租约与副本位置汇总，不保存 chunk 数据。chunk 所在的具体 ChunkServer 列表不持久化，由 ChunkServer 启动与心跳动态上报，Master 重启后快速重建。ChunkServer 以 64MB 固定大小在本机文件里保存数据，默认三副本跨机架分布，兼顾容灾与跨机架带宽成本。控制流只走 Master，数据流由客户端直连最近副本，Master 不会成为大吞吐数据通道的瓶颈。</p>
-
-<h3 id="sdp-14-3-3-读路径">3.3 读路径</h3>
-
 <div class="mermaid">sequenceDiagram
   participant C as 客户端
   participant M as Master
@@ -354,8 +341,9 @@
     B--&gt;&gt;C: 返回正确数据
   end</div>
 <p>客户端拿到的元数据缓存带 TTL，避免每次读取都问 Master；选副本时优先同机架，降低跨机架流量。读取按 64KB 块校验，校验失败就拒绝返回错误数据并向 Master 上报，Master 标记坏副本并从健康副本触发修复。修复完成前，后续读取走其他健康副本，读路径不等待修复。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-read-path-checksum.svg" alt="读路径与校验：客户端直连副本，64KB 块校验，坏块上报并换健康副本" loading="lazy"><figcaption>读路径与校验：客户端直连副本，64KB 块校验，坏块上报并换健康副本</figcaption></figure>
 
-<h3 id="sdp-14-3-4-写路径-租约与-primary">3.4 写路径、租约与 primary</h3>
+<h3 id="sdp-14-3-3-写路径-租约与-primary">3.3 写路径、租约与 primary</h3>
 
 <div class="mermaid">sequenceDiagram
   participant C as 客户端
@@ -375,8 +363,9 @@
   P--&gt;&gt;C: 全部 ack 后确认成功</div>
 <p>写流程拆成五步：客户端向 Master 要 primary 与副本顺序；Master 授予租约并返回顺序；客户端把数据推到拓扑最近的副本；副本链式转发并逐级 ack；全部成功才向客户端返回。pipeline 的关键是 primary 持有租约并分配 <code>offset</code>，secondary 按同一顺序执行。</p>
 <p>租约通常 60 秒、可续期；过期前 primary 主动续期，过期后 Master 可以另授，旧 primary 必须拒绝写。版本号用来识别陈旧副本：落后于当前版本的副本不参与读，也不接受增量复制。任何一级失败，客户端重试都要重新确认租约与 <code>offset</code>，沿用旧值就会写出重复或空洞，那次日志追加重复正是重试复用了过期偏移。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-write-pipeline-lease.svg" alt="写路径：Master 授租约，primary 分配 offset，pipeline 链式复制全部 ack" loading="lazy"><figcaption>写路径：Master 授租约，primary 分配 offset，pipeline 链式复制全部 ack</figcaption></figure>
 
-<h3 id="sdp-14-3-5-record-append-与至少一次">3.5 Record Append 与至少一次</h3>
+<h3 id="sdp-14-3-4-record-append-与至少一次">3.4 Record Append 与至少一次</h3>
 
 <p>Record Append 中客户端只指定文件与字节流，由 primary 决定偏移并追加，适合日志采集与持续增长的大文件。它提供至少一次语义：某个副本追加失败、客户端重试时，可能产生重复记录或 Padding。上层应用必须用唯一 ID 去重或做结果校验，不能把「追加成功」当成「恰好一次」。</p>
 <pre><code class="language-text">append(file_id, bytes) -&gt; offset
@@ -384,8 +373,9 @@ primary: 检查租约 -&gt; 选择 offset -&gt; 要求各副本同序写入 -&gt
 retry:   重新向 Master 确认租约与 offset -&gt; 可能再次追加一条
 app:     按 record_id 去重，或校验条数与摘要后再入库</code></pre>
 <p>弱一致与应用幂等是一个整体。放弃强一致之后，应用层的幂等、去重与校验就成了正确性的最后一道门；忽略这一半，弱一致省下的复杂度会变成重复数据与对账成本。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-record-append-idempotency.svg" alt="Record Append 与至少一次：重试可能重复或产生 Padding，应用按唯一 ID 去重" loading="lazy"><figcaption>Record Append 与至少一次：重试可能重复或产生 Padding，应用按唯一 ID 去重</figcaption></figure>
 
-<h3 id="sdp-14-3-6-后台修复-校验与-master-恢复">3.6 后台修复、校验与 Master 恢复</h3>
+<h3 id="sdp-14-3-5-后台修复-校验与-master-恢复">3.5 后台修复、校验与 Master 恢复</h3>
 
 <div class="mermaid">flowchart LR
   H["周期性心跳"] --&gt; D{"超时或副本不足"}
@@ -397,6 +387,7 @@ app:     按 record_id 去重，或校验条数与摘要后再入库</code></pre
   R --&gt; T["副本数恢复到 3"]</div>
 <p>Master 通过心跳感知 ChunkServer 存活与磁盘状态，心跳超时即标记失效；副本数低于阈值或磁盘损坏时，后台按稀缺度排队再复制，并限速避免故障潮把跨机架带宽打满。校验和由 ChunkServer 写入时计算、读取时核对，后台 Scrubber 主动扫描长期没被读过的块，发现坏块后走同一修复队列。</p>
 <p>Master 的每次元数据变更先写 redo log，再改内存；checkpoint 周期生成，用来缩短重启回放时间。Master 故障时备节点接管，回放日志到最新 checkpoint，等待 ChunkServer 心跳重建位置；shadow master 提供只读视图。切换期间命名空间可能短暂不可用或只读，已提交的元数据不会丢。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-repair-scrubber.svg" alt="后台修复、校验与 Master 恢复：心跳、Scrubber、再复制队列与限速" loading="lazy"><figcaption>后台修复、校验与 Master 恢复：心跳、Scrubber、再复制队列与限速</figcaption></figure>
 
 <h2 id="sdp-14-4-数据模型与接口-元数据集中-数据分散">4. 数据模型与接口：元数据集中，数据分散</h2>
 
@@ -435,20 +426,9 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
 
 <h2 id="sdp-14-5-方案取舍与兜底-把耐久性拆成副本-校验与修复">5. 方案取舍与兜底：把耐久性拆成副本、校验与修复</h2>
 
-<h3 id="sdp-14-5-1-候选方案与关键决策">5.1 候选方案与关键决策</h3>
+<h3 id="sdp-14-5-1-候选方案与反转条件">5.1 候选方案与反转条件</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">核心机制</th><th scope="col">适用场景</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>GFS</td><td>单 Master、64MB chunk、弱一致加应用幂等</td><td>大文件批处理</td></tr>
-      <tr><td>HDFS</td><td>单写者、管道复制、HA</td><td>大数据生态</td></tr>
-      <tr><td>Ceph</td><td>CRUSH 放置、统一存储</td><td>块、文件、对象</td></tr>
-      <tr><td>JuiceFS</td><td>元数据引擎加对象存储</td><td>云上共享文件</td></tr>
-      <tr><td>对象存储</td><td>海量小对象、HTTP 访问</td><td>数据湖、备份</td></tr>
-  </tbody>
-</table>
+<p>GFS 用单 Master、64MB chunk、弱一致加应用幂等，适合大文件批处理；HDFS 用单写者、管道复制与 HA，适合大数据生态；Ceph 用 CRUSH 放置与统一存储，覆盖块、文件、对象；JuiceFS 用元数据引擎加对象存储，适合云上共享文件；对象存储面向海量小对象与 HTTP 访问，适合数据湖与备份。选 64MB 的依据来自容量账：1PB 约 1600 万个 chunk，元数据约 3.2GB，能放进 Master 内存。大 chunk 减少元数据条目、减少网络往返、利于顺序读，代价是小文件容易把热点压在少数 chunk 上；小文件多时问题落在文件数量推高元数据占比，治理手段是合并归档、对象存储与元数据分片。</p>
 <table>
   <thead>
     <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
@@ -462,73 +442,35 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
       <tr><td>追加优先</td><td>随机写能力弱</td><td>顺序吞吐好</td><td>随机写场景用数据库或对象存储</td></tr>
   </tbody>
 </table>
-<p>选 64MB 的依据来自容量账：1PB 约 1600 万个 chunk，元数据约 3.2GB，能放进 Master 内存。大 chunk 减少元数据条目、减少网络往返、利于顺序读，代价是小文件容易把热点压在少数 chunk 上。小文件多时问题落在文件数量推高元数据占比，治理手段是合并归档、对象存储与元数据分片。</p>
 
 <h3 id="sdp-14-5-2-失败矩阵与护栏降级">5.2 失败矩阵与护栏降级</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底与降级</th></tr>
   </thead>
   <tbody>
-      <tr><td>Master 宕机</td><td>命名空间与元数据请求不可用</td><td>备节点回放日志接管，shadow 只读，客户端重试</td></tr>
-      <tr><td>ChunkServer 宕机</td><td>副本数下降</td><td>心跳超时标记失效，按稀缺度限速再复制，读切其他副本</td></tr>
+      <tr><td>Master 宕机</td><td>命名空间与元数据请求不可用</td><td>备节点回放日志接管，shadow 只读，客户端重试；切换小于 60 秒</td></tr>
+      <tr><td>ChunkServer 宕机</td><td>副本数下降</td><td>心跳超时标记失效，按稀缺度限速再复制，读切健康副本</td></tr>
       <tr><td>磁盘静默坏块</td><td>可能返回错误数据</td><td>64KB 块 32 位校验拒绝返回，从健康副本恢复，Scrubber 主动发现</td></tr>
       <tr><td>网络分区</td><td>可能出现双主</td><td>租约加版本号，过期旧 primary 拒绝写</td></tr>
       <tr><td>租约过期仍写或沿用旧偏移</td><td>写入被拒或产生重复</td><td>客户端重取租约与 offset，primary 校验版本</td></tr>
       <tr><td>pipeline 部分失败</td><td>副本内容不一致</td><td>有限重试，失败后降级副本数并再复制补齐</td></tr>
       <tr><td>磁盘写满</td><td>无法分配新 chunk</td><td>使用率到水位停止分配，扩容并迁移</td></tr>
       <tr><td>元数据日志损坏</td><td>无法完整恢复</td><td>多副本日志与周期 checkpoint</td></tr>
-      <tr><td>故障潮</td><td>修复带宽打满</td><td>修复限速、按稀缺度排序、低优先级延期</td></tr>
-      <tr><td>小文件暴涨</td><td>Master 内存与创建变慢</td><td>合并归档、对象存储、单目录文件数限制、命名空间分片</td></tr>
+      <tr><td>故障潮与跨机架拥塞</td><td>修复与读延迟上升</td><td>修复限速、按稀缺度排序、低优先级延期、就近读</td></tr>
+      <tr><td>小文件暴涨或元数据逼近上限</td><td>Master 内存与创建变慢</td><td>合并归档、对象存储、单目录文件数限制、命名空间分片、限流</td></tr>
   </tbody>
 </table>
 <p>Master 侧把所有元数据变更先写 redo log 再改内存，定期 checkpoint，多副本部署并自动切换，shadow 保留只读；持续监控元数据内存水位与内存回收，限制单目录文件数与小文件比例。ChunkServer 侧上报心跳、磁盘健康与使用率，满盘停止分配，启动时全量扫描并上报 chunk 清单，读路径逐块核对校验和。</p>
 <p>写路径在写入前确认租约有效，pipeline 失败有限重试，必要时降级副本数再尽快补复制；追加写要求应用幂等或去重；大文件按 chunk 切分，避免单条 pipeline 过长。修复侧在副本数低于 3 时立即排队，全程限速并跨机架或可用区放置，复制前校验版本拒绝陈旧副本。安全侧提供目录与文件 ACL、租户隔离、按需传输与静态加密，删除进回收站延迟物理回收，元数据变更留审计。</p>
-<table>
-  <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Master</td><td>宕机</td><td>备节点切换</td><td>短暂只读或不可用</td></tr>
-      <tr><td>ChunkServer</td><td>宕机或副本不足</td><td>再复制</td><td>读切换健康副本</td></tr>
-      <tr><td>磁盘</td><td>坏块</td><td>校验与修复</td><td>拒绝坏块，从副本恢复</td></tr>
-      <tr><td>跨机架网络</td><td>拥塞</td><td>就近读</td><td>降低修复速度、延后迁移</td></tr>
-      <tr><td>Master 元数据</td><td>内存逼近上限</td><td>限流</td><td>暂停创建与删除操作</td></tr>
-  </tbody>
-</table>
 
-<h2 id="sdp-14-6-演进路线与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进路线与验收：涨十倍先坏元数据，再坏带宽与修复</h2>
+<h2 id="sdp-14-6-演进路线与验收-涨十倍先坏元数据">6. 演进路线与验收：涨十倍先坏元数据</h2>
 
-<h3 id="sdp-14-6-1-涨十倍先坏哪里与演进阈值">6.1 涨十倍先坏哪里与演进阈值</h3>
+<h3 id="sdp-14-6-1-演进路线与十倍瓶颈">6.1 演进路线与十倍瓶颈</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>Master 内存</td><td>元数据放不下</td><td>联邦、命名空间分片</td></tr>
-      <tr><td>2</td><td>跨机架带宽</td><td>读延迟上升</td><td>就近放置、冷热分层</td></tr>
-      <tr><td>3</td><td>修复带宽</td><td>故障潮修复变慢</td><td>限速、稀缺度优先级</td></tr>
-      <tr><td>4</td><td>元数据锁</td><td>创建与删除变慢</td><td>分区、批处理</td></tr>
-      <tr><td>5</td><td>ChunkServer 磁盘</td><td>使用率高</td><td>扩容、归档、纠删码</td></tr>
-      <tr><td>6</td><td>客户端缓存</td><td>元数据过期</td><td>调整 TTL 与重取策略</td></tr>
-  </tbody>
-</table>
-<p>扩容十倍时先坏的是 Master 内存，其次才是跨机架带宽与修复。加 ChunkServer 只解决容量问题，解决不了元数据集中与跨机架读放大；这一顺序和「加机器就能扩容」的直觉有差别。</p>
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单机文件系统</td><td>起步</td><td>本地磁盘</td></tr>
-      <tr><td>L1</td><td>分布式块存储</td><td>容量超出单机</td><td>chunk 加三副本</td></tr>
-      <tr><td>L2</td><td>元数据服务</td><td>规模扩大</td><td>Master 加 redo log</td></tr>
-      <tr><td>L3</td><td>高可用</td><td>单点影响可用性</td><td>备节点、shadow、自动切换</td></tr>
-      <tr><td>L4</td><td>多租户与联邦</td><td>元数据逼近内存上限</td><td>命名空间联邦、分片、目录配额</td></tr>
-      <tr><td>L5</td><td>分层存储与对象化</td><td>成本与生态要求</td><td>纠删码、冷热分层、对象网关</td></tr>
-  </tbody>
-</table>
+<figure class="sdp-figure"><img src="/images/system-design-practice/14-evolution-roadmap.svg" alt="演进路线：从单机文件系统到分层存储与对象化的六个阶段" loading="lazy"><figcaption>演进路线：从单机文件系统到分层存储与对象化的六个阶段</figcaption></figure>
+<p>十倍扩容先坏的点有顺序：Master 内存先放不下元数据，靠联邦与命名空间分片解决；接着是跨机架带宽，读延迟上升，靠就近放置与冷热分层；修复带宽在故障潮下变慢，靠限速与稀缺度优先级；元数据锁让创建与删除变慢，靠分区与批处理；ChunkServer 磁盘使用率高，靠扩容、归档与纠删码；最后是客户端缓存过期，调整 TTL 与重取策略。加 ChunkServer 只解决容量问题，解决不了元数据集中与跨机架读放大；这一顺序和「加机器就能扩容」的直觉有差别。</p>
 <p>运行时的触发阈值写成可操作条件：副本数低于 3 或坏块上报立即进入再复制队列；修复队列积压或跨机架带宽紧张时限速并重排优先级；Master 内存逼近预算时暂停非核心创建并评估联邦；小文件比例持续上升时触发合并归档；磁盘使用率达到预留水位时停止分配并扩容。</p>
 
 <h3 id="sdp-14-6-2-观测-压测与演练">6.2 观测、压测与演练</h3>
@@ -555,9 +497,9 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
 <blockquote>
   <p>如果镜像和副本都已经跨机架，你会把有限的跨机架带宽优先留给在线读取，还是留给后台再复制与校验修复？两者的限速边界该由谁来定。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-14-1-业务场景与边界-1pb-的大文件存储">1. 业务场景与边界：1PB 的大文件存储</a><a class="reading-toc-link level-2" href="#sdp-14-2-核心矛盾与容量-元数据轻-数据重-故障是常态">2. 核心矛盾与容量：元数据轻、数据重、故障是常态</a><a class="reading-toc-link level-2" href="#sdp-14-3-系统架构与链路-master-只答元数据-客户端直连数据面">3. 系统架构与链路：Master 只答元数据，客户端直连数据面</a><a class="reading-toc-link level-2" href="#sdp-14-4-数据模型与接口-元数据集中-数据分散">4. 数据模型与接口：元数据集中，数据分散</a><a class="reading-toc-link level-2" href="#sdp-14-5-方案取舍与兜底-把耐久性拆成副本-校验与修复">5. 方案取舍与兜底：把耐久性拆成副本、校验与修复</a><a class="reading-toc-link level-2" href="#sdp-14-6-演进路线与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进路线与验收：涨十倍先坏元数据，再坏带宽与修复</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-14-1-业务场景与边界-1pb-大文件存储">1. 业务场景与边界：1PB 大文件存储</a><a class="reading-toc-link level-2" href="#sdp-14-2-核心矛盾与容量-元数据轻-数据重-故障是常态">2. 核心矛盾与容量：元数据轻、数据重、故障是常态</a><a class="reading-toc-link level-2" href="#sdp-14-3-系统架构与链路-控制面与数据面分离">3. 系统架构与链路：控制面与数据面分离</a><a class="reading-toc-link level-2" href="#sdp-14-4-数据模型与接口-元数据集中-数据分散">4. 数据模型与接口：元数据集中，数据分散</a><a class="reading-toc-link level-2" href="#sdp-14-5-方案取舍与兜底-把耐久性拆成副本-校验与修复">5. 方案取舍与兜底：把耐久性拆成副本、校验与修复</a><a class="reading-toc-link level-2" href="#sdp-14-6-演进路线与验收-涨十倍先坏元数据">6. 演进路线与验收：涨十倍先坏元数据</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>← 上一篇</small><span>用一致性哈希把库拆开</span></a></div><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>下一篇 →</small><span>走进 Bigtable 的 LSM-Tree</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>← 上一篇</small><span>设计订单分片系统的路由、迁移与一致性</span></a></div><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>下一篇 →</small><span>设计列族存储系统的 LSM 与 Compaction</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

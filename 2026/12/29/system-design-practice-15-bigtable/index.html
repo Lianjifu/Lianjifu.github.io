@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算系统 15 · 走进 Bigtable 的 LSM-Tree | 系统设计实战手记</title>
+  <title>存储与计算系统 15 · 设计列族存储系统的 LSM 与 Compaction | 系统设计实战手记</title>
   <meta name="description" content="100TB 宽表、20 万 QPS 写入背后，LSM 把随机写推迟到后台：compaction 一旦追不上，写放大、读放大与空间放大就会一起回来。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算系统 15 · 走进 Bigtable 的 LSM-Tree">
+  <meta property="og:title" content="存储与计算系统 15 · 设计列族存储系统的 LSM 与 Compaction">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-15-bigtable/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="100TB 宽表、20 万 QPS 写入背后，LSM 把随机写推迟到后台：compaction 一旦追不上，写放大、读放大与空间放大就会一起回来。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">存储与计算系统 15 ·</span>
-      <h1 class="post-title" itemprop="name headline">走进 Bigtable 的 LSM-Tree</h1>
+      <h1 class="post-title" itemprop="name headline">设计列族存储系统的 LSM 与 Compaction</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -209,12 +209,12 @@
 <blockquote>
   <p>集群扩容那天，写入 QPS 从 20 万涨到 22 万，按容量算还有余量。半小时后写请求开始排队，日志里出现 <code>write stall</code>；同时点查 P99 从 18ms 涨到 300ms。运维先加 TabletServer，没有用；再换更快的磁盘，还是没有用。真正的问题埋在后台：compaction 队列积压了 1.7TB，追不上前台写入。</p>
   <p>同一套集群还有两个老问题。row key 用时间戳前缀，新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 1% 的分片；删除操作只写墓碑，三个月前的数据还占着磁盘，空间使用率只涨不降。三件事落在同一个设计的三个面上：LSM 把随机写变成顺序写，代价是写放大、读放大与空间放大。</p>
-  <p>设计一套以 Bigtable 为参照的分布式列族存储，需要把 row key 当成分区与索引的共同入口，把后台 compaction 当成一等公民，并在单行原子、多版本、列族局部性与二次索引之间划出清晰边界。</p>
+  <p>设计一套以 Bigtable 为参照的分布式列族存储，需要把 row key 当成分区与索引的共同入口，把后台 compaction 当成一等公民，并在单行原子、多版本、列族局部性与二级索引之间划出清晰边界。</p>
 </blockquote>
 
 <h2 id="sdp-15-1-业务场景与边界-100tb-的列族宽表">1. 业务场景与边界：100TB 的列族宽表</h2>
 
-<h3 id="sdp-15-1-1-业务场景与规模">1.1 业务场景与规模</h3>
+<h3 id="sdp-15-1-1-事故现场与业务规模">1.1 事故现场与业务规模</h3>
 
 <p>在线画像、推荐特征与搜索物料存放在一张稀疏宽表里，业务按用户或物料 ID 点查，偶尔做小范围前缀扫描，写入持续且集中在白天。行稀疏到很多列根本不存在，不同业务线共享同一行但读写各自的列组，数据要保留多版本供回溯与特征对比。</p>
 <table>
@@ -232,27 +232,24 @@
       <tr><td>副本数</td><td>3，约 300TB</td></tr>
   </tbody>
 </table>
+<p>那次事故从 20 万 QPS 涨到 22 万 QPS 开始，按容量算还有余量，半小时后写请求开始排队，日志里出现 <code>write stall</code>，点查 P99 从 18ms 涨到 300ms。先加 TabletServer 没有用，再换更快的磁盘还是没有用；后台 compaction 队列积压 1.7TB，追不上前台写入，才是根因。同一套集群还有两个老问题：时间戳前缀 row key 让新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 1% 的分片；删除只写墓碑，三个月前的数据还占着磁盘。</p>
 
 <h3 id="sdp-15-1-2-目标-slo-与非目标">1.2 目标、SLO 与非目标</h3>
 
 <p>点查 P99 小于 20ms，写入 P99 小于 10ms，compaction 滞后小于 1 小时。数据模型是稀疏、分布式、持久化的多维有序映射，结构写成 <code>(row_key, column_family:qualifier, timestamp) → value</code>：row key 按字典序全局有序，column family 是访问控制与局部性单位，timestamp 支撑多版本。</p>
 <p>非目标同样要写明：不提供跨行事务，不做复杂 join，不内建通用二级索引与 SQL 优化器，不承诺关系库那样的强 ACID 多表语义，也不负责底层文件系统的副本修复。跨行事务需求应该在选型阶段换数据库，不能在这套宽表上模拟。硬约束是只有 row key 一个有序索引、单行操作原子、tablet 以 row range 切分、数据持久化依赖底层 GFS 的三副本。</p>
 
-<h3 id="sdp-15-1-3-上线后改不动的决策">1.3 上线后改不动的决策</h3>
+<h3 id="sdp-15-1-3-不可逆决策与边界">1.3 不可逆决策与边界</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">为什么改不动</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>row key 同时决定 tablet 分区与唯一有序索引</td><td>数据按 row range 分布，所有读写都靠 row key 路由</td><td>改主键或加二级索引要重写全表并迁移 tablet</td></tr>
-      <tr><td>存储引擎选 LSM，写入只追加</td><td>WAL、MemTable、SSTable、compaction 全部围绕它构建</td><td>换 B+ 树要重写存储层与恢复流程</td></tr>
-      <tr><td>单行操作原子，不提供跨行事务</td><td>应用数据模型与并发控制按行归属设计</td><td>后补跨行事务需要两阶段提交或额外协调层</td></tr>
-      <tr><td>column family 作为访问控制与局部性单位</td><td>schema、权限与 compaction 分组依赖它</td><td>合并或拆分列族要重写存量 SSTable</td></tr>
-      <tr><td>Master 只做元数据与调度，不参与数据面</td><td>客户端定位 tablet、TabletServer 承担读写已固化</td><td>让 Master 转发数据会引入吞吐瓶颈与重写协议</td></tr>
-      <tr><td>tablet 按 row range 分裂</td><td>分裂边界、负载均衡与路由缓存都依赖它</td><td>改哈希分片会破坏范围扫描局部性</td></tr>
-  </tbody>
-</table>
+<p>下面六项一旦落在线上，改动就要重写存储层、重分布数据或重做恢复流程：</p>
+<ol>
+<li><strong>row key 同时决定 tablet 分区与唯一有序索引</strong>：数据按 row range 分布，所有读写都靠 row key 路由；改主键或加二级索引要重写全表并迁移 tablet。</li>
+<li><strong>存储引擎选 LSM，写入只追加</strong>：WAL、MemTable、SSTable、compaction 全部围绕它构建，换 B+ 树要重写存储层与恢复流程。</li>
+<li><strong>单行操作原子，不提供跨行事务</strong>：应用数据模型与并发控制按行归属设计，后补跨行事务需要两阶段提交或额外协调层。</li>
+<li><strong>column family 作为访问控制与局部性单位</strong>：schema、权限与 compaction 分组依赖它，合并或拆分列族要重写存量 SSTable。</li>
+<li><strong>Master 只做元数据与调度，不参与数据面</strong>：客户端定位 tablet、TabletServer 承担读写已固化，让 Master 转发数据会引入吞吐瓶颈与重写协议。</li>
+<li><strong>tablet 按 row range 分裂</strong>：分裂边界、负载均衡与路由缓存都依赖它，改哈希分片会破坏范围扫描局部性。</li>
+</ol>
 
 <h2 id="sdp-15-2-核心矛盾与容量-把随机写推迟到后台">2. 核心矛盾与容量：把随机写推迟到后台</h2>
 
@@ -273,30 +270,27 @@
       <tr><td>compaction 写放大</td><td>约 5 到 10 倍</td><td>随层数变化</td></tr>
   </tbody>
 </table>
-<table>
-  <thead>
-    <tr><th scope="col">放大类型</th><th scope="col">来源</th><th scope="col">缓解手段</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写放大</td><td>WAL、MemTable 刷盘、多次 compaction 重复重写</td><td>分层或分级 compaction、控制层数、限速</td></tr>
-      <tr><td>读放大</td><td>点查与范围查要检查活跃与只读 MemTable、多层 SSTable</td><td>Bloom、稀疏索引、块缓存、层级裁剪、major compaction</td></tr>
-      <tr><td>空间放大</td><td>未合并的历史版本、墓碑与过期数据</td><td>定期 major compaction、TTL、版本数上限</td></tr>
-      <tr><td>热点放大</td><td>顺序前缀 row key 集中写入最后一个 tablet</td><td>加盐、哈希前缀、反转时间戳、预分区</td></tr>
-  </tbody>
-</table>
-<p>写放大是 LSM 的固有成本：前台只做 WAL 追加与内存写，后台 compaction 反复重写 SSTable。300TB 副本是能对着账单核的明账，5 到 10 倍写放大是随写入速率线性增长的暗账，消耗的磁盘 IO 又和前台读共享。读放大来自层数，空间放大来自版本与墓碑，三者不可能同时压到最低，分层策略是在它们之间分配预算。容量账上存储最大，compaction IO 次之，读 IO 与网络居中；供给约束里 compaction 带宽与磁盘 IO 决定写入上限，SSTable 层数决定读取上限。</p>
+<p>写放大是 LSM 的固有成本：前台只做 WAL 追加与内存写，后台 compaction 反复重写 SSTable。300TB 副本是能对着账单核的明账，5 到 10 倍写放大是随写入速率线性增长的暗账，消耗的磁盘 IO 又和前台读共享。读放大来自层数，空间放大来自版本与墓碑，热点放大的根源是顺序前缀 row key 把写入集中到最后一个 tablet；加盐、哈希前缀、反转时间戳、预分区都能打散热点。三者不可能同时压到最低，分层策略是在它们之间分配预算。容量账上存储最大，compaction IO 次之，读 IO 与网络居中；供给约束里 compaction 带宽与磁盘 IO 决定写入上限，SSTable 层数决定读取上限。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-compaction-amplification.svg" alt="Compaction 与三大放大：写放大、读放大、空间放大在队列积压时一起回来" loading="lazy"><figcaption>Compaction 与三大放大：写放大、读放大、空间放大在队列积压时一起回来</figcaption></figure>
 
 <h3 id="sdp-15-2-2-第一版假设与证伪">2.2 第一版假设与证伪</h3>
 
-<p><strong>row key 用时间戳前缀最自然。</strong> 写入按时间递增，前缀高度集中，20 万 QPS 全部打进最后一个 tablet，集群其余分片闲着；必须先按访问模式设计、按热点加盐或反转时间戳打散。</p>
-<p><strong>Bloom Filter 能减少读 IO，所以层数不用管。</strong> Bloom 能跳过「一定不存在」的 SSTable，挡不住「确实存在却分散在多层」的合并成本；后者只能靠层级裁剪、major compaction 与缓存解决。以 100 万 key、1000 万位、7 个哈希函数为例，误判率约 0.8%，位数组约 1.25MB。</p>
-<p><strong>删除就是删除，空间会自己降。</strong> 删除在 LSM 里表现为写一条墓碑，空间不会自动回收，必须靠 TTL 与定期 major compaction 清理。没有 major compaction，三个月前的数据仍占着磁盘。</p>
-<p><strong>Bigtable 有索引，按标签查应该能查。</strong> 系统只有 row key 一个有序索引，按其他字段查询需要应用维护 <code>index:field:value</code> 到 <code>row_key</code> 的索引表，并对齐主表的最终一致性。</p>
+<ul>
+<li><strong>row key 用时间戳前缀最自然</strong>：写入按时间递增，前缀高度集中，20 万 QPS 全部打进最后一个 tablet，集群其余分片闲着；必须先按访问模式设计、按热点加盐或反转时间戳打散。</li>
+<li><strong>Bloom Filter 能减少读 IO，所以层数不用管</strong>：Bloom 能跳过「一定不存在」的 SSTable，挡不住「确实存在却分散在多层」的合并成本；后者只能靠层级裁剪、major compaction 与缓存解决。以 100 万 key、1000 万位、7 个哈希函数为例，误判率约 0.8%，位数组约 1.25MB。</li>
+<li><strong>删除就是删除，空间会自己降</strong>：删除在 LSM 里表现为写一条墓碑，空间不会自动回收，必须靠 TTL 与定期 major compaction 清理；没有 major compaction，三个月前的数据仍占着磁盘。</li>
+<li><strong>Bigtable 有索引，按标签查应该能查</strong>：系统只有 row key 一个有序索引，按其他字段查询需要应用维护 <code>index:field:value</code> 到 <code>row_key</code> 的索引表，并对齐主表的最终一致性。</li>
+</ul>
 <p>第一版把 Bigtable 当成「写得很快的宽表」：row key 用时间戳前缀，写入直接 <code>Put</code>，删除直接 <code>Delete</code>，列族按业务名词建了十几个，没有 TTL，也没有监控 compaction 队列。旧稿里那次事故，正是这些假设在真实写入洪峰下同时失效。</p>
+
+<h3 id="sdp-15-2-3-compaction-分层-限速与写停滞">2.3 Compaction 分层、限速与写停滞</h3>
+
+<p>LSM 把随机写变成顺序写，也把压力推给后台 compaction。MemTable 达到阈值后冻结成只读并刷写为不可变 SSTable；SSTable 层数越多，读放大越高，后台需要持续把上层的多版本与墓碑合并进下层，收回空间并减少读时要检查的文件数。压缩追不上写入时，待合并字节持续上涨，最终触发 write stall，让前台写入排队。</p>
+<p>治理 compaction 要把后台当一等公民：按层或分级合并，控制层数与单次合并体积；给 compaction 配独立限速与资源，避开业务高峰；写入限流看 pending compaction 与 write stall，不能只看 QPS 是否到顶。目标是让前台写入不 stall，而不是让某一次合并尽快跑完。</p>
 
 <h2 id="sdp-15-3-系统架构与链路-控制面定位-数据面写进-lsm">3. 系统架构与链路：控制面定位，数据面写进 LSM</h2>
 
-<h3 id="sdp-15-3-1-服务边界与同步异步">3.1 服务边界与同步异步</h3>
+<h3 id="sdp-15-3-1-服务边界与核心接口">3.1 服务边界与核心接口</h3>
 
 <table>
   <thead>
@@ -340,6 +334,7 @@
   S --&gt; C["分层 compaction 归并版本与墓碑"]
   C --&gt; E["清理过期数据并回收空间"]</div>
 <p>写请求先顺序追加 WAL 保证崩溃恢复，再写入内存里的 MemTable，通常用跳表或红黑树支持有序遍历与并发读写。MemTable 达到阈值后转为只读，后台线程顺序刷写成不可变 SSTable，同时建立新的活跃 MemTable 与 WAL。更新写新版本，删除写墓碑；同一个 key 因此可能分散在多个 SSTable 里，由 minor 与 major compaction 归并、清理过期版本与被覆盖数据，回收空间并降低读放大。写路径只有追加，没有原地更新，LSM 把随机写转成顺序写的机制全部在这里。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-lsm-write-path.svg" alt="LSM 写路径：WAL、MemTable、SSTable 与 Compaction，前台追加后台重写" loading="lazy"><figcaption>LSM 写路径：WAL、MemTable、SSTable 与 Compaction，前台追加后台重写</figcaption></figure>
 
 <h3 id="sdp-15-3-4-读路径-memtable-bloom-与多层合并">3.4 读路径：MemTable、Bloom 与多层合并</h3>
 
@@ -361,6 +356,7 @@
   end
   T--&gt;&gt;C: 返回 value 或不存在</div>
 <p>读操作按新到旧的顺序检查活跃 MemTable、只读 MemTable 与各层 SSTable。Block Cache 缓存热数据块；Sparse Index 在 SSTable 内按块记录起始 key 与偏移，先二分定位块再读磁盘；Bloom Filter 回答「一定不存在」或「可能存在」，返回「一定不存在」时直接跳过该 SSTable，省掉无效随机 IO。读放大的根在层数：一次点查可能碰多个 SSTable，每层都可能产生一次 IO，Bloom 挡不住「确实存在但分散在多层」的合并开销。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-lsm-read-path.svg" alt="LSM 读路径：MemTable、Bloom、稀疏索引与多层合并，读放大来自层数" loading="lazy"><figcaption>LSM 读路径：MemTable、Bloom、稀疏索引与多层合并，读放大来自层数</figcaption></figure>
 
 <h3 id="sdp-15-3-5-tablet-分裂-迁移与负载均衡">3.5 Tablet 分裂、迁移与负载均衡</h3>
 
@@ -405,6 +401,7 @@ split_tablet(tablet_id, split_row_key) -&gt; new_tablet_ids</code></pre>
 
 <p>row key 同时决定分区与索引，设计前缀时要同时回答写入是否均匀落到全部 tablet、主要查询是点查还是范围扫描。纯时间戳前缀会把写入压到最后一个 tablet，常见打散方式是 <code>salt + timestamp</code>、哈希前缀或反转时间戳；把经常一起查询的数据放在相邻 row key，能提升范围扫描局部性，加盐又会破坏这种局部性。加盐只在写入热点确实存在时使用，否则会平白牺牲范围扫描效率。</p>
 <p>column family 是访问控制与局部性单位，同一列族的数据存在一起，减少无关 IO；列限定符可以动态增加，适合稀疏宽表。列族按访问模式划分，控制数量；按业务名词建十几个列族会把 compaction 与内存开销一起放大。一个具体例子是 <code>row_key = com.google/www/2026-11-22#abc</code>，列族取 <code>anchor</code> 与 <code>contents</code>，限定符为 <code>cnn.com</code>，timestamp 记录版本，同一行里不存在其他列时无需预留空间。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-rowkey-hotspot-tablet.svg" alt="Row key 与 Tablet 分区：时间戳前缀把写入压到最后一个分片，预分区与加盐打散" loading="lazy"><figcaption>Row key 与 Tablet 分区：时间戳前缀把写入压到最后一个分片，预分区与加盐打散</figcaption></figure>
 
 <h3 id="sdp-15-4-3-bloom-filter-的边界">4.3 Bloom Filter 的边界</h3>
 
@@ -414,34 +411,13 @@ split_tablet(tablet_id, split_row_key) -&gt; new_tablet_ids</code></pre>
 
 <p>timestamp 支持多版本读取，读取可取最新版本或指定历史版本；TTL 控制历史保留时长，墓碑与过期版本在 compaction 后真正回收。删除写入墓碑而不是释放空间，没有 TTL 与定期 major compaction，墓碑和旧版本会长期占着磁盘，空间账单对不上。只读性能优化与空间回收之间靠分层 compaction 和 major compaction 排期平衡。</p>
 <p>需要按标签等非 row key 字段查询时，应用维护 <code>index:field:value</code> 到 <code>row_key</code> 的索引表。索引表与主表要么同事务写入，要么异步补偿，再用对账任务修正偏差；索引延迟必须进入监控。选型阶段能接受单行原子就继续使用，需要跨行事务的场景直接换数据库。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-bloom-multiversion.svg" alt="多版本、墓碑与二级索引：删除不会立即释放空间，二级索引由应用维护" loading="lazy"><figcaption>多版本、墓碑与二级索引：删除不会立即释放空间，二级索引由应用维护</figcaption></figure>
 
 <h2 id="sdp-15-5-方案取舍与兜底-compaction-是一等公民">5. 方案取舍与兜底：compaction 是一等公民</h2>
 
 <h3 id="sdp-15-5-1-候选方案与关键决策">5.1 候选方案与关键决策</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">LSM</th><th scope="col">B+ 树</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写入</td><td>顺序追加，写入吞吐高</td><td>原地更新，随机写</td></tr>
-      <tr><td>读取</td><td>多层合并，存在读放大</td><td>树高固定，读延迟稳定</td></tr>
-      <tr><td>空间</td><td>版本与墓碑放大</td><td>碎片相对较少</td></tr>
-      <tr><td>适用</td><td>写多、海量稀疏宽表</td><td>读多、事务、join</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">核心机制</th><th scope="col">适用场景</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Bigtable</td><td>稀疏宽表加 LSM，Master 加 TabletServer</td><td>海量写、按 row key 访问</td></tr>
-      <tr><td>HBase</td><td>Bigtable 开源实现</td><td>Hadoop 生态</td></tr>
-      <tr><td>Cassandra</td><td>去中心 LSM</td><td>多写、高可用</td></tr>
-      <tr><td>RocksDB</td><td>嵌入式 LSM</td><td>本地存储引擎</td></tr>
-      <tr><td>MySQL</td><td>B+ 树、ACID、丰富二级索引</td><td>事务与 join</td></tr>
-  </tbody>
-</table>
+<p>LSM 与 B+ 树的边界很清楚：LSM 顺序追加、写入吞吐高，但读要经过多层合并，存在读放大；B+ 树原地更新、读延迟稳定，但随机写会撞上磁盘与缓冲池。LSM 适合写多、海量稀疏宽表；B+ 树适合读多、事务与 join。方案选择上，Bigtable 用稀疏宽表加 LSM、Master 加 TabletServer，适合海量写与按 row key 访问；HBase 是 Bigtable 的开源实现，适合 Hadoop 生态；Cassandra 用去中心 LSM 面向多写高可用；RocksDB 是嵌入式 LSM；MySQL 用 B+ 树、ACID 与丰富二级索引，适合事务与 join。选型判据只有两条：要不要 join 与事务，读多还是写多。</p>
 <table>
   <thead>
     <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
@@ -455,74 +431,39 @@ split_tablet(tablet_id, split_row_key) -&gt; new_tablet_ids</code></pre>
       <tr><td>预分区</td><td>需要规划</td><td>避免上线即热点</td><td>数据量小可交给自动分裂</td></tr>
   </tbody>
 </table>
-<p>MySQL 的 B+ 树读延迟稳定、事务完整，100TB、20 万 QPS 的宽表写入却会落到持续随机写，单机磁盘与缓冲池撑不住；Bigtable 只有 row key 一个有序索引、单行原子，换来的是海量稀疏数据下的顺序写吞吐与线性扩展。选型判据只有两条：要不要 join 与事务，读多还是写多。</p>
+<p>MySQL 的 B+ 树读延迟稳定、事务完整，100TB、20 万 QPS 的宽表写入却会落到持续随机写，单机磁盘与缓冲池撑不住；Bigtable 只有 row key 一个有序索引、单行原子，换来的是海量稀疏数据下的顺序写吞吐与线性扩展。</p>
 
 <h3 id="sdp-15-5-2-失败矩阵与护栏降级">5.2 失败矩阵与护栏降级</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底与降级</th></tr>
   </thead>
   <tbody>
       <tr><td>Master 宕机</td><td>无法分配新 tablet</td><td>Chubby 选主，已有 tablet 继续读写</td></tr>
-      <tr><td>TabletServer 宕机</td><td>其 tablet 短暂不可用</td><td>Master 重分配，副本恢复</td></tr>
-      <tr><td>GFS 变慢或故障</td><td>写延迟上升</td><td>重试、限流、必要时只读</td></tr>
-      <tr><td>compaction 落后</td><td>读放大与写停滞</td><td>限流写入、扩容、调整分层策略</td></tr>
+      <tr><td>TabletServer 宕机</td><td>其 tablet 短暂不可用</td><td>Master 重新分配，副本恢复</td></tr>
+      <tr><td>GFS 变慢或故障</td><td>写延迟上升</td><td>重试、限流，必要时只读</td></tr>
+      <tr><td>compaction 落后或队列积压</td><td>读放大与写停滞</td><td>限制写入、扩充 compaction 资源、调整分层策略</td></tr>
       <tr><td>顺序前缀热点</td><td>单 tablet 过载</td><td>加盐、分裂、迁移、预分区</td></tr>
       <tr><td>墓碑堆积</td><td>空间膨胀</td><td>TTL 加定期 major compaction</td></tr>
       <tr><td>全表扫描</td><td>磁盘与网络被拖垮</td><td>网关限制范围与超时，拒绝全表扫描</td></tr>
       <tr><td>二级索引延迟</td><td>按标签查询缺结果</td><td>异步补偿与对账任务修正</td></tr>
   </tbody>
 </table>
-<p>护栏按层次落位。schema 侧避免纯时间戳前缀，限制单行大小，列族按访问模式划分并控制数量，复杂查询预分区。写路径保证 WAL 先落盘再确认，控制单批大小，写入限流的触发条件是 pending compaction 超过阈值，不能只看 QPS 是否到顶。读路径按数据量设计 Bloom 参数，监控块缓存命中率，限制扫描范围与超时，热点 row 加缓存或拆分。compaction 分层并限速，避开业务高峰，监控 pending compaction 与写停滞，定期 major 清理墓碑；目标是让前台写入不 stall，而不是让单次合并尽快跑完。tablet 的分裂与迁移限速错峰，Master 通过选主快速切换，监控热点与离线 tablet。</p>
-<table>
-  <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Master</td><td>宕机</td><td>选主切换</td><td>已有 tablet 继续读写</td></tr>
-      <tr><td>TabletServer</td><td>宕机</td><td>重新分配</td><td>短暂不可用，副本恢复</td></tr>
-      <tr><td>GFS</td><td>变慢</td><td>重试限流</td><td>降速或只读</td></tr>
-      <tr><td>Compaction</td><td>持续落后</td><td>写入限流</td><td>降低写入、限制非核心 scan</td></tr>
-      <tr><td>读路径</td><td>过载</td><td>限流</td><td>走块缓存、缩短扫描范围</td></tr>
-  </tbody>
-</table>
+<p>护栏按层次落位。schema 侧避免纯时间戳前缀，限制单行大小，列族按访问模式划分并控制数量，复杂查询预分区。写路径保证 WAL 先落盘再确认，控制单批大小，写入限流的触发条件是 pending compaction 超过阈值，不能只看 QPS 是否到顶。读路径按数据量设计 Bloom 参数，监控块缓存命中率，限制扫描范围与超时，热点 row 加缓存或拆分。compaction 分层并限速，避开业务高峰，监控 pending compaction 与写停滞，定期 major compaction 清理墓碑；目标是让前台写入不 stall，而不是让单次合并尽快跑完。tablet 的分裂与迁移限速错峰，Master 通过选主快速切换，监控热点与离线 tablet。</p>
 
 <h3 id="sdp-15-5-3-用户画像宽表案例与常见失败">5.3 用户画像宽表案例与常见失败</h3>
 
-<p>需求是按用户读写、列多且稀疏、需要多版本。row key 用 <code>hash(user_id) + user_id</code> 打散热点；列族分为 <code>profile</code> 基本信息、<code>behavior</code> 行为特征、<code>model</code> 模型分；写入走 WAL、MemTable 与 flush，批量导入；点查走 Bloom 与缓存，按用户前缀做范围扫描；版本用 timestamp 加 TTL 保留最近若干版；按标签查询时维护倒排索引表并按异步补偿对齐。常见失败有三类：用 <code>user_id</code> 直接做前缀让大用户形成热点；列族按业务名词建得过多，读 IO 放大；不做 TTL，墓碑与历史版本让空间持续膨胀。遇到点查 P99 上升时先看层数与 Bloom 是否失效，遇到删除后空间不降时定位墓碑是否等到 major compaction，遇到索引结果缺失时查主表与索引表的写入是否同步。</p>
+<p>需求是按用户读写、列多且稀疏、需要多版本。row key 用 <code>hash(user_id) + user_id</code> 打散热点；列族分为 <code>profile</code> 基本信息、<code>behavior</code> 行为特征、<code>model</code> 模型分；写入走 WAL、MemTable 与 flush，批量导入；点查走 Bloom 与缓存，按用户前缀做范围扫描；版本用 timestamp 加 TTL 保留最近若干版；按标签查询时维护倒排索引表并按异步补偿对齐。</p>
+<p>常见失败有三类：用 <code>user_id</code> 直接做前缀让大用户形成热点；列族按业务名词建得过多，读 IO 放大；不做 TTL，墓碑与历史版本让空间持续膨胀。遇到点查 P99 上升时先看层数与 Bloom 是否失效，遇到删除后空间不降时定位墓碑是否等到 major compaction，遇到索引结果缺失时查主表与索引表的写入是否同步。</p>
 
 <h2 id="sdp-15-6-演进路线与验收-compaction-追不上时一起回来">6. 演进路线与验收：compaction 追不上时一起回来</h2>
 
-<h3 id="sdp-15-6-1-涨十倍先坏哪里与演进阈值">6.1 涨十倍先坏哪里与演进阈值</h3>
+<h3 id="sdp-15-6-1-演进路线与十倍瓶颈">6.1 演进路线与十倍瓶颈</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>compaction</td><td>写停滞、读放大</td><td>分层、限速、扩容</td></tr>
-      <tr><td>2</td><td>磁盘带宽</td><td>写入延迟上升</td><td>增加节点、压缩</td></tr>
-      <tr><td>3</td><td>tablet 数</td><td>Master 元数据压力</td><td>调大 tablet、分区治理</td></tr>
-      <tr><td>4</td><td>热点 tablet</td><td>单分片打满</td><td>加盐、预分区、迁移</td></tr>
-      <tr><td>5</td><td>读缓存</td><td>命中率下降</td><td>扩缓存、完善 Bloom</td></tr>
-      <tr><td>6</td><td>二级索引</td><td>写放大与延迟</td><td>异步批量与对账</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单机 KV 或宽表</td><td>起步</td><td>本地存储</td></tr>
-      <tr><td>L1</td><td>分片加 LSM</td><td>数据增长</td><td>WAL、MemTable、SSTable</td></tr>
-      <tr><td>L2</td><td>Master 调度</td><td>节点增多</td><td>tablet 分配与迁移</td></tr>
-      <tr><td>L3</td><td>高可用</td><td>单点故障</td><td>选主、副本</td></tr>
-      <tr><td>L4</td><td>多租户与自动分裂</td><td>规模扩大</td><td>预分区、自动迁移</td></tr>
-      <tr><td>L5</td><td>多区域部署</td><td>全球化访问</td><td>多副本、就近读</td></tr>
-  </tbody>
-</table>
-<p>运行时阈值落到可操作动作：pending compaction 持续超过阈值或出现写 stall，立即限流写入并扩充 compaction 资源；单 tablet 负载或大小超过阈值触发分裂与迁移；墓碑数量与空间放大比例持续上升触发 major compaction；Bloom 误判率上升或块缓存命中率下降时重建过滤器、扩缓存；热点 tablet 叠加迁移延迟时优先加盐与路由调整。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/15-evolution-roadmap.svg" alt="演进路线：从单机宽表到多区域部署的六个阶段" loading="lazy"><figcaption>演进路线：从单机宽表到多区域部署的六个阶段</figcaption></figure>
+<p>扩容十倍时先坏 compaction：写停滞与读放大一起回来，靠分层、限速与扩容；接着是磁盘带宽，写入延迟上升，靠增加节点与压缩；tablet 数增长带来 Master 元数据压力，需要调大 tablet 与分区治理；热点 tablet 打满单分片，靠加盐、预分区与迁移；读缓存命中率下降，靠扩缓存与完善 Bloom；二级索引放大写与延迟，靠异步批量与对账。</p>
+<p>运行时阈值落到可操作动作：pending compaction 持续超过阈值或出现 write stall，立即限流写入并扩充 compaction 资源；单 tablet 负载或大小超过阈值触发分裂与迁移；墓碑数量与空间放大比例持续上升触发 major compaction；Bloom 误判率上升或块缓存命中率下降时重建过滤器、扩缓存；热点 tablet 叠加迁移延迟时优先加盐与路由调整。</p>
 
 <h3 id="sdp-15-6-2-观测-压测与成本优化">6.2 观测、压测与成本优化</h3>
 
@@ -549,7 +490,7 @@ split_tablet(tablet_id, split_row_key) -&gt; new_tablet_ids</code></pre>
 </blockquote>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-15-1-业务场景与边界-100tb-的列族宽表">1. 业务场景与边界：100TB 的列族宽表</a><a class="reading-toc-link level-2" href="#sdp-15-2-核心矛盾与容量-把随机写推迟到后台">2. 核心矛盾与容量：把随机写推迟到后台</a><a class="reading-toc-link level-2" href="#sdp-15-3-系统架构与链路-控制面定位-数据面写进-lsm">3. 系统架构与链路：控制面定位，数据面写进 LSM</a><a class="reading-toc-link level-2" href="#sdp-15-4-数据模型与接口-row-key-决定一切">4. 数据模型与接口：row key 决定一切</a><a class="reading-toc-link level-2" href="#sdp-15-5-方案取舍与兜底-compaction-是一等公民">5. 方案取舍与兜底：compaction 是一等公民</a><a class="reading-toc-link level-2" href="#sdp-15-6-演进路线与验收-compaction-追不上时一起回来">6. 演进路线与验收：compaction 追不上时一起回来</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-14-gfs/"><small>← 上一篇</small><span>走进 GFS 的三副本与租约</span></a></div><div><a href="/2026/12/29/system-design-practice-16-mapreduce/"><small>下一篇 →</small><span>走进 MapReduce 的 Shuffle</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-14-gfs/"><small>← 上一篇</small><span>设计分布式文件系统的副本、租约与恢复</span></a></div><div><a href="/2026/12/29/system-design-practice-16-mapreduce/"><small>下一篇 →</small><span>设计批处理框架的 Shuffle 与原子提交</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

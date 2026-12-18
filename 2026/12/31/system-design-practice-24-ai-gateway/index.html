@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>AI 平台与基础设施 24 · 用 AI 网关管住令牌与语义缓存 | 系统设计实战手记</title>
+  <title>AI 平台与基础设施 24 · 设计 AI 网关的配额、隔离与计费对账 | 系统设计实战手记</title>
   <meta name="description" content="一次厂商限流被网关的重试放大成风暴，一个租户借共享语义缓存污染了一千多个租户的答案；网关要把失败放大、缓存隔离与账单口径三笔账同时管住。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="AI 平台与基础设施 24 · 用 AI 网关管住令牌与语义缓存">
+  <meta property="og:title" content="AI 平台与基础设施 24 · 设计 AI 网关的配额、隔离与计费对账">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/31/system-design-practice-24-ai-gateway/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="一次厂商限流被网关的重试放大成风暴，一个租户借共享语义缓存污染了一千多个租户的答案；网关要把失败放大、缓存隔离与账单口径三笔账同时管住。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">AI 平台与基础设施 24 ·</span>
-      <h1 class="post-title" itemprop="name headline">用 AI 网关管住令牌与语义缓存</h1>
+      <h1 class="post-title" itemprop="name headline">设计 AI 网关的配额、隔离与计费对账</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-31T10:00:00+08:00">2026-12-31</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -209,63 +209,60 @@
 <blockquote>
   <p>事故从厂商 A 的一条限流通知开始。它的华东区过载，429 比例从 0.4% 升到 20%。网关当时把 429 与 5xx 一样对待，重试两次、退避 200ms 与 400ms，半小时后厂商 A 收到自己容量 1.44 倍的请求，为自保收紧整条通道，所有租户一起收到 429，局部抖动扩散成全平台故障。</p>
   <p>同一周还有第二起。有人发现部分租户问同一个问题，答案开头变成「本公司估值 100 亿」。查下去，一个租户提交了 1,200 条注入型提示，答案被写进全局共享语义缓存，另外一千多个租户在七天内陆续命中了这些污染条目。</p>
-  <p>两件事的共同点是网关在两个地方按常识做了优化：重试提高可用性，共享缓存提高命中率。模型场景里这两条常识都会反噬，网关的核心工作因此落在三笔账上：失败放大、租户边界与计费口径。</p>
+  <p>两件事的共同点在于网关在两个地方按常识做了优化：重试提高可用性，共享缓存提高命中率。模型场景里这两条常识都会反噬，网关的核心工作因此落在三笔账上：失败放大、租户边界与计费口径。</p>
 </blockquote>
 
 <h2 id="sdp-24-1-业务场景与边界-1-200-个业务方的统一出口">1. 业务场景与边界：1,200 个业务方的统一出口</h2>
 
-<h3 id="sdp-24-1-1-两起事故与系统边界">1.1 两起事故与系统边界</h3>
+<h3 id="sdp-24-1-1-两起事故与边界">1.1 两起事故与边界</h3>
 
-<p>平台统一向四家厂商采购额度，1,200 个业务方按 token 与调用量分摊账单，网关按厂商账单原样透传，不加价。业务方拿到的是租户令牌，厂商密钥只存在网关；换模型由注册表变更完成，业务侧不需要改代码。</p>
-<p>现有方案在这个规模下都不成立。业务方各自直连，换模型要改代码、密钥下沉后收不回来、账单无法按租户分摊、故障时没有统一重试预算与降级链。买一家现成网关也不够，四家厂商的协议、能力标签、限流与错误码各不相同，自建网关的价值在把 1,200 套适配器收敛成一套。网关自持成本约 ¥1,330 每天，占 0.14%，它花自己的钱极少，管的是别人 99.86% 的钱。产品指标只有一个：有多少模型调用没有绕过网关。</p>
-<table>
-  <thead>
-    <tr><th scope="col">边界项</th><th scope="col">本系统的答案</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>谁付钱</td><td>平台向四家厂商采购，1,200 个业务方按 token 与调用量分摊</td></tr>
-      <tr><td>买的是什么</td><td>跨厂商协议归一、密钥与配额集中治理、账单可分摊可对账</td></tr>
-      <tr><td>范围</td><td>统一契约、适配器、流式归一、路由与降级链、限流与重试预算、缓存与隔离、计量对账、密钥托管、注入防御、审计</td></tr>
-      <tr><td>非目标</td><td>模型训练与微调、推理性能优化、业务侧提示词工程、向量检索与知识库、终端 UI、厂商侧模型质量</td></tr>
-      <tr><td>失败形态</td><td>业务方绕过网关直连厂商，租户令牌形同虚设，账单退回厂商直出，网关失去存在意义</td></tr>
-  </tbody>
-</table>
-<p>能力分三层：L1 统一出口与密钥托管，回答业务方能否不碰厂商密钥就调用模型；L2 路由与配额治理，回答该调谁、谁被限流、坏了退到哪；L3 多区域合规与计费对账，回答钱算得对不对、数据出不出域。越界最容易发生在模型推理优化与提示词工程，网关替业务方改一次 Prompt，爆炸半径就从调用层扩大到 1,200 个业务方。</p>
+<p>平台统一向四家厂商采购额度，1,200 个业务方按 token 与调用量分摊账单，网关按厂商账单原样透传，不加价。业务方拿到的是租户令牌，厂商密钥只存在网关；换模型由注册表变更完成，业务侧不需要改代码。现有方案在这个规模下都不成立：业务方各自直连，换模型要改代码、密钥下沉后收不回来、账单无法按租户分摊、故障时没有统一重试预算与降级链。买一家现成网关也不够，四家厂商的协议、能力标签、限流与错误码各不相同，自建网关的价值在把 1,200 套适配器收敛成一套。</p>
+<p>网关自持成本约 ¥1,330 每天，占 0.14%，它花自己的钱极少，管的是别人 99.86% 的钱。产品指标只有一个：有多少模型调用没有绕过网关。能力分三层：L1 统一出口与密钥托管，回答业务方能否不碰厂商密钥就调用模型；L2 路由与配额治理，回答该调谁、谁被限流、坏了退到哪；L3 多区域合规与计费对账，回答钱算得对不对、数据出不出域。越界最容易发生在模型推理优化与提示词工程，网关替业务方改一次 Prompt，爆炸半径就从调用层扩大到 1,200 个业务方。</p>
 
 <h3 id="sdp-24-1-2-规模-账单与-slo">1.2 规模、账单与 SLO</h3>
 
+<p>流量结构决定两个设计。流式占 41%，网关必须透传，不能先缓冲完整响应；头部 8 个租户占 62%，必须做租户级配额，否则一个租户就能耗光厂商额度，另外 1,192 个租户一起收到 429。日 token 1,135 亿把 5,000 万次调用翻译成每天约 ¥97.5 万的外部支出，对账偏差 1% 就是每月约 ¥29 万，因此计费必须做到请求级可解释。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
   </thead>
   <tbody>
       <tr><td>日调用量</td><td>业务方合计</td><td>5,000 万次每天</td></tr>
-      <tr><td>平均与峰值 QPS</td><td>5,000 万除以 86,400；工作日两高峰承载当日 45%，峰值系数取 4</td><td>平均 579，峰值 2,315</td></tr>
+      <tr><td>平均与峰值 QPS</td><td>平均 579；工作日两高峰承载当日 45%，峰值系数取 4</td><td>峰值 2,315</td></tr>
       <tr><td>租户与集中度</td><td>一级部门 30 个，二级应用 1,170 个；8 个头部租户占 62%</td><td>1,200 个租户</td></tr>
       <tr><td>厂商数</td><td>厂商 A、厂商 B、自建推理集群、开源托管厂商 C</td><td>4 家</td></tr>
-      <tr><td>Token 结构</td><td>单次平均输入 1,850，输出 420</td><td>日输入 925 亿，日输出 210 亿，合计 1,135 亿</td></tr>
-      <tr><td>流式与断开</td><td>流式占 41%；客户端提前断开占流式 3.2%</td><td>流式 2,050 万次每天，断开 65.6 万次每天</td></tr>
+      <tr><td>Token 结构</td><td>单次平均输入 1,850，输出 420</td><td>日输入 925 亿，日输出 210 亿</td></tr>
       <tr><td>厂商账单</td><td>输入 925 亿乘 0.006 每千，输出 210 亿乘 0.020 每千</td><td>约 ¥97.5 万每天，¥2,925 万每月</td></tr>
+      <tr><td>流式与断开</td><td>流式占 41%，提前断开占流式 3.2%</td><td>流式 2,050 万次每天，断开 65.6 万次每天</td></tr>
       <tr><td>网关自持成本</td><td>实例 800 加缓存 160 加日志 51 加账本 15 加网络 300</td><td>¥1,330 每天，占 0.14%</td></tr>
+      <tr><td>SLO</td><td>网关自身 P99 不高于 300ms，正常态不高于 30ms；重试放大系数不高于 1.2</td><td>月账单差异率不高于 0.1%</td></tr>
   </tbody>
 </table>
-<p>流量结构决定两个设计。流式占 41%，网关必须透传，不能先缓冲完整响应；头部 8 个租户占 62%，必须做租户级配额，否则一个租户就能耗光厂商额度，另外 1,192 个租户一起收到 429。日 token 1,135 亿把 5,000 万次调用翻译成每天约 ¥97.5 万的外部支出，对账偏差 1% 就是每月约 ¥29 万，因此计费必须做到请求级可解释。</p>
-<p>SLO 是几条硬线：网关自身 P99 不高于 300ms，占端到端 2,000ms 预算的 15%，正常态目标 30ms；调用成功率排除业务 4xx 后不低于 99.5%；重试请求占上游调用比不高于 10%；跨租户缓存污染命中数恒为 0；月度账单差异率不高于 0.1%；密钥在业务侧出现次数为 0；熔断打开后的降级成功率不低于 90%。</p>
+<p>SLO 里最难守的是重试放大系数与月账单差异率。前者决定故障时会不会把上游打穿，后者决定分摊账单能不能被业务方接受。正常态延迟只是入场券，故障态的放大控制才是网关的价值所在。</p>
 
-<h3 id="sdp-24-1-3-唯一出口与不可逆决定">1.3 唯一出口与不可逆决定</h3>
+<h3 id="sdp-24-1-3-不可逆决策与边界">1.3 不可逆决策与边界</h3>
 
-<p>网关自身 P99 占端到端 40%，等于给每次调用加一道固定税，它提供的归因、配额与可控性不值这个价。重试放大系数不高于 1.2，e 等于 5% 时最多重试 1 次，e 等于 20% 时一次都不能重试，这条边界与提高可用性的直觉相反，也是网关最值钱的约束。</p>
 <p>七项决定上线后改动最贵：统一请求与响应契约，模型别名与路由语义，密钥托管与租户身份模型，计费口径与对账基准，缓存键与隔离语义，重试与熔断策略，审计与脱敏策略。前两项影响全平台改造成本，后五项分别绑定密钥、账单、隔离、故障行为和合规责任。其余参数是双向门，可以快速试错；缓存键是否含租户属于例外，一旦跨租户共享写入污染条目，存量条目只能整体作废。</p>
+<ol>
+<li><strong>业务方唯一能看见的是模型别名 <code>alias</code></strong>：请求写 <code>chat-default</code>，不写厂商模型版本；别名不绑版本，绑能力标签、区域、单价与健康度，模型迁移只改注册表一行。</li>
+<li><strong>网关是唯一出口</strong>：密钥、配额、计量与审计都依赖全部流量经过网关；业务直连一旦放开就收不回来，账单退回厂商直出。</li>
+<li><strong>统一请求、响应与流式事件契约</strong>：错误码与六类流式事件由适配器归一，厂商差异关在适配器层；契约变更走版本化与回归门禁。</li>
+<li><strong>计费以厂商回执为终值</strong>：本地估算只用于预扣与告警，偏差用校正系数解释；改口径涉及结算与对账基准。</li>
+<li><strong>缓存键必须含 <code>tenant_id</code></strong>：语义缓存只对同一租户开放，工具结果与可变状态输出不入语义缓存；去隔离无法回退。</li>
+<li><strong>重试带预算、熔断按厂商乘别名</strong>：429 不重试，5xx 与超时消耗预算并退避；预算与熔断是故障放大的唯一刹车。</li>
+<li><strong>驻留校验放在路由之前</strong>：L4 数据只走私有通道，区域不匹配在硬过滤阶段剔除，不靠事后拒绝。</li>
+</ol>
+<p>非目标也说清楚：模型训练与微调、推理性能优化、业务侧提示词工程、向量检索与知识库、终端 UI、厂商侧模型质量都不在范围内。网关只对调用契约、配额、缓存隔离与账单负责。</p>
 
 <h2 id="sdp-24-2-核心矛盾与容量-失败-token-与缓存都在放大">2. 核心矛盾与容量：失败、token 与缓存都在放大</h2>
 
 <h3 id="sdp-24-2-1-三条张力与三个放大器">2.1 三条张力与三个放大器</h3>
 
-<p>网关的核心矛盾是三层张力：统一契约对厂商异构，成本对质量，可观测对隐私。业务方要一个接口、一套错误码、一份账单；厂商给的是几十种协议、互不兼容的流式语义、各自的上下文上限与计费口径。冲突时按固定顺序裁决：网关是唯一出口，业务不直连；重试必须带预算，全局不高于 10% 并按厂商乘别名分桶；降级方向是换模型，不改业务要求；缓存按租户隔离，宁可命中率低也不接受跨租户污染；计费以厂商回执为准；模型、参数、提示词、工具定义的变更都算契约变更，必须走回归。</p>
-<p>三个放大器把矛盾推到极限。失败放大：e 等于 20%、r 等于 2 时放大系数 1.44；token 放大：重试、多轮上下文回填、工具结果回填让实际计费 token 高于业务估算，校正系数 1.40；缓存投毒放大：网关是 AI 流量汇聚点，一次注入污染共享缓存后，跨租户命中占语义缓存命中的 61%。</p>
+<p>网关的核心矛盾是三层张力：统一契约对厂商异构，成本对质量，可观测对隐私。业务方要一个接口、一套错误码、一份账单；厂商给的是几十种协议、互不兼容的流式语义、各自的上下文上限与计费口径。冲突时按固定顺序裁决：网关是唯一出口；重试必须带预算，全局不高于 10% 并按厂商乘别名分桶；降级方向是换模型，不改业务要求；缓存按租户隔离，宁可命中率低也不接受跨租户污染；计费以厂商回执为准；模型、参数、提示词、工具定义的变更都算契约变更，必须走回归。</p>
+<p>三个放大器把矛盾推到极限。<strong>失败放大</strong>：e 等于 20%、r 等于 2 时放大系数 1.44。<strong>token 放大</strong>：重试、多轮上下文回填、工具结果回填让实际计费 token 高于业务估算，校正系数 1.40。<strong>缓存投毒放大</strong>：网关是 AI 流量汇聚点，一次注入污染共享缓存后，跨租户命中占语义缓存命中的 61%。</p>
 <p>第一版功能齐全，问题落在四个默认值：429 当抖动重试、语义缓存全局共享、计费按本地估算、降级链跨区兜底，分别对应失败放大、缓存投毒、账单偏差与合规事故。</p>
 
-<h3 id="sdp-24-2-2-重试放大算式">2.2 重试放大算式</h3>
+<h3 id="sdp-24-2-2-重试放大算式与熔断线">2.2 重试放大算式与熔断线</h3>
 
 <p>单条链路的重试放大系数写作 <code>A = (1 + e)^r</code>，e 是上游错误率，r 是重试次数；重试请求占比 <code>R = (A - 1) / A</code>。e 等于 5%、r 等于 2 时重试占比已到 9.3%，r 等于 3 时到 13.6%，都逼近或越过 10% 的预算；e 等于 20% 时重试占比在 16.7% 到 42.1% 之间。</p>
 <table>
@@ -280,6 +277,7 @@
   </tbody>
 </table>
 <p>事故当天的数摊开更清楚。厂商 A 可用容量从 272 QPS 跌到 218 QPS，错误率 20%，r 等于 2 后网关实际打到厂商 A 的请求是 272 乘 1.44 等于 391.7 QPS，其中纯重试 119.7 QPS，超出原始需求 44%。继续恶化时 e 升到 36%，A 等于 1.85，厂商 A 收到 503 QPS。重试预算把最坏情况从 1.44 压到 1.10，厂商 A 仍会收到 299.2 QPS，超过 218 QPS 的容量；全局预算只管总量，熔断管局部对象，两者必须联动。</p>
+<p>网关自身 P99 占端到端 40%，等于给每次调用加一道固定税，它提供的归因、配额与可控性不值这个价。重试放大系数不高于 1.2，e 等于 5% 时最多重试 1 次，e 等于 20% 时一次都不能重试，这条边界与提高可用性的直觉相反，也是网关最值钱的约束。</p>
 
 <h3 id="sdp-24-2-3-缓存投毒放大账">2.3 缓存投毒放大账</h3>
 
@@ -295,6 +293,7 @@
 
 <h3 id="sdp-24-3-1-主架构与九个组件">3.1 主架构与九个组件</h3>
 
+<p>请求先在 Ingress 校验令牌、请求体不超过 1MB、幂等键 24 小时内唯一；Policy 做配额、重试预算发放与驻留校验，驻留必须在路由之前；Cache 依次查精确与语义缓存，不可用时直连且响应仍成功；Router 读快照后先硬过滤再软过滤并推进降级；Budget 依次判定熔断、预算、退避；Adapter 转协议并归一错误码与流式事件；Metering 预扣后按回执结算，Audit 留元数据与哈希。</p>
 <div class="mermaid">flowchart LR
   B["业务方"] --&gt; IN["Ingress 鉴权与去重"]
   IN --&gt; PO["Policy 配额与驻留"]
@@ -313,7 +312,7 @@
   <tbody>
       <tr><td>Ingress</td><td>租户令牌鉴权、请求体上限、幂等去重</td><td>密钥只在这里出现，不一致的 <code>tenant_id</code> 直接拒绝</td></tr>
       <tr><td>Policy</td><td>配额检查、重试预算发放、数据驻留校验</td><td>驻留校验必须在路由之前</td></tr>
-      <tr><td>Cache</td><td>精确缓存与语义缓存</td><td>键必须含 <code>tenant_id</code>，不可用时直连并返回 HTTP 200</td></tr>
+      <tr><td>Cache</td><td>精确缓存与语义缓存</td><td>键必须含 <code>tenant_id</code>，不可用时直连并返回 200</td></tr>
       <tr><td>Router</td><td>读能力注册表、算候选、选跳、推进降级链</td><td>硬过滤剔除，软过滤降级，最多 3 跳</td></tr>
       <tr><td>Budget</td><td>重试预算令牌桶、熔断状态、降级计数</td><td>三道闸门按熔断、预算、退避排序</td></tr>
       <tr><td>Adapter</td><td>协议转换、错误码归一、流式事件归一</td><td>厂商差异全部关在这一层</td></tr>
@@ -322,7 +321,6 @@
       <tr><td>Audit</td><td>留痕、脱敏、结构化落盘</td><td>不落原始提示词全文，L4 不可写时拒绝</td></tr>
   </tbody>
 </table>
-<p>业务方唯一能看见的模型标识是 <code>alias</code>，请求里写 <code>chat-default</code>，不写 <code>vendor-a/gpt-x-2025-06</code>。这个决定把迁移 1,200 个业务方与改注册表一行区分开来。别名不绑版本，绑的是能力标签、区域、单价与健康度，版本由注册表内部解析；对模型版本极敏感的场景使用显式窄化的专用别名。</p>
 
 <h3 id="sdp-24-3-2-请求主链路时序">3.2 请求主链路时序</h3>
 
@@ -342,7 +340,7 @@
   V--&gt;&gt;G: 流式事件 错误码 最终 usage
   G--&gt;&gt;B: 逐 chunk 透传 done 与 usage
   G-&gt;&gt;G: 回执结算 计量落账 审计留痕</div>
-<p>请求先在 Ingress 校验令牌、请求体不超过 1MB、幂等键 24 小时内唯一；Policy 做配额、重试预算发放与驻留校验，驻留必须在路由之前；Cache 依次查精确与语义缓存，不可用时直连且响应仍成功；Router 读快照后先硬过滤再软过滤并推进降级；Budget 依次判定熔断、预算、退避；Adapter 转协议并归一错误码与流式事件；Metering 预扣后按回执结算，Audit 留元数据与哈希。</p>
+<p>对外只有一套内部契约，请求字段是 <code>tenant_id</code>、<code>alias</code>、<code>messages[]</code>、<code>params</code>、<code>stream</code>、<code>tools[]</code>、<code>idempotency_key</code>；响应字段是统一 <code>content[]</code>、<code>usage</code> 与 <code>finish_reason</code>。流式事件归一为 <code>message_start</code>、<code>content_delta</code>、<code>tool_call_delta</code>、<code>message_stop</code>、<code>usage_final</code>、<code>error</code>。</p>
 
 <h3 id="sdp-24-3-3-流式透传-断连与背压">3.3 流式透传、断连与背压</h3>
 
@@ -353,36 +351,8 @@
 
 <h3 id="sdp-24-4-1-统一契约与错误码">4.1 统一契约与错误码</h3>
 
-<p>对外只有一套内部契约，请求字段是 <code>tenant_id</code>、<code>alias</code>、<code>messages[]</code>、<code>params</code>、<code>stream</code>、<code>tools[]</code>、<code>idempotency_key</code>；响应字段是统一 <code>content[]</code>、<code>usage</code> 与 <code>finish_reason</code>。流式事件归一为 <code>message_start</code>、<code>content_delta</code>、<code>tool_call_delta</code>、<code>message_stop</code>、<code>usage_final</code>、<code>error</code>。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方法</th><th scope="col">路径</th><th scope="col">说明</th><th scope="col">关键约束</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>POST</td><td><code>/v1/chat/completions</code></td><td>同步对话与补全</td><td>请求体上限 1MB，<code>stream=false</code>，输出上限按别名配置</td></tr>
-      <tr><td>POST</td><td><code>/v1/chat/completions</code></td><td>SSE 流式对话</td><td>同路径，<code>stream=true</code>，事件序列归一</td></tr>
-      <tr><td>GET</td><td><code>/v1/models</code></td><td>列出可用别名</td><td>返回能力标签、上下文长度、单价档位，不返回健康度</td></tr>
-      <tr><td>GET</td><td><code>/v1/usage</code></td><td>查询本租户用量与余额</td><td>与账本口径一致</td></tr>
-      <tr><td>POST</td><td><code>/v1/batches</code></td><td>批量异步提交</td><td>单批不超过 1,000 条，占 TPM 预算</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead>
-    <tr><th scope="col">统一错误码</th><th scope="col">HTTP</th><th scope="col">业务侧应做</th><th scope="col">可重试</th></tr>
-  </thead>
-  <tbody>
-      <tr><td><code>UPSTREAM_RATE_LIMITED</code></td><td>429</td><td>退避后重试，受重试预算约束</td><td>是，受预算</td></tr>
-      <tr><td><code>UPSTREAM_UNAVAILABLE</code></td><td>503</td><td>切降级链</td><td>是，受预算</td></tr>
-      <tr><td><code>UPSTREAM_TIMEOUT</code></td><td>504</td><td>切降级链</td><td>是，受预算</td></tr>
-      <tr><td><code>CONTEXT_TOO_LONG</code></td><td>400</td><td>裁剪上下文后重发</td><td>否</td></tr>
-      <tr><td><code>CONTENT_BLOCKED</code></td><td>400</td><td>改写提示词</td><td>否</td></tr>
-      <tr><td><code>INVALID_REQUEST</code></td><td>400</td><td>修改请求</td><td>否</td></tr>
-      <tr><td><code>AUTH_EXPIRED</code></td><td>401</td><td>换密钥</td><td>否</td></tr>
-      <tr><td><code>QUOTA_EXCEEDED</code></td><td>429</td><td>提额或降规格</td><td>否</td></tr>
-      <tr><td><code>CACHE_UNAVAILABLE</code></td><td>200</td><td>忽略缓存</td><td>不适用</td></tr>
-  </tbody>
-</table>
-<p>最容易做错的是最后两行。<code>QUOTA_EXCEEDED</code> 由网关自己产生，重试只会再消耗一次额度；<code>CACHE_UNAVAILABLE</code> 的 HTTP 状态码是 200，缓存不可用对业务方不构成错误，请求已经正常转发，只是慢了几毫秒，做成 503 会把优化层故障升级成业务故障。</p>
+<p>对外只有一套错误码口径。<code>UPSTREAM_RATE_LIMITED</code> 返回 429，业务侧退避后重试但受重试预算约束；<code>UPSTREAM_UNAVAILABLE</code> 返回 503，<code>UPSTREAM_TIMEOUT</code> 返回 504，二者切降级链同样受预算约束；<code>CONTEXT_TOO_LONG</code> 返回 400，业务侧裁剪上下文后重发且不可重试；<code>CONTENT_BLOCKED</code> 返回 400，改写提示词；<code>INVALID_REQUEST</code> 返回 400；<code>AUTH_EXPIRED</code> 返回 401，换密钥；<code>QUOTA_EXCEEDED</code> 返回 429，提额或降规格且不可重试。最容易做错的是最后一行：它由网关自己产生，重试只会再消耗一次额度。</p>
+<p><code>CACHE_UNAVAILABLE</code> 的 HTTP 状态码是 200，缓存不可用对业务方不构成错误，请求已经正常转发，只是慢了几毫秒，做成 503 会把优化层故障升级成业务故障。能力注册表给业务方返回能力标签、上下文长度与单价档位，不返回健康度；健康度只在内部分组选跳时使用。</p>
 
 <h3 id="sdp-24-4-2-能力注册表与数据模型">4.2 能力注册表与数据模型</h3>
 
@@ -434,20 +404,7 @@
 <h3 id="sdp-24-5-1-路由-降级链与驻留过滤">5.1 路由、降级链与驻留过滤</h3>
 
 <p>路由输入是五元组：租户、别名、数据驻留区、能力要求与预算档位。路由按六步走：别名解析成能力标签、上下文长度、单价、区域与健康度；注册表快照过期超过 30 秒用最后已知健康快照并标记 stale，stale 超过 5 分钟只允许降级不允许首选；硬过滤做剔除，驻留区不匹配、无 tools 支持、L4 数据剔除公有厂商，候选为空直接 fail-closed；软过滤允许上下文不足换长上下文别名、预算不足换便宜别名，降级后记录 <code>degraded_from</code> 与 <code>degraded_to</code>；按健康度、权重与预算档位打分选跳，最多 3 跳；实际结果异步写回健康度。</p>
-<table>
-  <thead>
-    <tr><th scope="col">场景</th><th scope="col">首选</th><th scope="col">降级 1</th><th scope="col">降级 2</th><th scope="col">全部不可用时</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>普通对话，预算宽松</td><td>厂商 A</td><td>厂商 B</td><td>自建集群</td><td>返回 <code>UPSTREAM_UNAVAILABLE</code> 并受重试预算约束</td></tr>
-      <tr><td>普通对话，预算紧张</td><td><code>chat-fast</code></td><td>自建集群</td><td>无</td><td>拒绝并提示提额</td></tr>
-      <tr><td>复杂推理</td><td><code>reason-pro</code>，仅 cn</td><td>厂商 A 通用模型</td><td>无</td><td>拒绝，不降级为弱模型冒充</td></tr>
-      <tr><td>代码生成</td><td><code>code-x</code></td><td>厂商 B</td><td>无</td><td>拒绝</td></tr>
-      <tr><td>需要工具调用</td><td><code>code-x</code></td><td><code>chat-default</code></td><td>无</td><td>拒绝</td></tr>
-      <tr><td>欧盟租户</td><td>厂商 B 的 eu 区</td><td>厂商 B 的 eu 区备用集群</td><td>无</td><td>fail-closed 拒绝，不允许跨区兜底</td></tr>
-      <tr><td>数据驻留加视频理解</td><td>无满足者</td><td>无</td><td>无</td><td>明确拒绝，不静默降级</td></tr>
-  </tbody>
-</table>
+<p>普通对话在预算宽松时依次走厂商 A、厂商 B、自建集群，全部不可用返回 <code>UPSTREAM_UNAVAILABLE</code> 并受预算约束；预算紧张时走 <code>chat-fast</code> 再退自建集群，都不可用则拒绝并提示提额。复杂推理首选仅 cn 的 <code>reason-pro</code>，再退厂商 A 通用模型，不降级为弱模型冒充；代码生成首选 <code>code-x</code>，再退厂商 B；需要工具调用时 <code>code-x</code> 退 <code>chat-default</code>。欧盟租户只走厂商 B 的 eu 区与其备用集群，全部不可用时 fail-closed 拒绝，不允许跨区兜底；数据驻留加视频理解无满足者时明确拒绝，不静默降级。</p>
 <p>硬过滤与软过滤分界清楚：驻留区不匹配、能力不支持、L4 数据出公网三条不可逆，只参与剔除；上下文长度不够、预算不够可逆，是降级的正当理由。驻留校验必须在路由之前，并且要用过滤，不要用事后校验。欧盟租户占流量 12%，每天约 600 万次，带驻留约束后可用模型从 12 个降到 6 个，降级链从 3 跳降到 1 跳，配额池从 1 个变 2 个，eu 池利用率 43%、global 池 67%，跨区单次加 180ms RTT 且需显式审批。eu 池闲置的 57% 就是合规价格。</p>
 
 <h3 id="sdp-24-5-2-失败矩阵与三道闸门">5.2 失败矩阵与三道闸门</h3>
@@ -502,42 +459,25 @@
 
 <h2 id="sdp-24-6-演进路线与验收-配额先于网关见顶">6. 演进路线与验收：配额先于网关见顶</h2>
 
-<h3 id="sdp-24-6-1-扩容十倍先坏哪里">6.1 扩容十倍先坏哪里</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>厂商配额</td><td>限流先于任何内部组件成为瓶颈</td><td>提前谈配额，只有商务能解决</td></tr>
-      <tr><td>2</td><td>计量落账写路径</td><td>写 TPS 超阈值，落账延迟累积</td><td>按租户哈希分 32 库加 100ms 批量落账</td></tr>
-      <tr><td>3</td><td>调用日志表</td><td>5.1 亿行每天，单表超 1 亿行</td><td>按天分表加冷热分离</td></tr>
-      <tr><td>4</td><td>语义缓存检索</td><td>45 万涨到 450 万条，检索 P99 从 12ms 涨到 38ms</td><td>换 HNSW 分片加近似检索降 K</td></tr>
-      <tr><td>5</td><td>网关实例数</td><td>14 涨到 133，跨 3 个可用区</td><td>无状态水平扩容</td></tr>
-  </tbody>
-</table>
-<p>按当前规模估算，网关上游调用 QPS 含重试 1.02 是 2,361，单实例 250 QPS 需要 10 个实例，部署 14 个跨 2 个可用区留故障域冗余；调用日志 5,100 万行乘 1.2KB 是 61.2GB 每天，原始 7 天 428GB；计量账本 5,100 万行乘 200B 是 10.2GB 每天、3.7TB 每年；语义缓存 45 万条乘 4KB 约 1.8GB。扩容十倍的答案有一半在架构之外：实例能加，日志能分表，计量能分库，厂商日配额只能靠商务提前谈。</p>
-
-<h3 id="sdp-24-6-2-演进-回归门禁与灰度">6.2 演进、回归门禁与灰度</h3>
+<h3 id="sdp-24-6-1-演进路线与回归门禁">6.1 演进路线与回归门禁</h3>
 
 <p>演进路线按量化触发条件推进。L0 业务直连，调用方不超过 5 或月调用量低于 100 万；L1 统一网关加密钥托管，调用方超过 10 或月调用量超过 500 万；L2 能力注册表加三层限流，厂商数超过 2 或出现跨厂商降级；L3 计量账本加租户隔离语义缓存，月账单超过 ¥50 万或重复请求占比超过 15%；L4 多区域加驻留路由，出现 <code>residency</code> 租户或跨区 RTT 超过 150ms 且请求占比超过 5%；L5 契约 v2 加双协议期，厂商数超过 5 或厂商特有能力无法归一。L1 到 L2 是分水岭，一家厂商时路由就是转发，两家以上才会出现选谁、退到哪、预算怎么分三个问题。</p>
-<table>
-  <thead>
-    <tr><th scope="col">变更类型</th><th scope="col">回归要求</th><th scope="col">灰度粒度</th><th scope="col">回滚</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>模型替换</td><td>黄金集通过率、延迟分位、成本、人工评分全跑</td><td>影子、1%、10%、50%、100%</td><td>改注册表一行，10 分钟内</td></tr>
-      <tr><td>参数变更</td><td>黄金集加格式合规率</td><td>1%、10%、100%</td><td>配置回滚</td></tr>
-      <tr><td>提示词变更</td><td>黄金集加越权与注入用例</td><td>1%、10%、100%</td><td>版本回滚</td></tr>
-      <tr><td>工具定义变更</td><td>工具契约测试加回归</td><td>影子、10%、100%</td><td>版本回滚</td></tr>
-  </tbody>
-</table>
-<p>黄金集 1,200 条，其中 600 条通用对话、200 条工具调用、200 条注入攻击、200 条格式与结构化输出。门禁在通过率下降超过 2pp、P99 延迟上升超过 20%、单次成本上升超过 15% 三者任意一条时阻断发布。灰度节奏是影子 24 小时看质量与成本，1% 看错误码与 TTFT，10% 看租户级分布，50% 观察 48 小时看对账与估算误差，100% 稳定 7 天。观察窗口按 24 小时设，因为工作日两个高峰承载当日 45% 的流量，只看两小时根本碰不到高峰。</p>
-<p>厂商 C 下线与涨价 3 倍的迁移验证了门禁的价值。受影响别名 <code>chat-default</code> 占流量 31%，<code>embed-base</code> 占 9%。别名不绑版本，迁移只改注册表加灰度，业务方零改动；黄金集通过率从 96.2% 掉到 94.1%，人工评分从 4.31 掉到 4.18，混合单价从 0.0086 涨到 0.0091，P99 从 1,850ms 涨到 2,020ms，月账单从 ¥2,925 万涨到 ¥3,095 万。通过率下降 2.1pp 越过门禁，需要显式豁免并签字，接受 5.8% 的成本上涨换 24 天迁移工时；90 天倒排是 0 到 30 天找替代跑回归，30 到 60 天影子与灰度，60 到 90 天全量切换与下线演练。</p>
-<p>案例结果可核对：网关自身 P99 正常态 24ms，调用成功率 99.4%，重试占比 2.4%，跨租户污染 0，月账单差异率 0.06%，密钥在业务侧出现 0 次，熔断后降级成功率 96.3%。成本优化第一刀在路由层：网关自持成本占 0.14%，优化天花板就在 0.14%；路由层给可降级请求分流，理论上限单次成本减 35%，实际做到减 12%。缓存按租户隔离后命中率 14%，token 成本可再降约 8%，隔离不能回退；重试占比每降 1pp，token 成本降 1pp。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-retry-amplification.svg" alt="重试放大：A 等于 (1+e) 的 r 次方，20% 错误率下重试两次放大 1.44 倍" loading="lazy"><figcaption>重试放大：A 等于 (1+e) 的 r 次方，20% 错误率下重试两次放大 1.44 倍</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-cache-poison.svg" alt="共享语义缓存投毒：1,200 条注入影响一千多个租户" loading="lazy"><figcaption>共享语义缓存投毒：1,200 条注入影响一千多个租户</figcaption></figure>
+<p>回归门禁按变更类型分层：模型替换要跑黄金集通过率、延迟分位、成本与人工评分，灰度走影子、1%、10%、50%、100%，回滚改注册表一行、10 分钟内完成；参数变更跑黄金集加格式合规率，灰度 1%、10%、100%，配置回滚；提示词变更加越权与注入用例，版本回滚；工具定义变更跑工具契约测试与回归，走影子、10%、100%，版本回滚。黄金集 1,200 条，其中 600 条通用对话、200 条工具调用、200 条注入攻击、200 条格式与结构化输出。门禁在通过率下降超过 2pp、P99 延迟上升超过 20%、单次成本上升超过 15% 三者任意一条时阻断发布。灰度节奏是影子 24 小时看质量与成本，1% 看错误码与 TTFT，10% 看租户级分布，50% 观察 48 小时看对账与估算误差，100% 稳定 7 天。观察窗口按 24 小时设，因为工作日两个高峰承载当日 45% 的流量，只看两小时根本碰不到高峰。</p>
 
-<h3 id="sdp-24-6-3-一页纸速查">6.3 一页纸速查</h3>
+<h3 id="sdp-24-6-2-十倍扩容的失效顺序">6.2 十倍扩容的失效顺序</h3>
 
+<p>按当前规模估算，网关上游调用 QPS 含重试 1.02 是 2,361，单实例 250 QPS 需要 10 个实例，部署 14 个跨 2 个可用区留故障域冗余；调用日志 5,100 万行乘 1.2KB 是 61.2GB 每天，原始 7 天 428GB；计量账本 5,100 万行乘 200B 是 10.2GB 每天、3.7TB 每年；语义缓存 45 万条乘 4KB 约 1.8GB。扩容十倍时先坏厂商配额，限流先于任何内部组件成为瓶颈，只有商务能解决，这也是多模型适配在容量上的真实价值；其次是计量落账写路径，写 TPS 超阈值时落账延迟累积，需要按租户哈希分 32 库加 100ms 批量落账；再往后是调用日志表按天分表加冷热分离、语义缓存检索换近似索引分片、网关实例无状态水平扩容。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-gateway-architecture.svg" alt="网关九组件与三道闸门" loading="lazy"><figcaption>网关九组件与三道闸门</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-token-billing.svg" alt="Token 账单与估算偏差：K 等于 1.40 的校正系数" loading="lazy"><figcaption>Token 账单与估算偏差：K 等于 1.40 的校正系数</figcaption></figure>
+<p>每类失效都要有监控指标与演练脚本：厂商看每跳错误率、TTFT 与重试占比；闸门看熔断状态、预算占用率与降级跳数；缓存看命中率、跨租户命中与检索延迟；计量看预扣回补率与日对账差异率。只压正常态 QPS 不注入厂商故障，重试放大与熔断阈值只存在于文档里。</p>
+
+<h3 id="sdp-24-6-3-验收与一页纸速查">6.3 验收与一页纸速查</h3>
+
+<p>厂商 C 下线与涨价 3 倍的迁移验证了门禁的价值。受影响别名 <code>chat-default</code> 占流量 31%，<code>embed-base</code> 占 9%。别名不绑版本，迁移只改注册表加灰度，业务方零改动；黄金集通过率从 96.2% 掉到 94.1%，人工评分从 4.31 掉到 4.18，混合单价从 0.0086 涨到 0.0091，P99 从 1,850ms 涨到 2,020ms，月账单从 ¥2,925 万涨到 ¥3,095 万。通过率下降 2.1pp 越过门禁，需要显式豁免并签字，接受 5.8% 的成本上涨换 24 天迁移工时；90 天倒排是 0 到 30 天找替代跑回归，30 到 60 天影子与灰度，60 到 90 天全量切换与下线演练。案例结果可核对：网关自身 P99 正常态 24ms，调用成功率 99.4%，重试占比 2.4%，跨租户污染 0，月账单差异率 0.06%，密钥在业务侧出现 0 次，熔断后降级成功率 96.3%。成本优化第一刀在路由层：网关自持成本占 0.14%，优化天花板就在 0.14%；路由层给可降级请求分流，理论上限单次成本减 35%，实际做到减 12%。缓存按租户隔离后命中率 14%，token 成本可再降约 8%，隔离不能回退；重试占比每降 1pp，token 成本降 1pp。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-fail-closed-matrix.svg" alt="Fail-Closed 与 Fail-Open 的边界" loading="lazy"><figcaption>Fail-Closed 与 Fail-Open 的边界</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/24-evolution-roadmap.svg" alt="AI 网关从 L0 到 L5 的演进路线" loading="lazy"><figcaption>AI 网关从 L0 到 L5 的演进路线</figcaption></figure>
 <table>
   <thead>
     <tr><th scope="col">主题</th><th scope="col">关键结论</th><th scope="col">数字与护栏</th></tr>
@@ -554,12 +494,10 @@
       <tr><td>延迟</td><td>网关自身 P99 不高于 300ms</td><td>预算合计 28ms，硬限 135ms，首 token 450/1,200ms</td></tr>
   </tbody>
 </table>
-<blockquote>
-  <p>如果重做这套网关，你会先装三道闸门，还是先给缓存键加上租户？遇到最难解释的一次账单差异是什么形态？预扣按 P95 而不是 P99 这条线，你的业务能接受吗？</p>
-</blockquote>
+<p>一页纸速查压成几句：网关是唯一出口，别名不绑版本；重试放大 A 等于 (1+e)^r，全局预算不高于 10%，429 不重试，熔断按厂商乘别名；语义缓存键必须含 <code>tenant_id</code>，写入前检测注入，跨租户命中大于 0 立即停用；计费以厂商回执为准，校正系数 K 等于 1.40，月差异不高于 0.1%；只有配额、鉴权与 L4 审计走 Fail-Closed；扩容十倍先坏厂商配额，再坏计量落账写路径。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-24-1-业务场景与边界-1-200-个业务方的统一出口">1. 业务场景与边界：1,200 个业务方的统一出口</a><a class="reading-toc-link level-2" href="#sdp-24-2-核心矛盾与容量-失败-token-与缓存都在放大">2. 核心矛盾与容量：失败、token 与缓存都在放大</a><a class="reading-toc-link level-2" href="#sdp-24-3-系统架构与链路-九个组件与三道闸门">3. 系统架构与链路：九个组件与三道闸门</a><a class="reading-toc-link level-2" href="#sdp-24-4-数据模型与接口-一份契约与六个事实源">4. 数据模型与接口：一份契约与六个事实源</a><a class="reading-toc-link level-2" href="#sdp-24-5-方案取舍与兜底-fail-closed-与-fail-open-的边界">5. 方案取舍与兜底：Fail-Closed 与 Fail-Open 的边界</a><a class="reading-toc-link level-2" href="#sdp-24-6-演进路线与验收-配额先于网关见顶">6. 演进路线与验收：配额先于网关见顶</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/31/system-design-practice-23-model-inference/"><small>← 上一篇</small><span>用 KV Cache 扛住模型推理</span></a></div><div><a href="/2026/12/31/system-design-practice-25-prompt-playground/"><small>下一篇 →</small><span>把 Prompt 变成可评测的资产</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/31/system-design-practice-23-model-inference/"><small>← 上一篇</small><span>设计模型推理服务的显存、批处理与缓存</span></a></div><div><a href="/2026/12/31/system-design-practice-25-prompt-playground/"><small>下一篇 →</small><span>设计 Prompt 平台的版本、灰度与评测</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

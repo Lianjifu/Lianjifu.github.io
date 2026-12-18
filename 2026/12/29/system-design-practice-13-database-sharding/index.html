@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算系统 13 · 用一致性哈希把库拆开 | 系统设计实战手记</title>
+  <title>存储与计算系统 13 · 设计订单分片系统的路由、迁移与一致性 | 系统设计实战手记</title>
   <meta name="description" content="订单表从 2 亿行涨到 100 亿行：按 80% 查询选用户维度分片，用路由层、基因法与一致性哈希把扩容迁移压到约 1%，再用双写追平与读写分离兜住迁移和延迟。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算系统 13 · 用一致性哈希把库拆开">
+  <meta property="og:title" content="存储与计算系统 13 · 设计订单分片系统的路由、迁移与一致性">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-13-database-sharding/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="订单表从 2 亿行涨到 100 亿行：按 80% 查询选用户维度分片，用路由层、基因法与一致性哈希把扩容迁移压到约 1%，再用双写追平与读写分离兜住迁移和延迟。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">存储与计算系统 13 ·</span>
-      <h1 class="post-title" itemprop="name headline">用一致性哈希把库拆开</h1>
+      <h1 class="post-title" itemprop="name headline">设计订单分片系统的路由、迁移与一致性</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -208,7 +208,7 @@
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
   <p>那次扩容安排得谨慎：新库先建好，凌晨两点开始全量拷贝，预计四小时。三点半，订单写入 P99 从 20ms 涨到 1.2 秒，客服开始收到下单失败；四点，全量拷贝把源库 IO 打满，复制延迟从 200ms 涨到 40 秒，用户下完单刷新页面看不到订单。</p>
-  <p>复盘会上发现迁移脚本没有写错，代价来自三个前置决定：分片键选了 <code>order_id</code>，80% 的查询却按 <code>user_id</code>，同一个用户的订单散在 1024 个分片里，广播查询把路由层打满；迁移只做了全量拷贝，没做增量追平，切写时丢了一批订单；监控给每个分片都打上 <code>user_id</code> 标签，1000 万 series 乘以标签组合把 TSDB 内存拖垮，告警反而没发出来。</p>
+  <p>复盘会上发现迁移脚本没有写错，代价来自三个前置决定：分片键选了 <code>order_id</code>，80% 的查询却按 <code>user_id</code>，同一个用户的订单散在 1024 个分片里，广播查询把路由层打满；迁移只做了全量拷贝，没做增量追平，切写时丢了一批订单；监控给每个分片都打上 <code>user_id</code> 标签，1000 万 series 再乘标签组合把 TSDB 内存拖垮，告警反而没发出来。</p>
   <p>把规模从 2 亿行推到 100 亿行，需要回答的是一套可拆可扩的分库分表方案怎样成立：分片键怎么定，路由放在哪，迁移怎样不停机又能回滚，读写分离怎样避开旧数据，监控怎样不在最需要它的时候先挂。</p>
 </blockquote>
 
@@ -222,51 +222,38 @@
     <tr><th scope="col">维度</th><th scope="col">数值</th></tr>
   </thead>
   <tbody>
-      <tr><td>单表数据</td><td>100 亿行</td></tr>
-      <tr><td>单行大小</td><td>1KB</td></tr>
+      <tr><td>当前单表</td><td>2 亿行，月增 1 亿行</td></tr>
+      <tr><td>目标规模</td><td>100 亿行，单行 1KB</td></tr>
+      <tr><td>数据体积</td><td>原始约 10TB，含索引与三副本约 30TB</td></tr>
       <tr><td>分片数</td><td>1024 或 4096</td></tr>
       <tr><td>写入峰值</td><td>10 万 QPS</td></tr>
       <tr><td>读取峰值</td><td>50 万 QPS</td></tr>
       <tr><td>读写比</td><td>5 比 1</td></tr>
       <tr><td>主从延迟</td><td>P99 小于 1 秒</td></tr>
-      <tr><td>监控 series</td><td>1000 万</td></tr>
-      <tr><td>采样间隔</td><td>10 秒</td></tr>
+      <tr><td>监控规模</td><td>约 1000 万 series，10 秒采样一次</td></tr>
   </tbody>
 </table>
 <p>SLO 钉在几条线上：路由耗时 P99 小于 1ms，点查 P99 小于 50ms，写入 P99 小于 20ms，限流决策 P99 小于 5ms，迁移数据丢失为 0，主从延迟 P99 小于 1 秒。路由慢会放大所有请求，点查与写入慢会直接拖垮交易链路，迁移丢数据则没有可接受的量。</p>
-<table>
-  <thead>
-    <tr><th scope="col">边界项</th><th scope="col">这一题的答案</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>谁买单</td><td>架构师、DBA、SRE 与业务研发共同承担，承担最多的是业务研发：分片键一改，80% 按 <code>user_id</code> 查询的 SQL 都要跟着改</td></tr>
-      <tr><td>买的是什么</td><td>30TB 容量、10 万 QPS 写入、50 万 QPS 读扩展与不停机扩容能力，一致性哈希把节点增减的迁移量压到约 1%</td></tr>
-      <tr><td>为什么不能只用单机</td><td>单机装得下 30TB，却没有「扩容」这个动作；单机扩容是停机与全量拷贝，分片扩容走双写、增量追平、校验与灰度切流，期间业务不中断</td></tr>
-      <tr><td>为什么不能只用中间件</td><td>中间件解决路由与 SQL 改写，跨片查询受限，分布式事务代价高，全局 ID 与路由表仍要自己维护</td></tr>
-      <tr><td>成本结构</td><td>存储最大，计算实例次之，监控存储居中；30TB 之外还有一笔常被漏掉的账：1000 万 series 按 10 秒采样约 100 万点每秒，压缩后约 173GB 每天</td></tr>
-      <tr><td>供给约束</td><td>按先后排三条：路由层 QPS、单分片写入与锁竞争、迁移带宽；主从延迟 P99 小于 1 秒是硬约束</td></tr>
-      <tr><td>失败形态</td><td>退化成谁都能跨片查、谁都不负责对账的一层：中间件上线了，分片键没定死，业务 SQL 继续不带分片键，最后靠广播查询撑着</td></tr>
-  </tbody>
-</table>
+<p>架构师、DBA、SRE 与业务研发共同承担这套系统，承担最多的是业务研发：分片键一改，80% 按 <code>user_id</code> 查询的 SQL 都要跟着改。买的是 30TB 容量、10 万 QPS 写入、50 万 QPS 读扩展与不停机扩容能力；一致性哈希把节点增减时的映射迁移量压到约 1%，但业务订单表的扩容仍靠双写、增量追平、校验与灰度切流。为什么不能只用单机：单机装得下 30TB，却没有「扩容」这个动作；单机扩容是停机与全量拷贝，分片扩容期间业务不中断。为什么不能只用中间件：中间件解决路由与 SQL 改写，跨片查询受限，分布式事务代价高，全局 ID 与路由表仍要自己维护。失败形态是退化成谁都能跨片查、谁都不负责对账的一层：中间件上线了，分片键没定死，业务 SQL 继续不带分片键，最后靠广播查询撑着。</p>
 
-<h3 id="sdp-13-1-2-非目标与不可逆决策">1.2 非目标与不可逆决策</h3>
+<h3 id="sdp-13-1-2-规模-slo-与成本边界">1.2 规模、SLO 与成本边界</h3>
 
-<p>拆分策略、分片键、路由、一致性哈希与迁移、读写分离与延迟治理、全局 ID、跨片查询、限流器、监控与告警在范围内；存储引擎内核、云厂商托管实现、复制协议底层、业务领域模型、监控 Agent 内核在范围外。第一版不打算重建分布式数据库，也不承诺展示类查询的跨片强一致。</p>
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">为什么难回头</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>分片键选 <code>user_id</code>，<code>order_id</code> 用基因法带用户位</td><td>所有读写 SQL 的路由、索引与跨片策略都围绕它</td><td>业务方 SQL 全面改写，存量数据重分布</td></tr>
-      <tr><td>路由层放在网关之后、数据库之前，配本地缓存与版本号</td><td>业务 SDK、中间件与降级都依赖这一层契约</td><td>全链路接入改造，灰度双跑</td></tr>
-      <tr><td>全局 ID 采用雪花结构并嵌入用户基因</td><td>ID 生成、分片定位与前端排序都依赖位布局</td><td>编号重发，历史订单 ID 无法对应</td></tr>
-      <tr><td>一致性策略：核心读走主库，普通读最终一致</td><td>业务代码里的读写路径已经按这个假设写死</td><td>读写路径重写与一致性窗口重评估</td></tr>
-      <tr><td>迁移协议固定为全量、增量、校验、灰度切流、可回滚</td><td>扩容工具、审计与回滚窗口都建立在这条流程上</td><td>迁移链路重做，旧数据保留成本变化</td></tr>
-  </tbody>
-</table>
+<p>按 100 亿行、单行 1KB 算，原始数据 10TB；含索引与三副本约 30TB，1024 片每片约 10GB，4096 片每片约 2.5GB。建议按 4096 片规划，为后续增长留出余量；首期可以按 1024 片上线，但扩容必须走完整的在线迁移流程。成本结构里存储最大，计算实例次之，监控存储居中；30TB 之外还有一笔常被漏掉的账：1000 万 series 按 10 秒采样约 100 万点每秒，压缩后约 173GB 每天。</p>
+<p>供给约束按先后排三条：路由层 QPS、单分片写入与锁竞争、迁移带宽；主从延迟 P99 小于 1 秒是硬约束。拆分策略、分片键、路由、一致性哈希与迁移、读写分离与延迟治理、全局 ID、跨片查询、限流器、监控与告警在范围内；存储引擎内核、云厂商托管实现、复制协议底层、业务领域模型、监控 Agent 内核在范围外。第一版不打算重建分布式数据库，也不承诺展示类查询的跨片强一致。</p>
+
+<h3 id="sdp-13-1-3-非目标与不可逆决策">1.3 非目标与不可逆决策</h3>
+
+<p>下面五项一旦定下，所有读写 SQL、路由与迁移工具都围着它转：</p>
+<ol>
+<li><strong>分片键选 <code>user_id</code>，<code>order_id</code> 用基因法带用户位</strong>：所有读写 SQL 的路由、索引与跨片策略都围绕它，改动要业务方 SQL 全面改写与存量数据重分布。</li>
+<li><strong>路由层放在网关之后、数据库之前，配本地缓存与版本号</strong>：业务 SDK、中间件与降级都依赖这一层契约，改动要全链路接入改造与灰度双跑。</li>
+<li><strong>全局 ID 采用雪花结构并嵌入用户基因</strong>：ID 生成、分片定位与前端排序都依赖位布局，改动要编号重发，历史订单 ID 无法对应。</li>
+<li><strong>一致性策略核心读走主库，普通读最终一致</strong>：业务代码里的读写路径已经按这个假设写死，改动要读写路径重写与一致性窗口重评估。</li>
+<li><strong>迁移协议固定为全量、增量、校验、灰度切流、可回滚</strong>：扩容工具、审计与回滚窗口都建立在这条流程上，改动要迁移链路重做。</li>
+</ol>
 <p>分片真正的长期成本落在调用方的代码里。一致性哈希把「节点增减时的迁移量」压到约 1%，技术难点并不在搬数据；难的是分片键改一次，所有业务方的 SQL 都要改，而业务方通常不会为一次底层扩容买单。分片键即命运，说的就是这件事。</p>
 
-<h2 id="sdp-13-2-核心矛盾与容量-拆分之后查询-迁移与监控一起放大">2. 核心矛盾与容量：拆分之后查询、迁移与监控一起放大</h2>
+<h2 id="sdp-13-2-核心矛盾与容量-广播-迁移与基数放大">2. 核心矛盾与容量：广播、迁移与基数放大</h2>
 
 <h3 id="sdp-13-2-1-容量与带宽的账">2.1 容量与带宽的账</h3>
 
@@ -284,38 +271,34 @@
       <tr><td>监控采样点</td><td>1000 万 ÷ 10 秒</td><td>约 100 万点每秒</td></tr>
       <tr><td>监控压缩后</td><td>2B 每点</td><td>约 2MB 每秒，约 173GB 每天</td></tr>
       <tr><td>虚拟节点标准差</td><td><code>1/√(N·V)</code>，N 100、V 150</td><td>约 0.8%</td></tr>
-      <tr><td>扩容迁移比例</td><td><code>1/(N+1)</code>，N 100</td><td>约 1%</td></tr>
+      <tr><td>一致性哈希扩容迁移比例</td><td><code>1/(N+1)</code>，N 100</td><td>约 1%</td></tr>
   </tbody>
 </table>
-<p>100 亿行按容量与写入预留分片数，1024 片每片约 10GB，4096 片每片约 2.5GB，建议直接按 4096 片规划，为后续增长留出余量。读写带宽分别是 100MB 每秒与 500MB 每秒，跨分片广播会把 500MB 每秒的读流量再乘上分片数。监控账同样不能漏：1000 万 series、10 秒采样约 100 万点每秒，压缩后仍有约 173GB 每天，分片扩完而监控账单涨得更快的情形很常见。监控的瓶颈在高基数与查询延迟，必须配降采样与 TTL，和分片容量放在同一张账上算。</p>
+<p>100 亿行按容量与写入预留分片数，1024 片每片约 10GB，4096 片每片约 2.5GB。读写带宽分别是 100MB 每秒与 500MB 每秒，跨分片广播会把 500MB 每秒的读流量再乘上分片数。监控账同样不能漏：1000 万 series、10 秒采样约 100 万点每秒，压缩后仍有约 173GB 每天，分片扩完而监控账单涨得更快的情形很常见。监控的瓶颈在高基数与查询延迟，必须配降采样与 TTL，和分片容量放在同一张账上算。</p>
 
-<h3 id="sdp-13-2-2-三个放大器-广播-迁移与基数">2.2 三个放大器：广播、迁移与基数</h3>
+<h3 id="sdp-13-2-2-三个放大器与高基数陷阱">2.2 三个放大器与高基数陷阱</h3>
 
-<p>数据量与流量持续增长，一致性、事务与查询能力却不能无限妥协。每拆一次，扩展性上升，跨分片查询、事务与运维复杂度也同步上升。三个放大器把代价摊开。</p>
-<p>数据量放大让单表从亿级走到百亿级，索引膨胀，DDL 与备份逐渐不可行。热点放大让单个分片或单个 key 承载大部分流量，扩容加出来的分片接不住热点，延迟照样飙升。迁移放大让一次扩容牵动全量数据，停机与数据丢失风险集中爆发。第一版还额外制造了两个放大：80% 查询按 <code>user_id</code> 而分片键是 <code>order_id</code>，按用户查订单变成 1024 片广播，路由层 QPS 放大 1024 倍；每个分片的指标都带 <code>user_id</code> 标签，1000 万 series 乘以标签组合，TSDB 内存被打满。扩容当晚最先坏的是路由层与监控，写入 P99 从 20ms 涨到 1.2 秒，全量拷贝又把源库 IO 打满，复制延迟从 200ms 涨到 40 秒。</p>
+<p>数据量与流量持续增长，一致性、事务与查询能力却不能无限妥协。每拆一次，扩展性上升，跨分片查询、事务与运维复杂度也同步上升。三个放大器把代价摊开：数据量放大让单表从亿级走到百亿级，索引膨胀，DDL 与备份逐渐不可行；热点放大让单个分片或单个 key 承载大部分流量，扩容加出来的分片接不住热点，延迟照样飙升；迁移放大让一次扩容牵动全量数据，停机与数据丢失风险集中爆发。</p>
+<p>第一版还额外制造了两个放大：80% 查询按 <code>user_id</code> 而分片键是 <code>order_id</code>，按用户查订单变成 1024 片广播，路由层 QPS 放大 1024 倍；监控给每个分片都打上 <code>user_id</code> 标签，1000 万 series 本身已经等于 metric 乘各标签取值组合，再叠高基数标签把 TSDB 内存继续放大。扩容当晚最先坏的是路由层与监控，写入 P99 从 20ms 涨到 1.2 秒，全量拷贝又把源库 IO 打满，复制延迟从 200ms 涨到 40 秒。</p>
 <pre><code class="language-text">广播放大 = 无分片键查询数 × 分片数
 迁移比例 = 取模分片接近全量 / 一致性哈希 1/(N+1)
 监控 series = metric 数 × 各标签取值组合数</code></pre>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-capacity-broadcast.svg" alt="容量与三个放大器：广播放大 1024 倍、迁移比例约 1%、监控 1000 万 series 约 173GB 每天" loading="lazy"><figcaption>容量与三个放大器：广播放大 1024 倍、迁移比例约 1%、监控 1000 万 series 约 173GB 每天</figcaption></figure>
 
-<h3 id="sdp-13-2-3-第一版四个假设怎么被证伪">2.3 第一版四个假设怎么被证伪</h3>
+<h3 id="sdp-13-2-3-第一版四个假设与六条原则">2.3 第一版四个假设与六条原则</h3>
 
-<p>第一版按 <code>order_id</code> 取模分 1024 片，路由逻辑写在业务 SDK 里，读写分离默认走从库，全局 ID 用数据库自增，监控每个分片打全量标签。四个假设在扩容当晚一起失效。</p>
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">实际情况</th><th scope="col">后来的做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>一致性哈希能解决扩容时的全量迁移</td><td>这个假设本身成立，100 个节点扩到 101 个迁移量约 1%；第一版却用了取模分片，理论用对了对象用错了</td><td>缓存与存储集群用一致性哈希，业务分片按查询模式选键</td></tr>
-      <tr><td>分片键选得均匀就够了</td><td><code>order_id</code> 雪花 ID 分布均匀，但 80% 查询按 <code>user_id</code>；均匀只解决写入，单分片 QPS 可达均值的 10 倍</td><td>按 <code>user_id</code> 分片，<code>order_id</code> 用基因法冗余用户位</td></tr>
-      <tr><td>从库延迟可以忽略</td><td>用户下单后立刻查询看不到订单；资金与状态机读从库还会出现「订单已支付但状态仍是待支付」</td><td>核心读走主库，写后 1 到 5 秒读主，或按 GTID 路由</td></tr>
-      <tr><td>监控多打几个 tag 更方便排查</td><td>1000 万 series、10 秒采样约 100 万点每秒，高基数 tag 让 TSDB 内存飙升，告警引擎失效</td><td>高基数标识归 Logs 与 Traces，Metrics 只留可控标签</td></tr>
-  </tbody>
-</table>
+<p>第一版按 <code>order_id</code> 取模分 1024 片，路由逻辑写在业务 SDK 里，读写分离默认走从库，全局 ID 用数据库自增，监控每个分片打全量标签。四个假设在扩容当晚一起失效：</p>
+<ul>
+<li><strong>一致性哈希能解决扩容时的全量迁移</strong>：这个假设本身成立，但第一版用的是取模分片；后来把一致性哈希留给缓存与底层存储节点映射，业务表按查询模式选 <code>user_id</code> 路由，扩容靠双写与迁移服务。</li>
+<li><strong>分片键选得均匀就够了</strong>：<code>order_id</code> 雪花 ID 分布均匀，但 80% 查询按 <code>user_id</code>；均匀只解决写入，单分片 QPS 可达均值的 10 倍。</li>
+<li><strong>从库延迟可以忽略</strong>：用户下单后立刻查询看不到订单；资金与状态机读从库还会出现「订单已支付但状态仍是待支付」。</li>
+<li><strong>监控多打几个 tag 更方便排查</strong>：高基数 tag 让 TSDB 内存飙升，告警引擎失效；高基数标识后来归 Logs 与 Traces，Metrics 只留可控标签。</li>
+</ul>
 <p>由此定下六条原则：先问是否必须拆，索引、归档、读写分离与缓存能解决前不轻易分片；分片键选高基数、高频过滤、分布均匀的列；路由集中且可观测，记录命中与失败；扩容按双写、追平、校验、切流的顺序推进，任何一步不能跳；一致性分级，资金强一致，展示可最终一致；可观测先于优化。四类正确性分别归口：路由正确靠路由表加哈希与校验，同一 key 永远到同一分片；数据正确靠迁移校验、双写与对账，做到不丢不重；顺序正确靠单分片单写与版本号，保证同一实体写有序；迁移正确靠双写、增量追平与切流，扩容期间读写不丢。</p>
 
-<h2 id="sdp-13-3-系统架构与链路-路由层-分片集群与迁移服务">3. 系统架构与链路：路由层、分片集群与迁移服务</h2>
+<h2 id="sdp-13-3-系统架构与链路-路由层-分片集群与迁移">3. 系统架构与链路：路由层、分片集群与迁移</h2>
 
-<h3 id="sdp-13-3-1-总体架构">3.1 总体架构</h3>
+<h3 id="sdp-13-3-1-总体架构与服务边界">3.1 总体架构与服务边界</h3>
 
 <div class="mermaid">flowchart LR
   APP["业务服务与客户端"] --&gt; RT["路由层&lt;br/&gt;分片键解析与路由缓存"]
@@ -347,7 +330,7 @@
 </table>
 <p>核心接口收敛为六类：带分片键的点查、按用户查询、发起迁移、查询迁移进度、指标查询、告警规则。点查与按用户查询走主链路，迁移与告警是旁路；主链路只允许同步调用路由与分片集群，迁移、校验、对账、指标回流全部异步化，任何旁路都不能阻塞订单写入。</p>
 
-<h3 id="sdp-13-3-2-读写路由时序">3.2 读写路由时序</h3>
+<h3 id="sdp-13-3-2-读写路由与主从延迟治理">3.2 读写路由与主从延迟治理</h3>
 
 <div class="mermaid">sequenceDiagram
   participant U as 客户端
@@ -365,6 +348,8 @@
   S--&gt;&gt;M: 结果或延迟超阈值被摘除
   M--&gt;&gt;U: 归并排序后的结果</div>
 <p>路由要么按 <code>hash(key) % N</code> 计算，要么查询路由表，结果必须缓存在本地并带版本号。网关层拒绝不带分片键的查询，跨片查询在中间件限制分片数与超时，结果归并使用堆排序。写请求落主库，普通读落从库，写后窗口内的查询按会话粘滞或 GTID 路由回主库；从库延迟超过阈值时由复制管理器摘除，请求不再落到旧数据上。点查目标 P99 小于 50ms，写入目标 P99 小于 20ms，路由耗时 P99 小于 1ms，这三条线决定缓存与超时的设置。</p>
+<p>主库写 Binlog，从库的 I/O 线程拉取写入 Relay Log，SQL 线程重放，默认异步复制因此存在延迟。治理分三层：资金、库存、订单状态这类读错会出事的核心读强制走主库；普通读做会话级读己所写，写入后 1 到 5 秒或按 GTID、位点把该用户的读路由到主库；半同步复制或 MGR 能降低宕机丢数据风险，代价是写延迟上升、可用性上限受影响。复制监控看 <code>Seconds_Behind_Master</code> 与 GTID 差距，大事务必须拆分，避免从库长时间重放；从库延迟超阈值自动摘除，否则请求会继续落在旧数据上。读旧数据的问题不报错，只让用户看到旧世界，静默故障比报错更难发现。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-read-after-write.svg" alt="读写分离：主库写、从库读，写后窗口读己所写，延迟超阈值摘除从库" loading="lazy"><figcaption>读写分离：主库写、从库读，写后窗口读己所写，延迟超阈值摘除从库</figcaption></figure>
 
 <h3 id="sdp-13-3-3-扩容迁移的六个阶段">3.3 扩容迁移的六个阶段</h3>
 
@@ -383,41 +368,15 @@
   PAUSED --&gt; INCREMENTAL: 断点续传
   ROLLBACK --&gt; DONE: 旧分片保留回滚窗口
   DONE --&gt; [*]</div>
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">动作</th><th scope="col">校验</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>准备</td><td>新分片建表、路由登记</td><td>结构一致</td></tr>
-      <tr><td>全量</td><td>快照拷贝</td><td>行数、校验和</td></tr>
-      <tr><td>增量</td><td>双写或订阅 Binlog</td><td>位点追平</td></tr>
-      <tr><td>校验</td><td>抽样加全量比对</td><td>差异为 0</td></tr>
-      <tr><td>切流</td><td>灰度读新，再切写</td><td>延迟与错误率</td></tr>
-      <tr><td>回滚</td><td>路由切回，保留旧数据</td><td>可回退窗口</td></tr>
-  </tbody>
-</table>
+<p>迁移是六段有状态流程，不是跑完就结束的脚本：准备阶段新分片建表、路由登记并校验结构一致；全量阶段做快照拷贝，校验行数与校验和；增量阶段用双写或订阅 Binlog，校验位点追平；校验阶段抽样加全量比对，差异为 0 才进入下一步；切流阶段先灰度读新分片，再灰度切写，盯紧延迟与错误率；最后保留旧分片作为回滚窗口，任何一步出错可暂停、断点续传或路由切回。</p>
 <p>那次订单表从 2 亿行起拆的走法可以逐段对照：单表 2 亿、月增 1 亿、写入峰值 2 万 QPS 时启动评估；80% 查询按 <code>user_id</code>，因此选 <code>user_id</code> 分片，<code>order_id</code> 用基因法嵌入用户位；按 <code>user_id % 1024</code> 拆 1024 片，路由表缓存到本地；新库全量拷贝、双写、Binlog 追平、校验、灰度读、切写；运营按时间查询走 ES 异构索引，跨片分页用 cursor；雪花 ID 处理时钟回拨并以号段兜底；旧库保留 30 天回滚，对账差异归零后下线。迁移工具必须支持断点续传、暂停与回滚，切流按百分比灰度，旧分片保留一段回滚窗口。任何一步省掉，扩容就会变成数据事故，事故当晚跳过的正是增量追平。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-migration-stages.svg" alt="不停机迁移六阶段：准备、全量、增量、校验、灰度切流与回滚，可暂停与断点续传" loading="lazy"><figcaption>不停机迁移六阶段：准备、全量、增量、校验、灰度切流与回滚，可暂停与断点续传</figcaption></figure>
 
-<h3 id="sdp-13-3-4-读写分离与主从延迟治理">3.4 读写分离与主从延迟治理</h3>
-
-<p>主库写 Binlog，从库的 I/O 线程拉取写入 Relay Log，SQL 线程重放，默认异步复制因此存在延迟。治理分三层：资金、库存、订单状态这类读错会出事的核心读强制走主库；普通读做会话级读己所写，写入后 1 到 5 秒或按 GTID、位点把该用户的读路由到主库；半同步复制或 MGR 能降低宕机丢数据风险，代价是写延迟上升、可用性上限受影响。复制监控看 <code>Seconds_Behind_Master</code> 与 GTID 差距，大事务必须拆分，避免从库长时间重放；从库延迟超阈值自动摘除，否则请求会继续落在旧数据上。读旧数据的问题不报错，只让用户看到旧世界，静默故障比报错更难发现。</p>
-
-<h2 id="sdp-13-4-数据模型与接口-分片键-路由-全局-id-与查询契约">4. 数据模型与接口：分片键、路由、全局 ID 与查询契约</h2>
+<h2 id="sdp-13-4-数据模型与接口-分片键-路由与查询契约">4. 数据模型与接口：分片键、路由与查询契约</h2>
 
 <h3 id="sdp-13-4-1-分片键与拆分方式">4.1 分片键与拆分方式</h3>
 
 <p>垂直拆分按业务分库，用户、订单、商品各一个库，或按列分表把大字段、冷字段拆出去；水平拆分按行分片，由分片键决定路由，解决单表数据量与写入瓶颈。拆分之后会出现跨库 join、分布式事务、全局 ID、跨片分页排序、扩容迁移与数据倾斜，这些代价必须在动刀前认下来。</p>
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">垂直拆分</th><th scope="col">水平拆分</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>拆分依据</td><td>业务或列</td><td>行与分片键</td></tr>
-      <tr><td>解决问题</td><td>耦合、单库压力</td><td>单表数据量、写扩展</td></tr>
-      <tr><td>缺点</td><td>跨库查询</td><td>路由、事务、扩容复杂</td></tr>
-      <tr><td>典型</td><td>微服务分库</td><td>订单按 <code>user_id</code> 分 1024 表</td></tr>
-  </tbody>
-</table>
 <table>
   <thead>
     <tr><th scope="col">候选键</th><th scope="col">优点</th><th scope="col">风险</th></tr>
@@ -443,23 +402,14 @@
   V2 --&gt; S2["物理分片 S2"]
   V3 --&gt; S3["物理分片 S3"]</div>
 <p>一致性哈希把节点哈希到 <code>0</code> 到 <code>2^32</code> 的环上，key 顺时针找到第一个节点，增删节点只影响相邻区间。实现上对 <code>hash(key)</code> 取 32 位，在有序结构里找第一个大于等于它的节点。节点少时分布倾斜，每个物理节点映射 100 到 200 个虚拟节点，常用 150 个，并可用权重控制容量。物理节点数为 N、每节点 V 个虚拟节点时，负载标准差约按 <code>1/√(N·V)</code> 下降，N 100、V 150 时约 0.8%。从 N 个节点扩到 N+1 个，理论上约 <code>1/(N+1)</code> 的 key 需要迁移，N 100 时约 1%，不需要全量重分布。</p>
-<p>一致性哈希适合缓存分片、分布式存储与负载均衡。缓存集群 100 节点扩到 101，每节点 150 个虚拟节点，新节点只接管相邻区间，迁移量约 1%；热点 key 不会因为加了节点自动分散，仍需本地缓存、多副本或按二级键拆分。一致性哈希解决的是节点增减时的映射稳定性，单 key 热点要靠另一套办法。</p>
+<p>一致性哈希适合缓存分片、分布式存储与负载均衡。缓存集群 100 节点扩到 101，每节点 150 个虚拟节点，新节点只接管相邻区间，迁移量约 1%；热点 key 不会因为加了节点自动分散，仍需本地缓存、多副本或按二级键拆分。一致性哈希解决的是节点增减时的映射稳定性，单 key 热点要靠另一套办法。业务订单表的分片键与分片数仍由查询模式和路由表决定，扩容靠双写迁移，不能把 1% 当成业务表在线扩容的迁移比例。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-consistent-hash-ring.svg" alt="一致性哈希：0 到 2^32 哈希环、每节点 150 个虚拟节点、扩容迁移约 1%" loading="lazy"><figcaption>一致性哈希：0 到 2^32 哈希环、每节点 150 个虚拟节点、扩容迁移约 1%</figcaption></figure>
 
 <h3 id="sdp-13-4-3-路由-基因法与全局-id">4.3 路由、基因法与全局 ID</h3>
 
 <p>路由结果必须本地缓存，路由表放在配置中心或数据库里并带版本，升级时多级缓存一起刷新。路由层要记录 <code>route.hit</code>、<code>route.miss</code> 与 <code>route.broadcast</code>，广播次数上升就说明有 SQL 在绕过分片键。除基因法外，异构索引把跨片查询维度同步到 ES 或查询表，避免广播；冗余表按第二维度再存一份，写时双写、异步补偿。三种手段解决同一件事：让查询在路由层就落到一个分片，不把广播推迟到执行层。没有分片键的查询要在网关层直接拒绝。</p>
-<table>
-  <thead>
-    <tr><th scope="col">全局 ID 方案</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>数据库自增</td><td>简单</td><td>单点、扩展差</td></tr>
-      <tr><td>号段模式</td><td>批量取号，数据库压力小</td><td>服务重启浪费号段</td></tr>
-      <tr><td>雪花</td><td>趋势递增、性能高</td><td>依赖时钟，要处理回拨</td></tr>
-      <tr><td>UUID</td><td>无中心</td><td>无序、占空间</td></tr>
-  </tbody>
-</table>
-<p>选型的判据是业务是否需要趋势递增、能否容忍时钟依赖、是否要求跨库唯一。雪花 ID 由时间戳、机器 ID 与序列号组成，必须处理时钟回拨，可等待时钟追平或启用备用序列；号段模式批量取 ID 减少数据库压力，服务重启会浪费一段号；数据库自增简单但单点且扩展差；UUID 无中心但无序占空间。订单主键以雪花结构承载趋势递增与分片定位，时钟异常时用号段兜底。</p>
+<p>全局 ID 方案按趋势递增、时钟依赖与跨库唯一选型：数据库自增简单但单点且扩展差；号段模式批量取号、数据库压力小，服务重启会浪费号段；雪花 ID 趋势递增、性能高，依赖时钟，要处理时钟回拨；UUID 无中心但无序占空间。订单主键以雪花结构承载趋势递增与分片定位，<code>order_id</code> 中嵌入 <code>user_id</code> 的基因位，时钟异常时用号段兜底。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-routing-shards.svg" alt="路由层：分片键解析、基因法、本地缓存与无分片键查询拒绝" loading="lazy"><figcaption>路由层：分片键解析、基因法、本地缓存与无分片键查询拒绝</figcaption></figure>
 
 <h3 id="sdp-13-4-4-跨片查询-分页与分布式事务">4.4 跨片查询、分页与分布式事务</h3>
 
@@ -468,52 +418,31 @@
 
 <h3 id="sdp-13-4-5-限流器与监控数据模型">4.5 限流器与监控数据模型</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">算法</th><th scope="col">原理</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>固定窗口</td><td>每个窗口计数</td><td>简单</td><td>临界突刺</td></tr>
-      <tr><td>滑动窗口</td><td>按时间切片或日志</td><td>平滑</td><td>存储与计算成本</td></tr>
-      <tr><td>漏桶</td><td>恒定速率流出</td><td>平滑</td><td>不允许突发</td></tr>
-      <tr><td>令牌桶</td><td>匀速放令牌，允许积攒</td><td>允许突发</td><td>参数需调优</td></tr>
-  </tbody>
-</table>
-<p>分布式限流用 Redis 加 Lua 保证「读令牌数、补充、扣减」原子执行。限流维度覆盖用户、IP、接口、租户与全局，网关与服务两级同时生效；超限返回 429 加 <code>Retry-After</code>，记录指标并保留白名单。限流器的目标是让下游不雪崩，参数要靠压测确定。</p>
+<p>限流算法各有取舍：固定窗口简单但有临界突刺；滑动窗口平滑但存储与计算成本高；漏桶按恒定速率流出、不允许突发；令牌桶匀速放令牌、允许积攒突发，参数需要调优。分布式限流用 Redis 加 Lua 保证「读令牌数、补充、扣减」原子执行。限流维度覆盖用户、IP、接口、租户与全局，网关与服务两级同时生效；超限返回 429 加 <code>Retry-After</code>，记录指标并保留白名单。限流器的目标是让下游不雪崩，参数要靠压测确定。</p>
 <p>监控链路从 Agent 采集开始，经本地聚合进入 Kafka，流处理写入 TSDB，查询与告警读 TSDB。数据模型是 <code>metric + tags + timestamp + value</code>，tag 基数必须严格控制；存储按 series 与时间分区，配合 rollup 降采样与 TTL；查询按时间范围加 tag 过滤再聚合，预聚合与缓存降低延迟。写入优化分三段：接入层用本地环形缓冲区按批次、定时或背压阈值批量压缩上报，网关做限流、标签校验与分区路由；服务端先写内存中的活跃时间块，用时间增量编码与数值压缩降低内存与磁盘占用，满块或周期性刷盘；查询侧做降采样与多级保留，热数据保留原始粒度支撑秒级排障，温冷数据异步聚合为 5 分钟、1 小时，保留最小值、最大值、平均值、和、计数。高基数治理只有一条硬规则：<code>request_id</code>、<code>user_id</code>、<code>trace_id</code> 不要进 Metric Tag，它们属于 Logs 与 Traces。TSDB 的 series 基数等于 metric 乘各 tag 取值组合数，一个随机 tag 就能把内存打满，监控系统本身也需要被监控。</p>
 
 <h2 id="sdp-13-5-方案取舍与兜底-迁移可回滚-读可降级-告警不淹没">5. 方案取舍与兜底：迁移可回滚、读可降级、告警不淹没</h2>
 
-<h3 id="sdp-13-5-1-方案对比与重新评估条件">5.1 方案对比与重新评估条件</h3>
+<h3 id="sdp-13-5-1-候选方案与反转条件">5.1 候选方案与反转条件</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">核心</th><th scope="col">适用</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>分区表</td><td>单库内分区</td><td>中等数据量</td></tr>
-      <tr><td>分库分表中间件</td><td>路由与 SQL 改写</td><td>大规模业务</td></tr>
-      <tr><td>分布式数据库</td><td>原生分片与分布式事务</td><td>强一致与弹性扩展</td></tr>
-      <tr><td>一致性哈希</td><td>节点稳定映射</td><td>缓存、存储集群</td></tr>
-      <tr><td>异构索引</td><td>ES 或查询表</td><td>多维度查询</td></tr>
-  </tbody>
-</table>
+<p>候选方案各有边界：分区表单库内分区，适合中等数据量；分库分表中间件提供路由与 SQL 改写，适合大规模业务；分布式数据库原生分片与分布式事务，适合强一致与弹性扩展；一致性哈希提供节点稳定映射，适合缓存与存储集群；异构索引用 ES 或查询表补第二查询维度。真正的取舍要写反转条件：</p>
 <table>
   <thead>
     <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
   </thead>
   <tbody>
       <tr><td>1024 或 4096 分片</td><td>运维与路由复杂</td><td>容量与写入扩展</td><td>数据量较小时用更少分片</td></tr>
-      <tr><td>一致性哈希</td><td>实现复杂</td><td>扩容迁移少</td><td>节点固定时取模更简单</td></tr>
+      <tr><td>一致性哈希</td><td>实现复杂</td><td>节点增减迁移少</td><td>节点固定且规模不大时取模更简单</td></tr>
+      <tr><td>业务表按 <code>user_id</code> 路由</td><td>大用户热点</td><td>80% 查询单片命中</td><td>查询模式变化时重选键</td></tr>
       <tr><td>读写分离</td><td>延迟风险</td><td>读扩展</td><td>强一致场景核心读走主库</td></tr>
       <tr><td>雪花 ID</td><td>依赖时钟</td><td>高性能、趋势递增</td><td>时钟不可靠改用号段</td></tr>
       <tr><td>最终一致</td><td>短时不一致</td><td>可用性高</td><td>资金场景要求强一致</td></tr>
       <tr><td>告警抑制</td><td>可能漏报</td><td>降噪</td><td>核心告警单独通道</td></tr>
   </tbody>
 </table>
-<p>复评的触发条件要写清楚：单表没到瓶颈不提前分片，索引、归档、读写分离与缓存先上；节点固定且规模不大时，取模分片比一致性哈希容易排障；资金链路不接受最终一致时，核心读走主库或局部 2PC；时钟不可控的环境用号段替代雪花。数据量离开当前区间或查询模式变化，是重新选键与改分片数的信号。</p>
+<p>单表没到瓶颈不提前分片，索引、归档、读写分离与缓存先上；节点固定且规模不大时，取模分片比一致性哈希容易排障；资金链路不接受最终一致时，核心读走主库或局部 2PC；时钟不可控的环境用号段替代雪花。数据量离开当前区间或查询模式变化，是重新选键与改分片数的信号。</p>
 
-<h3 id="sdp-13-5-2-迁移护栏与故障兜底">5.2 迁移护栏与故障兜底</h3>
+<h3 id="sdp-13-5-2-迁移护栏与故障矩阵">5.2 迁移护栏与故障矩阵</h3>
 
 <p>迁移护栏有五条：双写开关可独立控制；全量、增量、校验、灰度切流一步不能少；迁移可暂停、可回滚、可断点续传；切流期间盯紧延迟与错误率；旧分片保留回滚窗口。迁移是一条有状态的流程，不是跑完就结束的脚本。</p>
 <table>
@@ -537,40 +466,17 @@
 <p>规则引擎按规则 ID 或目标分片把评估任务分给多个 Worker，定时拉取 TSDB 指标窗口，执行阈值、同比环比、突刺或缺失数据评估。需要处理评估超时、TSDB 抖动导致的「无数据误报」，以及多实例重复触发的幂等控制。告警按评估周期跑状态机 <code>OK → PENDING → ALERT</code>，恢复时发 Resolved。</p>
 <p>降噪分四层：Grouping 把同一服务、集群或根因维度的多条告警合并为一条；Inhibition 在宿主机宕机或核心数据库不可用时抑制上层衍生告警，聚焦根因；Silencing 处理维护窗口；Repeat Interval 与分级路由控制通知频率与对象。根因告警优先，衍生告警收敛，恢复时发 Resolved。No Data 与指标抖动单独处理，避免把采集异常当成业务故障，也避免真正的故障被旧告警淹没。告警引擎过载时采样并只保留 P0，监控系统自身要有独立于业务链路的告警通道。</p>
 
-<h2 id="sdp-13-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</h2>
+<h2 id="sdp-13-6-演进路线与验收-十倍先坏路由与单分片">6. 演进路线与验收：十倍先坏路由与单分片</h2>
 
 <h3 id="sdp-13-6-1-演进路线与十倍瓶颈">6.1 演进路线与十倍瓶颈</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单库单表</td><td>起步</td><td>索引、归档</td></tr>
-      <tr><td>L1</td><td>读写分离</td><td>读压力上升</td><td>主从、缓存</td></tr>
-      <tr><td>L2</td><td>垂直拆分</td><td>业务耦合或单库压力</td><td>按业务或列分库</td></tr>
-      <tr><td>L3</td><td>水平分片</td><td>单表容量或写入瓶颈</td><td>分片键、路由、基因法</td></tr>
-      <tr><td>L4</td><td>在线迁移</td><td>持续增长、需要不停机扩容</td><td>双写、增量追平、校验、切流</td></tr>
-      <tr><td>L5</td><td>自治数据平台</td><td>规模与合规要求提升</td><td>自动扩缩、热点治理、自愈</td></tr>
-  </tbody>
-</table>
-<p>规模再涨十倍，先坏的点有明确顺序。路由层最先到瓶颈，QPS 与 P99 上涨到路由耗时不满足 1ms 目标。接着是单分片写入，锁竞争与主库 TPS 打满。然后从库延迟变大，关键读开始读到旧数据。迁移带宽跟着成为瓶颈，增量追平越来越慢。监控写入被高基数拖垮，告警引擎评估超时。这个顺序决定扩容优先级：路由缓存与扩容在前，再谈单分片拆分与批量写，再谈从库与读主策略，再谈迁移限速与并行，最后治理监控基数与告警引擎分片采样。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/13-evolution-roadmap.svg" alt="演进路线：从单库单表到自治数据平台的六个阶段" loading="lazy"><figcaption>演进路线：从单库单表到自治数据平台的六个阶段</figcaption></figure>
+<p>规模再涨十倍，先坏的点有明确顺序。路由层最先到瓶颈，QPS 与 P99 上涨到路由耗时不满足 1ms 目标；接着是单分片写入，锁竞争与主库 TPS 打满；然后从库延迟变大，关键读开始读到旧数据；迁移带宽跟着成为瓶颈，增量追平越来越慢；监控写入被高基数拖垮，告警引擎评估超时。这个顺序决定扩容优先级：路由缓存与扩容在前，再谈单分片拆分与批量写，再谈从库与读主策略，再谈迁移限速与并行，最后治理监控基数与告警引擎分片采样。</p>
 <p>成本优化顺序跟着存储结构走：先归档冷数据，热表只留活跃数据；再做压缩与列存；监控做降采样与 TTL；最后按水位弹性调整分片规格。归档、压缩、再动分片规格，能少花一笔迁移与重平衡的钱。</p>
 
 <h3 id="sdp-13-6-2-指标-灰度与压测演练">6.2 指标、灰度与压测演练</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">分组</th><th scope="col">指标</th><th scope="col">用途</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>容量</td><td>分片大小、增长率、热点分片</td><td>判断是否该扩容</td></tr>
-      <tr><td>性能</td><td>P99、慢查询、锁等待</td><td>判断体验与瓶颈</td></tr>
-      <tr><td>一致性</td><td>主从延迟、对账差异</td><td>判断读写分离是否安全</td></tr>
-      <tr><td>迁移</td><td>进度、校验差异、切流比例、回滚次数</td><td>判断迁移是否健康</td></tr>
-      <tr><td>监控</td><td>series 数、写入延迟、告警量与准确率</td><td>判断观测系统自身是否正常</td></tr>
-  </tbody>
-</table>
+<p>指标分五组：容量看分片大小、增长率、热点分片，判断是否该扩容；性能看 P99、慢查询、锁等待，判断体验与瓶颈；一致性看主从延迟、对账差异，判断读写分离是否安全；迁移看进度、校验差异、切流比例、回滚次数，判断迁移是否健康；监控看 series 数、写入延迟、告警量与准确率，判断观测系统自身是否正常。</p>
 <p>不变量与事件要统一口径。事件信封带 <code>trace_id</code>、<code>shard_id</code>、<code>table</code>、<code>key_hash</code>、<code>op</code>、<code>latency_ms</code>、<code>rows</code>、<code>route_source</code>、<code>migration_id</code>、<code>lag_seconds</code>、<code>reason_code</code> 与 <code>degraded</code>。路由事件记 <code>route.hit</code>、<code>route.miss</code>、<code>route.broadcast</code>；读与写事件记 <code>query.slow</code>、<code>write.conflict</code>、<code>replica.lag</code>；迁移事件记 <code>migration.started</code>、<code>migration.caught_up</code>、<code>migration.cutover</code>；限流与告警事件记 <code>rate_limited</code>、<code>alert.fired</code>、<code>alert.grouped</code>。原因码按前缀分组，<code>ROUTE_</code> 是路由问题，<code>SHARD_</code> 是分片问题，<code>MIG_</code> 是迁移问题，<code>REPL_</code> 是复制问题，<code>RATE_</code> 是限流问题，数据为什么不对可以按前缀分类查询。</p>
 <p>指标最终回答两个问题：现在能不能撑住，下一次扩容该在什么时候开始。压测覆盖写入峰值十倍、热点分片与热点 key、迁移期间双写压力、主从切换、TSDB 高基数写入；迁移压测要在预发环境完整走一遍全量、增量、校验、切流、回滚，而不是只测全量拷贝速度；热点注入与限流验证检查限流是否在网关与服务两级生效；告警风暴演练检查分组、抑制与恢复通知是否真的压得住。演练要确认每一步坏掉时都有退路。</p>
 <p>上线前逐项核对：分片键高基数且查询必带；路由有缓存与降级；无键查询与跨片广播受限；迁移具备双写、校验、灰度与回滚；核心读走主库或读己所写；全局 ID 处理时钟回拨；限流覆盖网关与服务两级；监控 Tag 受控且有基数告警；告警具备分组、抑制、分级与恢复通知；扩容与主从切换定期演练。</p>
@@ -592,13 +498,13 @@
       <tr><td>监控告警</td><td>控制 Tag 基数，降采样与 TTL，四层降噪</td><td>1000 万 series 约 100 万点每秒，日增约 173GB</td></tr>
   </tbody>
 </table>
-<p>可拆可扩的分库分表方案落在一条可验收的链路上：分片键决定查询形状，路由层把查询收敛到单个分片，一致性哈希让扩容只搬相邻区间，迁移按双写、追平、校验、切流的顺序把数据搬稳，读写分离靠关键读主库与读己所写避开延迟，监控靠控基数与降噪保证事故当晚看得见。分片键、迁移流程与监控基数三件事里任何一件省掉，扩容都会变成一次数据事故。</p>
+<p>可拆可扩的分库分表方案落在一条可验收的链路上：分片键决定查询形状，路由层把查询收敛到单个分片，一致性哈希让节点映射的扩容只搬相邻区间，迁移按双写、追平、校验、切流的顺序把数据搬稳，读写分离靠关键读主库与读己所写避开延迟，监控靠控基数与降噪保证事故当晚看得见。分片键、迁移流程与监控基数三件事里任何一件省掉，扩容都会变成一次数据事故。</p>
 <blockquote>
   <p>如果订单量再翻十倍，你会先把分片数从 1024 扩到 4096，还是先把分片键从 <code>user_id</code> 换成租户加用户的二级组合键？前者动的是路由与迁移流程，后者动的是所有业务 SQL 的查询契约，两个选择的代价不在同一层。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-13-1-业务场景与边界-从-2-亿行到-100-亿行的订单分片">1. 业务场景与边界：从 2 亿行到 100 亿行的订单分片</a><a class="reading-toc-link level-2" href="#sdp-13-2-核心矛盾与容量-拆分之后查询-迁移与监控一起放大">2. 核心矛盾与容量：拆分之后查询、迁移与监控一起放大</a><a class="reading-toc-link level-2" href="#sdp-13-3-系统架构与链路-路由层-分片集群与迁移服务">3. 系统架构与链路：路由层、分片集群与迁移服务</a><a class="reading-toc-link level-2" href="#sdp-13-4-数据模型与接口-分片键-路由-全局-id-与查询契约">4. 数据模型与接口：分片键、路由、全局 ID 与查询契约</a><a class="reading-toc-link level-2" href="#sdp-13-5-方案取舍与兜底-迁移可回滚-读可降级-告警不淹没">5. 方案取舍与兜底：迁移可回滚、读可降级、告警不淹没</a><a class="reading-toc-link level-2" href="#sdp-13-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-13-1-业务场景与边界-从-2-亿行到-100-亿行的订单分片">1. 业务场景与边界：从 2 亿行到 100 亿行的订单分片</a><a class="reading-toc-link level-2" href="#sdp-13-2-核心矛盾与容量-广播-迁移与基数放大">2. 核心矛盾与容量：广播、迁移与基数放大</a><a class="reading-toc-link level-2" href="#sdp-13-3-系统架构与链路-路由层-分片集群与迁移">3. 系统架构与链路：路由层、分片集群与迁移</a><a class="reading-toc-link level-2" href="#sdp-13-4-数据模型与接口-分片键-路由与查询契约">4. 数据模型与接口：分片键、路由与查询契约</a><a class="reading-toc-link level-2" href="#sdp-13-5-方案取舍与兜底-迁移可回滚-读可降级-告警不淹没">5. 方案取舍与兜底：迁移可回滚、读可降级、告警不淹没</a><a class="reading-toc-link level-2" href="#sdp-13-6-演进路线与验收-十倍先坏路由与单分片">6. 演进路线与验收：十倍先坏路由与单分片</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-12-mysql-index-transaction/"><small>← 上一篇</small><span>读懂 MySQL 的 B+ 树与 MVCC</span></a></div><div><a href="/2026/12/29/system-design-practice-14-gfs/"><small>下一篇 →</small><span>走进 GFS 的三副本与租约</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-12-mysql-index-transaction/"><small>← 上一篇</small><span>设计关系存储引擎的索引、事务与恢复</span></a></div><div><a href="/2026/12/29/system-design-practice-14-gfs/"><small>下一篇 →</small><span>设计分布式文件系统的副本、租约与恢复</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

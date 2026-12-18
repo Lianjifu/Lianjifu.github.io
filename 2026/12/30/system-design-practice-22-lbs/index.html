@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>实时与多媒体 22 · LBS 的空间索引与派单 | 系统设计实战手记</title>
+  <title>实时与多媒体 22 · 设计派单系统的空间索引与原子锁定 | 系统设计实战手记</title>
   <meta name="description" content="一位司机同时接到两单，另一单又被迟到的超时任务释放给别人：位置可以旧五秒，订单归属一次都不能错，空间索引与原子锁定必须分开设计。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="实时与多媒体 22 · LBS 的空间索引与派单">
+  <meta property="og:title" content="实时与多媒体 22 · 设计派单系统的空间索引与原子锁定">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-practice-22-lbs/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="一位司机同时接到两单，另一单又被迟到的超时任务释放给别人：位置可以旧五秒，订单归属一次都不能错，空间索引与原子锁定必须分开设计。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">实时与多媒体 22 ·</span>
-      <h1 class="post-title" itemprop="name headline">LBS 的空间索引与派单</h1>
+      <h1 class="post-title" itemprop="name headline">设计派单系统的空间索引与原子锁定</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -214,32 +214,47 @@
 
 <h2 id="sdp-22-1-业务场景与边界-百万司机的位置与派单">1. 业务场景与边界：百万司机的位置与派单</h2>
 
-<h3 id="sdp-22-1-1-两起事故-一车两单与一次误杀">1.1 两起事故：一车两单与一次误杀</h3>
+<h3 id="sdp-22-1-1-两起事故与归属边界">1.1 两起事故与归属边界</h3>
 
 <p>第一版把位置和归属放在同一张表、同一个服务里：位置存在关系库，每次上报更新一行；派单先查空闲司机、再更新状态；超时释放按 <code>driver_id</code> 清零。内测阶段司机少、订单少，抢单竞争几乎没有，这套写法看不出问题。规模上来之后，查与改之间的窗口在并发下被两个订单同时钻进；释放的粒度落在司机上而没落在这次邀约上，迟到的超时任务把司机身上刚绑上的新单一起踢掉。</p>
-<p>客服记录的形态很具体：一车多单、订单凭空消失、司机说自己根本没见过那单。四个假设同时站不住——位置和归属可以共用一套存储，先查再改没关系，释放按司机清掉就行，乱序上报可以照单全收。它们分别撞上写放大、并发覆盖、迟到释放和坐标倒退，每一种都会让派单距离与归属失真。</p>
+<p>客服记录的形态很具体：一车多单、订单凭空消失、司机说自己根本没见过那单。四个假设同时站不住：位置和归属可以共用一套存储，先查再改没关系，释放按司机清掉就行，乱序上报可以照单全收。它们分别撞上写放大、并发覆盖、迟到释放和坐标倒退，每一种都会让派单距离与归属失真。</p>
+<p>订单归属是整套系统唯一不可妥协的一致性边界。坐标精度可以差几十米，索引可以晚两秒刷新，派单前的最终判断必须读权威状态；锁定必须是单次原子操作，释放必须让 <code>order_id</code>、<code>offer_token</code>、<code>state_version</code>、<code>expire_at</code> 四个条件全匹配。拿位置更准一点去换归属更松一点，是把可以模糊的东西拿去换不能模糊的东西。</p>
 
-<h3 id="sdp-22-1-2-规模-slo-与边界">1.2 规模、SLO 与边界</h3>
+<h3 id="sdp-22-1-2-规模-slo-与系统边界">1.2 规模、SLO 与系统边界</h3>
 
 <p>规模按 100 万在线司机、每 3 秒上报一次位置计算，平均上报约 33.3 万 QPS，高峰翻倍到约 66.6 万 QPS；乘客请求峰值 5 万 QPS；单次检索取 9 宫格，每格约 50 个活跃司机，候选约 450，过滤后取 Top 200；派单半径按 1km、3km、5km 逐步扩圈，邀约锁定 15 秒；城市 300 多个，热点集中在商圈与机场。</p>
 <table>
   <thead>
-    <tr><th scope="col">维度</th><th scope="col">本系统的取值</th></tr>
+    <tr><th scope="col">维度</th><th scope="col">取值或目标</th></tr>
   </thead>
   <tbody>
-      <tr><td>规模</td><td>100 万在线司机，每 3 秒上报，平均约 33.3 万 QPS，高峰约 66.6 万 QPS</td></tr>
-      <tr><td>检索</td><td>9 宫格，每格约 50 个活跃司机，候选约 450，过滤后 Top 200，派单半径 1km 到 3km 到 5km</td></tr>
-      <tr><td>派单</td><td>邀约锁定 15 秒，乘客请求峰值 5 万 QPS，城市 300 多个，热点在商圈与机场</td></tr>
-      <tr><td>SLO</td><td>位置处理 P99 小于 200ms，附近检索 P99 小于 100ms，位置新鲜度小于 5 秒，重复派单为 0，可用性 99.95%</td></tr>
-      <tr><td>成本结构</td><td>内存索引与写入网络最大，索引约 200MB、状态约 300MB；轨迹约 1.4TB 每天；计算居中</td></tr>
+      <tr><td>在线规模</td><td>100 万在线司机，每 3 秒上报，平均约 33.3 万 QPS，高峰约 66.6 万 QPS</td></tr>
+      <tr><td>检索与派单</td><td>9 宫格每格约 50 人，候选约 450，Top 200；半径 1km、3km、5km</td></tr>
+      <tr><td>订单与邀约</td><td>乘客请求峰值 5 万 QPS，邀约锁定 15 秒，商圈与机场为热点</td></tr>
+      <tr><td>SLO</td><td>位置处理 P99 小于 200ms，附近检索 P99 小于 100ms，新鲜度小于 5 秒</td></tr>
+      <tr><td>正确性</td><td>重复派单为 0，误杀新单为 0，可用性 99.95%</td></tr>
+      <tr><td>成本结构</td><td>内存索引与写入网络最大，索引约 200MB、状态约 300MB；轨迹约 1.4TB 每天</td></tr>
       <tr><td>范围外</td><td>地图数据与路径规划、计价与支付、风控模型本身、客户端定位与传感器</td></tr>
   </tbody>
 </table>
-<p>LBS 唯一不可妥协的一致性边界是订单归属，不是坐标精度。检索可以最终一致，索引允许秒级延迟，派单前仍要读权威状态；锁定必须是单次原子操作，释放必须让 <code>order_id</code>、<code>offer_token</code>、<code>state_version</code>、<code>expire_at</code> 四个条件全匹配。用位置更准一点去换归属更松一点，是把可以模糊的东西拿去换不能模糊的东西。供给约束取决于在线且空闲的司机密度，不是司机总数；单次检索候选约 450，热点区域用更细网格与扩圈节奏控制候选规模。</p>
+<p>供给约束取决于在线且空闲的司机密度，不是司机总数。单次检索候选约 450，热点区域用更细网格与扩圈节奏控制候选规模；搜索半径扩大一倍，候选数可能翻四倍，派单时延与排序成本跟着上来。</p>
+
+<h3 id="sdp-22-1-3-不可逆决策与边界">1.3 不可逆决策与边界</h3>
+
+<p>下面六项决策落在线上后，改动就要重建索引、迁移状态或重写状态机：</p>
+<ol>
+<li><strong>位置与归属分开存储</strong>：位置走覆盖写索引，归属走带事务与条件更新的状态存储；合并回同一张表，高频写会拖垮一致性路径。</li>
+<li><strong>位置按 <code>driver_id</code> 路由并比较 <code>report_ts</code></strong>：旧包直接丢弃，保证坐标不倒流；换成时间戳生成值或全局乱序写会让索引来回跳。</li>
+<li><strong>空间索引以 Geohash 9 宫格粗筛</strong>：格大小决定候选规模与查询半径；改 H3 或 S2 要重建索引并迁移路由。</li>
+<li><strong>锁定用单次原子 CAS 或 Lua，绑定 <code>offer_token</code></strong>：判断与写入合并成一步；退回先查后改，一车多单会立刻回来。</li>
+<li><strong>释放必须四条件全匹配</strong>：<code>order_id</code>、<code>offer_token</code>、<code>state_version</code>、<code>expire_at</code> 缺一不可；按司机清零会在迟到释放时误杀。</li>
+<li><strong>派单前以权威状态为准</strong>：索引只负责缩小范围；允许索引最终一致，但不允许拿索引里的 <code>IDLE</code> 直接当事实。</li>
+</ol>
+<p>非目标同样写明：不做路径规划与 ETA 模型本身，不承担计价支付与风控模型训练，不管客户端定位与传感器融合，也不追求所有城市共用同一套网格精度。复杂策略放在独立服务里，不压进派单的原子路径。</p>
 
 <h2 id="sdp-22-2-核心矛盾与容量-高频覆盖写与归属强一致">2. 核心矛盾与容量：高频覆盖写与归属强一致</h2>
 
-<h3 id="sdp-22-2-1-四个假设与八类失败模式">2.1 四个假设与八类失败模式</h3>
+<h3 id="sdp-22-2-1-四个假设与两对矛盾">2.1 四个假设与两对矛盾</h3>
 
 <p>位置和归属共用存储的假设，忽略了写频率差两个数量级。位置每几秒覆盖一次，归属需要事务与条件更新；共用关系库时，每次位置上报变成一次行更新加索引维护，几十万 QPS 很快把库压垮。先查再改的假设，让两个订单同时查到同一个 <code>IDLE</code> 司机，各自写入 <code>OFFERING</code>，后写覆盖先写，两边都以为锁成功。释放按司机清掉的假设，把这次邀约过期的语义写成了司机空闲的语义；乱序上报照单全收的假设，让旧坐标覆盖新坐标，车辆在索引里来回跳。</p>
 <p>核心矛盾有两层：高频覆盖写与低延迟精确查的冲突，索引最终一致与派单强一致的冲突。位置可以短暂旧，归属绝不能错。三个放大器把矛盾推到极限：3 到 4 秒一次的上报频率乘出几十万 QPS；商圈、机场、演唱会高度聚集让单分片过载；同一司机被多个订单同时邀约带来并发竞争。</p>
@@ -247,7 +262,7 @@
 
 <h3 id="sdp-22-2-2-正确性四层与容量估算">2.2 正确性四层与容量估算</h3>
 
-<p>正确性分四层：位置新鲜靠 <code>report_ts</code> 比较、TTL 与心跳；不遗漏靠 9 宫格加精确距离过滤；不重复靠 CAS 锁加 <code>offer_token</code>；归属正确靠 <code>token</code>、<code>order_id</code>、<code>version</code> 全匹配。任何一层缺失，都会以位置倒退、一车多单、幽灵司机或误杀新单的形式回来。</p>
+<p>正确性分四层：位置新鲜靠 <code>report_ts</code> 比较、TTL 与心跳；不遗漏靠 9 宫格加精确球面距离过滤；不重复靠原子 CAS 锁加 <code>offer_token</code>；归属正确靠 token、<code>order_id</code>、<code>version</code> 全匹配。任何一层缺失，都会以位置倒退、一车多单、幽灵司机或误杀新单的形式回来。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
@@ -260,33 +275,21 @@
       <tr><td>位置索引内存</td><td>100 万 × 约 200B</td><td>约 200MB</td></tr>
       <tr><td>状态记录</td><td>100 万 × 约 300B</td><td>约 300MB</td></tr>
       <tr><td>轨迹日增</td><td>100 万 × 28800 点 × 50B</td><td>约 1.4TB 每天</td></tr>
-      <tr><td>派单在途</td><td>5 万 QPS × 15s TTL</td><td>约 75 万邀约</td></tr>
+      <tr><td>派单在途</td><td>5 万 QPS × 15 秒 TTL</td><td>约 75 万邀约</td></tr>
   </tbody>
 </table>
-<p>写入是常态压力，派单是尖峰压力，两者要分集群、分优先级。容量估算里位置写入的量级远高于订单请求，扩容顺序主要由那 66.6 万 QPS 的覆盖写决定。</p>
+<p>写入是常态压力，派单是尖峰压力，两者要分集群、分优先级。容量估算里位置写入的量级远高于订单请求，扩容顺序主要由那 66.6 万 QPS 的覆盖写决定。轨迹存储 1.4TB 每天体量不小，但只走异步链路，不参与实时派单。</p>
+
+<h3 id="sdp-22-2-3-第一版为什么把位置和归属混在一起">2.3 第一版为什么把位置和归属混在一起</h3>
+
+<p>第一版用关系库存位置，每次上报 <code>UPDATE</code> 司机行并更新经纬度索引，33 万 QPS 的写入把数据库压到高负载；派单查询先 <code>SELECT</code> 附近空闲司机，再对选中的司机 <code>UPDATE</code> 成忙碌。单请求测试完全正确，并发测试却很难覆盖两个订单同时读到同一行的窗口。上线后第一周没有故障，直到商圈晚高峰订单密度上来，一车多单开始出现。</p>
+<p>恢复逻辑也有同样的盲区。超时释放任务按 <code>driver_id</code> 查状态并清零，设计时假设司机在十五秒内只会有一条邀约；订单密集时同一司机在旧邀约超时前后收到新邀约，释放任务只知道司机 ID，不知道自己要释放的是哪一次邀约。把位置和归属拆开、把状态跃迁写成带条件的原子操作，两起事故才会同时消失。</p>
 
 <h2 id="sdp-22-3-系统架构与链路-位置接入与派单原子锁定">3. 系统架构与链路：位置接入与派单原子锁定</h2>
 
-<h3 id="sdp-22-3-1-服务边界与接口">3.1 服务边界与接口</h3>
+<h3 id="sdp-22-3-1-主架构与服务边界">3.1 主架构与服务边界</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th><th scope="col">关键点</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>接入网关</td><td>长连接、鉴权、限流</td><td>同步</td><td>WebSocket 或 QUIC</td></tr>
-      <tr><td>位置服务</td><td>校验、乱序丢弃、写索引</td><td>同步</td><td><code>report_ts</code> 单调</td></tr>
-      <tr><td>空间索引</td><td>网格或 Redis GEO 分片</td><td>同步</td><td>只放活跃池</td></tr>
-      <tr><td>派单引擎</td><td>检索、过滤、排序、锁定</td><td>同步</td><td>原子 CAS</td></tr>
-      <tr><td>订单服务</td><td>订单状态机、幂等键</td><td>同步</td><td>强一致</td></tr>
-      <tr><td>轨迹服务</td><td>异步落库、回放</td><td>异步</td><td>Kafka</td></tr>
-      <tr><td>风控服务</td><td>刷单与异常轨迹</td><td>异步</td><td>旁路</td></tr>
-  </tbody>
-</table>
-<p>核心接口收敛为六个：<code>POST /v1/driver/location</code> 上报位置，带 <code>report_ts</code>、航向与状态；<code>GET /v1/nearby</code> 附近检索；<code>POST /v1/orders</code> 下单；<code>POST /v1/offers/{token}/accept</code> 接单；<code>POST /v1/offers/{token}/reject</code> 拒单；<code>POST /v1/orders/{id}/cancel</code> 取消。接单路径里带 <code>token</code> 不是装饰，它把这次邀约编码进请求，服务端不需要猜，也无法被旧请求蒙混过关。</p>
-
-<h3 id="sdp-22-3-2-主架构与写入分流">3.2 主架构与写入分流</h3>
-
+<p>位置链路与归属链路从入口就分开。位置经长连接进入，按 <code>driver_id</code> 路由后覆盖写索引；订单经派单引擎进入，检索只读索引缩小范围，锁定前读取权威状态。轨迹走消息队列异步写入，只用于计费复核、安全回放与模型训练，不参与实时派单。</p>
 <div class="mermaid">flowchart LR
   D["司机 App"] --&gt; G["边缘网关"]
   G --&gt; L["位置服务"]
@@ -298,21 +301,36 @@
   E --&gt; W["推送邀约"]
   L --&gt; K["Kafka 轨迹流"]
   K --&gt; T["轨迹与时序存储"]</div>
-<p>位置链路与归属链路从入口就分开。位置经长连接进入，按 <code>driver_id</code> 路由后覆盖写索引；订单经派单引擎进入，检索只读索引缩小范围，锁定前读取权威状态。轨迹走 Kafka 异步写入，只用于计费复核、安全回放与模型训练，不参与实时派单。</p>
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th><th scope="col">关键点</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>接入网关</td><td>长连接、鉴权、限流</td><td>同步</td><td>WebSocket 或 QUIC</td></tr>
+      <tr><td>位置服务</td><td>校验、乱序丢弃、写索引</td><td>同步</td><td><code>report_ts</code> 单调</td></tr>
+      <tr><td>空间索引</td><td>网格或 Redis GEO 分片</td><td>同步</td><td>只放活跃池</td></tr>
+      <tr><td>派单引擎</td><td>检索、过滤、排序、锁定</td><td>同步</td><td>原子 CAS</td></tr>
+      <tr><td>订单服务</td><td>订单状态机、幂等键</td><td>同步</td><td>强一致</td></tr>
+      <tr><td>轨迹服务</td><td>异步落库、回放</td><td>异步</td><td>消息队列</td></tr>
+      <tr><td>风控服务</td><td>刷单与异常轨迹</td><td>异步</td><td>旁路</td></tr>
+  </tbody>
+</table>
+<p>核心接口收敛为六个：<code>POST /v1/driver/location</code> 上报位置，带 <code>report_ts</code>、航向与状态；<code>GET /v1/nearby</code> 附近检索；<code>POST /v1/orders</code> 下单；<code>POST /v1/offers/{token}/accept</code> 接单；<code>POST /v1/offers/{token}/reject</code> 拒单；<code>POST /v1/orders/{id}/cancel</code> 取消。接单路径里带 <code>token</code>，把这次邀约编码进请求，服务端不需要猜，也无法被旧请求蒙混过关。</p>
 
-<h3 id="sdp-22-3-3-位置上报与防乱序">3.3 位置上报与防乱序</h3>
+<h3 id="sdp-22-3-2-位置上报与防乱序">3.2 位置上报与防乱序</h3>
 
-<p>司机每 2 到 5 秒上报一次经纬度、航向与接单状态，直接覆盖写内存索引或 Redis GEO，不同步写关系库。接入层优先长连接，减少建连与 HTTP 头开销，支持批量打包与弱网缓冲重传。写入前比较 <code>report_ts</code>，小于 <code>last_report_ts</code> 的包直接丢弃，避免坐标时光倒流。</p>
+<p>司机每 2 到 5 秒上报一次经纬度、航向与接单状态，直接覆盖写内存索引或 Redis GEO，不同步写关系库。接入层优先长连接，减少建连与请求头开销，支持批量打包与弱网缓冲重传。写入前比较 <code>report_ts</code>，小于 <code>last_report_ts</code> 的包直接丢弃，避免坐标时光倒流。</p>
 <p>同一司机按 <code>driver_id</code> 路由到同一分片，天然串行；跨分片只影响历史轨迹，不影响最新位置。这是位置侧唯一的强规则：位置可以旧，不能倒流，倒流会让派单在司机已经开走与司机还在原地之间反复判断。实时索引只存最新位置与接单状态，只有在线且空闲可接单的司机进入活跃检索池；忙碌与离线司机只维护基础状态与最新坐标，避免无效扫描与热点。最新位置允许丢，下一条会覆盖；历史轨迹要求完整，缺口靠异步补偿。</p>
 
-<h3 id="sdp-22-3-4-附近检索-9-宫格-距离与扩圈">3.4 附近检索：9 宫格、距离与扩圈</h3>
+<h3 id="sdp-22-3-3-附近检索-9-宫格-距离与扩圈">3.3 附近检索：9 宫格、距离与扩圈</h3>
 
 <p>Geohash 把经纬度交替二分后编成 Base32 字符串，前缀表示更大的区域，位数越长精度越高：1 位约 5000km，6 位约 1.2km，7 位约 150m。北京约 <code>(39.9042, 116.4074)</code> 编码为 <code>wx4g0...</code>，6 位到公里级，7 位到百米级。格子的切分边界让距离很近的两点可能落在不同格，实际大小还随纬度变化，单查本格会漏车；替代方案包括 H3 六边形、R 树与 Redis GEO。精度选择的标准是单格内有多少候选，取 6 位、每格约几十个活跃司机，是候选规模与检索半径之间的平衡点。</p>
 <p>查询半径可能跨格，因此取本格与周围 8 格做粗筛，再按真实球面距离过滤。Haversine 公式为 <code>d = 2R·asin(√(sin²(Δφ/2) + cosφ1·cosφ2·sin²(Δλ/2)))</code>。半径为格边长的 1 倍以内时 9 宫格够用；半径更大时扩到 5×5，或先按半径反推所需前缀长度。热点区域细化编码精度，或按 1km、3km、5km 动态扩圈，控制单次候选集大小。</p>
 <p>硬过滤条件包括 <code>IDLE</code>、心跳未超时、车型座位与资质匹配、没有未完结的冲突订单；软排序看直线或路网距离、ETA、历史应答率、服务分与顺路度，取 Top N。硬过滤尽量前置到索引层，软排序只对 Top N 计算 ETA，避免每一单都跑路径规划。两者的边界要划死：硬过滤是不满足就不能派，软排序是同样满足时谁更优；把软指标当硬条件会把可派司机筛光，把硬条件当软排序会派出接不了单的人。</p>
 
-<h3 id="sdp-22-3-5-派单流程与扩圈">3.5 派单流程与扩圈</h3>
+<h3 id="sdp-22-3-4-派单流程与原子锁定">3.4 派单流程与原子锁定</h3>
 
+<p>扩圈按 1km、3km、5km 逐级收紧，设次数与总时长上限，避免乘客长时间等待；每次扩圈只重新检索增量格子，不重跑全量排序。典型流程里先按起点取 9 宫格查 1km 内的 <code>IDLE</code> 司机，硬过滤车型、资质与心跳后软排序取 Top 20，逐个原子锁定 15 秒并推送邀约；有人接单则其余邀约取消，全部超时则释放并扩圈到 3km 继续。</p>
 <div class="mermaid">sequenceDiagram
   participant P as 乘客
   participant E as 派单引擎
@@ -328,9 +346,9 @@
   S--&gt;&gt;E: 锁定成功
   E-&gt;&gt;D: 推送邀约 15 秒有效
   D--&gt;&gt;E: 接单或拒单或超时释放</div>
-<p>扩圈按 1km、3km、5km 逐级收紧，设次数与总时长上限，避免乘客长时间等待；每次扩圈只重新检索增量格子，不重跑全量排序。典型流程里先按起点取 9 宫格查 1km 内的 <code>IDLE</code> 司机，硬过滤车型、资质与心跳后软排序取 Top 20，逐个原子锁定 15 秒并推送邀约；有人接单则其余邀约取消，全部超时则释放并扩圈到 3km 继续。步骤固定为算格、检索、硬过滤、软排序、原子锁定与推送、超时释放并派下一批，任一步失败都有明确的下一步：无结果扩格，过滤为空扩圈，锁定失败跳过。</p>
+<p>步骤固定为算格、检索、硬过滤、软排序、原子锁定与推送、超时释放并派下一批，任一步失败都有明确的下一步：无结果扩格，过滤为空扩圈，锁定失败跳过。派单前用分布式锁或原子条件更新把 <code>IDLE</code> 置为 <code>OFFERING</code>，绑定 <code>order_id</code>、<code>offer_token</code> 与 TTL，锁 TTL 应略大于业务超时，例如 15 秒加缓冲；也可以用到期回调或延迟消息做带 token 校验的释放。锁定失败立即跳过，不阻塞等待。</p>
 
-<h2 id="sdp-22-4-数据模型与接口-索引-状态机与原子锁定">4. 数据模型与接口：索引、状态机与原子锁定</h2>
+<h2 id="sdp-22-4-数据模型与接口-索引-状态机与安全释放">4. 数据模型与接口：索引、状态机与安全释放</h2>
 
 <h3 id="sdp-22-4-1-数据模型与存储分层">4.1 数据模型与存储分层</h3>
 
@@ -341,9 +359,9 @@
   <tbody>
       <tr><td>最新位置</td><td>Redis GEO 或内存网格</td><td>覆盖写、TTL</td></tr>
       <tr><td>司机状态</td><td>Redis 或数据库</td><td>status、version、expire_at</td></tr>
-      <tr><td>订单</td><td>MySQL</td><td>状态机加幂等键</td></tr>
-      <tr><td>匹配记录</td><td>MySQL 或日志</td><td>order_id 加 driver_id</td></tr>
-      <tr><td>轨迹</td><td>Kafka 到时序、列存、对象存储</td><td>分区、压缩</td></tr>
+      <tr><td>订单</td><td>关系库</td><td>状态机加幂等键</td></tr>
+      <tr><td>匹配记录</td><td>关系库或日志</td><td>order_id 加 driver_id</td></tr>
+      <tr><td>轨迹</td><td>消息队列到时序、列存、对象存储</td><td>分区、压缩</td></tr>
       <tr><td>地理围栏</td><td>内存或数据库</td><td>多边形与缓冲带</td></tr>
   </tbody>
 </table>
@@ -360,14 +378,14 @@
       <tr><td>QuadTree</td><td>递归四等分，按密度分裂</td><td>自适应密集与稀疏</td><td>重建与并发更新复杂</td></tr>
       <tr><td>H3</td><td>六边形分层网格</td><td>邻居距离一致、层级清晰</td><td>编码与库依赖</td></tr>
       <tr><td>S2</td><td>球面单元格分层</td><td>全球均匀、支持区域覆盖</td><td>实现复杂</td></tr>
-      <tr><td>Redis GEO</td><td>Geohash 加 ZSet</td><td>开箱即用、低延迟</td><td>大规模需分片</td></tr>
+      <tr><td>Redis GEO</td><td>Geohash 加有序集合</td><td>开箱即用、低延迟</td><td>大规模需分片</td></tr>
   </tbody>
 </table>
-<p>固定网格、实现简单选 Geohash；密度差异大、需要自适应选 QuadTree 或 H3，但要承担并发更新与重建成本。H3 的六边形邻接距离一致、层级清晰，适合多分辨率聚合；Redis GEO 底层是 Geohash 加 ZSet，规模上去后需要按城市或网格拆分。方案对比还包括 PostGIS 的完整空间能力与搜索引擎的 geo 能力，前者适合复杂几何查询，后者适合与 POI 搜索融合。</p>
+<p>固定网格、实现简单选 Geohash；密度差异大、需要自适应选 QuadTree 或 H3，但要承担并发更新与重建成本。H3 的六边形邻接距离一致、层级清晰，适合多分辨率聚合；Redis GEO 底层是 Geohash 加有序集合，规模上去后需要按城市或网格拆分。PostGIS 有完整空间能力，适合复杂几何查询；搜索引擎的 geo 能力适合与地点搜索融合。</p>
 
 <h3 id="sdp-22-4-3-司机与订单状态机">4.3 司机与订单状态机</h3>
 
-<p>订单状态依次为请求、匹配、接单、到达、行程中、完成或取消。司机状态为 <code>OFFLINE</code> 离线，与 <code>IDLE</code> 空闲互相转换，派单后进入 <code>OFFERING</code> 锁定，被接受后进入 <code>ACCEPTED</code>，开始行程进入 <code>ON_TRIP</code>，结束后回到 <code>IDLE</code>。司机与订单两侧都要状态机，司机锁成功不代表订单锁成功。</p>
+<p>订单状态依次为请求、匹配、接单、到达、行程中、完成或取消。司机状态为 <code>OFFLINE</code> 离线，与 <code>IDLE</code> 空闲互相转换，派单后进入 <code>OFFERING</code> 锁定，被接受后进入 <code>ACCEPTED</code>，开始行程进入 <code>ON_TRIP</code>，结束后回到 <code>IDLE</code>。司机与订单两侧都要状态机，司机锁成功不代表订单锁成功；条件更新不匹配就拒绝，状态机让误杀在状态层面无法发生。</p>
 <div class="mermaid">stateDiagram-v2
   [*] --&gt; OFFLINE
   OFFLINE --&gt; IDLE: 上线心跳
@@ -377,26 +395,11 @@
   OFFERING --&gt; IDLE: 拒单或超时释放
   ACCEPTED --&gt; ON_TRIP: 开始行程
   ON_TRIP --&gt; IDLE: 行程结束</div>
-<p>核心字段有五个：<code>status</code>、<code>active_order_id</code>、<code>offer_token</code>、<code>state_version</code> 与 <code>expire_at</code>。<code>offer_token</code> 每次邀约全局唯一，比 <code>order_id</code> 更细，能区分重试与跨轮次；<code>state_version</code> 单调递增，配合条件更新防止旧写覆盖新写。</p>
-<table>
-  <thead>
-    <tr><th scope="col">当前状态</th><th scope="col">事件</th><th scope="col">目标状态</th><th scope="col">前置校验</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>IDLE</td><td>派单锁定</td><td>OFFERING</td><td>当前为 IDLE 且未过期</td></tr>
-      <tr><td>OFFERING</td><td>司机接单</td><td>ACCEPTED</td><td><code>order_id</code> 与 token 匹配且未超时</td></tr>
-      <tr><td>OFFERING</td><td>司机拒单</td><td>IDLE</td><td><code>order_id</code> 与 token 匹配</td></tr>
-      <tr><td>OFFERING</td><td>超时释放</td><td>IDLE</td><td><code>order_id</code> 与 token 匹配且 now 不小于 <code>expire_at</code></td></tr>
-      <tr><td>ACCEPTED</td><td>开始行程</td><td>ON_TRIP</td><td><code>order_id</code> 匹配</td></tr>
-      <tr><td>ON_TRIP</td><td>行程结束</td><td>IDLE</td><td><code>order_id</code> 匹配</td></tr>
-  </tbody>
-</table>
-<p>状态机只允许表内跃迁，其余一律拒绝。这条规则让司机接单后又被释放这类事故在状态层面无法发生。</p>
+<p>核心字段有五个：<code>status</code>、<code>active_order_id</code>、<code>offer_token</code>、<code>state_version</code> 与 <code>expire_at</code>。<code>offer_token</code> 每次邀约全局唯一，比 <code>order_id</code> 更细，能区分重试与跨轮次；<code>state_version</code> 单调递增，配合条件更新防止旧写覆盖新写。释放或回退必须校验 <code>status == 'OFFERING' &amp;&amp; active_order_id == expected_order_id &amp;&amp; offer_token == expected_token &amp;&amp; now &gt;= expire_at</code>，再置 <code>IDLE</code>、清空字段、<code>state_version + 1</code>。</p>
 
-<h3 id="sdp-22-4-4-原子锁定与安全释放">4.4 原子锁定与安全释放</h3>
+<h3 id="sdp-22-4-4-原子锁定-安全释放与接口契约">4.4 原子锁定、安全释放与接口契约</h3>
 
-<p>派单前用分布式锁或原子条件更新把 <code>IDLE</code> 置为 <code>OFFERING</code>，绑定 <code>order_id</code>、<code>offer_token</code> 与 TTL，锁 TTL 应略大于业务超时，例如 15 秒加缓冲；也可以用到期回调或延迟消息做带 token 校验的释放。锁定失败立即跳过，不阻塞等待。禁止先查再改，<code>GET</code> 到 <code>IDLE</code> 再 <code>SET</code> <code>OFFERING</code> 在并发下必然一车多派，判断与写入必须合并成一次原子操作。</p>
-<p>释放或回退必须校验 <code>status == 'OFFERING' &amp;&amp; active_order_id == expected_order_id &amp;&amp; offer_token == expected_token &amp;&amp; now &gt;= expire_at</code>，再置 <code>IDLE</code>、清空字段、<code>state_version + 1</code>。数据库侧用条件更新，<code>affected_rows == 1</code> 才算释放成功，返回 0 说明归属已经转移，绝不能触碰新订单：</p>
+<p>数据库侧用条件更新，影响行数等于 1 才算释放成功，返回 0 说明归属已经转移，绝不能触碰新订单：</p>
 <pre><code class="language-text">UPDATE driver_dispatch_state
 SET status = 'IDLE', active_order_id = NULL, offer_token = NULL,
     state_version = state_version + 1, updated_at = NOW()
@@ -418,135 +421,101 @@ if status == 'OFFERING' and order == ARGV[1]
   return 1
 end
 return 0</code></pre>
-<p>定时巡检 <code>status = 'OFFERING'</code> 且 <code>expire_at &lt; now - 宽限期</code> 的记录，执行带条件校验的安全回收。索引与真实状态允许秒级延迟，派单前仍读权威状态，索引只负责缩小范围，最终能不能派以状态存储为准。</p>
+<p>定时巡检 <code>status = 'OFFERING'</code> 且 <code>expire_at &lt; now - 宽限期</code> 的记录，执行带条件校验的安全回收。索引与真实状态允许秒级延迟，派单前仍读权威状态，索引只负责缩小范围，最终能不能派以状态存储为准。接单、拒单、取消与超时释放全部走同一套条件更新与 Lua，不设绕过状态机的快捷接口。</p>
 
 <h2 id="sdp-22-5-方案取舍与兜底-锁司机还是锁订单">5. 方案取舍与兜底：锁司机还是锁订单</h2>
 
 <h3 id="sdp-22-5-1-常见竞态与抢单失败回滚">5.1 常见竞态与抢单失败回滚</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">竞态</th><th scope="col">场景</th><th scope="col">处理</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>接单与超时释放</td><td>两条请求竞争同一状态</td><td>原子操作只有一个成功</td></tr>
-      <tr><td>多司机抢同一订单</td><td>司机都锁成功</td><td>订单侧状态机加 version，失败回滚</td></tr>
-      <tr><td>网络重传与乱序</td><td>旧请求后到</td><td>token 一次性加 version 单调</td></tr>
-      <tr><td>释放误杀</td><td>旧释放踢掉新邀约</td><td>token 与 <code>order_id</code> 全匹配</td></tr>
-      <tr><td>幽灵司机</td><td>司机已离线仍在索引</td><td>心跳 TTL 加超时清理</td></tr>
-  </tbody>
-</table>
-<p>接单先成功时，释放会因 <code>status != OFFERING</code> 失败；释放先成功时，接单会因 token 失效返回邀约已过期。两种结果由同一次原子校验决定，不需要额外协调。竞态仍然存在，但只会产生一种结果。</p>
-<p>司机锁定成功后要原子抢订单，订单已被抢走则带 token 回滚司机状态，避免空锁。误杀发生在回滚与新邀约交错时：司机 D1 抢订单 O1 预锁，状态处于 <code>GRABBING</code> 或 <code>OFFERING</code>，<code>grab_token = G1</code>；O1 被抢走准备回滚时，派单引擎把 O2 派给 D1，写入 <code>order_id = O2</code>、<code>offer_token = T2</code>。回滚若只执行 <code>SET status = IDLE</code> 或 <code>DEL lock</code>，就会误杀 O2。</p>
+<p>接单先成功时，释放会因 <code>status != OFFERING</code> 失败；释放先成功时，接单会因 token 失效返回邀约已过期。两种结果由同一次原子校验决定，不需要额外协调。竞态仍然存在，但只会产生一种结果。网络重传靠 token 一次性与 version 单调挡住，幽灵司机靠心跳 TTL 与超时清理移出索引，旧点覆盖靠 <code>report_ts</code> 比较挡住。</p>
+<p>司机锁定成功后要原子抢订单，订单已被抢走则带 token 回滚司机状态，避免空锁。误杀发生在回滚与新邀约交错时：司机 D1 抢订单 O1 预锁，状态处于 <code>GRABBING</code> 或 <code>OFFERING</code>，<code>grab_token = G1</code>；O1 被抢走准备回滚时，派单引擎把 O2 派给 D1，写入 <code>order_id = O2</code>、<code>offer_token = T2</code>。回滚若只执行 <code>SET status = IDLE</code> 或删除锁，就会误杀 O2。</p>
 <p>每次锁定生成唯一 token，与 <code>order_id</code>、<code>state_version</code> 绑定；回滚必须全量匹配，不匹配直接跳过。抢单失败后在同步路径立即执行 Lua 或 CAS 条件回滚，条件为 <code>status IN ('GRABBING','OFFERING') AND active_order_id = O1 AND token = G1</code>，成功才置 <code>IDLE</code> 并 <code>state_version + 1</code>，不要等 TTL 自然过期。抢单预锁设 3 到 5 秒短 TTL，防进程崩溃后司机永久卡在 <code>GRABBING</code>；同步回滚失败时投递带 <code>order_id</code> 与 token 的补偿事件重试，消费端同样做原子条件校验。司机 App 重连后主动拉取服务端权威状态。</p>
+<div class="mermaid">flowchart TD
+  A["D1 抢 O1 预锁完成"] --&gt; B{"订单 O1 抢占结果"}
+  B --&gt;|成功| C["司机状态转 ACCEPTED"]
+  B --&gt;|失败| D["O1 被抢走 需要回滚"]
+  D --&gt; E{"回滚时状态仍为 O1 与 G1"}
+  E --&gt;|是| F["条件更新回 IDLE 版本加一"]
+  E --&gt;|否| G["跳过 不碰新邀约 O2"]
+  F --&gt; H["失败则投递补偿事件 带 token 重试"]
+  G --&gt; H</div>
 
 <h3 id="sdp-22-5-2-先锁司机与先抢订单">5.2 先锁司机与先抢订单</h3>
 
 <p>两种顺序都可行，取舍在并发压力落点。先锁司机再抢订单，同一司机不会并发抢多单，抢单失败必须回滚，回滚失败要靠带 token 的超时或兜底回收。先原子抢订单，抢中后再锁司机或置 <code>ACCEPTED</code>，订单已被抢走时司机状态根本不进入锁定，少一次状态跃迁与回滚竞争。工程上常用订单原子抢占为主加司机轻量防重锁。</p>
-<p>选择依据看两边并发：订单并发远高于司机并发时优先锁订单；司机状态复杂，例如多端、多平台时优先锁司机。压力放在哪一侧，就优先把那一侧的归属收成一次原子操作。</p>
+<p>选择依据看两边并发：订单并发远高于司机并发时优先锁订单；司机状态复杂，例如多端、多平台时优先锁司机。压力放在哪一侧，就优先把那一侧的归属收成一次原子操作。无论选哪种顺序，释放与回滚都必须带完整凭据，不能为了少一次校验省略条件。</p>
 
-<h3 id="sdp-22-5-3-故障矩阵与降级">5.3 故障矩阵与降级</h3>
+<h3 id="sdp-22-5-3-降级矩阵-护栏与观测">5.3 降级矩阵、护栏与观测</h3>
 
 <p>降级可以牺牲检索精度、候选数量、上报频率与轨迹完整度，锁定的原子性与释放的凭据校验不能牺牲。这两条一旦降级，一车多单会立刻回来。</p>
 <table>
   <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+    <tr><th scope="col">依赖或环节</th><th scope="col">故障或压力</th><th scope="col">系统动作</th><th scope="col">用户可见表现</th></tr>
   </thead>
   <tbody>
-      <tr><td>位置接入</td><td>过载</td><td>采样或降频</td><td>拉长上报间隔</td></tr>
-      <tr><td>空间索引</td><td>故障</td><td>降级</td><td>只用本地缓存或缩小半径</td></tr>
-      <tr><td>派单引擎</td><td>过载</td><td>限流</td><td>减少单轮邀约并退避</td></tr>
-      <tr><td>订单服务</td><td>故障</td><td>熔断</td><td>排队提示、暂停下单</td></tr>
-      <tr><td>推送</td><td>拥塞</td><td>降级</td><td>批量邀约、延长 TTL</td></tr>
-      <tr><td>轨迹流</td><td>积压</td><td>缓冲</td><td>本地暂存、削峰</td></tr>
+      <tr><td>位置接入</td><td>过载</td><td>采样或降频</td><td>上报间隔拉长，位置略旧</td></tr>
+      <tr><td>空间索引</td><td>故障</td><td>只用本地缓存或缩小半径</td><td>候选变少、派单变慢</td></tr>
+      <tr><td>派单引擎</td><td>过载</td><td>限流，减少单轮邀约并退避</td><td>派单等待变长</td></tr>
+      <tr><td>订单服务</td><td>故障</td><td>熔断排队，暂停下单</td><td>暂时无法下单</td></tr>
+      <tr><td>推送</td><td>拥塞</td><td>批量邀约、延长 TTL</td><td>邀约到达变慢</td></tr>
+      <tr><td>轨迹流</td><td>积压</td><td>本地暂存、削峰</td><td>计费与回放延迟</td></tr>
   </tbody>
 </table>
-<p>常见故障都有明确的落点：索引集群故障时无法检索，退回本地缓存与更小范围；派单过载时限流并减少邀约；状态存储故障时熔断下单，恢复后对账；推送失败重推或改派下一位；轨迹流积压用本地缓冲削峰；网关故障让司机重连其他节点并补报。</p>
+<p>护栏分五层：位置侧比较 <code>report_ts</code>、心跳 TTL 与幽灵清理；检索侧 9 宫格、Haversine 球面距离与扩圈上限；锁定侧单次原子 CAS 或 Lua，绑定 <code>order_id</code> 与 <code>offer_token</code>；释放侧四条件全匹配与定时巡检；回滚侧短 TTL、条件回滚与补偿事件。观测统一事件带 <code>trace_id</code>、<code>driver_id</code>、<code>passenger_id</code>、<code>order_id</code>、<code>offer_token</code>、<code>city_id</code>、<code>geohash</code>、<code>report_ts</code>、<code>index_latency_ms</code>、<code>search_radius_m</code>、<code>candidates</code>、<code>state_from</code>、<code>state_to</code>、<code>state_version</code>、<code>reason_code</code> 与 <code>degraded</code>；原因码按 <code>LOC_</code>、<code>OFFER_</code>、<code>STATE_</code>、<code>DISPATCH_</code> 前缀分组。同一 <code>driver_id</code> 在 <code>state_version</code> 相同的情况下出现两次锁定记录，说明锁定不原子；<code>state.conflict</code> 的计数直接反映竞态频率。</p>
 
 <h3 id="sdp-22-5-4-隐私安全与典型场景">5.4 隐私安全与典型场景</h3>
 
-<p>位置模糊化到约 500m 网格，只对授权方可见；轨迹查询需要用户授权与审计，保留期限到期删除或脱敏；设备与轨迹做合理性校验，防 GPS 伪造与刷单。热点区域按单格司机基数与检索耗时拆分分片或细化网格，心跳 TTL 过期即从索引移出，清理幽灵司机。</p>
+<p>位置模糊化到约 500m 网格，只对授权方可见；轨迹查询需要用户授权与审计，保留期限到期删除或脱敏；设备与轨迹做合理性校验，防定位伪造与刷单。热点区域按单格司机基数与检索耗时拆分分片或细化网格，心跳 TTL 过期即从索引移出，清理幽灵司机。</p>
 <table>
   <thead>
     <tr><th scope="col">场景</th><th scope="col">现象</th><th scope="col">定位与处置</th></tr>
   </thead>
   <tbody>
-      <tr><td>一车多单</td><td>同一司机两个进行中订单</td><td>查询与写入非原子，改 Lua 或 CAS 原子锁定加订单侧 version</td></tr>
-      <tr><td>超时释放误杀</td><td>司机接新单后被置空闲</td><td>旧释放只按 <code>driver_id</code>，改四条件全匹配并计数巡检</td></tr>
-      <tr><td>热点检索慢</td><td>商圈附近查询 P99 超过 500ms</td><td>单格司机过多，细化网格、限制候选、拆分分片</td></tr>
-      <tr><td>位置倒退</td><td>车辆在索引里来回跳</td><td>乱序上报直接覆盖，改 <code>report_ts</code> 比较丢弃旧点</td></tr>
+      <tr><td>一车多单</td><td>同一司机两个进行中订单</td><td>查询与写入非原子；改 Lua 或 CAS 原子锁定加订单侧 version</td></tr>
+      <tr><td>超时释放误杀</td><td>司机接新单后被置空闲</td><td>旧释放只按司机清零；改四条件全匹配并巡检</td></tr>
+      <tr><td>热点检索慢</td><td>商圈附近检索 P99 飙升</td><td>单格司机过多；细化网格、限制候选、拆片</td></tr>
+      <tr><td>位置倒退</td><td>车辆在索引里来回跳</td><td>乱序上报直接覆盖；改 <code>report_ts</code> 比较丢弃旧点</td></tr>
   </tbody>
 </table>
 
 <h2 id="sdp-22-6-演进路线与验收-位置写入先于订单量增长">6. 演进路线与验收：位置写入先于订单量增长</h2>
 
-<h3 id="sdp-22-6-1-演进路线与扩容十倍">6.1 演进路线与扩容十倍</h3>
+<h3 id="sdp-22-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
+<p>演进从关系库范围查询起步，数据增长后引入 Geohash 加 9 宫格；上报频率上升后把最新位置放进内存索引或 Redis GEO；第一次出现一车多单时建立状态机与原子锁定；规模扩张后按城市或网格分片；体验要求提高时引入多分辨率索引与预测。L3 的触发条件很具体：第一次出现一车多单。在那之前先查再改可能够用，在那之后任何不原子的写法都是定时炸弹。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-incident-layers.svg" alt="派单事故：位置可以旧，归属一次都不能错" loading="lazy"><figcaption>派单事故：位置可以旧，归属一次都不能错</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-write-geohash.svg" alt="位置接入与附近检索：防倒退、9 宫格与逐圈扩圈" loading="lazy"><figcaption>位置接入与附近检索：防倒退、9 宫格与逐圈扩圈</figcaption></figure>
+<p>量化阈值写成五条：单分片位置写入 QPS 超过额定 70% 时扩分片或细化网格；附近检索 P99 超过 100ms 时查候选数与热点格；锁定冲突率持续高于 1% 时查抢单并发与重试；超时释放误杀或空锁出现一次即触发复盘；位置新鲜度 P99 超过 5 秒时检查长连接与上报间隔。阈值要在压测里校准，不能等事故后再拍数字。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-dispatch-lock.svg" alt="派单主链路：检索缩小范围，原子锁定定归属" loading="lazy"><figcaption>派单主链路：检索缩小范围，原子锁定定归属</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-driver-state.svg" alt="司机状态机：只允许表内跃迁" loading="lazy"><figcaption>司机状态机：只允许表内跃迁</figcaption></figure>
+
+<h3 id="sdp-22-6-2-十倍扩容的失效顺序">6.2 十倍扩容的失效顺序</h3>
+
+<p>规模放大十倍时，先坏的是位置写入与热点网格：处理延迟上升、单分片过载，用长连接批量、压缩与细化拆片应对；随后是派单引擎的尖峰排队，扩大邀约批次与限流退避；再往后是状态存储锁冲突、轨迹存储写入与推送积压。按订单量做容量规划会得到相反的顺序，位置上报 QPS 是订单量的几十倍，扩容压力主要来自那 66.6 万 QPS 的覆盖写。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-safe-release.svg" alt="安全释放与回滚：四条件全匹配，旧释放不误杀新单" loading="lazy"><figcaption>安全释放与回滚：四条件全匹配，旧释放不误杀新单</figcaption></figure>
+<p>每波失效都要有监控指标与演练脚本：写入看上报 QPS、处理延迟与丢弃率；索引看活跃司机数与热点格大小；检索看 P99 与候选数；派单看成功率、接单时长与重复率；状态看冲突数、误杀数、幽灵数与轨迹缺口。重复派单与误杀新单属于一票否决指标，出现一次就要复盘。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/22-evolution-roadmap.svg" alt="派单系统从 L0 到 L5 的演进路线" loading="lazy"><figcaption>派单系统从 L0 到 L5 的演进路线</figcaption></figure>
+
+<h3 id="sdp-22-6-3-验收与一页纸速查">6.3 验收与一页纸速查</h3>
+
+<p>压测覆盖百万连接上报、商圈热点检索、单城派单尖峰、抢单并发、状态存储故障切换、定位伪造与刷单演练，重点放在抢单并发，一车多单只在并发窗口里出现，单请求压测测不出来。每月把争议订单与超时释放竞态做成回归用例，演练分片拆分与索引故障切换。上线逐项核对：比较 <code>report_ts</code> 防旧点覆盖；附近查询取 9 宫格并算真实球面距离；派单是单次原子操作；锁定绑定 <code>order_id</code> 与 <code>offer_token</code>；释放四条件全匹配；有超时巡检与安全回收；抢单失败同步回滚并带补偿；按城市或网格分片；幽灵司机有 TTL 清理。</p>
 <table>
   <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>关系库范围查询</td><td>起步</td><td>经纬度索引</td></tr>
-      <tr><td>L1</td><td>Geohash 加 9 宫格</td><td>数据增长</td><td>前缀检索</td></tr>
-      <tr><td>L2</td><td>内存索引或 Redis GEO</td><td>高频写</td><td>覆盖写</td></tr>
-      <tr><td>L3</td><td>状态机加原子锁定</td><td>第一次一车多单</td><td>CAS 与 token</td></tr>
-      <tr><td>L4</td><td>分城市分片</td><td>规模扩张</td><td>路由与热点治理</td></tr>
-      <tr><td>L5</td><td>多分辨率索引加预测</td><td>体验要求</td><td>H3 或 S2、ETA 模型</td></tr>
-  </tbody>
-</table>
-<p>L3 的触发条件很具体：第一次出现一车多单。在那之前先查再改可能够用，在那之后任何不原子的写法都是定时炸弹。涨十倍时先坏的是位置写入与热点网格，处理延迟上升、单分片过载，用批量分片压缩与细化拆片应对；随后是派单引擎的尖峰排队，再往后是状态存储锁冲突、轨迹存储写入与推送积压。按订单量做容量规划会得到不同顺序，位置上报 QPS 是订单量的几十倍，扩容压力主要来自那 66.6 万 QPS 的覆盖写。</p>
-
-<h3 id="sdp-22-6-2-观测-压测与验收">6.2 观测、压测与验收</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>写入</td><td>上报 QPS、处理延迟、丢弃率</td></tr>
-      <tr><td>索引</td><td>活跃司机数、热点格大小</td></tr>
-      <tr><td>检索</td><td>附近检索 P99、候选数</td></tr>
-      <tr><td>派单</td><td>成功率、接单时长、重复率</td></tr>
-      <tr><td>状态</td><td>冲突数、误杀数、幽灵数、轨迹缺口</td></tr>
-  </tbody>
-</table>
-<p>统一事件字段带上 <code>trace_id</code>、<code>driver_id</code>、<code>passenger_id</code>、<code>order_id</code>、<code>offer_token</code>、<code>city_id</code>、<code>geohash</code>、<code>report_ts</code>、<code>index_latency_ms</code>、<code>search_radius_m</code>、<code>candidates</code>、<code>top_n</code>、<code>state_from</code>、<code>state_to</code>、<code>state_version</code>、<code>reason_code</code> 与 <code>degraded</code>。事件按上报、检索、派单、状态、轨迹分阶段记录，原因码用 <code>LOC_</code>、<code>OFFER_</code>、<code>STATE_</code>、<code>DISPATCH_</code> 前缀分组。一车多单排障时看两条记录：同一个 <code>driver_id</code> 在 <code>state_version</code> 相同的情况下出现两次 <code>offer.locked</code>，说明锁定不原子；<code>state.conflict</code> 的计数直接反映竞态频率。</p>
-<p>压测覆盖百万连接上报、商圈热点检索、单城派单尖峰、抢单并发、状态存储故障切换、GPS 伪造与刷单演练，重点放在抢单并发，一车多单只在并发窗口里出现，单请求压测测不出来。每月把争议订单与超时释放竞态做成回归用例，演练分片拆分与索引故障切换。</p>
-<p>上线验收逐项核对：比较 <code>report_ts</code> 防旧点覆盖；附近查询取 9 宫格并算真实球面距离；派单是单次原子操作；锁定绑定 <code>order_id</code> 与 <code>offer_token</code>；释放四条件全匹配；有超时巡检与安全回收；抢单失败同步回滚并带补偿；按城市或网格分片；幽灵司机有 TTL 清理；压测覆盖百万上报与派单尖峰。</p>
-
-<h3 id="sdp-22-6-3-一页纸速查">6.3 一页纸速查</h3>
-
-<table>
-  <thead>
-    <tr><th scope="col">主题</th><th scope="col">做法</th><th scope="col">底线</th></tr>
+    <tr><th scope="col">主题</th><th scope="col">关键做法</th><th scope="col">底线</th></tr>
   </thead>
   <tbody>
       <tr><td>位置写入</td><td>长连接批量上报，<code>report_ts</code> 单调校验后覆盖写</td><td>只留最新位置，不写关系库</td></tr>
       <tr><td>附近检索</td><td>Geohash 粗筛加 9 宫格，Haversine 精算</td><td>1km 到 3km 到 5km 扩圈，硬过滤前置</td></tr>
       <tr><td>归属凭据</td><td><code>order_id</code>、<code>offer_token</code>、<code>state_version</code>、<code>expire_at</code></td><td>锁定一次原子完成，释放四条件全匹配</td></tr>
       <tr><td>状态机</td><td>司机与订单双侧状态机，只允许表内跃迁</td><td>抢单失败同步回滚，补偿事件重试</td></tr>
-      <tr><td>轨迹与隐私</td><td>Kafka 异步落库，位置模糊化与授权审计</td><td>最近位置可丢，历史轨迹要完整</td></tr>
+      <tr><td>轨迹与隐私</td><td>消息队列异步落库，位置模糊化与授权审计</td><td>最近位置可丢，历史轨迹要完整</td></tr>
       <tr><td>热点与扩容</td><td>细分网格、按城市拆分片、心跳 TTL 清理</td><td>先扩容写入与热点网格</td></tr>
   </tbody>
 </table>
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>索引集群故障</td><td>无法检索</td><td>本地缓存加缩小范围</td></tr>
-      <tr><td>派单引擎过载</td><td>派单变慢</td><td>限流、减少邀约</td></tr>
-      <tr><td>状态存储故障</td><td>无法锁定</td><td>熔断下单，恢复后对账</td></tr>
-      <tr><td>轨迹流积压</td><td>计费延迟</td><td>本地缓冲、削峰</td></tr>
-  </tbody>
-</table>
-<blockquote>
-  <p>如果重新设计这套派单系统，你会先补锁定的原子性，还是先把释放的凭据体系建全？你遇到过最难解释的一次订单归属错误，是锁定窗口、回滚交错还是迟到释放造成的？</p>
-</blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-22-1-业务场景与边界-百万司机的位置与派单">1. 业务场景与边界：百万司机的位置与派单</a><a class="reading-toc-link level-2" href="#sdp-22-2-核心矛盾与容量-高频覆盖写与归属强一致">2. 核心矛盾与容量：高频覆盖写与归属强一致</a><a class="reading-toc-link level-2" href="#sdp-22-3-系统架构与链路-位置接入与派单原子锁定">3. 系统架构与链路：位置接入与派单原子锁定</a><a class="reading-toc-link level-2" href="#sdp-22-4-数据模型与接口-索引-状态机与原子锁定">4. 数据模型与接口：索引、状态机与原子锁定</a><a class="reading-toc-link level-2" href="#sdp-22-5-方案取舍与兜底-锁司机还是锁订单">5. 方案取舍与兜底：锁司机还是锁订单</a><a class="reading-toc-link level-2" href="#sdp-22-6-演进路线与验收-位置写入先于订单量增长">6. 演进路线与验收：位置写入先于订单量增长</a></nav></details></aside>
+<p>一页纸速查压成几句：位置可以旧、可以丢，不能倒流；覆盖写划上 <code>report_ts</code> 比较，旧包丢弃。附近检索 9 宫格粗筛加球面距离，硬过滤前置，按 1km、3km、5km 扩圈。归属凭据四件套 <code>order_id</code>、<code>offer_token</code>、<code>state_version</code>、<code>expire_at</code>，锁定一次原子完成，释放四条件全匹配。抢单失败带 token 同步回滚，回滚不匹配就跳过；收益先花在位置写入与热点网格上。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-22-1-业务场景与边界-百万司机的位置与派单">1. 业务场景与边界：百万司机的位置与派单</a><a class="reading-toc-link level-2" href="#sdp-22-2-核心矛盾与容量-高频覆盖写与归属强一致">2. 核心矛盾与容量：高频覆盖写与归属强一致</a><a class="reading-toc-link level-2" href="#sdp-22-3-系统架构与链路-位置接入与派单原子锁定">3. 系统架构与链路：位置接入与派单原子锁定</a><a class="reading-toc-link level-2" href="#sdp-22-4-数据模型与接口-索引-状态机与安全释放">4. 数据模型与接口：索引、状态机与安全释放</a><a class="reading-toc-link level-2" href="#sdp-22-5-方案取舍与兜底-锁司机还是锁订单">5. 方案取舍与兜底：锁司机还是锁订单</a><a class="reading-toc-link level-2" href="#sdp-22-6-演进路线与验收-位置写入先于订单量增长">6. 演进路线与验收：位置写入先于订单量增长</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-practice-21-video-streaming/"><small>← 上一篇</small><span>视频流媒体的转码与 ABR</span></a></div><div><a href="/2026/12/31/system-design-practice-23-model-inference/"><small>下一篇 →</small><span>用 KV Cache 扛住模型推理</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-practice-21-video-streaming/"><small>← 上一篇</small><span>设计视频流媒体的转码、切片与缓存分发</span></a></div><div><a href="/2026/12/31/system-design-practice-23-model-inference/"><small>下一篇 →</small><span>设计模型推理服务的显存、批处理与缓存</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

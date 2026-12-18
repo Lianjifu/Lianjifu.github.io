@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算系统 16 · 走进 MapReduce 的 Shuffle | 系统设计实战手记</title>
+  <title>存储与计算系统 16 · 设计批处理框架的 Shuffle 与原子提交 | 系统设计实战手记</title>
   <meta name="description" content="10TB 输入切成约 8 万个 Map、2000 个 Reduce，三个 Reduce 卡在 99% 六个小时；批处理框架的难点落在 Shuffle 倾斜、任务重试与输出原子提交。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算系统 16 · 走进 MapReduce 的 Shuffle">
+  <meta property="og:title" content="存储与计算系统 16 · 设计批处理框架的 Shuffle 与原子提交">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-16-mapreduce/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="10TB 输入切成约 8 万个 Map、2000 个 Reduce，三个 Reduce 卡在 99% 六个小时；批处理框架的难点落在 Shuffle 倾斜、任务重试与输出原子提交。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">存储与计算系统 16 ·</span>
-      <h1 class="post-title" itemprop="name headline">走进 MapReduce 的 Shuffle</h1>
+      <h1 class="post-title" itemprop="name headline">设计批处理框架的 Shuffle 与原子提交</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -214,7 +214,7 @@
 
 <h2 id="sdp-16-1-业务场景与边界-10tb-日志的批处理作业">1. 业务场景与边界：10TB 日志的批处理作业</h2>
 
-<h3 id="sdp-16-1-1-业务场景与规模">1.1 业务场景与规模</h3>
+<h3 id="sdp-16-1-1-事故现场与业务规模">1.1 事故现场与业务规模</h3>
 
 <p>数据平台每天执行大量离线清洗、聚合与 ETL 作业，输入存放在 HDFS、GFS 或对象存储里，以 Parquet 或 ORC 等可切分格式为主。单个典型作业读取 10TB 日志，做过滤、按维度聚合后写回结果表；平台每天处理 500TB，集群 2000 个节点，作业必须稳定跑完、失败可重跑、输出可被下游信任。</p>
 <table>
@@ -233,26 +233,23 @@
       <tr><td>热点 key 占比</td><td>要求小于 1%</td></tr>
   </tbody>
 </table>
+<p>那次作业在第 110 分钟只剩三个 Reduce 亮红灯，一直亮到第 6 个小时：输入是均值的上百倍，其中一个还因为本地磁盘写满失败重跑。同一个月还有一次输出事故：Reduce 重试直接写正式目录，下游读到两遍数据，报表多算了一天。两件事都发生在「上千个任务跑在廉价机器上」这个前提里，单看 map 和 reduce 函数本身发现不了。</p>
 
 <h3 id="sdp-16-1-2-目标-slo-与非目标">1.2 目标、SLO 与非目标</h3>
 
 <p>日批作业按时完成率 99%，单作业失败重试后成功率 99.9%，倾斜任务占比小于 1%，输出校验通过率 100%。按时完成率按 SLA 截止时间统计；倾斜任务占比按耗时超过同阶段中位数固定倍数的任务数计算；输出校验包含行数与关键指标断言。</p>
 <p>非目标包括交互式查询、亚秒级实时计算、跨作业事务、复杂 DAG 优化器与多轮迭代图计算。系统边界内是分片、调度、Shuffle、容错、推测执行、Partitioner 与 Combiner、作业监控与历史；底层文件系统实现、集群硬件与网络、业务语义正确性、上层 SQL 引擎在边界外。硬约束是计算与存储分离、节点随时故障、任务可能被同一份输入重复执行、输出目录必须一次性可见。</p>
 
-<h3 id="sdp-16-1-3-上线后改不动的决策">1.3 上线后改不动的决策</h3>
+<h3 id="sdp-16-1-3-不可逆决策与边界">1.3 不可逆决策与边界</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">为什么改不动</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>阶段之间落盘形成 barrier</td><td>容错、重试与 Master 恢复都建立在可重放的中间结果上</td><td>去掉落盘要重做血统与内存调度，迭代场景应换引擎</td></tr>
-      <tr><td>Split 对齐底层 Block，计算向数据移动</td><td>调度器、本地性等待与容错重跑都按 Split 粒度设计</td><td>改调度粒度会影响本地性与重跑成本</td></tr>
-      <tr><td>分区函数决定 key 去哪个 Reduce</td><td>作业语义与输出目录布局依赖分区结果</td><td>改分区策略会改变聚合结果分布</td></tr>
-      <tr><td>输出走临时目录并原子提交</td><td>下游可见性与重跑正确性依赖提交协议</td><td>改成直写正式目录会让重试污染结果</td></tr>
-      <tr><td>任务的失败与慢节点通过重试加推测执行处理</td><td>框架假设节点廉价且任务幂等</td><td>改成事务式执行要引入额外协调</td></tr>
-  </tbody>
-</table>
+<p>下面五项一旦定下，后面的容错、重试与输出协议都围绕它们展开：</p>
+<ol>
+<li><strong>阶段之间落盘形成 barrier</strong>：容错、重试与 Master 恢复都建立在可重放的中间结果上；去掉落盘要重做血统与内存调度，迭代场景应换引擎。</li>
+<li><strong>Split 对齐底层 Block，计算向数据移动</strong>：调度器、本地性等待与容错重跑都按 Split 粒度设计；改调度粒度会影响本地性与重跑成本。</li>
+<li><strong>分区函数决定 key 去哪个 Reduce</strong>：作业语义与输出目录布局依赖分区结果；改分区策略会改变聚合结果分布。</li>
+<li><strong>输出走临时目录并原子提交</strong>：下游可见性与重跑正确性依赖提交协议；改成直写正式目录会让重试污染结果。</li>
+<li><strong>任务的失败与慢节点通过重试加推测执行处理</strong>：框架假设节点廉价且任务幂等；改成事务式执行要引入额外协调。</li>
+</ol>
 
 <h2 id="sdp-16-2-核心矛盾与容量-shuffle-是最大一笔账">2. 核心矛盾与容量：Shuffle 是最大一笔账</h2>
 
@@ -273,29 +270,22 @@
       <tr><td>热点 key 占比</td><td>抽样 Top-K 统计</td><td>要求小于 1%</td></tr>
   </tbody>
 </table>
-<table>
-  <thead>
-    <tr><th scope="col">放大项</th><th scope="col">来源</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Shuffle 放大</td><td>中间数据按 key 全量重分布并落盘</td><td>网络与本地磁盘压力最大</td></tr>
-      <tr><td>倾斜放大</td><td>单个热点 key 压垮一个 Reducer</td><td>长尾任务拖垮整个作业</td></tr>
-      <tr><td>重试放大</td><td>慢节点触发重跑，重复计算与 IO</td><td>资源浪费、时长翻倍</td></tr>
-      <tr><td>小文件放大</td><td>海量小文件推高 Map 数</td><td>调度开销超过计算本身</td></tr>
-  </tbody>
-</table>
 <p>10TB 输入并不等于 10TB Shuffle。按 1.5 倍中间膨胀再按 0.5 压缩，Shuffle 落盘约 7.5TB，单 Reduce 平均拉取 3.75GB，8 万个 Map 在 2000 并行槽位下要跑 40 轮。扩容十倍先坏 Shuffle，再坏倾斜；第一刀落在 Combiner、压缩与提前过滤上，加机器只能延后瓶颈。Map 端把输出先写环形缓冲区，达到阈值后按 <code>hash(key) % R</code> 分区、按 key 排序并溢写到本地磁盘；缓冲区阈值、溢写次数与合并因子直接决定 Map 端磁盘 IO。溢写文件过多时先合并再交给 Reduce 拉取，否则拉取阶段会被大量小文件拖慢。</p>
+<p>三笔主要放大决定了作业成本：Shuffle 放大来自中间数据按 key 全量重分布并落盘，网络与本地磁盘压力最大；倾斜放大来自单个热点 key 压垮一个 Reducer，长尾任务拖垮整个作业；重试放大来自慢节点触发重跑，重复计算与 IO 让资源浪费、时长翻倍；此外，海量小文件会推高 Map 数，让小文件放大变成调度开销超过计算本身。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-shuffle-capacity.svg" alt="10TB 日志的容量账：15TB 中间数据、7.5TB Shuffle、3.75GB 单 Reduce 与 40 轮" loading="lazy"><figcaption>10TB 日志的容量账：15TB 中间数据、7.5TB Shuffle、3.75GB 单 Reduce 与 40 轮</figcaption></figure>
 
 <h3 id="sdp-16-2-2-第一版假设与证伪">2.2 第一版假设与证伪</h3>
 
-<p><strong>Shuffle 不是这个量级的主要瓶颈。</strong> 按容量账，中间数据约 15TB、Shuffle 落盘约 7.5TB、单 Reduce 拉取约 3.75GB，Shuffle 是全链路最贵的一段；压缩、Combiner 与过滤要在写作业时就配好。</p>
-<p><strong>作业慢是算力不足，加机器、加 Reducer 就能解决。</strong> 对比 Task 最大耗时与中位数、抽样 Top-K key 后，少数 Task 输入是均值的几十上百倍，根因是热点 key。某个渠道的日志占全量 40%，同渠道记录全部哈希到同一个 Reducer，三个 Reduce 卡在 99%，其余 1997 个早已空闲；加 Reducer 只会让空闲的更多。</p>
-<p><strong>均匀分片就能保证没有倾斜。</strong> Map 端倾斜来自不可切分压缩文件与小文件过多：一批 gzip 文件不可切分，一个 Map 要读 8GB，跑了一个多小时；一堆几百 KB 的小文件把 Map 数从 8 万推到 30 万，调度开销比计算还大。大表 Join 大表时双方都有热点 key，标准哈希分区会让 Shuffle 爆炸。</p>
-<p><strong>重试不会影响结果，幂等是下游的事。</strong> Reduce 重试直接写正式目录，同一批结果写了两遍，下游没有行数校验，报表多算一天。输出必须写临时目录、成功后原子提交。</p>
+<ul>
+<li><strong>Shuffle 不是这个量级的主要瓶颈</strong>：按容量账，中间数据约 15TB、Shuffle 落盘约 7.5TB、单 Reduce 拉取约 3.75GB，Shuffle 是全链路最贵的一段；压缩、Combiner 与过滤要在写作业时就配好。</li>
+<li><strong>作业慢是算力不足，加机器、加 Reducer 就能解决</strong>：对比 Task 最大耗时与中位数、抽样 Top-K key 后，少数 Task 输入是均值的几十上百倍，根因是热点 key。某个渠道的日志占全量 40%，同渠道记录全部哈希到同一个 Reducer，三个 Reduce 卡在 99%，其余 1997 个早已空闲；加 Reducer 只会让空闲的更多。</li>
+<li><strong>均匀分片就能保证没有倾斜</strong>：Map 端倾斜来自不可切分压缩文件与小文件过多：一批 gzip 文件不可切分，一个 Map 要读 8GB，跑了一个多小时；一堆几百 KB 的小文件把 Map 数从 8 万推到 30 万，调度开销比计算还大。大表 Join 大表时双方都有热点 key，标准哈希分区会让 Shuffle 爆炸。</li>
+<li><strong>重试不会影响结果，幂等是下游的事</strong>：Reduce 重试直接写正式目录，同一批结果写了两遍，下游没有行数校验，报表多算一天；输出必须写临时目录、成功后原子提交。</li>
+</ul>
 
 <h2 id="sdp-16-3-系统架构与链路-split-map-shuffle-reduce-与提交">3. 系统架构与链路：Split、Map、Shuffle、Reduce 与提交</h2>
 
-<h3 id="sdp-16-3-1-服务边界与同步异步">3.1 服务边界与同步异步</h3>
+<h3 id="sdp-16-3-1-服务边界与核心接口">3.1 服务边界与核心接口</h3>
 
 <table>
   <thead>
@@ -326,6 +316,19 @@
   TMP --&gt; CM["提交器校验行数 摘要与目录"]
   CM --&gt; FS["原子重命名到正式目录并写 _SUCCESS"]</div>
 <p>输入按块切分后交给 Map，Map 输出先进入环形缓冲区，排序溢写到本地磁盘，Reduce 拉取各自分区并归并，最后写临时目录、校验、原子提交。作业生命周期分成提交、调度、Map、Shuffle、Reduce、提交六个阶段，每个阶段都有对应的观测点：输入字节、排队时长、Spill 次数、Fetch 失败率、单任务时长与输出行数。</p>
+<div class="mermaid">stateDiagram-v2
+  [*] --&gt; SUBMITTED
+  SUBMITTED --&gt; SCHEDULING: 切分与任务生成
+  SCHEDULING --&gt; MAP: Map 调度运行
+  MAP --&gt; SHUFFLE: Map 输出可拉取
+  SHUFFLE --&gt; REDUCE: 分区拉取与归并
+  REDUCE --&gt; COMMITTING: 所有 Reduce 成功
+  COMMITTING --&gt; SUCCEEDED: 校验与原子重命名
+  MAP --&gt; FAILED: 超出重试上限
+  REDUCE --&gt; FAILED: 超出重试上限
+  COMMITTING --&gt; FAILED: 校验失败
+  FAILED --&gt; [*]
+  SUCCEEDED --&gt; [*]</div>
 
 <h3 id="sdp-16-3-3-input-split-与数据本地性">3.3 Input Split 与数据本地性</h3>
 
@@ -342,6 +345,7 @@
   SP --&gt; MERGE["溢写过多时先合并成大文件"]
   MERGE --&gt; FETCH["Reduce 通过 HTTP 拉取所属分区"]</div>
 <p>Map 读取分片记录，执行 <code>map(k1, v1)</code> 到 <code>list(k2, v2)</code>，输出先写内存缓冲区。缓冲区达到阈值后，溢写线程按分区号与 key 排序写出，可选的 Combiner 在落盘前做局部预聚合，减少后续网络传输。溢写产生的磁盘文件数影响 Reduce 拉取效率，Map 端在结束前把多个溢写合并，再等 Reduce 拉取。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-map-shuffle-ring.svg" alt="Map 与 Shuffle：环形缓冲区、分区排序、Combiner 与溢写合并" loading="lazy"><figcaption>Map 与 Shuffle：环形缓冲区、分区排序、Combiner 与溢写合并</figcaption></figure>
 
 <h3 id="sdp-16-3-5-reduce-拉取-归并与输出">3.5 Reduce：拉取、归并与输出</h3>
 
@@ -361,28 +365,17 @@
   R-&gt;&gt;R: 调用 reduce 函数生成输出
   R-&gt;&gt;O: 写入任务临时目录与校验摘要</div>
 <p>Reduce 侧按分区拉取全部 Map 的输出，执行 Merge Sort 把相同 key 的 value 聚合成 <code>(k2, list(v2))</code>，调用 <code>reduce(k2, list(v2))</code> 生成 <code>list(k3, v3)</code>，写入分布式文件系统的临时路径。拉取阶段对网络最敏感，失败会触发重新拉取，源文件不可用或 Map 节点失联时由 Master 安排重算 Map。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-reduce-atomic-commit.svg" alt="Reduce 与原子提交：临时目录、校验、原子重命名与 _SUCCESS" loading="lazy"><figcaption>Reduce 与原子提交：临时目录、校验、原子重命名与 _SUCCESS</figcaption></figure>
 
 <h3 id="sdp-16-3-6-partitioner-与-combiner">3.6 Partitioner 与 Combiner</h3>
 
 <p>Partitioner 决定 key 去哪个 Reducer，必须与业务分组语义一致。默认用 <code>hash(key) % R</code>；热点 key 可以自定义分区打散，但打散后必须保证同组数据仍能聚合。Reducer 数量与分区数一致：过多产生小文件与调度开销，过少并行不足，长尾问题也被放大。</p>
 <p>Combiner 是 Map 端的迷你 Reduce，必须满足结合律与交换律。SUM、COUNT、MAX、MIN 可以直接用，AVG 要拆成 SUM 加 COUNT 再在 Reduce 端相除。Combiner 只减少网络与磁盘传输，不改变最终结果；不可交换的聚合或依赖全局顺序的逻辑不能交给 Combiner。中间结果压缩用 Snappy 或 LZ4，用 CPU 换 Shuffle 网络与磁盘；输出压缩按下游是否可读选择。</p>
 
-<h3 id="sdp-16-3-7-容错-重试-推测执行与-master-恢复">3.7 容错：重试、推测执行与 Master 恢复</h3>
+<h3 id="sdp-16-3-7-容错-重试与推测执行">3.7 容错、重试与推测执行</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Map 任务失败</td><td>所在分片未产出中间结果</td><td>只重跑该 Split</td></tr>
-      <tr><td>Reduce 任务失败</td><td>输出未完成</td><td>重跑并重新拉取上游分区</td></tr>
-      <tr><td>慢节点</td><td>拖慢整体完成时间</td><td>推测执行，重复计算换整体时长</td></tr>
-      <tr><td>Master 故障</td><td>作业调度中断</td><td>从最近 checkpoint 恢复并重调度</td></tr>
-      <tr><td>输入数据损坏</td><td>任务反复失败</td><td>跳过坏块并告警</td></tr>
-      <tr><td>本地磁盘写满</td><td>溢写或拉取失败</td><td>清理、换盘、重算该任务</td></tr>
-  </tbody>
-</table>
 <p>Map 失败只需重跑该分片；Reduce 失败要重跑并重新拉取上游分区。慢节点触发推测执行，用一份重复计算换整体时长；推测执行必须设阈值与资源上限，资源紧张时盲目加副本会抢走正常任务槽位，反而拖慢作业。Master 定期 checkpoint，故障后从最近状态重新调度；慢节点标记与隔离、失败重试上限、超时配置都属于同一层护栏。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-fault-tolerance.svg" alt="容错、重试与推测执行：Map 重跑、Reduce 重拉、慢节点推测执行与 Master 恢复" loading="lazy"><figcaption>容错、重试与推测执行：Map 重跑、Reduce 重拉、慢节点推测执行与 Master 恢复</figcaption></figure>
 
 <h2 id="sdp-16-4-数据模型与接口-中间结果落盘-输出原子可见">4. 数据模型与接口：中间结果落盘，输出原子可见</h2>
 
@@ -409,7 +402,7 @@ output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to outp
 
 <h2 id="sdp-16-5-方案取舍与兜底-倾斜与提交都做成护栏">5. 方案取舍与兜底：倾斜与提交都做成护栏</h2>
 
-<h3 id="sdp-16-5-1-数据倾斜-定位与治理">5.1 数据倾斜：定位与治理</h3>
+<h3 id="sdp-16-5-1-数据倾斜定位与治理">5.1 数据倾斜定位与治理</h3>
 
 <p>倾斜的表现是 99% 的任务很快完成，少数任务卡在 99%，甚至出现 OOM、磁盘打满或超时，拖垮整个作业。排查分三步：先对比同阶段 Task 的最大耗时与中位数、均值，结合 Shuffle Read 与 Write、GC 与 Spill 大小，个别 Task 输入是均值几十上百倍即可锁定；再抽样统计 Top-K key，重点看 NULL、空串、默认值 0、-1、unknown 与头部热点 ID；最后区分 Map 端与 Reduce 端：Map 端来自切分不均、超大不可切分压缩文件与小文件过多，Reduce 端来自热点 key 哈希集中。</p>
 <table>
@@ -426,99 +419,44 @@ output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to outp
   </tbody>
 </table>
 <p>加盐两阶段写成 <code>salted_key = key + "_" + rand(0, N-1)</code>，先按加盐 key 局部聚合，再去盐按原 key 全局聚合；只对 Top-K 热点 key 加盐，全量加盐会平白多出一轮 Shuffle。大表 Join 大表时把 key 分为热点与非热点：热点侧按 <code>0</code> 到 <code>M-1</code> 加盐打散，另一侧按 <code>0</code> 到 <code>M-1</code> 复制扩充后局部 Join，再 Union；非热点走常规哈希分区。M 必须控制，否则结果膨胀或 OOM。MapJoin 或广播把小表放进 Map 内存直接关联，省去按 Join key 的 Shuffle，从根源消除该 key 的 Reduce 倾斜；小表变大时要换回分区 Join。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-skew-handling.svg" alt="数据倾斜：先定位，再决定源头清洗、加盐两阶段、广播 Join 或大表拆热点" loading="lazy"><figcaption>数据倾斜：先定位，再决定源头清洗、加盐两阶段、广播 Join 或大表拆热点</figcaption></figure>
 
-<h3 id="sdp-16-5-2-经典题目-引擎选型与关键决策">5.2 经典题目、引擎选型与关键决策</h3>
+<h3 id="sdp-16-5-2-引擎选型与经典题目">5.2 引擎选型与经典题目</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">题目</th><th scope="col">Map 输出</th><th scope="col">Reduce 处理</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Word Count</td><td><code>(word, 1)</code></td><td>按 word 求和</td></tr>
-      <tr><td>Inverted Index</td><td><code>(word, doc_id)</code></td><td>合并文档列表</td></tr>
-      <tr><td>Anagram</td><td><code>(sorted(word), word)</code></td><td>按排序后的字符分组</td></tr>
-  </tbody>
-</table>
-<p>Word Count 的高频词与停用词会造成倾斜，可过滤或加盐；Inverted Index 可在 Map 输出里带词频与位置；Anagram 的 key 是排序后的字符，Reduce 按 key 分组即得到变位词集合。</p>
-<table>
-  <thead>
-    <tr><th scope="col">方案</th><th scope="col">核心机制</th><th scope="col">适用场景</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>MapReduce</td><td>两阶段、阶段落盘换容错</td><td>超大规模一次性批处理</td></tr>
-      <tr><td>Spark</td><td>内存 DAG、血统</td><td>迭代、SQL、机器学习</td></tr>
-      <tr><td>Flink</td><td>流式状态计算</td><td>实时与有状态流</td></tr>
-      <tr><td>Presto 或 Trino</td><td>MPP 交互查询</td><td>Ad-hoc 分析</td></tr>
-      <tr><td>Hive on MR 或 Tez</td><td>SQL 封装</td><td>传统数仓</td></tr>
-  </tbody>
-</table>
-<p>MapReduce 的局限是磁盘 IO 多、迭代计算低效、实时性差，适合超大规模一次性批处理；迭代、交互与流式场景分别换 Spark、Flink 或 Presto，别在 Map 上继续微调。集群算力成本几乎不会因为它降低，省下来的是写分布式代码的人力；当数据还在单机边界内，或作业形态是迭代与交互时，正确做法是换引擎。</p>
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>阶段落盘</td><td>延迟变高</td><td>容错简单、可重放</td><td>迭代场景换 Spark</td></tr>
-      <tr><td>Combiner</td><td>需满足结合律</td><td>Shuffle 大降</td><td>不可交换时禁用</td></tr>
-      <tr><td>加盐两阶段</td><td>多一轮 Shuffle</td><td>缓解热点倾斜</td><td>非热点不加，或改广播</td></tr>
-      <tr><td>广播 Join</td><td>内存限制</td><td>免除 Join Shuffle</td><td>小表变大换分区 Join</td></tr>
-      <tr><td>推测执行</td><td>额外资源浪费</td><td>抗慢节点</td><td>资源紧张时调高阈值或关闭</td></tr>
-      <tr><td>多个 Reducer</td><td>小文件与调度成本</td><td>并行度高</td><td>按数据量与 Shuffle 字节调整</td></tr>
-  </tbody>
-</table>
+<p>Word Count 的 Map 输出 <code>(word, 1)</code>，Reduce 按 word 求和，高频词与停用词会造成倾斜，可过滤或加盐；Inverted Index 的 Map 输出 <code>(word, doc_id)</code>，Reduce 合并文档列表，可在 Map 输出里带词频与位置；Anagram 的 Map 输出 <code>(sorted(word), word)</code>，Reduce 按排序后的字符分组即得到变位词集合。</p>
+<p>方案选型看作业形态：MapReduce 用两阶段、阶段落盘换容错，适合超大规模一次性批处理；Spark 用内存 DAG 与血统，适合迭代、SQL 与机器学习；Flink 用流式状态计算，适合实时与有状态流；Presto 或 Trino 用 MPP 做交互查询；Hive on MR 或 Tez 是传统数仓的 SQL 封装。MapReduce 的局限是磁盘 IO 多、迭代计算低效、实时性差，迭代、交互与流式场景分别换 Spark、Flink 或 Presto，别在 Map 上继续微调。集群算力成本几乎不会因为它降低，省下来的是写分布式代码的人力；当数据还在单机边界内，或作业形态是迭代与交互时，正确做法是换引擎。</p>
+<p>关键决策都有代价与反转条件：阶段落盘延迟变高，换容错简单、可重放，迭代场景换 Spark；Combiner 需满足结合律，Shuffle 大降，不可交换时禁用；加盐两阶段多一轮 Shuffle，缓解热点倾斜，非热点不加或改广播；广播 Join 受内存限制，免除 Join Shuffle，小表变大换分区 Join；推测执行额外浪费资源，抗慢节点，资源紧张时调高阈值或关闭；多个 Reducer 有小文件与调度成本，提高并行度，按数据量与 Shuffle 字节调整。</p>
 
 <h3 id="sdp-16-5-3-失败矩阵与护栏降级">5.3 失败矩阵与护栏降级</h3>
 
-<p>作业护栏覆盖提交、倾斜、容错、资源与治理五层。提交侧用作业 ID 幂等、路径隔离、禁止覆盖生产目录、限制最大 Map 与 Reduce 数、超时与失败重试上限；倾斜侧在启动前抽样 Top-K key，监控最大与中位 Task 耗时比和 Shuffle 字节，已知热点预先加盐或广播，超过阈值告警并触发重跑策略；容错侧输出写临时目录后原子提交，推测执行设阈值与资源上限，Master 周期 checkpoint，慢节点标记并隔离；资源侧用队列配额与优先级避免大作业饿死小作业，及时清理中间结果，压缩中间数据并合并小作业降低调度开销；治理侧做表级与列级权限审计、输出敏感字段脱敏、结果行数与关键指标断言、记录作业血缘便于回溯。</p>
 <table>
   <thead>
-    <tr><th scope="col">环节</th><th scope="col">故障或异常</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
   </thead>
   <tbody>
-      <tr><td>输入存储</td><td>不可用</td><td>重试</td><td>延迟启动</td></tr>
+      <tr><td>输入存储</td><td>不可用或数据损坏</td><td>重试与校验</td><td>延迟启动，跳过坏块并告警</td></tr>
+      <tr><td>Map 任务</td><td>失败</td><td>重跑该 Split</td><td>中间结果重新生成</td></tr>
+      <tr><td>Reduce 任务</td><td>失败</td><td>重跑并重新拉取</td><td>输出写临时目录，不影响下游</td></tr>
       <tr><td>Master</td><td>故障</td><td>checkpoint 恢复</td><td>从最近状态重建调度</td></tr>
-      <tr><td>Worker</td><td>故障</td><td>重调度</td><td>任务重跑</td></tr>
+      <tr><td>慢节点</td><td>拖慢整体完成时间</td><td>推测执行</td><td>阈值与资源上限，资源紧张时关闭</td></tr>
       <tr><td>Shuffle 磁盘</td><td>写满</td><td>清理与换盘</td><td>降低溢写、重算 Map</td></tr>
       <tr><td>集群资源</td><td>紧张</td><td>排队</td><td>降优先级、错峰</td></tr>
-      <tr><td>输出存储</td><td>写入慢</td><td>重试</td><td>缓冲并延后提交</td></tr>
+      <tr><td>输出存储</td><td>写入慢或校验失败</td><td>重试与阻断提交</td><td>缓冲并延后提交，失败作业不写 _SUCCESS</td></tr>
   </tbody>
 </table>
+<p>作业护栏覆盖提交、倾斜、容错、资源与治理五层。提交侧用作业 ID 幂等、路径隔离、禁止覆盖生产目录、限制最大 Map 与 Reduce 数、超时与失败重试上限；倾斜侧在启动前抽样 Top-K key，监控最大与中位 Task 耗时比和 Shuffle 字节，已知热点预先加盐或广播，超过阈值告警并触发重跑策略；容错侧输出写临时目录后原子提交，推测执行设阈值与资源上限，Master 周期 checkpoint，慢节点标记并隔离；资源侧用队列配额与优先级避免大作业饿死小作业，及时清理中间结果，压缩中间数据并合并小作业降低调度开销；治理侧做表级与列级权限审计、输出敏感字段脱敏、结果行数与关键指标断言、记录作业血缘便于回溯。</p>
 
-<h3 id="sdp-16-5-4-案例-10tb-日志清洗聚合与变体">5.4 案例：10TB 日志清洗聚合与变体</h3>
+<h3 id="sdp-16-5-4-日志清洗案例与变体">5.4 日志清洗案例与变体</h3>
 
 <p>输入是 10TB 日志，按天分区，Parquet 可切分；128MB Split 得到约 8 万个 Map；Map 解析、过滤脏数据并输出 <code>(dimension, metric)</code>；Combiner 做 SUM 与 COUNT 局部聚合；Partitioner 按维度哈希分到 2000 个 Reducer；倾斜治理先过滤 NULL 维度，再对头部渠道加盐做两阶段聚合；输出写临时目录，行数校验后原子提交并写 <code>_SUCCESS</code>；监控最大与中位耗时比、Shuffle 字节与重试率。</p>
 <p>常见失败有三类：gzip 不可切分导致单 Map 过长，需要入口解压重写或换可切分格式；全量加盐导致 Shuffle 翻倍，只对 Top-K 热点加盐；输出直接覆盖生产目录导致数据损坏，必须临时目录、校验与原子提交。变体处理同样按定位结果分派：Reduce 倾斜看 Top-K key 是否集中并清洗 NULL，Map 端倾斜看不可切分大文件与小文件数，大表 Join 大表先判断双方热点并控制复制倍数，输出重复先查重试是否直写正式目录并补上 <code>_SUCCESS</code> 提交协议。</p>
 
 <h2 id="sdp-16-6-演进路线与验收-长尾与提交决定作业成败">6. 演进路线与验收：长尾与提交决定作业成败</h2>
 
-<h3 id="sdp-16-6-1-涨十倍先坏哪里与演进阈值">6.1 涨十倍先坏哪里与演进阈值</h3>
+<h3 id="sdp-16-6-1-演进路线与十倍瓶颈">6.1 演进路线与十倍瓶颈</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>Shuffle</td><td>网络与磁盘瓶颈</td><td>Combiner、压缩、提前过滤</td></tr>
-      <tr><td>2</td><td>倾斜</td><td>长尾任务拖垮作业</td><td>加盐、广播、拆分热点</td></tr>
-      <tr><td>3</td><td>Master</td><td>调度压力与状态膨胀</td><td>分队列、优化状态存储</td></tr>
-      <tr><td>4</td><td>小文件</td><td>Map 数爆炸</td><td>合并输入、调整 Split</td></tr>
-      <tr><td>5</td><td>存储</td><td>中间结果占满本地盘</td><td>生命周期清理、扩容</td></tr>
-      <tr><td>6</td><td>调度队列</td><td>排队时长上升</td><td>配额与优先级治理</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单机脚本</td><td>数据量在单机边界内</td><td>本地处理</td></tr>
-      <tr><td>L1</td><td>基础 MapReduce</td><td>数据超出单机</td><td>分片与 Shuffle</td></tr>
-      <tr><td>L2</td><td>Combiner 与分区优化</td><td>作业时长超标</td><td>局部聚合与并行度调整</td></tr>
-      <tr><td>L3</td><td>倾斜治理</td><td>长尾任务明显</td><td>加盐、广播、拆分</td></tr>
-      <tr><td>L4</td><td>多引擎协同</td><td>作业形态分化</td><td>Spark、Flink、Presto</td></tr>
-      <tr><td>L5</td><td>湖仓与自动优化</td><td>平台化需求</td><td>自动倾斜处理与统计优化</td></tr>
-  </tbody>
-</table>
+<figure class="sdp-figure"><img src="/images/system-design-practice/16-evolution-roadmap.svg" alt="演进路线：从单机脚本到湖仓与自动优化的六个阶段" loading="lazy"><figcaption>演进路线：从单机脚本到湖仓与自动优化的六个阶段</figcaption></figure>
+<p>涨十倍先坏 Shuffle：网络与磁盘瓶颈，靠 Combiner、压缩、提前过滤；第二是倾斜，长尾任务拖垮作业，靠加盐、广播、拆分热点；第三是 Master，调度压力与状态膨胀，靠分队列、优化状态存储；第四是小文件，Map 数爆炸，靠合并输入、调整 Split；第五是存储，中间结果占满本地盘，靠生命周期清理与扩容；第六是调度队列，排队时长上升，靠配额与优先级治理。</p>
 <p>触发阈值写成可执行条件：Shuffle 字节或溢写次数接近预算时先开 Combiner 与压缩；最大与中位 Task 耗时比超过阈值时抽样 Top-K 并启动倾斜治理；单 Split 大小异常或 Map 数超出预期时检查小文件与不可切分格式；Master 调度延迟与队列等待上升时拆分队列、优化状态；输出校验未通过或目录缺少 <code>_SUCCESS</code> 时阻断下游并告警。</p>
 
 <h3 id="sdp-16-6-2-观测-压测与成本优化">6.2 观测、压测与成本优化</h3>
@@ -546,7 +484,7 @@ output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to outp
 </blockquote>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-16-1-业务场景与边界-10tb-日志的批处理作业">1. 业务场景与边界：10TB 日志的批处理作业</a><a class="reading-toc-link level-2" href="#sdp-16-2-核心矛盾与容量-shuffle-是最大一笔账">2. 核心矛盾与容量：Shuffle 是最大一笔账</a><a class="reading-toc-link level-2" href="#sdp-16-3-系统架构与链路-split-map-shuffle-reduce-与提交">3. 系统架构与链路：Split、Map、Shuffle、Reduce 与提交</a><a class="reading-toc-link level-2" href="#sdp-16-4-数据模型与接口-中间结果落盘-输出原子可见">4. 数据模型与接口：中间结果落盘，输出原子可见</a><a class="reading-toc-link level-2" href="#sdp-16-5-方案取舍与兜底-倾斜与提交都做成护栏">5. 方案取舍与兜底：倾斜与提交都做成护栏</a><a class="reading-toc-link level-2" href="#sdp-16-6-演进路线与验收-长尾与提交决定作业成败">6. 演进路线与验收：长尾与提交决定作业成败</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>← 上一篇</small><span>走进 Bigtable 的 LSM-Tree</span></a></div><div><a href="/2026/12/29/system-design-practice-17-twitter-search/"><small>下一篇 →</small><span>用倒排索引在推特里搜</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>← 上一篇</small><span>设计列族存储系统的 LSM 与 Compaction</span></a></div><div><a href="/2026/12/29/system-design-practice-17-twitter-search/"><small>下一篇 →</small><span>设计实时搜索系统的索引、扇出与排序</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

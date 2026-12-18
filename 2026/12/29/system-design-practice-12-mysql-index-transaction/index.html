@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>存储与计算系统 12 · 读懂 MySQL 的 B+ 树与 MVCC | 系统设计实战手记</title>
+  <title>存储与计算系统 12 · 设计关系存储引擎的索引、事务与恢复 | 系统设计实战手记</title>
   <meta name="description" content="为 5000 万行订单库设计一个支持事务的关系存储引擎：按 16KB 页与 B+ 树组织数据，用 undo、ReadView 与 Next-Key Lock 实现隔离，再以 redo、缓冲池和主从复制兜住持久性与读扩展。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="存储与计算系统 12 · 读懂 MySQL 的 B+ 树与 MVCC">
+  <meta property="og:title" content="存储与计算系统 12 · 设计关系存储引擎的索引、事务与恢复">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-practice-12-mysql-index-transaction/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="为 5000 万行订单库设计一个支持事务的关系存储引擎：按 16KB 页与 B+ 树组织数据，用 undo、ReadView 与 Next-Key Lock 实现隔离，再以 redo、缓冲池和主从复制兜住持久性与读扩展。">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">存储与计算系统 12 ·</span>
-      <h1 class="post-title" itemprop="name headline">读懂 MySQL 的 B+ 树与 MVCC</h1>
+      <h1 class="post-title" itemprop="name headline">设计关系存储引擎的索引、事务与恢复</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -207,12 +207,12 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p>周三下午四点，订单库的连接池先满了。产品只加了一个按创建日期筛选的条件，SQL 变成 <code>DATE(created_at) = '2026-12-01'</code>，<code>created_at</code> 上的索引被函数包住用不上，优化器退到全表扫描，5000 万行逐行过一遍。点查 P99 从 10ms 以内掉进超时，订单写入开始排队。</p>
+  <p>周三下午四点，订单库的连接池先满了。产品只加了一个按创建日期筛选的条件，SQL 写成 <code>DATE(created_at) = '2026-12-01'</code>，<code>created_at</code> 上的索引被函数包住用不上，优化器退到全表扫描，5000 万行逐行过一遍。点查 P99 从 10ms 以内掉进超时，订单写入开始排队。</p>
   <p>同一天晚上，库存扣减与订单创建两条链路以相反顺序加锁，一次死锁让订单写入排起长队，<code>SHOW ENGINE INNODB STATUS</code> 里留着 <code>LATEST DETECTED DEADLOCK</code>。应用没有捕获 <code>Deadlock found when trying to get lock; try restarting transaction</code>，失败直接抛给用户，重试流量又压回来。</p>
   <p>把这两件事放回设计台面，问题可以重新问一遍：如果要从头做一个支持事务的关系存储引擎，数据怎样按页放置，索引怎样建，一个事务能看到哪一版，锁范围由什么决定，崩溃后怎样恢复，读压力怎样扩散到从库。以 InnoDB 作为参照实现，逐个回答这些问题。</p>
 </blockquote>
 
-<h2 id="sdp-12-1-业务场景与边界-为订单库设计一个事务存储引擎">1. 业务场景与边界：为订单库设计一个事务存储引擎</h2>
+<h2 id="sdp-12-1-业务场景与边界-为订单库设计事务存储引擎">1. 业务场景与边界：为订单库设计事务存储引擎</h2>
 
 <h3 id="sdp-12-1-1-业务场景与硬指标">1.1 业务场景与硬指标</h3>
 
@@ -224,47 +224,41 @@
   <tbody>
       <tr><td>单表行数</td><td>5000 万</td></tr>
       <tr><td>单行大小</td><td>约 500B</td></tr>
-      <tr><td>数据大小</td><td>约 25GB</td></tr>
-      <tr><td>二级索引</td><td>3 个，约 4.5GB</td></tr>
-      <tr><td>总存储</td><td>约 30GB</td></tr>
-      <tr><td>读 QPS</td><td>5 万</td></tr>
-      <tr><td>写 TPS</td><td>5000</td></tr>
-      <tr><td>事务时长红线</td><td>小于 50ms</td></tr>
+      <tr><td>数据与索引</td><td>数据约 25GB，3 个二级索引约 4.5GB，总存储约 30GB</td></tr>
+      <tr><td>读写峰值</td><td>读 5 万 QPS，写 5000 TPS，读写比 10 比 1</td></tr>
+      <tr><td>延迟目标</td><td>点查 P99 小于 10ms，事务时长小于 50ms</td></tr>
       <tr><td>慢查询阈值</td><td>100ms</td></tr>
-      <tr><td>从库数</td><td>3</td></tr>
-      <tr><td>缓冲池</td><td>64GB</td></tr>
+      <tr><td>死锁率目标</td><td>小于 0.01%</td></tr>
+      <tr><td>缓冲池命中率</td><td>大于 99%</td></tr>
+      <tr><td>缓冲池与从库</td><td>64GB 缓冲池，3 个只读从库</td></tr>
   </tbody>
 </table>
-<p>64GB 缓冲池装得下 30GB 数据和索引，这台机器在容量上没有缺口。瓶颈落在随机 IO 的次数与连接被占用的时间：一条 SQL 扫 5000 万行，哪怕每一页都在缓冲池里，也要逐行比较、排序再丢弃，它占着连接不退，后面的点查只能排队。容量够放与读得够快是两笔账。</p>
+<p>64GB 缓冲池装得下 30GB 数据和索引，这台机器在容量上没有缺口。瓶颈落在随机 IO 的次数与连接被占用的时间：一条 SQL 扫 5000 万行，哪怕每一页都在缓冲池里，也要逐行比较、排序再丢弃，它占着连接不退，后面的点查只能排队。容量够放与读得够快是两笔账，前者买内存就能解决，后者只能靠页内布局、索引与执行计划解决。</p>
 
-<h3 id="sdp-12-1-2-不做什么与不可逆决策">1.2 不做什么与不可逆决策</h3>
-
-<p>这个引擎只负责单机事务、行级并发、崩溃恢复与主从只读扩展。列式分析、复杂全文检索、跨机房强一致分布式事务不在范围内；报表大范围扫描可以放从库，但查询能力仍由同一套索引与执行器承担。页面大小、索引组织方式与日志协议属于上线后很难改动的决定，先圈出来。</p>
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">为什么难改</th><th scope="col">改动代价</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>页大小 16KB，区 1MB 等于 64 页</td><td>所有 B+ 树层级、IO 读写与缓冲池布局都按页计算</td><td>全量重建表空间</td></tr>
-      <tr><td>聚簇索引按主键组织，叶子存整行</td><td>数据物理顺序与主键绑定</td><td>整表重排与长时间停写</td></tr>
-      <tr><td>二级索引叶子只存索引列与主键</td><td>回表、覆盖索引与索引体积都依赖这个约定</td><td>重建全部二级索引</td></tr>
-      <tr><td>行内保留 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code>、<code>DB_ROW_ID</code></td><td>版本链与可见性判断靠这些隐藏列</td><td>行格式升级与全量改写</td></tr>
-      <tr><td>undo 加 ReadView 决定隔离级别</td><td>复制、回滚与长事务治理都建立在这套语义上</td><td>事务行为与所有读路径变化</td></tr>
-      <tr><td>redo、binlog 两阶段提交</td><td>主从一致与崩溃恢复的边界由提交顺序决定</td><td>复制协议与恢复流程重做</td></tr>
-  </tbody>
-</table>
-
-<h3 id="sdp-12-1-3-参照实现与职责边界">1.3 参照实现与职责边界</h3>
+<h3 id="sdp-12-1-2-规模-页预算与职责边界">1.2 规模、页预算与职责边界</h3>
 
 <p>InnoDB 提供聚簇索引、二级索引、undo、redo、缓冲池与行锁，MySQL 的 Server 层负责解析、优化、执行与 binlog，应用层持有连接池、事务边界和 SQL。主库承担写入与当前读，从库承担只读扩展，备份异步执行。边界划清之后，责任也清楚：SQL 写错是应用的事，索引选择是应用与 DBA 共同的事，连接耗尽先查应用有没有限流与超时，再判断数据库是否真的撑不住。</p>
-<p>连接是这一层最稀缺的资源。连接池开大只是把排队从数据库挪到应用，数据库侧的并发线程、内存与锁竞争会一起上涨，最后仍然回到排队。慢查询占着连接不退，等于把池子里的位置一个个锁死，此时加连接只会让更多请求一起变慢。</p>
+<p>这个引擎只负责单机事务、行级并发、崩溃恢复与主从只读扩展。列式分析、复杂全文检索、跨机房强一致分布式事务不在范围内；报表大范围扫描可以放从库，但查询能力仍由同一套索引与执行器承担。连接是这一层最稀缺的资源：连接池开大只是把排队从数据库挪到应用，数据库侧的并发线程、内存与锁竞争会一起上涨；慢查询占着连接不退，等于把池子里的位置一个个锁死，此时加连接只会让更多请求一起变慢。</p>
+
+<h3 id="sdp-12-1-3-不可逆决策与系统边界">1.3 不可逆决策与系统边界</h3>
+
+<p>页面大小、索引组织方式与日志协议属于上线后很难改动的决定，评审时要先圈出来：</p>
+<ol>
+<li><strong>页大小 16KB，区 1MB 等于 64 页</strong>：所有 B+ 树层级、IO 读写与缓冲池布局都按页计算，改动要全量重建表空间。</li>
+<li><strong>聚簇索引按主键组织，叶子存整行</strong>：数据物理顺序与主键绑定，改主键等于整表重排与长时间停写。</li>
+<li><strong>二级索引叶子只存索引列与主键</strong>：回表、覆盖索引与索引体积都依赖这个约定，改动要重建全部二级索引。</li>
+<li><strong>行内保留 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code>、<code>DB_ROW_ID</code></strong>：版本链与可见性判断靠这些隐藏列，改动要做行格式升级与全量改写；其中 <code>DB_ROW_ID</code> 只在表没有显式主键时生成。</li>
+<li><strong>undo 加 ReadView 决定隔离级别</strong>：复制、回滚与长事务治理都建立在这套语义上，改动会影响事务行为与所有读路径。</li>
+<li><strong>redo、binlog 两阶段提交</strong>：主从一致与崩溃恢复的边界由提交顺序决定，改动等于复制协议与恢复流程重做。</li>
+</ol>
+<p>缓冲池大小、刷脏节奏、索引数量与隔离级别选择是双向门，可以灰度调参与逐步回收；页大小、聚簇索引、隐藏列与两阶段提交属于单向门，走错之后只能停机迁移。</p>
 
 <h2 id="sdp-12-2-核心矛盾与容量-io-按页付账-事务按版本付账">2. 核心矛盾与容量：IO 按页付账，事务按版本付账</h2>
 
 <h3 id="sdp-12-2-1-页与三层-b-树的容量">2.1 页与三层 B+ 树的容量</h3>
 
 <p>表空间以 <code>.ibd</code> 文件存在，内部按段、区、页组织，一个区 1MB 等于 64 个 16KB 页，页是 IO 的基本单位。B+ 树的节点就是页：非叶子页只存键值与页号，扇出大、树矮；聚簇索引叶子存整行，二级索引叶子存索引列加主键。读一行时 InnoDB 读的是一页，改一行时写的也是一页，回表、覆盖索引与页分裂的账都从这里起算。</p>
-<p>按 8B 主键加 6B 指针算，一个非叶子页大约容纳 1170 个孩子。3 层 B+ 树约有 <code>1170² ≈ 137 万</code> 个叶子页；单页放 500B 的行约 32 行，叶子总容量约 <code>137 万 × 32 ≈ 4400 万</code> 行。5000 万行已经越过这条线，树是 3 到 4 层，点查需要 3 到 4 次页访问，目标是 P99 小于 10ms。把 3 层树当成 16 亿行容量会高估一个数量级，差出来的是一整层磁盘访问。</p>
+<p>按 8B 主键加 6B 指针算，一个非叶子页大约容纳 1170 个孩子。3 层 B+ 树约有 <code>1170² ≈ 137 万</code> 个叶子页；单页放 500B 的行约 32 行，叶子总容量约 <code>137 万 × 32 ≈ 4400 万</code> 行。5000 万行已经越过这条线，树高变成 4 层；根页常驻内存，点查沿根到叶子走 3 到 4 次页访问，目标是 P99 小于 10ms。把 3 层树当成 16 亿行容量会高估一个数量级，差出来的是一整层磁盘访问。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
@@ -282,28 +276,20 @@
   </tbody>
 </table>
 <p>命中率 99% 意味着剩下的 1% 仍然是随机 IO。一条回表 10 万次的 SQL，哪怕 99% 命中，也有约 1000 次落盘；缓冲池解决放不放得下，索引设计解决要读多少页，两者不能互相替代。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-bplus-tree-pages.svg" alt="B+ 树按页付账：16KB 页、三层约 4400 万行，5000 万行走入 4 层树" loading="lazy"><figcaption>B+ 树按页付账：16KB 页、三层约 4400 万行，5000 万行走入 4 层树</figcaption></figure>
 
 <h3 id="sdp-12-2-2-三个放大器-回表-锁范围与长事务">2.2 三个放大器：回表、锁范围与长事务</h3>
 
 <p>读路径的放大来自回表。二级索引命中多少行，就要拿多少主键回聚簇索引取整行，每次回表在页未命中时是一次随机 IO；一条 SQL 回表 10 万次，就是 10 万次随机 IO。写路径的放大来自锁范围。范围条件落在非唯一索引上时，RR 的 Next-Key Lock 锁住的不只是命中的记录，还有记录之间的间隙，两个事务往同一间隙插入就会互相等待，冲突面随范围扩大，死锁概率跟着上升。时间维度的放大来自长事务。事务里等远程调用、等用户、等批量任务，undo 版本链越拉越长，purge 追不上，连接与行锁的持有时间成倍增长。</p>
-<table>
-  <thead>
-    <tr><th scope="col">放大器</th><th scope="col">触发方式</th><th scope="col">后果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>回表放大</td><td>二级索引命中多，逐行回聚簇索引取整行</td><td>随机 IO 按命中行数翻倍</td></tr>
-      <tr><td>锁放大</td><td>RR 下范围条件走 Next-Key Lock</td><td>锁住记录与间隙，死锁概率上升</td></tr>
-      <tr><td>长事务放大</td><td>事务里等待远程调用、用户或批量任务</td><td>undo 链变长，purge 滞后，连接与锁久持</td></tr>
-  </tbody>
-</table>
-<p>事务时长由最慢的那一步决定，不由 SQL 本身决定。50ms 的红线被一次远程调用轻松击穿，之后再短的本地 SQL 也救不回来。</p>
+<p>三种放大分别对应三类护栏：回表靠覆盖索引、减少 <code>SELECT *</code> 与按查询建联合索引压低；锁范围靠唯一索引等值命中、缩小事务与固定加锁顺序压低；长事务靠事务边界治理、把远程调用移出事务并设置超时压低。事务时长由最慢的那一步决定，不由 SQL 本身决定；50ms 的红线被一次远程调用轻松击穿，之后再短的本地 SQL 也救不回来。</p>
 
-<h3 id="sdp-12-2-3-第一版四个习惯为什么失效">2.3 第一版四个习惯为什么失效</h3>
+<h3 id="sdp-12-2-3-第一版四个习惯与八类失败">2.3 第一版四个习惯与八类失败</h3>
 
-<p>四个看起来最顺理成章的动作，各自在某一步把故障放大。每列都建索引的想法是查询条件里出现过就加上，结果 5000 TPS 的表每多一个二级索引，就多一棵同步维护的 B+ 树、多一次页修改、多一份 redo 与 undo，优化器的选择成本也变高。<code>status</code> 这类低基数列单独建索引，命中几百万行时回表成本比全表扫描还高。事务里塞风控、支付预授权和短信通知，远程调用一慢，行锁、连接和 undo 版本链一起被攥住。订单列表翻到第 5000 页时用 <code>LIMIT 100000, 20</code>，先扫描并丢弃前 10 万行，翻得越深丢得越多。默认 RR 加 MVCC 让快照读不加锁，但 <code>UPDATE</code>、<code>DELETE</code>、<code>SELECT ... FOR UPDATE</code> 都是当前读，会加 Next-Key Lock，RR 没有消除并发问题，只是把问题换成了锁范围与死锁。</p>
+<p>四个看起来最顺理成章的动作，各自在某一步把故障放大。每列都建索引的想法是查询条件里出现过就加上，结果 5000 TPS 的表每多一个二级索引，就多一棵同步维护的 B+ 树、多一次页修改、多一份 redo 与 undo，优化器的选择成本也变高。<code>status</code> 这类低基数列单独建索引，命中几百万行时回表成本比全表扫描还高。</p>
+<p>事务里塞风控、支付预授权和短信通知，远程调用一慢，行锁、连接和 undo 版本链一起被攥住。订单列表翻到第 5000 页时用 <code>LIMIT 100000, 20</code>，先扫描并丢弃前 10 万行，翻得越深丢得越多。默认 RR 加 MVCC 让快照读不加锁，但 <code>UPDATE</code>、<code>DELETE</code>、<code>SELECT ... FOR UPDATE</code> 都是当前读，会加 Next-Key Lock，RR 没有消除并发问题，只是把问题换成了锁范围与死锁。</p>
 <p>事故之后把慢查询、锁等待和 <code>SHOW ENGINE INNODB STATUS</code> 放在一起，八类失败模式基本都能对上：索引失效表现为全表扫描，回表过多表现为随机 IO 高，死锁是事务互相等待，锁等待是请求在行锁上排队，幻读来自当前读没有正确的间隙锁，undo 膨胀来自长事务不提交，主从延迟让刚写入的数据在从库读不到，连接耗尽则是前面任何一类拖久之后的最终形态。事故当晚直接命中的是索引失效与死锁，其余六类在后面几轮改造里逐个补上。</p>
 
-<h2 id="sdp-12-3-系统架构与链路-页-版本链与日志组成的一条提交链">3. 系统架构与链路：页、版本链与日志组成的一条提交链</h2>
+<h2 id="sdp-12-3-系统架构与链路-页-版本链与日志提交链">3. 系统架构与链路：页、版本链与日志提交链</h2>
 
 <h3 id="sdp-12-3-1-存储分层与页面组织">3.1 存储分层与页面组织</h3>
 
@@ -324,15 +310,14 @@
 <h3 id="sdp-12-3-2-读链路-点查-范围扫描与覆盖索引">3.2 读链路：点查、范围扫描与覆盖索引</h3>
 
 <div class="mermaid">flowchart TD
-  ROOT["根页 16KB&lt;br/&gt;键值与子页号"]
-  ROOT --&gt; INT1["内部页&lt;br/&gt;约 1170 个子节点"]
+  ROOT["根页 16KB&lt;br/&gt;键值与子页号"] --&gt; INT1["内部页&lt;br/&gt;约 1170 个子节点"]
   ROOT --&gt; INT2["内部页&lt;br/&gt;约 1170 个子节点"]
   INT1 --&gt; LF1["叶子页&lt;br/&gt;约 32 行完整记录"]
   INT1 --&gt; LF2["叶子页&lt;br/&gt;约 32 行完整记录"]
   INT2 --&gt; LF3["叶子页&lt;br/&gt;约 32 行完整记录"]
   LF1 --&gt;|双向链表| LF2
   LF2 --&gt;|双向链表| LF3</div>
-<p>点查从根页沿键值向下定位到叶子页，3 到 4 次页访问返回一行。范围扫描沿叶子页之间的双向链表向后走，不需要回到根节点，排序也能借这个顺序完成。B+ 树之所以替代哈希与二叉结构，理由落在三处：树矮，磁盘 IO 少；叶子链表支持范围与排序；哈希不支持范围与排序，二叉结构层高过高。</p>
+<p>点查从根页沿键值向下定位到叶子页，3 到 4 次页访问返回一行。范围扫描沿叶子页之间的双向链表向后走，不需要回到根节点，排序也能借这个顺序完成。B+ 树替代哈希与二叉结构的理由落在三处：树矮，磁盘 IO 少；叶子链表支持范围与排序；哈希不支持范围与排序，二叉结构层高过高。</p>
 <p>二级索引的叶子只存索引列与主键。查询非索引列时先拿主键回聚簇索引取行，这一步就是回表，代价是一次真实的随机 IO。所需列都在索引中时执行计划显示 <code>Using index</code>，查询不用回表。订单列表按用户查最近订单，若索引是 <code>(user_id, created_at, status)</code>，只取 <code>id, status, created_at</code> 就能在二级索引上完成；多取一个 <code>amount</code>，覆盖失效，每一行都要回表。覆盖索引的边界是列宽，把大字段塞进索引省了回表却把索引撑大，写放大更贵，索引体积还会挤占缓冲池，把别的热页挤出去。</p>
 <p>索引下推让存储引擎层先用索引字段过滤，再把剩余条件交给 Server 层，执行计划表现为 <code>Using index condition</code>。索引 <code>(user_id, status)</code> 上查 <code>user_id = ? AND status = 3 AND amount &gt; 100</code>，引擎层能用 <code>status</code> 滤掉不匹配的行，<code>amount</code> 不在索引里，仍需回表判断。下推省的是不该回的表，全部回表它省不掉。</p>
 
@@ -357,12 +342,20 @@
   R--&gt;&gt;S: 异步推送 binlog
   S-&gt;&gt;S: Relay Log 重放</div>
 <p>更新先在缓冲池里找到页并加行锁，把旧版本写进 undo 并挂上回滚指针，再修改页、标记脏页，同时写 redo。提交时按 redo prepare、binlog、redo commit 的顺序落盘，binlog 与 redo 的状态对齐，保证主从一致。脏页不必在提交时同步刷盘，后台线程按节奏把缓冲池里的脏页写回表空间；checkpoint 记录已经持久化的位置，推进之后崩溃恢复不必从日志头重放，只需从 checkpoint 往后恢复。这样提交延迟只看 redo 的顺序写，随机写被推迟并合并成批量落盘。</p>
-<p>redo 的顺序写让写入吞吐上去了，代价是崩溃后恢复要先回放 redo，再根据 undo 回滚未提交事务。缓冲池越大，脏页积压越多，checkpoint 刷脏越容易与前台读争 IO，64GB 池子需要配合刷脏节奏与长事务治理一起看。</p>
-<p>提交后的 binlog 由主库异步发给从库，从库先由 I/O 线程落到 Relay Log，再由 SQL 线程按位点重放，因此复制天生存在延迟。读请求落到从库时，刚提交的数据可能还没重放出来；关键读需要走主库，或者在会话内记录写入位点，在复制追上之前强制读主库。</p>
+<p>redo 的顺序写让写入吞吐上去了，代价是崩溃后恢复要先回放 redo，再根据 undo 回滚未提交事务。缓冲池越大，脏页积压越多，checkpoint 刷脏越容易与前台读争 IO，64GB 池子需要配合刷脏节奏与长事务治理一起看。提交后的 binlog 由主库异步发给从库，从库先由 I/O 线程落到 Relay Log，再由 SQL 线程按位点重放，因此复制天生存在延迟。读请求落到从库时，刚提交的数据可能还没重放出来；关键读需要走主库，或者在会话内记录写入位点，在复制追上之前强制读主库。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-read-write-paths.svg" alt="读写路径：二级索引回表、覆盖索引、缓冲池脏页与两阶段提交" loading="lazy"><figcaption>读写路径：二级索引回表、覆盖索引、缓冲池脏页与两阶段提交</figcaption></figure>
+
+<h3 id="sdp-12-3-4-事务边界与消息一致性">3.4 事务边界与消息一致性</h3>
+
+<p>事务边界按用户是否在等结果、失败能否立刻告知来切。库存扣减与订单创建放同一个本地事务，顺序固定为先库存后订单，风控、支付预授权和短信通知移出事务异步执行。事务内禁止远程调用、文件 IO 与长时间等待，配合事务超时与最大行数限制，50ms 红线才有机会守住。</p>
+<pre><code class="language-sql">UPDATE stock
+SET available = available - 1
+WHERE sku_id = ? AND available &gt;= 1;</code></pre>
+<p>跨系统消息用本地消息表：订单创建事务同时写订单、扣库存、写消息表，三件事在同一个本地事务提交；投递程序异步发送并重试，下游按唯一键幂等消费。事务消息用半消息加回查能缩短不一致窗口，代价是协议更复杂；两条路都要求下游幂等。本地消息表的代价是延迟，收益是把跨系统一致问题收敛进一张同库表，事务里不必出现远程调用。</p>
 
 <h2 id="sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</h2>
 
-<h3 id="sdp-12-4-1-索引结构与覆盖路径">4.1 索引结构与覆盖路径</h3>
+<h3 id="sdp-12-4-1-聚簇索引-二级索引与行格式">4.1 聚簇索引、二级索引与行格式</h3>
 
 <p>聚簇索引按主键建 B+ 树，叶子存完整行。没有显式主键时，InnoDB 依次寻找唯一非空索引，找不到就生成 6 字节 <code>ROWID</code>。主键宜短、自增或趋势递增，减少页分裂，也防止二级索引叶子跟着变长。二级索引按索引列建 B+ 树，叶子存索引列加主键，查询非索引列时必须回表。</p>
 <p>索引类型按约束与结构分工：主键唯一且非空；唯一索引保证唯一性，允许一个 NULL，写入时要多一次唯一性检查；普通索引服务高频过滤与排序；联合索引把多列按定义顺序组织；前缀索引节省空间，但无法覆盖完整列，排序也可能失效；全文索引适合文本检索，复杂相关性排序仍交给搜索引擎；Memory 引擎另有哈希索引。每加一个索引都要回答它替哪条 SQL 省了多少页 IO，并计入写放大、优化器选择成本与缓冲池占用。</p>
@@ -371,20 +364,14 @@
 
 <p>联合索引 <code>(a, b, c)</code> 按 a、b、c 排序，条件从最左列开始连续匹配。<code>a = 1 AND b &gt; 2 AND c = 3</code> 中 b 用了范围，c 无法继续用于索引范围定位；MySQL 8.0 的 Index Skip Scan 在特定基数下能缓解部分非最左匹配，覆盖不了所有查询。设计顺序通常把等值列放前、范围列放后、排序列尽量靠后。选择性等于不同值除以总行数，选择性高的列适合做入口，性别、状态这类低基数列单独建索引收益低，适合放在联合索引后位。<code>status = 3</code> 命中几百万行时，优化器宁可全表扫描，也不愿走索引再回表几百万次。</p>
 <p>上线前用 <code>EXPLAIN</code> 看 <code>type</code>、<code>key</code>、<code>rows</code>、<code>Extra</code>。<code>const</code>、<code>eq_ref</code>、<code>ref</code>、<code>range</code> 是好计划，<code>ALL</code> 是全表扫描；<code>rows</code> 是预估扫描行数，接近 5000 万时说明索引根本没被用上；<code>Using index</code> 表示覆盖，<code>Using filesort</code> 与 <code>Using temporary</code> 需要优化。函数包裹索引列、隐式类型转换、前导 <code>%</code> 都会让索引失效，改写条件比事后加机器便宜。参数化查询禁止拼接，更新与删除必须带主键或索引条件，批量操作分批提交。</p>
-<pre><code class="language-sql">SELECT id, user_id, status, amount, created_at
-FROM orders
-WHERE status = 3
-  AND DATE(created_at) = '2026-12-01'
-ORDER BY id DESC
-LIMIT 20;</code></pre>
-<p>深分页的成本随偏移量线性上涨，<code>LIMIT 100000, 20</code> 先扫描并丢弃前 10 万行。延迟关联先用覆盖索引取主键，再回表取详情；游标分页用 <code>WHERE id &lt; last_id ORDER BY id DESC LIMIT 20</code>，稳定且高效。页码乘以每页条数超过 10 万行时，就该切换游标或延迟关联。</p>
 
 <h3 id="sdp-12-4-3-mvcc-与-readview-的可见性判断">4.3 MVCC 与 ReadView 的可见性判断</h3>
 
-<p>每行除了业务列，还带隐藏的 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code> 与 <code>DB_ROW_ID</code>。<code>DB_TRX_ID</code> 记录最近修改该行的事务，<code>DB_ROLL_PTR</code> 指向 undo 中的上一个版本，版本链靠它串起来。ReadView 保存 <code>m_ids</code>、<code>min_trx_id</code>、<code>max_trx_id</code> 与 <code>creator_trx_id</code>，读事务沿版本链判断某个版本是否可见：自己的修改可见，早于活跃集合最小事务的版本可见，晚于最大事务编号的版本不可见，落在活跃集合中的事务修改不可见，其余已提交版本可见。</p>
+<p>每行除了业务列，还带隐藏的 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code> 与 <code>DB_ROW_ID</code>；其中 <code>DB_ROW_ID</code> 只在没有显式主键时生成。<code>DB_TRX_ID</code> 记录最近修改该行的事务，<code>DB_ROLL_PTR</code> 指向 undo 中的上一个版本，版本链靠它串起来。ReadView 保存 <code>m_ids</code>、<code>min_trx_id</code>、<code>max_trx_id</code> 与 <code>creator_trx_id</code>，读事务沿版本链判断某个版本是否可见：自己的修改可见，早于活跃集合最小事务的版本可见，晚于最大事务编号的版本不可见，落在活跃集合中的事务修改不可见，其余已提交版本可见。</p>
 <p>RC 每条语句新建一个 ReadView，RR 在事务内首次快照读创建后复用，所以同一事务的两次普通 <code>SELECT</code> 看到同一份快照。快照读不加锁；<code>FOR UPDATE</code>、<code>UPDATE</code>、<code>DELETE</code> 属于当前读，读最新已提交版本并加锁。长事务让 ReadView 停留在旧版本，undo 链越拉越长，purge 追不上，磁盘与回滚段一起涨。事务 P99 小于 50ms 不只是性能指标，也是 MVCC 的健康线。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-mvcc-readview.svg" alt="MVCC 版本链与 ReadView：隐藏列、可见性判断和 RC 与 RR 差异" loading="lazy"><figcaption>MVCC 版本链与 ReadView：隐藏列、可见性判断和 RC 与 RR 差异</figcaption></figure>
 
-<h3 id="sdp-12-4-4-锁模型与隔离级别契约">4.4 锁模型与隔离级别契约</h3>
+<h3 id="sdp-12-4-4-锁模型与隔离级别">4.4 锁模型与隔离级别</h3>
 
 <p>Record Lock 锁单条索引记录；Gap Lock 锁索引记录之间的开区间，阻止插入，RC 下通常不加；Next-Key Lock 是 Record 加 Gap，左开右闭，是 RR 默认的行锁算法。唯一索引等值命中退化为记录锁，未命中退化为间隙锁。意向锁 IS 与 IX 是表级锁，用于快速判断表中是否有行锁，避免加表锁时逐行扫描。锁的范围由索引决定，同一个条件走唯一索引等值命中只锁一行，走非唯一索引范围扫描可能锁住一片记录加间隙，索引设计错了，锁范围与死锁概率跟着放大。</p>
 <table>
@@ -399,18 +386,22 @@ LIMIT 20;</code></pre>
   </tbody>
 </table>
 <p>RR 下快照读靠 MVCC，当前读靠 Next-Key Lock，先快照读再当前读的混合场景仍可能看到新行。ACID 四件事各有归属：原子性由 undo 回滚兜住，一致性靠约束与业务校验保证状态合法，隔离性靠锁加 MVCC，持久性靠 redo 加 fsync。数据库只能保证约束不被违反，保证不了订单状态与库存流水对得上，业务一致要由事务边界与对账兜住。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-lock-modes.svg" alt="锁模型与死锁：唯一索引等值命中、范围扫描与固定加锁顺序" loading="lazy"><figcaption>锁模型与死锁：唯一索引等值命中、范围扫描与固定加锁顺序</figcaption></figure>
 
-<h3 id="sdp-12-4-5-事务边界与消息一致性">4.5 事务边界与消息一致性</h3>
+<h3 id="sdp-12-4-5-sql-改写与深分页">4.5 SQL 改写与深分页</h3>
 
-<p>事务边界按用户是否在等结果、失败能否立刻告知来切。库存扣减与订单创建放同一个本地事务，顺序固定为先库存后订单，风控、支付预授权和短信通知移出事务异步执行。事务内禁止远程调用、文件 IO 与长时间等待，配合事务超时与最大行数限制，50ms 红线才有机会守住。</p>
-<pre><code class="language-sql">UPDATE stock
-SET available = available - 1
-WHERE sku_id = ? AND available &gt;= 1;</code></pre>
-<p>跨系统消息用本地消息表：订单创建事务同时写订单、扣库存、写消息表，三件事在同一个本地事务提交；投递程序异步发送并重试，下游按唯一键幂等消费。事务消息用半消息加回查能缩短不一致窗口，代价是协议更复杂；两条路都要求下游幂等。本地消息表的代价是延迟，收益是把跨系统一致问题收敛进一张同库表，事务里不必出现远程调用。</p>
+<p>事故里的 <code>DATE(created_at)</code> 包住索引列，只能全表扫描。改写时保留索引列裸用，把函数运算移到常量侧，并补上用户条件与时间范围：</p>
+<pre><code class="language-sql">SELECT id, user_id, status, amount, created_at
+FROM orders
+WHERE user_id = ? AND status = 3
+  AND created_at &gt;= '2026-12-01' AND created_at &lt; '2026-12-02'
+ORDER BY created_at DESC, id DESC
+LIMIT 20;</code></pre>
+<p>联合索引 <code>(user_id, status, created_at, id)</code> 能同时支撑用户过滤、状态过滤与时间排序。深分页的成本随偏移量线性上涨，<code>LIMIT 100000, 20</code> 先扫描并丢弃前 10 万行。延迟关联先用覆盖索引取主键，再回表取详情；游标分页用 <code>WHERE id &lt; last_id ORDER BY id DESC LIMIT 20</code>，稳定且高效。页码乘以每页条数超过 10 万行时，就该切换游标或延迟关联。</p>
 
-<h2 id="sdp-12-5-方案取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 方案取舍与兜底：把锁顺序、死锁与主从延迟写成机制</h2>
+<h2 id="sdp-12-5-方案取舍与兜底-锁顺序-死锁与主从延迟">5. 方案取舍与兜底：锁顺序、死锁与主从延迟</h2>
 
-<h3 id="sdp-12-5-1-索引结构取舍与方案对比">5.1 索引结构取舍与方案对比</h3>
+<h3 id="sdp-12-5-1-候选方案与反转条件">5.1 候选方案与反转条件</h3>
 
 <p>B+ 树在点查与范围扫描之间取得平衡，哈希适合纯等值且不需要范围与排序的场景，二叉结构层高过高，磁盘 IO 次数不可接受。存储引擎的选型同样看约束：InnoDB 以事务加 B+ 树、行级锁与 MVCC 成为 OLTP 默认答案；MyISAM 只有表锁、没有事务，只适合只读历史数据；PostgreSQL 的 MVCC 更彻底，复杂查询能力更强；TiDB 用分布式事务换水平扩展；分库分表中间件在应用层做路由，适合超大表，跨分片事务与聚合查询会更复杂。需要单机事务与成熟生态时 InnoDB 够用，需要水平扩展且能接受分布式事务成本时才考虑分布式数据库，只读历史数据用 MyISAM 也能跑。</p>
 <table>
@@ -461,56 +452,29 @@ WHERE sku_id = ? AND available &gt;= 1;</code></pre>
   </tbody>
 </table>
 <p>连接池上限与排队超时是应用侧护栏，慢查询阈值 100ms 是数据库侧护栏，锁等待超时是并发侧护栏。三层护栏里任何一层缺席，故障都会从局部慢变成整库连接耗尽。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-replication-failover.svg" alt="主从复制与故障兜底：主库写入、从库只读、延迟摘除与关键读走主库" loading="lazy"><figcaption>主从复制与故障兜底：主库写入、从库只读、延迟摘除与关键读走主库</figcaption></figure>
 
-<h2 id="sdp-12-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</h2>
+<h2 id="sdp-12-6-演进路线与验收-涨十倍先坏写入与热点">6. 演进路线与验收：涨十倍先坏写入与热点</h2>
 
-<h3 id="sdp-12-6-1-扩容路径与十倍瓶颈">6.1 扩容路径与十倍瓶颈</h3>
+<h3 id="sdp-12-6-1-演进路线与十倍瓶颈">6.1 演进路线与十倍瓶颈</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单机单表</td><td>起步</td><td>短主键加必要索引</td></tr>
-      <tr><td>L1</td><td>索引优化</td><td>慢查询占比超过 0.1%</td><td>EXPLAIN、覆盖索引、SQL 改写</td></tr>
-      <tr><td>L2</td><td>读写分离</td><td>读 QPS 逼近单库安全水位</td><td>从库、缓存</td></tr>
-      <tr><td>L3</td><td>分库分表</td><td>单库写入碰到 5000 TPS</td><td>分片键、路由、全局 ID</td></tr>
-      <tr><td>L4</td><td>单元化多活</td><td>异地容灾或跨地域延迟超预算</td><td>数据同步、单元路由</td></tr>
-      <tr><td>L5</td><td>HTAP 与归档</td><td>分析需求与冷数据膨胀</td><td>列存、冷热分离</td></tr>
-  </tbody>
-</table>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-evolution-roadmap.svg" alt="演进路线：从单机单表到单元化多活与冷热分层的六个阶段" loading="lazy"><figcaption>演进路线：从单机单表到单元化多活与冷热分层的六个阶段</figcaption></figure>
 <p>演进按阈值触发，不按阶段名字排期。慢查询占比超过 0.1% 才开始做 L1，读 QPS 接近 5 万且单库撑不住时上 L2，单库写入碰到 5000 TPS 才动 L3，没到阈值就提前分库分表，复杂度会比收益先到。</p>
 <p>规模涨十倍，先坏的是单库写入，TPS 打满后所有写操作排队；接着是热点行，库存扣减在同一个 SKU 上产生锁等待；然后缓冲池命中率下降，随机 IO 上来；从库延迟变大，关键读开始读到旧值；连接池排队；收尾是大表 DDL，加一个索引就可能锁表。扩容顺序因此是先分库分表或分段，再谈加内存，再谈并行复制与连接池上限，顺序反了只会把瓶颈推到下一层。</p>
-<p>五条典型路径要逐一放回线上验证。点查走主键，3 到 4 次页访问，P99 目标 10ms 以内，变慢先看索引有没有被函数或隐式转换废掉。范围扫描沿叶子页双向链表走，范围过宽时回表次数上涨，覆盖索引是这条路径最划算的投资。库存扣减是当前读，<code>UPDATE stock SET available = available - 1 WHERE sku_id = ? AND available &gt;= 1</code> 走主键锁一行，热点 SKU 会排队，条件更新加分段库存能把单行冲突摊开。订单创建把扣库存、写订单、写本地消息表放进同一事务，顺序固定为先库存后订单。报表查询放大范围扫描，放在从库并尽量走覆盖索引。</p>
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">验证方式</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>先查后改就行</td><td>把 <code>SELECT</code> 后 <code>UPDATE</code> 拆成两步高并发重放，看库存是否变负</td><td>证伪：两步不是原子操作，必须条件更新或 <code>FOR UPDATE</code>，加非负约束与对账</td></tr>
-      <tr><td>死锁可以由数据库兜住</td><td>按死锁检测机制推演，看应用是否还要动作</td><td>证实一半：数据库负责回滚较小事务，业务仍要捕获死锁并有限重试</td></tr>
-      <tr><td>分页有 offset 就够</td><td>把 <code>LIMIT 100000, 20</code> 放进执行计划，看实际读了多少行</td><td>证伪：扫描并丢弃前 10 万行，页码越深越慢</td></tr>
-      <tr><td>主从延迟可以忽略</td><td>写入后立刻从从库读，比对复制位点与 binlog 重放</td><td>证伪：从库异步复制必然有延迟，关键读要走主库或会话粘滞</td></tr>
-  </tbody>
-</table>
+<p>五条典型路径要逐一放回线上验证：点查走主键，3 到 4 次页访问，P99 目标 10ms 以内，变慢先看索引有没有被函数或隐式转换废掉；范围扫描沿叶子页双向链表走，范围过宽时回表次数上涨，覆盖索引是这条路径最划算的投资；库存扣减是当前读，<code>UPDATE stock SET available = available - 1 WHERE sku_id = ? AND available &gt;= 1</code> 走主键锁一行，热点 SKU 会排队，条件更新加分段库存能把单行冲突摊开；订单创建把扣库存、写订单、写本地消息表放进同一事务，顺序固定为先库存后订单；报表查询放大范围扫描，放在从库并尽量走覆盖索引。</p>
 
 <h3 id="sdp-12-6-2-观测-压测与验收">6.2 观测、压测与验收</h3>
 
 <p>统一事件信封记录 <code>trace_id</code>、<code>sql_hash</code>、<code>table</code>、<code>index_used</code>、<code>scan_rows</code>、<code>lock_wait_ms</code>、<code>deadlock</code>、<code>trx_id</code>、<code>trx_age_ms</code>、<code>isolation</code>、<code>reason_code</code> 与 <code>degraded</code>。查询侧记 <code>slow_query</code>、<code>full_scan</code>、<code>filesort</code>、<code>temp_table</code>；事务侧记 <code>trx.begin</code>、<code>trx.commit</code>、<code>trx.rollback</code>、<code>trx.long_running</code>；锁侧记 <code>lock.wait</code>、<code>lock.timeout</code>、<code>deadlock.detected</code>；复制侧记 <code>replica.lag</code>、<code>replica.broken</code>。原因码按前缀分组，<code>SQL_</code> 是 SQL 问题，<code>LOCK_</code> 是锁问题，<code>TRX_</code> 是事务问题，<code>REPL_</code> 是复制问题，排查时按前缀聚合，不靠人肉翻日志。</p>
-<table>
-  <thead>
-    <tr><th scope="col">层级</th><th scope="col">指标</th><th scope="col">用途</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>性能</td><td>P99、QPS、TPS、慢查询数</td><td>判断体验与容量</td></tr>
-      <tr><td>事务</td><td>事务时长、长事务数、undo 大小</td><td>判断版本链膨胀</td></tr>
-      <tr><td>锁</td><td>锁等待时长、死锁数</td><td>判断冲突</td></tr>
-      <tr><td>复制</td><td>复制延迟、中断次数</td><td>判断读写分离一致性</td></tr>
-      <tr><td>资源</td><td>连接数、缓冲池命中率、磁盘 IO</td><td>判断容量与瓶颈</td></tr>
-  </tbody>
-</table>
-<p>指标要能分层定位：P99 上涨时先看是慢查询多了、锁等待长了，还是缓冲池命中率掉了；只看总 QPS 无法判断瓶颈在哪一层。压测覆盖热点行更新、深分页、大事务、死锁复现、主从切换、大表在线 DDL 与慢查询回归，只压正常路径等于没压。上线前逐条确认主键短且趋势递增、高频 SQL 有合适索引、避免回表与全表扫描、深分页用游标或延迟关联、事务短且无远程调用、加锁顺序固定、死锁被捕获重试、关键读走主库、慢查询与长事务有监控、主从切换演练过。</p>
-<p>成本优化同样围绕 IO 做：归档冷数据、按时间做分区；精简无用索引，降低写放大与缓冲池占用；用覆盖索引减少回表；连接复用与超时控制。少一次回表、少一个无用索引，通常比多加一台机器更划算。</p>
+<p>指标分五层：性能看 P99、QPS、TPS、慢查询数，判断体验与容量；事务看事务时长、长事务数、undo 大小，判断版本链膨胀；锁看锁等待时长与死锁数，判断冲突；复制看复制延迟与中断次数，判断读写分离一致性；资源看连接数、缓冲池命中率、磁盘 IO，判断容量与瓶颈。指标要能分层定位：P99 上涨时先看是慢查询多了、锁等待长了，还是缓冲池命中率掉了；只看总 QPS 无法判断瓶颈在哪一层。</p>
+<p>四组假设都做过回放验证：</p>
+<ul>
+<li><strong>先查后改就行</strong>：把 <code>SELECT</code> 后 <code>UPDATE</code> 拆成两步高并发重放，库存会变负；两步不是原子操作，必须条件更新或 <code>FOR UPDATE</code>，加非负约束与对账。</li>
+<li><strong>死锁可以由数据库兜住</strong>：数据库负责回滚较小事务，业务仍要捕获死锁并有限重试；重试耗尽快速失败。</li>
+<li><strong>分页有 offset 就够</strong>：<code>LIMIT 100000, 20</code> 先扫描并丢弃前 10 万行，页码越深越慢，必须换游标或延迟关联。</li>
+<li><strong>主从延迟可以忽略</strong>：写入后立刻从从库读，比对复制位点与 binlog 重放，会读到旧值；关键读要走主库或会话粘滞。</li>
+</ul>
+<p>压测覆盖热点行更新、深分页、大事务、死锁复现、主从切换、大表在线 DDL 与慢查询回归，只压正常路径等于没压。上线前逐条确认主键短且趋势递增、高频 SQL 有合适索引、避免回表与全表扫描、深分页用游标或延迟关联、事务短且无远程调用、加锁顺序固定、死锁被捕获重试、关键读走主库、慢查询与长事务有监控、主从切换演练过。成本优化同样围绕 IO 做：归档冷数据、按时间做分区；精简无用索引，降低写放大与缓冲池占用；用覆盖索引减少回表；连接复用与超时控制。少一次回表、少一个无用索引，通常比多加一台机器更划算。</p>
 
 <h3 id="sdp-12-6-3-一页纸速查">6.3 一页纸速查</h3>
 
@@ -522,7 +486,7 @@ WHERE sku_id = ? AND available &gt;= 1;</code></pre>
       <tr><td>存储结构</td><td>16KB 页，区 1MB 等于 64 页，B+ 树节点即页</td><td>8B 主键加 6B 指针约 1170 个孩子，3 层约 4400 万行</td></tr>
       <tr><td>索引设计</td><td>聚簇索引叶子存整行，二级索引叶子存主键</td><td>覆盖索引显示 <code>Using index</code>，回表是随机 IO</td></tr>
       <tr><td>联合索引</td><td>最左前缀连续匹配，等值在前、范围在后</td><td>选择性等于不同值除以总行数</td></tr>
-      <tr><td>事务与 MVCC</td><td>undo 加 ReadView，隐藏 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code>、<code>DB_ROW_ID</code></td><td>RC 每语句新建 ReadView，RR 复用</td></tr>
+      <tr><td>事务与 MVCC</td><td>undo 加 ReadView，隐藏 <code>DB_TRX_ID</code>、<code>DB_ROLL_PTR</code>、<code>DB_ROW_ID</code></td><td>RC 每语句新建 ReadView，RR 复用；<code>DB_ROW_ID</code> 仅无主键生成</td></tr>
       <tr><td>锁与隔离</td><td>Record、Gap、Next-Key 与 IS/IX</td><td>唯一索引等值命中退化记录锁，死锁率小于 0.01%</td></tr>
       <tr><td>日志与复制</td><td>redo prepare、binlog、redo commit；从库 Relay Log 重放</td><td>缓冲池 64GB，命中率目标大于 99%，关键读走主库</td></tr>
       <tr><td>应用护栏</td><td>短事务、固定加锁顺序、本地消息表、限流</td><td>事务小于 50ms，慢查询阈值 100ms</td></tr>
@@ -532,9 +496,9 @@ WHERE sku_id = ? AND available &gt;= 1;</code></pre>
 <blockquote>
   <p>如果订单表继续涨到 5 亿行，你会先改哪一项：把主键换成趋势递增的雪花 ID 重排聚簇索引，还是在 RR 之外给冲突最重的链路切到 RC 来缩小 Next-Key Lock 的范围？这两个动作分别会触碰存储布局和事务语义，代价并不对等。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-12-1-业务场景与边界-为订单库设计一个事务存储引擎">1. 业务场景与边界：为订单库设计一个事务存储引擎</a><a class="reading-toc-link level-2" href="#sdp-12-2-核心矛盾与容量-io-按页付账-事务按版本付账">2. 核心矛盾与容量：IO 按页付账，事务按版本付账</a><a class="reading-toc-link level-2" href="#sdp-12-3-系统架构与链路-页-版本链与日志组成的一条提交链">3. 系统架构与链路：页、版本链与日志组成的一条提交链</a><a class="reading-toc-link level-2" href="#sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</a><a class="reading-toc-link level-2" href="#sdp-12-5-方案取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 方案取舍与兜底：把锁顺序、死锁与主从延迟写成机制</a><a class="reading-toc-link level-2" href="#sdp-12-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-12-1-业务场景与边界-为订单库设计事务存储引擎">1. 业务场景与边界：为订单库设计事务存储引擎</a><a class="reading-toc-link level-2" href="#sdp-12-2-核心矛盾与容量-io-按页付账-事务按版本付账">2. 核心矛盾与容量：IO 按页付账，事务按版本付账</a><a class="reading-toc-link level-2" href="#sdp-12-3-系统架构与链路-页-版本链与日志提交链">3. 系统架构与链路：页、版本链与日志提交链</a><a class="reading-toc-link level-2" href="#sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</a><a class="reading-toc-link level-2" href="#sdp-12-5-方案取舍与兜底-锁顺序-死锁与主从延迟">5. 方案取舍与兜底：锁顺序、死锁与主从延迟</a><a class="reading-toc-link level-2" href="#sdp-12-6-演进路线与验收-涨十倍先坏写入与热点">6. 演进路线与验收：涨十倍先坏写入与热点</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-11-recommendation-system/"><small>← 上一篇</small><span>追问推荐系统的召回与排序</span></a></div><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>下一篇 →</small><span>用一致性哈希把库拆开</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-11-recommendation-system/"><small>← 上一篇</small><span>设计推荐系统的召回、排序与反馈闭环</span></a></div><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>下一篇 →</small><span>设计订单分片系统的路由、迁移与一致性</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">
