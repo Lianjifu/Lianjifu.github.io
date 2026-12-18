@@ -167,7 +167,7 @@ function buildCategoryPage() {
     '            <a',
     '              class="button button-primary"',
     '              href="' + series.urlOf(first.no) + '"',
-    '              >从「走进系统设计」开始 <span aria-hidden="true">↗</span></a',
+    '              >从「五步做完一道陌生系统题」开始 <span aria-hidden="true">↗</span></a',
     '            ><a class="button button-text" href="#chapters"',
     '              >查看阅读目录 <span aria-hidden="true">↓</span></a',
     '            >',

@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>以 Twitter Search 为参照做这道设计题，规模先压过来：日增 5 亿条推文、峰值 2 万次写入每秒、30 万次查询每秒。下面的方案从边界与容量账出发，再落到正排倒排、segment、分片扇出、排序与降级。</p>
 </blockquote>
 
-<h2 id="sdp-17-1-题目与边界-以-twitter-search-为参照的实时搜索">1. 题目与边界：以 Twitter Search 为参照的实时搜索</h2>
+<h2 id="sdp-17-1-业务场景与边界-以-twitter-search-为参照的实时搜索">1. 业务场景与边界：以 Twitter Search 为参照的实时搜索</h2>
 
 <h3 id="sdp-17-1-1-业务目标与系统边界">1.1 业务目标与系统边界</h3>
 
@@ -259,7 +259,7 @@
   </tbody>
 </table>
 
-<h2 id="sdp-17-2-核心矛盾与容量账-扇出-写入与热词">2. 核心矛盾与容量账：扇出、写入与热词</h2>
+<h2 id="sdp-17-2-核心矛盾与容量-扇出-写入与热词">2. 核心矛盾与容量：扇出、写入与热词</h2>
 
 <h3 id="sdp-17-2-1-三组放大与公式">2.1 三组放大与公式</h3>
 
@@ -301,7 +301,7 @@
 <p>扇出放大尾延迟。峰值 30 万 QPS 乘 1000 分片等于 3 亿 sub-query 每秒，缓存命中 50% 才把回源降到 1.5 亿；热词没有预计算，冷启动时缓存又一起失效，所有请求回源，最慢的分片决定整体延迟。索引延迟来自两段：MQ 积压让文档迟迟进不了索引服务，refresh 间隔过长让已构建的 segment 迟迟不可见。删除不生效则因为 tombstone 没有在查询侧过滤，merge 又限速，已删内容在合并完成前继续被搜到。</p>
 <p>数据库 <code>LIKE</code> 走不上合适的索引，给不了 5 秒近实时可见，也给不了 BM25 相关性，扛不住 30 万 QPS 乘 1000 分片的扇出。通用搜索引擎能建倒排，但缺本平台需要的三件定制：写入、MQ、构建 segment、每秒 refresh 的近实时链路，每分片超时预算，以及删除后查询侧过滤加缓存失效的即刻生效。三项都要在架构里自己补齐。</p>
 
-<h2 id="sdp-17-3-架构与链路-写入异步-查询扇出">3. 架构与链路：写入异步、查询扇出</h2>
+<h2 id="sdp-17-3-系统架构与链路-写入异步-查询扇出">3. 系统架构与链路：写入异步、查询扇出</h2>
 
 <h3 id="sdp-17-3-1-主架构与服务边界">3.1 主架构与服务边界</h3>
 
@@ -369,7 +369,7 @@
 <p>查询先分词、归一化、去停用词，再查缓存，未命中则路由到全部分片做 scatter-gather，每个分片返回本地 Top-N，协调节点聚合成 Top 1000 候选，再进入排序与 LTR 重排得到 Top 50。超时预算从入口一层层分到分片，单分片超时预算等于总超时按分片层级折算；分片没回来时聚合已完成分片的部分结果并显式标记，不让整体请求挂死。</p>
 <p>查询长度与词数设上限，深分页用游标不用 offset。排序服务超时则退化为 BM25 加时间；分片超时返回部分结果标记 <code>SHD_PARTIAL</code>，整体预算耗尽标记 <code>QRY_TIMEOUT</code>，两种原因码分开记录，因为前者是分片没回来，后者是协调层预算已用尽。</p>
 
-<h2 id="sdp-17-4-数据与接口-正排-倒排与分段">4. 数据与接口：正排、倒排与分段</h2>
+<h2 id="sdp-17-4-数据模型与接口-正排-倒排与分段">4. 数据模型与接口：正排、倒排与分段</h2>
 
 <h3 id="sdp-17-4-1-正排-倒排与分段">4.1 正排、倒排与分段</h3>
 
@@ -414,7 +414,7 @@ response: items[tweet_id, score, highlight], next_cursor,
           partial, degraded, took_ms</code></pre>
 <p>查询缓存 key 由归一化查询、排序参数与时间窗组成，热词缓存用 10 到 30 秒短 TTL 兼顾新鲜度，空结果也缓存以防穿透。缓存是能线性削减扇出的杠杆，命中率比 TTL 长短更值得监控；突发热词要提前预计算 Top-N，冷启动或失效瞬间所有请求一起回源，普通查询缓存救不了这种集中压力。</p>
 
-<h2 id="sdp-17-5-取舍与兜底-热词-删除与降级">5. 取舍与兜底：热词、删除与降级</h2>
+<h2 id="sdp-17-5-方案取舍与兜底-热词-删除与降级">5. 方案取舍与兜底：热词、删除与降级</h2>
 
 <h3 id="sdp-17-5-1-方案对比与参照实现">5.1 方案对比与参照实现</h3>
 
@@ -469,7 +469,7 @@ response: items[tweet_id, score, highlight], next_cursor,
 <p>三类现场变体的定位动作各不相同。新推文长时间搜不到时，先看 MQ 积压再看 refresh 间隔，扩索引服务与提高 refresh 频率只解决其中一段；热词把 P99 拉过 2 秒时，直接查热词缓存命中与分片水位，临时限流并预热 Top-N；已删内容仍返回时，先核查询侧 tombstone 过滤与缓存失效，再排 merge 进度。排序失准则回到字段权重、社交信号反作弊与离线 NDCG，线上点击率会把旧热帖的曝光偏差带进来，不能单独作为判断依据。</p>
 <p>事件统一带 <code>trace_id</code>、<code>query_id</code>、<code>user_id</code>、<code>shard_id</code>、<code>segment_id</code>、<code>term_count</code>、<code>recall_count</code>、<code>rank_count</code>、<code>cache_hit</code>、<code>shard_latency_ms</code>、<code>total_latency_ms</code>、<code>timed_out</code>、<code>reason_code</code> 与 <code>degraded</code>。写入关注 <code>doc.received</code>、<code>index.segment_created</code>、<code>index.refreshed</code>，查询关注 <code>query.parsed</code>、<code>shard.searched</code>、<code>query.timeout</code>、<code>query.partial</code>，排序关注 <code>rank.scored</code>、<code>rank.reranked</code>、<code>result.deduped</code>，运维关注 <code>merge.started</code>、<code>shard.rebuilt</code>、<code>index.corrupted</code>。原因码按 <code>IDX_</code>、<code>QRY_</code>、<code>SHD_</code>、<code>RANK_</code> 前缀分组，回答一次查询为什么慢、为什么少。</p>
 
-<h2 id="sdp-17-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</h2>
+<h2 id="sdp-17-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</h2>
 
 <h3 id="sdp-17-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
@@ -524,7 +524,7 @@ response: items[tweet_id, score, highlight], next_cursor,
 <blockquote>
   <p>如果重做这套搜索，你会先加查询缓存，还是先减少分片数？在热词击穿与 1000 分片扇出之间，哪一个更值得优先改？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-17-1-题目与边界-以-twitter-search-为参照的实时搜索">1. 题目与边界：以 Twitter Search 为参照的实时搜索</a><a class="reading-toc-link level-2" href="#sdp-17-2-核心矛盾与容量账-扇出-写入与热词">2. 核心矛盾与容量账：扇出、写入与热词</a><a class="reading-toc-link level-2" href="#sdp-17-3-架构与链路-写入异步-查询扇出">3. 架构与链路：写入异步、查询扇出</a><a class="reading-toc-link level-2" href="#sdp-17-4-数据与接口-正排-倒排与分段">4. 数据与接口：正排、倒排与分段</a><a class="reading-toc-link level-2" href="#sdp-17-5-取舍与兜底-热词-删除与降级">5. 取舍与兜底：热词、删除与降级</a><a class="reading-toc-link level-2" href="#sdp-17-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-17-1-业务场景与边界-以-twitter-search-为参照的实时搜索">1. 业务场景与边界：以 Twitter Search 为参照的实时搜索</a><a class="reading-toc-link level-2" href="#sdp-17-2-核心矛盾与容量-扇出-写入与热词">2. 核心矛盾与容量：扇出、写入与热词</a><a class="reading-toc-link level-2" href="#sdp-17-3-系统架构与链路-写入异步-查询扇出">3. 系统架构与链路：写入异步、查询扇出</a><a class="reading-toc-link level-2" href="#sdp-17-4-数据模型与接口-正排-倒排与分段">4. 数据模型与接口：正排、倒排与分段</a><a class="reading-toc-link level-2" href="#sdp-17-5-方案取舍与兜底-热词-删除与降级">5. 方案取舍与兜底：热词、删除与降级</a><a class="reading-toc-link level-2" href="#sdp-17-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-16-mapreduce/"><small>← 上一篇</small><span>走进 MapReduce 的 Shuffle</span></a></div><div><a href="/2026/12/29/system-design-practice-18-collaborative-editing/"><small>下一篇 →</small><span>协同编辑的 OT 与 CRDT</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

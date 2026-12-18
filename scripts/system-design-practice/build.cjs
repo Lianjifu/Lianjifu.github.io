@@ -30,7 +30,8 @@ const series = require('./series.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-practice-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
-const SERIES_CSS_V = 2;
+const SERIES_CSS_V = 3;
+const mdOpts = { imgHref: (src) => String(src).replace(/^figs\//, '/images/system-design-practice/') };
 
 const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
 
@@ -121,7 +122,7 @@ function parseSource(text) {
 function buildBody(src, chapter) {
   const out = [];
   const toc = [];
-  const leadHtml = mdToHtml(src.lead);
+  const leadHtml = mdToHtml(src.lead, mdOpts);
   if (!leadHtml.trim()) throw new Error('缺少引言引用块');
   out.push(leadHtml);
 
@@ -132,7 +133,7 @@ function buildBody(src, chapter) {
     const secId = 'sdp-' + chapter.no + '-' + secNo + '-' + slugify(sec.title);
     out.push('<h2 id="' + secId + '">' + esc(secTitle) + '</h2>');
     toc.push({ level: 2, id: secId, text: secTitle });
-    const body = mdToHtml(sec.body);
+    const body = mdToHtml(sec.body, mdOpts);
     if (body.trim()) out.push(body);
     sec.subs.forEach((sub, sj) => {
       if (/^\d/.test(sub.title)) throw new Error('源稿子标题不要自己写编号：' + sub.title);
@@ -140,12 +141,12 @@ function buildBody(src, chapter) {
       const subTitle = secNo + '.' + subNo + ' ' + sub.title;
       const subId = 'sdp-' + chapter.no + '-' + secNo + '-' + subNo + '-' + slugify(sub.title);
       out.push('<h3 id="' + subId + '">' + esc(subTitle) + '</h3>');
-      const sbody = mdToHtml(sub.body);
+      const sbody = mdToHtml(sub.body, mdOpts);
       if (sbody.trim()) out.push(sbody);
       sub.children.forEach((ch, cj) => {
         const chTitle = secNo + '.' + subNo + '.' + (cj + 1) + ' ' + ch.title;
         out.push('<h4 id="' + subId + '-' + (cj + 1) + '">' + esc(chTitle) + '</h4>');
-        const cbody = mdToHtml(ch.body);
+        const cbody = mdToHtml(ch.body, mdOpts);
         if (cbody.trim()) out.push(cbody);
       });
     });
@@ -269,11 +270,13 @@ targets.forEach((chapter) => {
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, 'index.html'), page);
     const diagrams = (body.match(/class="mermaid"/g) || []).length;
+    const figures = (body.match(/class="sdp-figure"/g) || []).length;
     console.log(
       '写入 ' + path.relative(ROOT, outDir) + '/index.html' +
         '  小节 ' + src.sections.length +
         ' · 小节锚点 ' + (body.split('<h3 ').length - 1) +
         ' · 图 ' + diagrams +
+        ' · SVG ' + figures +
         ' · 正文 ' + body.length + ' 字符'
     );
   } catch (err) {

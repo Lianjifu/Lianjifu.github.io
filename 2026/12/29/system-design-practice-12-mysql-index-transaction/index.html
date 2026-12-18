@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>把这两件事放回设计台面，问题可以重新问一遍：如果要从头做一个支持事务的关系存储引擎，数据怎样按页放置，索引怎样建，一个事务能看到哪一版，锁范围由什么决定，崩溃后怎样恢复，读压力怎样扩散到从库。以 InnoDB 作为参照实现，逐个回答这些问题。</p>
 </blockquote>
 
-<h2 id="sdp-12-1-题目与边界-为订单库设计一个事务存储引擎">1. 题目与边界：为订单库设计一个事务存储引擎</h2>
+<h2 id="sdp-12-1-业务场景与边界-为订单库设计一个事务存储引擎">1. 业务场景与边界：为订单库设计一个事务存储引擎</h2>
 
 <h3 id="sdp-12-1-1-业务场景与硬指标">1.1 业务场景与硬指标</h3>
 
@@ -259,7 +259,7 @@
 <p>InnoDB 提供聚簇索引、二级索引、undo、redo、缓冲池与行锁，MySQL 的 Server 层负责解析、优化、执行与 binlog，应用层持有连接池、事务边界和 SQL。主库承担写入与当前读，从库承担只读扩展，备份异步执行。边界划清之后，责任也清楚：SQL 写错是应用的事，索引选择是应用与 DBA 共同的事，连接耗尽先查应用有没有限流与超时，再判断数据库是否真的撑不住。</p>
 <p>连接是这一层最稀缺的资源。连接池开大只是把排队从数据库挪到应用，数据库侧的并发线程、内存与锁竞争会一起上涨，最后仍然回到排队。慢查询占着连接不退，等于把池子里的位置一个个锁死，此时加连接只会让更多请求一起变慢。</p>
 
-<h2 id="sdp-12-2-核心矛盾与容量账-io-按页付账-事务按版本付账">2. 核心矛盾与容量账：IO 按页付账，事务按版本付账</h2>
+<h2 id="sdp-12-2-核心矛盾与容量-io-按页付账-事务按版本付账">2. 核心矛盾与容量：IO 按页付账，事务按版本付账</h2>
 
 <h3 id="sdp-12-2-1-页与三层-b-树的容量">2.1 页与三层 B+ 树的容量</h3>
 
@@ -303,7 +303,7 @@
 <p>四个看起来最顺理成章的动作，各自在某一步把故障放大。每列都建索引的想法是查询条件里出现过就加上，结果 5000 TPS 的表每多一个二级索引，就多一棵同步维护的 B+ 树、多一次页修改、多一份 redo 与 undo，优化器的选择成本也变高。<code>status</code> 这类低基数列单独建索引，命中几百万行时回表成本比全表扫描还高。事务里塞风控、支付预授权和短信通知，远程调用一慢，行锁、连接和 undo 版本链一起被攥住。订单列表翻到第 5000 页时用 <code>LIMIT 100000, 20</code>，先扫描并丢弃前 10 万行，翻得越深丢得越多。默认 RR 加 MVCC 让快照读不加锁，但 <code>UPDATE</code>、<code>DELETE</code>、<code>SELECT ... FOR UPDATE</code> 都是当前读，会加 Next-Key Lock，RR 没有消除并发问题，只是把问题换成了锁范围与死锁。</p>
 <p>事故之后把慢查询、锁等待和 <code>SHOW ENGINE INNODB STATUS</code> 放在一起，八类失败模式基本都能对上：索引失效表现为全表扫描，回表过多表现为随机 IO 高，死锁是事务互相等待，锁等待是请求在行锁上排队，幻读来自当前读没有正确的间隙锁，undo 膨胀来自长事务不提交，主从延迟让刚写入的数据在从库读不到，连接耗尽则是前面任何一类拖久之后的最终形态。事故当晚直接命中的是索引失效与死锁，其余六类在后面几轮改造里逐个补上。</p>
 
-<h2 id="sdp-12-3-架构与链路-页-版本链与日志组成的一条提交链">3. 架构与链路：页、版本链与日志组成的一条提交链</h2>
+<h2 id="sdp-12-3-系统架构与链路-页-版本链与日志组成的一条提交链">3. 系统架构与链路：页、版本链与日志组成的一条提交链</h2>
 
 <h3 id="sdp-12-3-1-存储分层与页面组织">3.1 存储分层与页面组织</h3>
 
@@ -360,7 +360,7 @@
 <p>redo 的顺序写让写入吞吐上去了，代价是崩溃后恢复要先回放 redo，再根据 undo 回滚未提交事务。缓冲池越大，脏页积压越多，checkpoint 刷脏越容易与前台读争 IO，64GB 池子需要配合刷脏节奏与长事务治理一起看。</p>
 <p>提交后的 binlog 由主库异步发给从库，从库先由 I/O 线程落到 Relay Log，再由 SQL 线程按位点重放，因此复制天生存在延迟。读请求落到从库时，刚提交的数据可能还没重放出来；关键读需要走主库，或者在会话内记录写入位点，在复制追上之前强制读主库。</p>
 
-<h2 id="sdp-12-4-数据与接口-索引-行格式与事务契约">4. 数据与接口：索引、行格式与事务契约</h2>
+<h2 id="sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</h2>
 
 <h3 id="sdp-12-4-1-索引结构与覆盖路径">4.1 索引结构与覆盖路径</h3>
 
@@ -408,7 +408,7 @@ SET available = available - 1
 WHERE sku_id = ? AND available &gt;= 1;</code></pre>
 <p>跨系统消息用本地消息表：订单创建事务同时写订单、扣库存、写消息表，三件事在同一个本地事务提交；投递程序异步发送并重试，下游按唯一键幂等消费。事务消息用半消息加回查能缩短不一致窗口，代价是协议更复杂；两条路都要求下游幂等。本地消息表的代价是延迟，收益是把跨系统一致问题收敛进一张同库表，事务里不必出现远程调用。</p>
 
-<h2 id="sdp-12-5-取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 取舍与兜底：把锁顺序、死锁与主从延迟写成机制</h2>
+<h2 id="sdp-12-5-方案取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 方案取舍与兜底：把锁顺序、死锁与主从延迟写成机制</h2>
 
 <h3 id="sdp-12-5-1-索引结构取舍与方案对比">5.1 索引结构取舍与方案对比</h3>
 
@@ -462,7 +462,7 @@ WHERE sku_id = ? AND available &gt;= 1;</code></pre>
 </table>
 <p>连接池上限与排队超时是应用侧护栏，慢查询阈值 100ms 是数据库侧护栏，锁等待超时是并发侧护栏。三层护栏里任何一层缺席，故障都会从局部慢变成整库连接耗尽。</p>
 
-<h2 id="sdp-12-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</h2>
+<h2 id="sdp-12-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</h2>
 
 <h3 id="sdp-12-6-1-扩容路径与十倍瓶颈">6.1 扩容路径与十倍瓶颈</h3>
 
@@ -532,7 +532,7 @@ WHERE sku_id = ? AND available &gt;= 1;</code></pre>
 <blockquote>
   <p>如果订单表继续涨到 5 亿行，你会先改哪一项：把主键换成趋势递增的雪花 ID 重排聚簇索引，还是在 RR 之外给冲突最重的链路切到 RC 来缩小 Next-Key Lock 的范围？这两个动作分别会触碰存储布局和事务语义，代价并不对等。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-12-1-题目与边界-为订单库设计一个事务存储引擎">1. 题目与边界：为订单库设计一个事务存储引擎</a><a class="reading-toc-link level-2" href="#sdp-12-2-核心矛盾与容量账-io-按页付账-事务按版本付账">2. 核心矛盾与容量账：IO 按页付账，事务按版本付账</a><a class="reading-toc-link level-2" href="#sdp-12-3-架构与链路-页-版本链与日志组成的一条提交链">3. 架构与链路：页、版本链与日志组成的一条提交链</a><a class="reading-toc-link level-2" href="#sdp-12-4-数据与接口-索引-行格式与事务契约">4. 数据与接口：索引、行格式与事务契约</a><a class="reading-toc-link level-2" href="#sdp-12-5-取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 取舍与兜底：把锁顺序、死锁与主从延迟写成机制</a><a class="reading-toc-link level-2" href="#sdp-12-6-演进与验收-涨十倍先坏哪里">6. 演进与验收：涨十倍先坏哪里</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-12-1-业务场景与边界-为订单库设计一个事务存储引擎">1. 业务场景与边界：为订单库设计一个事务存储引擎</a><a class="reading-toc-link level-2" href="#sdp-12-2-核心矛盾与容量-io-按页付账-事务按版本付账">2. 核心矛盾与容量：IO 按页付账，事务按版本付账</a><a class="reading-toc-link level-2" href="#sdp-12-3-系统架构与链路-页-版本链与日志组成的一条提交链">3. 系统架构与链路：页、版本链与日志组成的一条提交链</a><a class="reading-toc-link level-2" href="#sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</a><a class="reading-toc-link level-2" href="#sdp-12-5-方案取舍与兜底-把锁顺序-死锁与主从延迟写成机制">5. 方案取舍与兜底：把锁顺序、死锁与主从延迟写成机制</a><a class="reading-toc-link level-2" href="#sdp-12-6-演进路线与验收-涨十倍先坏哪里">6. 演进路线与验收：涨十倍先坏哪里</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-11-recommendation-system/"><small>← 上一篇</small><span>追问推荐系统的召回与排序</span></a></div><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>下一篇 →</small><span>用一致性哈希把库拆开</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

@@ -56,6 +56,7 @@ function proseOnly(text) {
       if (inCode) return false;
       const t = l.trim();
       if (t.startsWith('|')) return false;
+      if (t.startsWith('![')) return false;
       return true;
     })
     .join('\n');

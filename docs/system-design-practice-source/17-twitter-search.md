@@ -10,7 +10,7 @@ type: design
 >
 > 以 Twitter Search 为参照做这道设计题，规模先压过来：日增 5 亿条推文、峰值 2 万次写入每秒、30 万次查询每秒。下面的方案从边界与容量账出发，再落到正排倒排、segment、分片扇出、排序与降级。
 
-## 题目与边界：以 Twitter Search 为参照的实时搜索
+## 业务场景与边界：以 Twitter Search 为参照的实时搜索
 
 ### 业务目标与系统边界
 
@@ -50,7 +50,7 @@ type: design
 | 排序分层 | 两阶段召回加 LTR 重排 Top-N | 特征平台与在线服务改造 |
 | 分页语义 | 不透明游标，不用 offset | 客户端强制升级 |
 
-## 核心矛盾与容量账：扇出、写入与热词
+## 核心矛盾与容量：扇出、写入与热词
 
 ### 三组放大与公式
 
@@ -88,7 +88,7 @@ type: design
 
 数据库 `LIKE` 走不上合适的索引，给不了 5 秒近实时可见，也给不了 BM25 相关性，扛不住 30 万 QPS 乘 1000 分片的扇出。通用搜索引擎能建倒排，但缺本平台需要的三件定制：写入、MQ、构建 segment、每秒 refresh 的近实时链路，每分片超时预算，以及删除后查询侧过滤加缓存失效的即刻生效。三项都要在架构里自己补齐。
 
-## 架构与链路：写入异步、查询扇出
+## 系统架构与链路：写入异步、查询扇出
 
 ### 主架构与服务边界
 
@@ -163,7 +163,7 @@ sequenceDiagram
 
 查询长度与词数设上限，深分页用游标不用 offset。排序服务超时则退化为 BM25 加时间；分片超时返回部分结果标记 `SHD_PARTIAL`，整体预算耗尽标记 `QRY_TIMEOUT`，两种原因码分开记录，因为前者是分片没回来，后者是协调层预算已用尽。
 
-## 数据与接口：正排、倒排与分段
+## 数据模型与接口：正排、倒排与分段
 
 ### 正排、倒排与分段
 
@@ -216,7 +216,7 @@ response: items[tweet_id, score, highlight], next_cursor,
 
 查询缓存 key 由归一化查询、排序参数与时间窗组成，热词缓存用 10 到 30 秒短 TTL 兼顾新鲜度，空结果也缓存以防穿透。缓存是能线性削减扇出的杠杆，命中率比 TTL 长短更值得监控；突发热词要提前预计算 Top-N，冷启动或失效瞬间所有请求一起回源，普通查询缓存救不了这种集中压力。
 
-## 取舍与兜底：热词、删除与降级
+## 方案取舍与兜底：热词、删除与降级
 
 ### 方案对比与参照实现
 
@@ -270,7 +270,7 @@ flowchart TD
 
 事件统一带 `trace_id`、`query_id`、`user_id`、`shard_id`、`segment_id`、`term_count`、`recall_count`、`rank_count`、`cache_hit`、`shard_latency_ms`、`total_latency_ms`、`timed_out`、`reason_code` 与 `degraded`。写入关注 `doc.received`、`index.segment_created`、`index.refreshed`，查询关注 `query.parsed`、`shard.searched`、`query.timeout`、`query.partial`，排序关注 `rank.scored`、`rank.reranked`、`result.deduped`，运维关注 `merge.started`、`shard.rebuilt`、`index.corrupted`。原因码按 `IDX_`、`QRY_`、`SHD_`、`RANK_` 前缀分组，回答一次查询为什么慢、为什么少。
 
-## 演进与验收：涨十倍先坏哪里
+## 演进路线与验收：涨十倍先坏哪里
 
 ### 演进路线与量化阈值
 

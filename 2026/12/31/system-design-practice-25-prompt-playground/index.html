@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>同一周还有第二起。一个租户的 Agent 陷入循环调用，单日 token 花掉平时的四十倍。限流按请求数看是够的，请求量只涨了三成，没有人盯 token 曲线，账单到月底才暴露。两起事故指向同一件事：Prompt、参数与模型路由要按资产管，版本、评测、灰度、流式协议与 token 计量缺一件，平台就会退化成一张更漂亮的表单。</p>
 </blockquote>
 
-<h2 id="sdp-25-1-题目与边界-5-000-个租户的-prompt-平台">1. 题目与边界：5,000 个租户的 Prompt 平台</h2>
+<h2 id="sdp-25-1-业务场景与边界-5-000-个租户的-prompt-平台">1. 业务场景与边界：5,000 个租户的 Prompt 平台</h2>
 
 <h3 id="sdp-25-1-1-两起事故与系统边界">1.1 两起事故与系统边界</h3>
 
@@ -267,7 +267,7 @@
 <p>平台成本几乎全在模型调用上，它卖的是改 Prompt 不出事。一旦业务方开始覆盖式改线上 Prompt，版本号、灰度、回滚、实验分桶、计量归因五件事会同时失去意义。版本不可变、发布只切指针属于商业前提，写成工程纪律只是执行手段。</p>
 <p>上线后改动最贵的是接口与数据口径：每次请求必须记录 <code>prompt_version</code> 与 <code>model_version</code>，缺一个都无法复现；流式协议固定 <code>delta</code>、<code>tool_call</code>、<code>usage</code>、<code>done</code>、<code>error</code> 五类事件，<code>done</code> 与 <code>error</code> 必达；参数随 Prompt 版本绑定，改参数等同改 Prompt；分桶使用用户哈希与互斥层；计量以 <code>request_id</code> 幂等并保留逐请求明细。发布权限分三档：谁能改、谁能发布、谁能回滚，三档不能合并，「能改」是日常协作，「能发布」影响线上，「能回滚」是事故权限。</p>
 
-<h2 id="sdp-25-2-核心矛盾与容量账-变更被全量流量放大">2. 核心矛盾与容量账：变更被全量流量放大</h2>
+<h2 id="sdp-25-2-核心矛盾与容量-变更被全量流量放大">2. 核心矛盾与容量：变更被全量流量放大</h2>
 
 <h3 id="sdp-25-2-1-三组张力与放大器">2.1 三组张力与放大器</h3>
 
@@ -290,7 +290,7 @@
 <p>流式推完内容不等于送达。没有 <code>done</code> 事件，客户端区分不了生成完了与连接断了，用户看到的是转圈，工程师看到的是没有报错。中间网关超时、缺少 <code>done</code> 事件都会造成输出静默中断，前端只能一直等，用户重试又会制造新的请求。</p>
 <p>SSE 以 <code>data: {...}\n\n</code> 分帧推送 token。LLM 只需要服务端单向推流，SSE 基于 HTTP、自动重连、容易穿过代理，工程上比 WebSocket 简单；只有双向交互才需要 WebSocket。工程细节有四条：关闭反向代理或 Nginx 的 <code>proxy_buffering</code>；心跳保活防中间网关闲置断连；前端增量渲染 Markdown 与代码块防闪烁；用户点击停止生成时上游推理 Abort 并释放算力。客户端断开就取消服务端生成，断线可用 <code>request_id</code> 续传并按 seq 去重。取消是用户不要了，续传是连接断了但用户还要，把两者混成一个重连动作，会出现用户已取消而服务端仍在计费的情况。</p>
 
-<h2 id="sdp-25-3-架构与链路-草稿-发布指针与调用链">3. 架构与链路：草稿、发布指针与调用链</h2>
+<h2 id="sdp-25-3-系统架构与链路-草稿-发布指针与调用链">3. 系统架构与链路：草稿、发布指针与调用链</h2>
 
 <h3 id="sdp-25-3-1-主架构与调用链路">3.1 主架构与调用链路</h3>
 
@@ -359,7 +359,7 @@
 <p>流式事件固定为 <code>delta</code>、<code>tool_call</code>、<code>usage</code>、<code>done</code>、<code>error</code> 五类，<code>done</code> 与 <code>error</code> 二选一必达。缺 <code>done</code> 就视为异常，断流率超过 0.1% 触发告警，因为断流不会报错，只会表现为用户重试。断线用 <code>request_id</code> 续传，按 seq 去重，避免重复 token；消费慢时限制缓冲，超过阈值降级为非流式或断开。</p>
 <p>上下文是成本与质量共同的旋钮：多留一轮多花 token，少留一轮可能丢关键信息。多轮会话做裁剪、摘要与记忆，裁剪策略是保留系统指令、最近 N 轮与摘要历史；记忆分会话内、用户偏好、长期知识三层，三层都要可清除。裁剪策略绑定 Prompt 版本并纳入评测，不能由前端临时决定。</p>
 
-<h2 id="sdp-25-4-数据与接口-版本表与账本分开">4. 数据与接口：版本表与账本分开</h2>
+<h2 id="sdp-25-4-数据模型与接口-版本表与账本分开">4. 数据模型与接口：版本表与账本分开</h2>
 
 <h3 id="sdp-25-4-1-prompt-模板与参数版本的数据模型">4.1 Prompt 模板与参数版本的数据模型</h3>
 
@@ -401,7 +401,7 @@
 <p>统一事件 Envelope 带 <code>trace_id</code>、<code>request_id</code>、<code>tenant_id</code>、<code>experiment_id</code>、<code>bucket</code>、<code>prompt_id</code>、<code>prompt_version</code>、<code>model</code>、<code>model_version</code>、<code>input_tokens</code>、<code>output_tokens</code>、<code>cached_tokens</code>、<code>ttft_ms</code>、<code>total_ms</code>、<code>retry_count</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：配置有 <code>prompt.published</code>、<code>prompt.rolled_back</code>、<code>config.updated</code>；调用有 <code>request.admitted</code>、<code>route.selected</code>、<code>provider.called</code>；流式有 <code>stream.first_token</code>、<code>stream.delta</code>、<code>stream.cancelled</code>、<code>stream.resumed</code>；计量有 <code>usage.recorded</code>、<code>quota.exceeded</code>、<code>billing.reconciled</code>。原因码按前缀分组：<code>AUTH_*</code> 鉴权与白名单，<code>QUOTA_*</code> 配额，<code>ROUTE_*</code> 路由，<code>PROV_*</code> 厂商故障，<code>PROMPT_*</code> Prompt 问题。<code>prompt_version</code> 与 <code>model_version</code> 必须落盘，不能采样，缺前者无法复现，缺后者无法解释同版本 Prompt 为什么输出变了。</p>
 <p>实验平台负责分流、指标采集与显著性检验，支持 A/B、影子流量与灰度。Prompt 模板、模型参数、系统指令与工具定义都纳入版本控制与灰度。分桶必须稳定，同一用户始终进同一组，分桶键用用户哈希不用随机数；实验之间用互斥层隔离，防止同一用户同时进两个实验。评测体系由黄金集回归、确定性断言、带评分 rubric 的 LLM-as-judge 与人工抽检四部分组成，对比准确率、格式合规率、幻觉率、延迟与成本；线上看任务成功率与用户反馈，离线看黄金集，两者不能互相替代。</p>
 
-<h2 id="sdp-25-5-取舍与兜底-发布门在前-回滚在后">5. 取舍与兜底：发布门在前，回滚在后</h2>
+<h2 id="sdp-25-5-方案取舍与兜底-发布门在前-回滚在后">5. 方案取舍与兜底：发布门在前，回滚在后</h2>
 
 <h3 id="sdp-25-5-1-失败矩阵与降级策略">5.1 失败矩阵与降级策略</h3>
 
@@ -444,7 +444,7 @@
 <p>方案选型看是否需要跨厂商的统一计量与灰度。只有一家模型、没有多租户分摊需求时，厂商 SDK 直连或托管平台更合适；出现多模型、多租户与按 token 归因后，自建网关从可选项变成必需项。开源网关接入快，企业级配额、对账、审计与合规要自己补；托管 LLM 平台免运维，跨厂商与私有化能力受限；混合路由在成本与质量间取平衡，代价是平台要维护能力注册表与路由策略。</p>
 <p>成本优化的顺序有讲究。第一刀是路由分级，它影响全部流量的单价，简单任务切小模型；但路由只管选型不管用量，同一租户仍可能因为循环调用把账单打穿，配额与预算熔断必须同时在。第二刀是前缀、结果与语义缓存；第三刀是上下文裁剪与摘要；重试上限与最大输出是防线，不能当优化手段。先换小模型再谈缓存，否则缓存省下的是便宜模型的 token，收益有限。</p>
 
-<h2 id="sdp-25-6-演进与验收-配额与连接先见顶">6. 演进与验收：配额与连接先见顶</h2>
+<h2 id="sdp-25-6-演进路线与验收-配额与连接先见顶">6. 演进路线与验收：配额与连接先见顶</h2>
 
 <h3 id="sdp-25-6-1-涨十倍先坏哪里与演进路线">6.1 涨十倍先坏哪里与演进路线</h3>
 
@@ -514,7 +514,7 @@
 <blockquote>
   <p>如果重做这套 Playground，你会先立版本，还是先补 <code>done</code> 事件？遇到过最难复现的一次 Prompt 事故是什么形态？路由分级与 token 增速告警，哪一条该先上线？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-25-1-题目与边界-5-000-个租户的-prompt-平台">1. 题目与边界：5,000 个租户的 Prompt 平台</a><a class="reading-toc-link level-2" href="#sdp-25-2-核心矛盾与容量账-变更被全量流量放大">2. 核心矛盾与容量账：变更被全量流量放大</a><a class="reading-toc-link level-2" href="#sdp-25-3-架构与链路-草稿-发布指针与调用链">3. 架构与链路：草稿、发布指针与调用链</a><a class="reading-toc-link level-2" href="#sdp-25-4-数据与接口-版本表与账本分开">4. 数据与接口：版本表与账本分开</a><a class="reading-toc-link level-2" href="#sdp-25-5-取舍与兜底-发布门在前-回滚在后">5. 取舍与兜底：发布门在前，回滚在后</a><a class="reading-toc-link level-2" href="#sdp-25-6-演进与验收-配额与连接先见顶">6. 演进与验收：配额与连接先见顶</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-25-1-业务场景与边界-5-000-个租户的-prompt-平台">1. 业务场景与边界：5,000 个租户的 Prompt 平台</a><a class="reading-toc-link level-2" href="#sdp-25-2-核心矛盾与容量-变更被全量流量放大">2. 核心矛盾与容量：变更被全量流量放大</a><a class="reading-toc-link level-2" href="#sdp-25-3-系统架构与链路-草稿-发布指针与调用链">3. 系统架构与链路：草稿、发布指针与调用链</a><a class="reading-toc-link level-2" href="#sdp-25-4-数据模型与接口-版本表与账本分开">4. 数据模型与接口：版本表与账本分开</a><a class="reading-toc-link level-2" href="#sdp-25-5-方案取舍与兜底-发布门在前-回滚在后">5. 方案取舍与兜底：发布门在前，回滚在后</a><a class="reading-toc-link level-2" href="#sdp-25-6-演进路线与验收-配额与连接先见顶">6. 演进路线与验收：配额与连接先见顶</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/31/system-design-practice-24-ai-gateway/"><small>← 上一篇</small><span>用 AI 网关管住令牌与语义缓存</span></a></div><div></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

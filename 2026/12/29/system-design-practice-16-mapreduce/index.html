@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>设计一套以 MapReduce 为参照的批处理计算框架，需要把分片、Shuffle、倾斜治理、任务重试与原子提交拆开算账，再决定哪些复杂度交给框架，哪些明确留给作业编写者。</p>
 </blockquote>
 
-<h2 id="sdp-16-1-题目与边界-10tb-日志的批处理作业">1. 题目与边界：10TB 日志的批处理作业</h2>
+<h2 id="sdp-16-1-业务场景与边界-10tb-日志的批处理作业">1. 业务场景与边界：10TB 日志的批处理作业</h2>
 
 <h3 id="sdp-16-1-1-业务场景与规模">1.1 业务场景与规模</h3>
 
@@ -254,7 +254,7 @@
   </tbody>
 </table>
 
-<h2 id="sdp-16-2-核心矛盾与容量账-shuffle-是最大一笔账">2. 核心矛盾与容量账：Shuffle 是最大一笔账</h2>
+<h2 id="sdp-16-2-核心矛盾与容量-shuffle-是最大一笔账">2. 核心矛盾与容量：Shuffle 是最大一笔账</h2>
 
 <h3 id="sdp-16-2-1-容量账与三笔放大">2.1 容量账与三笔放大</h3>
 
@@ -293,7 +293,7 @@
 <p><strong>均匀分片就能保证没有倾斜。</strong> Map 端倾斜来自不可切分压缩文件与小文件过多：一批 gzip 文件不可切分，一个 Map 要读 8GB，跑了一个多小时；一堆几百 KB 的小文件把 Map 数从 8 万推到 30 万，调度开销比计算还大。大表 Join 大表时双方都有热点 key，标准哈希分区会让 Shuffle 爆炸。</p>
 <p><strong>重试不会影响结果，幂等是下游的事。</strong> Reduce 重试直接写正式目录，同一批结果写了两遍，下游没有行数校验，报表多算一天。输出必须写临时目录、成功后原子提交。</p>
 
-<h2 id="sdp-16-3-架构与链路-split-map-shuffle-reduce-与提交">3. 架构与链路：Split、Map、Shuffle、Reduce 与提交</h2>
+<h2 id="sdp-16-3-系统架构与链路-split-map-shuffle-reduce-与提交">3. 系统架构与链路：Split、Map、Shuffle、Reduce 与提交</h2>
 
 <h3 id="sdp-16-3-1-服务边界与同步异步">3.1 服务边界与同步异步</h3>
 
@@ -384,7 +384,7 @@
 </table>
 <p>Map 失败只需重跑该分片；Reduce 失败要重跑并重新拉取上游分区。慢节点触发推测执行，用一份重复计算换整体时长；推测执行必须设阈值与资源上限，资源紧张时盲目加副本会抢走正常任务槽位，反而拖慢作业。Master 定期 checkpoint，故障后从最近状态重新调度；慢节点标记与隔离、失败重试上限、超时配置都属于同一层护栏。</p>
 
-<h2 id="sdp-16-4-数据与接口-中间结果落盘-输出原子可见">4. 数据与接口：中间结果落盘，输出原子可见</h2>
+<h2 id="sdp-16-4-数据模型与接口-中间结果落盘-输出原子可见">4. 数据模型与接口：中间结果落盘，输出原子可见</h2>
 
 <h3 id="sdp-16-4-1-事实源-数据模型与接口契约">4.1 事实源、数据模型与接口契约</h3>
 
@@ -407,7 +407,7 @@ status(job_id) -&gt; state, counters, attempts
 output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to output -&gt; create _SUCCESS</code></pre>
 <p>输出契约分成三步：尝试任务把结果写到 <code>_temporary</code> 下的隔离目录，失败尝试的目录不会被下游看到；所有 Reduce 成功后提交器校验行数、摘要与目标目录；校验通过后原子重命名到正式输出目录，并写入 <code>_SUCCESS</code> 标记文件。下游只读带 <code>_SUCCESS</code> 且提交完成的目录，失败作业留下的是不可见的临时文件或中止标记，重跑不会与上一次结果混在一起。输出行数与关键指标断言是提交前的最后一道校验。</p>
 
-<h2 id="sdp-16-5-取舍与兜底-倾斜与提交都做成护栏">5. 取舍与兜底：倾斜与提交都做成护栏</h2>
+<h2 id="sdp-16-5-方案取舍与兜底-倾斜与提交都做成护栏">5. 方案取舍与兜底：倾斜与提交都做成护栏</h2>
 
 <h3 id="sdp-16-5-1-数据倾斜-定位与治理">5.1 数据倾斜：定位与治理</h3>
 
@@ -489,7 +489,7 @@ output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to outp
 <p>输入是 10TB 日志，按天分区，Parquet 可切分；128MB Split 得到约 8 万个 Map；Map 解析、过滤脏数据并输出 <code>(dimension, metric)</code>；Combiner 做 SUM 与 COUNT 局部聚合；Partitioner 按维度哈希分到 2000 个 Reducer；倾斜治理先过滤 NULL 维度，再对头部渠道加盐做两阶段聚合；输出写临时目录，行数校验后原子提交并写 <code>_SUCCESS</code>；监控最大与中位耗时比、Shuffle 字节与重试率。</p>
 <p>常见失败有三类：gzip 不可切分导致单 Map 过长，需要入口解压重写或换可切分格式；全量加盐导致 Shuffle 翻倍，只对 Top-K 热点加盐；输出直接覆盖生产目录导致数据损坏，必须临时目录、校验与原子提交。变体处理同样按定位结果分派：Reduce 倾斜看 Top-K key 是否集中并清洗 NULL，Map 端倾斜看不可切分大文件与小文件数，大表 Join 大表先判断双方热点并控制复制倍数，输出重复先查重试是否直写正式目录并补上 <code>_SUCCESS</code> 提交协议。</p>
 
-<h2 id="sdp-16-6-演进与验收-长尾与提交决定作业成败">6. 演进与验收：长尾与提交决定作业成败</h2>
+<h2 id="sdp-16-6-演进路线与验收-长尾与提交决定作业成败">6. 演进路线与验收：长尾与提交决定作业成败</h2>
 
 <h3 id="sdp-16-6-1-涨十倍先坏哪里与演进阈值">6.1 涨十倍先坏哪里与演进阈值</h3>
 
@@ -544,7 +544,7 @@ output commit: write _temporary/task_attempt -&gt; validate -&gt; rename to outp
 <blockquote>
   <p>当热点 key 只占 Top-K 的几个，你会接受多一轮 Shuffle 做两阶段加盐，还是把一侧小表直接广播进 Map 内存、赌它不会继续变大？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-16-1-题目与边界-10tb-日志的批处理作业">1. 题目与边界：10TB 日志的批处理作业</a><a class="reading-toc-link level-2" href="#sdp-16-2-核心矛盾与容量账-shuffle-是最大一笔账">2. 核心矛盾与容量账：Shuffle 是最大一笔账</a><a class="reading-toc-link level-2" href="#sdp-16-3-架构与链路-split-map-shuffle-reduce-与提交">3. 架构与链路：Split、Map、Shuffle、Reduce 与提交</a><a class="reading-toc-link level-2" href="#sdp-16-4-数据与接口-中间结果落盘-输出原子可见">4. 数据与接口：中间结果落盘，输出原子可见</a><a class="reading-toc-link level-2" href="#sdp-16-5-取舍与兜底-倾斜与提交都做成护栏">5. 取舍与兜底：倾斜与提交都做成护栏</a><a class="reading-toc-link level-2" href="#sdp-16-6-演进与验收-长尾与提交决定作业成败">6. 演进与验收：长尾与提交决定作业成败</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-16-1-业务场景与边界-10tb-日志的批处理作业">1. 业务场景与边界：10TB 日志的批处理作业</a><a class="reading-toc-link level-2" href="#sdp-16-2-核心矛盾与容量-shuffle-是最大一笔账">2. 核心矛盾与容量：Shuffle 是最大一笔账</a><a class="reading-toc-link level-2" href="#sdp-16-3-系统架构与链路-split-map-shuffle-reduce-与提交">3. 系统架构与链路：Split、Map、Shuffle、Reduce 与提交</a><a class="reading-toc-link level-2" href="#sdp-16-4-数据模型与接口-中间结果落盘-输出原子可见">4. 数据模型与接口：中间结果落盘，输出原子可见</a><a class="reading-toc-link level-2" href="#sdp-16-5-方案取舍与兜底-倾斜与提交都做成护栏">5. 方案取舍与兜底：倾斜与提交都做成护栏</a><a class="reading-toc-link level-2" href="#sdp-16-6-演进路线与验收-长尾与提交决定作业成败">6. 演进路线与验收：长尾与提交决定作业成败</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>← 上一篇</small><span>走进 Bigtable 的 LSM-Tree</span></a></div><div><a href="/2026/12/29/system-design-practice-17-twitter-search/"><small>下一篇 →</small><span>用倒排索引在推特里搜</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

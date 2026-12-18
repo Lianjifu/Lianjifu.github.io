@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>把树、分页、计数与审核放回同一条链路之后，关键是让「用户看到的」和「系统存下的」分开：列表是缓存里的稳定切片，计数是 Redis 里的投影，审核是状态机里的合法状态，三者都可以短暂偏离事实源，但不能各自为政。</p>
 </blockquote>
 
-<h2 id="sdp-09-1-题目与边界-撑住评论区的百万级列表">1. 题目与边界：撑住评论区的百万级列表</h2>
+<h2 id="sdp-09-1-业务场景与边界-撑住评论区的百万级列表">1. 业务场景与边界：撑住评论区的百万级列表</h2>
 
 <h3 id="sdp-09-1-1-事故现场-200-万条评论压垮列表">1.1 事故现场：200 万条评论压垮列表</h3>
 
@@ -254,7 +254,7 @@
 <p>单内容 200 万评论与 30 万 QPS 决定缓存与分页设计；2 万每秒的峰值发评决定写入链路必须异步化；30 秒的审核延迟决定审核不能放在主链路；DAU 与日评论量用于容量估算，不直接决定架构。SLO 是几条硬线：列表 P99 小于 150ms，发评 P99 小于 300ms，计数偏差小于 0.1%，审核延迟小于 30 秒，可用性 99.95%。</p>
 <p>四类正确性各有各的保障手段，不能互相替代：幂等靠唯一键与原子脚本；可见靠状态机与过滤；一致靠原子更新与对账；稳定靠游标与去重。缺哪一条，对应的失败模式就会露出来。由此得到六条原则：分层展示只渲染两层，深层折叠；游标分页以 <code>(created_at, id)</code> 定序，拒绝大 offset；审核、通知、索引、计数落库全部异步；点赞用 Lua 一次完成查重与计数；缓存带版本，缓存键含排序与游标，事件失效；计数与投票集合定期核对。</p>
 
-<h2 id="sdp-09-2-核心矛盾与容量账-树-列表与洪峰">2. 核心矛盾与容量账：树、列表与洪峰</h2>
+<h2 id="sdp-09-2-核心矛盾与容量-树-列表与洪峰">2. 核心矛盾与容量：树、列表与洪峰</h2>
 
 <h3 id="sdp-09-2-1-四个同时失效的假设">2.1 四个同时失效的假设</h3>
 
@@ -290,7 +290,7 @@
 </table>
 <p>读放大靠缓存，写靠分片与异步，审核与索引是异步瓶颈；三条结论对应三种扩容动作，不能互相替代：加缓存解决不了写入峰值，扩队列也解决不了缓存击穿。3 万 QPS 的回源是数据库的常态压力，缓存失效瞬间回源率冲到 100% 才是击穿，容量表里这一行最容易被漏算。</p>
 
-<h2 id="sdp-09-3-架构与链路-发表落库-其余异步">3. 架构与链路：发表落库，其余异步</h2>
+<h2 id="sdp-09-3-系统架构与链路-发表落库-其余异步">3. 系统架构与链路：发表落库，其余异步</h2>
 
 <h3 id="sdp-09-3-1-服务切分与端到端架构">3.1 服务切分与端到端架构</h3>
 
@@ -362,7 +362,7 @@
   I --&gt; J["回填缓存并返回 next_cursor"]</div>
 <p>列表缓存键由 <code>target_id</code>、排序方式与游标组成，缺一不可；新评论插入后同一游标仍指向原来的位置，缓存页不会错位，offset 缓存则会漂移。失效采用写后删缓存，跨机房场景用延迟双删，删除失败进入重试队列；热点 key 用互斥重建或逻辑过期，避免失效瞬间并发回源打满数据库。热评列表单独缓存，冷评按需回源；热评缓存的 TTL 短于列表缓存，因为它更容易因新点赞而失效。列表只返回摘要字段与一级评论及其前三条子回复，正文与完整回复走详情接口，子回复是独立请求，不随一级列表返回全量；监控命中率与回源率，回源率突增触发告警。</p>
 
-<h2 id="sdp-09-4-数据与接口-邻接表-游标与投影">4. 数据与接口：邻接表、游标与投影</h2>
+<h2 id="sdp-09-4-数据模型与接口-邻接表-游标与投影">4. 数据模型与接口：邻接表、游标与投影</h2>
 
 <h3 id="sdp-09-4-1-表结构-树存储与索引">4.1 表结构、树存储与索引</h3>
 
@@ -431,7 +431,7 @@ return added + current_count</code></pre>
 <p>审核、通知、计数落库、索引同步、图片处理都走队列。每条任务携带 <code>comment_id</code> 与版本号，消费端比较版本，旧任务不覆盖新状态；失败重试有上限，超过后进入死信队列并告警；消费必须幂等，重复投递不产生第二次副作用。</p>
 <p>统一事件 Envelope 带 <code>trace_id</code>、<code>comment_id</code>、<code>target_id</code>、<code>user_id</code>、<code>root_id</code>、<code>status</code>、<code>audit_stage</code>、<code>cache_hit</code>、<code>cursor</code>、<code>like_delta</code>、<code>count_after</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：发表有 <code>comment.created</code>、<code>comment.deleted</code>、<code>comment.duplicated</code>；审核有 <code>audit.queued</code>、<code>audit.approved</code>、<code>audit.rejected</code>、<code>audit.manual</code>；互动有 <code>like.added</code>、<code>like.removed</code>、<code>like.duplicated</code>；列表有 <code>list.served</code>、<code>list.cache_miss</code>、<code>list.cursor_reset</code>。原因码按前缀分组：<code>CMT_*</code> 表示评论问题，<code>AUD_*</code> 表示审核状态，<code>LIKE_*</code> 表示互动问题，<code>CACHE_*</code> 表示缓存问题；排障时看到 <code>LIKE_COUNT_MISMATCH</code> 就知道该去对账，而不是先怀疑缓存。</p>
 
-<h2 id="sdp-09-5-取舍与兜底-保住内容主链路">5. 取舍与兜底：保住内容主链路</h2>
+<h2 id="sdp-09-5-方案取舍与兜底-保住内容主链路">5. 方案取舍与兜底：保住内容主链路</h2>
 
 <h3 id="sdp-09-5-1-候选方案对比与取舍">5.1 候选方案对比与取舍</h3>
 
@@ -496,7 +496,7 @@ return added + current_count</code></pre>
 <p>爆款评论区把需求钉成：单内容 200 万评论、列表 P99 小于 150ms、支持楼中楼；存储按 <code>target_id</code> 分片，邻接表加 <code>root_id</code>；一级列表按 <code>(created_at, id)</code> 游标，热评单独集合；回复按 <code>root_id + cursor</code> 加载，限两层展示；缓存分列表页、热评与计数；点赞用 Redis Set 去重加 Lua 原子计数，异步落库；审核走敏感词、模型、人工三级异步状态机；搜索由 binlog 同步到 ES，过滤未通过状态。常见失败有三类：offset 深分页导致重复、递归查整棵树导致超时、点赞先读后写丢计数，三者都不会在发表时立刻报错，只在翻页、列表加载或对账时暴露。</p>
 <p>四个场景各有护栏。分页漂移表现为翻页重复或漏页，定位到列表使用 offset 且翻页期间有新评论插入；处置把一级列表改为 <code>(created_at, id)</code> 游标、子回复改为 <code>root_id + cursor</code>，护栏是游标签名校验与参数范围限制，游标只能向后翻，这是换取稳定性的代价。热评缓存击穿表现为热点缓存失效瞬间数据库打满，定位到重建没有互斥、所有请求同时回源；处置是互斥锁重建、逻辑过期与缓存预热，护栏是回源率告警，互斥重建会让部分请求等待，等待时间远小于数据库被打满后的全局超时。计数不一致表现为赞数与投票集合不符，定位到更新非原子或重复点赞；处置是 Lua 原子执行、唯一键防重、定时对账，护栏是偏差告警，对账只能发现并修正偏差，不能防止写入阶段丢失，因此原子更新与去重必须同时存在。审核积压表现为新评论长时间停留在「审核中」，定位到队列容量不足或消费变慢；处置是分级审核、队列扩容与先发后审，护栏是积压量与审核延迟监控，积压时优先处理高风险队列。</p>
 
-<h2 id="sdp-09-6-演进与验收-涨十倍先坏列表读">6. 演进与验收：涨十倍先坏列表读</h2>
+<h2 id="sdp-09-6-演进路线与验收-涨十倍先坏列表读">6. 演进路线与验收：涨十倍先坏列表读</h2>
 
 <h3 id="sdp-09-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
 
@@ -555,7 +555,7 @@ return added + current_count</code></pre>
 <blockquote>
   <p>如果重做评论区，你会先接受哪一条代价：翻页不能跳页、热评略滞后，还是审核期间只有作者自己看得见？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-09-1-题目与边界-撑住评论区的百万级列表">1. 题目与边界：撑住评论区的百万级列表</a><a class="reading-toc-link level-2" href="#sdp-09-2-核心矛盾与容量账-树-列表与洪峰">2. 核心矛盾与容量账：树、列表与洪峰</a><a class="reading-toc-link level-2" href="#sdp-09-3-架构与链路-发表落库-其余异步">3. 架构与链路：发表落库，其余异步</a><a class="reading-toc-link level-2" href="#sdp-09-4-数据与接口-邻接表-游标与投影">4. 数据与接口：邻接表、游标与投影</a><a class="reading-toc-link level-2" href="#sdp-09-5-取舍与兜底-保住内容主链路">5. 取舍与兜底：保住内容主链路</a><a class="reading-toc-link level-2" href="#sdp-09-6-演进与验收-涨十倍先坏列表读">6. 演进与验收：涨十倍先坏列表读</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-09-1-业务场景与边界-撑住评论区的百万级列表">1. 业务场景与边界：撑住评论区的百万级列表</a><a class="reading-toc-link level-2" href="#sdp-09-2-核心矛盾与容量-树-列表与洪峰">2. 核心矛盾与容量：树、列表与洪峰</a><a class="reading-toc-link level-2" href="#sdp-09-3-系统架构与链路-发表落库-其余异步">3. 系统架构与链路：发表落库，其余异步</a><a class="reading-toc-link level-2" href="#sdp-09-4-数据模型与接口-邻接表-游标与投影">4. 数据模型与接口：邻接表、游标与投影</a><a class="reading-toc-link level-2" href="#sdp-09-5-方案取舍与兜底-保住内容主链路">5. 方案取舍与兜底：保住内容主链路</a><a class="reading-toc-link level-2" href="#sdp-09-6-演进路线与验收-涨十倍先坏列表读">6. 演进路线与验收：涨十倍先坏列表读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-08-coupon-system/"><small>← 上一篇</small><span>算清优惠券的核销与分摊</span></a></div><div><a href="/2026/12/28/system-design-practice-10-ad-event-pipeline/"><small>下一篇 →</small><span>把广告事件对成一本账</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

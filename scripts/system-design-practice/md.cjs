@@ -1,12 +1,14 @@
 'use strict';
 /* Markdown → HTML（「系统设计实战手记」专题）。
  *
- * 源稿是干净的 Markdown：段落、表格、代码块、引用、列表、粗体、行内代码与
- * ```mermaid 图块；不写链接与内联 HTML。标题由 build.cjs 处理并自动编号。
+ * 源稿是干净的 Markdown：段落、表格、代码块、引用、列表、粗体、行内代码、
+ * ```mermaid 图块与独立成段的 SVG 插图 `![图注](figs/x.svg)`；
+ * 不写链接与内联 HTML。标题由 build.cjs 处理并自动编号。
  */
 
 const esc = (s) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escAttr = (s) => esc(s).replace(/"/g, '&quot;');
 
 function inline(text) {
   const codes = [];
@@ -45,6 +47,7 @@ function isBlockStart(l) {
     /^```/.test(l) ||
     /^>\s?/.test(l) ||
     /^#{1,6}\s/.test(l) ||
+    /^!\[[^\]]*\]\([^)]+\)\s*$/.test(l) ||
     isTableRow(l) ||
     /^\s*[-*]\s+/.test(l) ||
     /^\s*\d+\.\s+/.test(l)
@@ -70,12 +73,27 @@ function parseList(lines, i) {
   return { html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>', next: i };
 }
 
-function mdToHtml(lines) {
+function mdToHtml(lines, opts) {
+  opts = opts || {};
   const out = [];
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) {
+      i++;
+      continue;
+    }
+
+    const image = line.match(/^!\[([^\]]*)\]\(([^)\s]+)\)\s*$/);
+    if (image) {
+      const rawSrc = image[2];
+      const href = opts.imgHref ? opts.imgHref(rawSrc) : rawSrc;
+      const alt = image[1];
+      out.push(
+        '<figure class="sdp-figure"><img src="' + escAttr(href) + '" alt="' + escAttr(alt) + '" loading="lazy">' +
+          (alt ? '<figcaption>' + esc(alt) + '</figcaption>' : '') +
+          '</figure>'
+      );
       i++;
       continue;
     }
@@ -116,7 +134,7 @@ function mdToHtml(lines) {
         buf.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      out.push('<blockquote>\n' + mdToHtml(buf).replace(/^/gm, '  ') + '\n</blockquote>');
+      out.push('<blockquote>\n' + mdToHtml(buf, opts).replace(/^/gm, '  ') + '\n</blockquote>');
       continue;
     }
 

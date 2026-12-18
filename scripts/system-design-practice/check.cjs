@@ -26,7 +26,7 @@ const errors = [];
 const notes = [];
 
 const METHOD_PREFIXES = ['现场与误区', '方法本体', '操作步骤', '完整走一遍', '误用与失效前提', '一页纸速查'];
-const DESIGN_PREFIXES = ['题目与边界', '核心矛盾与容量账', '架构与链路', '数据与接口', '取舍与兜底', '演进与验收'];
+const DESIGN_PREFIXES = ['业务场景与边界', '核心矛盾与容量', '系统架构与链路', '数据模型与接口', '方案取舍与兜底', '演进路线与验收'];
 
 function parseFrontMatter(text) {
   const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
@@ -115,6 +115,15 @@ targets.forEach((chapter) => {
     if (!m.trim()) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 图为空');
     if (/\b(style|classDef|class|click)\b/.test(m)) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 不要写样式或点击指令');
   });
+  const figureRefs = [...text.matchAll(/^!\[[^\]]*\]\((figs\/[^)\s]+)\)\s*$/gm)].map((m) => m[1]);
+  if (figureRefs.length !== (text.match(/!\[[^\]]*\]\(/g) || []).length) {
+    errors.push(chapter.no + ' 有插图未写成独立一行的 ![图注](figs/xxx.svg) 格式');
+  }
+  if (/!\[[^\]]*\]\((?!figs\/)/.test(text)) errors.push(chapter.no + ' 插图路径必须以 figs/ 开头');
+  figureRefs.forEach((src) => {
+    const f = path.join(ROOT, 'images/system-design-practice', src.replace(/^figs\//, ''));
+    if (!fs.existsSync(f)) errors.push(chapter.no + ' 缺 SVG 插图文件：' + src);
+  });
   const tableCount = lines.filter((l) => /^\|[^\n]+\|\s*$/.test(l) && !/^\|[\s:|-]+\|$/.test(l.trim())).length;
   const minTable = type === 'method' ? 2 : 2;
   if (tableCount < minTable) errors.push(chapter.no + ' 表格行 ' + tableCount + ' 行，至少需要 ' + minTable + ' 行');
@@ -184,6 +193,9 @@ targets.forEach((chapter) => {
   });
   const builtFigs = (body.match(/class="mermaid"/g) || []).length;
   if (builtFigs !== mermaid.length) errors.push(chapter.no + ' 页面图 ' + builtFigs + ' 张，与源稿 ' + mermaid.length + ' 张不一致');
+  const builtFigures = (body.match(/class="sdp-figure"/g) || []).length;
+  if (builtFigures !== figureRefs.length) errors.push(chapter.no + ' 页面 SVG 插图 ' + builtFigures + ' 张，与源稿 ' + figureRefs.length + ' 张不一致');
+  if (/src="figs\//.test(body)) errors.push(chapter.no + ' 页面残留未改写的 figs/ 路径');
   const crossLinks = [...body.matchAll(/href="([^"]+)"/g)].map((m) => m[1]).filter((h) => /^\/(2026|categories\/system-design-practice)/.test(h));
   if (crossLinks.length) errors.push(chapter.no + ' 页面出现指向其它文章或专题的链接：' + crossLinks[0]);
   const book = body.match(/原书|系统设计知识点总纲|第\s*\d+\s*[篇章]/g);

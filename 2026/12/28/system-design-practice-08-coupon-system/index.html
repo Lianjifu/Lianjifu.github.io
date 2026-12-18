@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>把领取、核销、分摊、退款、过期重新拼回一张图之后，真正要守的是三本互相牵制的账：库存不超发、券只核销一次、金额只有一套口径。</p>
 </blockquote>
 
-<h2 id="sdp-08-1-题目与边界-算清优惠券的核销与分摊">1. 题目与边界：算清优惠券的核销与分摊</h2>
+<h2 id="sdp-08-1-业务场景与边界-算清优惠券的核销与分摊">1. 业务场景与边界：算清优惠券的核销与分摊</h2>
 
 <h3 id="sdp-08-1-1-事故现场与让利预算">1.1 事故现场与让利预算</h3>
 
@@ -256,7 +256,7 @@
 </table>
 <p>四条原则贯穿后面的所有取舍：宁可少发、不可超发，宁可拒绝、不可算错；正确性靠原子操作、条件更新与唯一约束，不靠查询和分布式锁；金额只由服务端一套口径计算，调用方传来的金额一律不信；投影可以丢、可以重建，事实源只能有一个，没有对账就没有可信库存。正确性优先级只有一条线：不超发 &gt; 不重复 &gt; 不少发 &gt; 低延迟 &gt; 高吞吐；无法同时满足时先牺牲吞吐和延迟，再考虑少发，绝不超发。</p>
 
-<h2 id="sdp-08-2-核心矛盾与容量账-券-库存与金额">2. 核心矛盾与容量账：券、库存与金额</h2>
+<h2 id="sdp-08-2-核心矛盾与容量-券-库存与金额">2. 核心矛盾与容量：券、库存与金额</h2>
 
 <h3 id="sdp-08-2-1-三笔算错的账">2.1 三笔算错的账</h3>
 
@@ -304,7 +304,7 @@
 </table>
 <p>瓶颈在热门模板库存与领取接口，核销量适中但对幂等要求极高。5 万 QPS 是入口峰值，经网关限流、售罄标记、资格校验三道闸之后，落到 Redis 的只有一部分，落到数据库的只有落库速率那么多；容量规划要按层算，拿入口 QPS 当数据库 QPS 会高估一个数量级。读侧靠模板缓存与活动页静态化，10 万模板 × 2KB 约 200MB 全量缓存成本很低，活动页静态化加 CDN 把浏览流量挡在源站之外；写侧靠活动级加用户级限流、排队、异步发券、Redis 预扣加分段与防刷。读写两条链路的容量分开算，活动页的 CDN 命中率证明不了领取接口扛得住。</p>
 
-<h2 id="sdp-08-3-架构与链路-同步只做到预扣">3. 架构与链路：同步只做到预扣</h2>
+<h2 id="sdp-08-3-系统架构与链路-同步只做到预扣">3. 系统架构与链路：同步只做到预扣</h2>
 
 <h3 id="sdp-08-3-1-总体架构与服务切分">3.1 总体架构与服务切分</h3>
 
@@ -409,7 +409,7 @@ GET  /api/v1/coupons/available               可用券与最优组合</code></pr
   end</div>
 <p>锁定与核销必须分离：下单先 <code>LOCKED</code>，支付成功再 <code>USED</code>。如果下单直接 <code>USED</code>，用户取消订单后券卡在已使用状态，只能人工退券；分离之后超时释放有明确状态依据，退款也有明确起点。<code>LOCKED</code> 必须带超时，订单取消或超时自动回到 <code>RECEIVED</code>。</p>
 
-<h2 id="sdp-08-4-数据与接口-模板-用户券与分摊明细">4. 数据与接口：模板、用户券与分摊明细</h2>
+<h2 id="sdp-08-4-数据模型与接口-模板-用户券与分摊明细">4. 数据模型与接口：模板、用户券与分摊明细</h2>
 
 <h3 id="sdp-08-4-1-模板-用户券与事实源">4.1 模板、用户券与事实源</h3>
 
@@ -502,7 +502,7 @@ WHERE id = ? AND status = 'RECEIVED';</code></pre>
 <p>防刷分领前、领中、领后三层：领取前校验实名、设备指纹、限领、验证码、频次；领取中用活动级加用户级令牌桶，超限返回 429；领取后做团伙识别、异常核销、套现检测。三层各管一段，缺一层就留下一种攻击面。券码要足够长的随机码，加尝试次数限制与锁定，6 位数字码在 5 万 QPS 下几分钟就能被爆破一轮；风控命中直接拒绝并记录原因码，不要静默失败，否则用户只看到「领取失败」，客服也查不出原因。</p>
 <p>统一事件 Envelope 带 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>template_id</code>、<code>user_coupon_id</code>、<code>order_id</code>、<code>action</code>、<code>quantity</code>、<code>amount</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：发放有 <code>coupon.template.published</code>、<code>coupon.issued</code>；领取有 <code>coupon.receive.requested</code>、<code>coupon.received</code>、<code>coupon.receive.rejected</code>；锁定有 <code>coupon.locked</code>、<code>coupon.released</code>；核销 <code>coupon.redeemed</code>；退款 <code>coupon.refunded</code>；过期 <code>coupon.expired</code>、<code>coupon.reminded</code>。原因码按前缀分：<code>STOCK_*</code> 含 <code>STOCK_EMPTY</code>、<code>STOCK_SEGMENT_EMPTY</code>，<code>DUP_*</code> 含 <code>DUP_RECEIVE</code>、<code>DUP_REDEEM</code>，<code>RULE_*</code> 含 <code>RULE_THRESHOLD</code>、<code>RULE_SCOPE</code>、<code>RULE_STACK</code>，<code>STATE_*</code> 含 <code>STATE_INVALID</code>、<code>STATE_EXPIRED</code>，<code>RISK_*</code> 含 <code>RISK_LIMITED</code>、<code>RISK_BLOCKED</code>。有了事件与原因码，超发时能按模板、分段、用户、请求追到哪一次扣减多放，退款差额出现时能按订单、券、商品行追到哪一步口径不一致；没有它们，对账只能得出「差了 2.7 万」。</p>
 
-<h2 id="sdp-08-5-取舍与兜底-保交易-停营销">5. 取舍与兜底：保交易、停营销</h2>
+<h2 id="sdp-08-5-方案取舍与兜底-保交易-停营销">5. 方案取舍与兜底：保交易、停营销</h2>
 
 <h3 id="sdp-08-5-1-取舍复盘与重新评估条件">5.1 取舍复盘与重新评估条件</h3>
 
@@ -567,7 +567,7 @@ WHERE id = ? AND status = 'RECEIVED';</code></pre>
 </table>
 <p>四个典型场景对应四组护栏。重复领取表现为同一用户多张券，定位到多端并发、重试与唯一索引缺失，用户在 App 和小程序同时点、两个请求带不同 request_id、前置查询都显示未领取；处置靠 <code>(template_id, user_id)</code> 唯一索引加业务键幂等，已多领的券冻结并人工处理，查重只能降低概率，唯一索引才是最终拦截。并发核销表现为同一张券被两笔订单使用，定位到两笔订单的支付回调同时到达、两个无条件更新都成功、后写的 <code>order_id</code> 覆盖先写的；处置用 <code>WHERE status='RECEIVED'</code> 条件更新加 <code>order_id</code> 唯一核销流水，券级锁让并发串行化，条件更新保证即使锁失效也只成功一次。多券叠加与退款表现为退款金额与预期不符，定位到分摊口径不统一、退券未按比例，处置是统一规则引擎、按商品行分摊、部分退款按剩余商品金额重算，分摊明细落库可追溯。券过期提醒表现为用户不知道券快过期，定位到全表扫描慢、提醒遗漏，1 亿张券扫一遍单任务跑到第二天还没扫完，处置用 ZSet 按过期日分片、延迟消息触发、分批推送，护栏是提醒频控、退订与幂等，惰性校验兜底保证即使提醒没发出去，读取时也会判过期。</p>
 
-<h2 id="sdp-08-6-演进与验收-预算-指标与涨十倍">6. 演进与验收：预算、指标与涨十倍</h2>
+<h2 id="sdp-08-6-演进路线与验收-预算-指标与涨十倍">6. 演进路线与验收：预算、指标与涨十倍</h2>
 
 <h3 id="sdp-08-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
 
@@ -626,7 +626,7 @@ WHERE id = ? AND status = 'RECEIVED';</code></pre>
 <blockquote>
   <p>如果重做这场大促，你会先把哪条约束钉成上线门禁：是先堵死「发放绕过库存」的后门，还是先把退款分摊口径冻结成不可变的版本号？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-08-1-题目与边界-算清优惠券的核销与分摊">1. 题目与边界：算清优惠券的核销与分摊</a><a class="reading-toc-link level-2" href="#sdp-08-2-核心矛盾与容量账-券-库存与金额">2. 核心矛盾与容量账：券、库存与金额</a><a class="reading-toc-link level-2" href="#sdp-08-3-架构与链路-同步只做到预扣">3. 架构与链路：同步只做到预扣</a><a class="reading-toc-link level-2" href="#sdp-08-4-数据与接口-模板-用户券与分摊明细">4. 数据与接口：模板、用户券与分摊明细</a><a class="reading-toc-link level-2" href="#sdp-08-5-取舍与兜底-保交易-停营销">5. 取舍与兜底：保交易、停营销</a><a class="reading-toc-link level-2" href="#sdp-08-6-演进与验收-预算-指标与涨十倍">6. 演进与验收：预算、指标与涨十倍</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-08-1-业务场景与边界-算清优惠券的核销与分摊">1. 业务场景与边界：算清优惠券的核销与分摊</a><a class="reading-toc-link level-2" href="#sdp-08-2-核心矛盾与容量-券-库存与金额">2. 核心矛盾与容量：券、库存与金额</a><a class="reading-toc-link level-2" href="#sdp-08-3-系统架构与链路-同步只做到预扣">3. 系统架构与链路：同步只做到预扣</a><a class="reading-toc-link level-2" href="#sdp-08-4-数据模型与接口-模板-用户券与分摊明细">4. 数据模型与接口：模板、用户券与分摊明细</a><a class="reading-toc-link level-2" href="#sdp-08-5-方案取舍与兜底-保交易-停营销">5. 方案取舍与兜底：保交易、停营销</a><a class="reading-toc-link level-2" href="#sdp-08-6-演进路线与验收-预算-指标与涨十倍">6. 演进路线与验收：预算、指标与涨十倍</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-07-site-api-short-url/"><small>← 上一篇</small><span>走一遍从 DNS 到数据库的链路</span></a></div><div><a href="/2026/12/28/system-design-practice-09-comment-system/"><small>下一篇 →</small><span>撑住评论区的百万级列表</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

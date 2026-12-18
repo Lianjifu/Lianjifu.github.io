@@ -28,14 +28,28 @@ async(page)=>{
   ).catch(()=>{});
   const drawn=await page.locator('.mermaid svg').count();
   const errored=await page.locator('.mermaid-error').count();
+  const figureTotal=await page.locator('.post-body .sdp-figure img').count();
+  for(let i=0;i<figureTotal;i++){
+   await page.locator('.post-body .sdp-figure img').nth(i).scrollIntoViewIfNeeded();
+   await page.waitForTimeout(200);
+  }
+  if(figureTotal){
+   await page.waitForFunction(
+    ()=>[...document.querySelectorAll('.post-body .sdp-figure img')].every(i=>i.complete&&i.naturalWidth>0),
+    null,
+    {timeout:15000}
+   ).catch(()=>{});
+  }
+  const figureBroken=await page.evaluate(()=>[...document.querySelectorAll('.post-body .sdp-figure img')].filter(i=>!(i.complete&&i.naturalWidth>0)).map(i=>i.getAttribute('src')));
   const overflow1440=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);
   await page.setViewportSize({width:390,height:844});
   await page.waitForTimeout(200);
   const overflow390=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);
-  rows.push({url,total,drawn,errored,overflow1440,overflow390});
+  rows.push({url,total,drawn,errored,figures:figureTotal,brokenFigures:figureBroken.length,overflow1440,overflow390});
   if(total<1)failures.push({url,issue:'no diagrams'});
   if(total!==drawn)failures.push({url,issue:'mermaid not drawn',total,drawn});
   if(errored>0)failures.push({url,issue:'mermaid error',errored});
+  if(figureBroken.length)failures.push({url,issue:'svg figure not loaded',files:figureBroken});
   if(overflow1440)failures.push({url,issue:'horizontal overflow at 1440px'});
   if(overflow390)failures.push({url,issue:'horizontal overflow at 390px'});
  }

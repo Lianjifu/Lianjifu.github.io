@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>设计一套以 GFS 为参照的分布式大文件存储，难点在于把控制面与数据面切开之后，租约、校验、再复制与限速如何把「三副本」从冗余变成真正的耐久性，以及哪些一致性成本必须明确交还给上层应用。</p>
 </blockquote>
 
-<h2 id="sdp-14-1-题目与边界-1pb-的大文件存储">1. 题目与边界：1PB 的大文件存储</h2>
+<h2 id="sdp-14-1-业务场景与边界-1pb-的大文件存储">1. 业务场景与边界：1PB 的大文件存储</h2>
 
 <h3 id="sdp-14-1-1-业务场景与规模">1.1 业务场景与规模</h3>
 
@@ -255,7 +255,7 @@
 </table>
 <p>这六项属于单向门，评审时要拿出压测与迁移方案；缓存 TTL、复制并发度、修复限速、巡检周期属于双向门，可以灰度调参。</p>
 
-<h2 id="sdp-14-2-核心矛盾与容量账-元数据轻-数据重-故障是常态">2. 核心矛盾与容量账：元数据轻、数据重、故障是常态</h2>
+<h2 id="sdp-14-2-核心矛盾与容量-元数据轻-数据重-故障是常态">2. 核心矛盾与容量：元数据轻、数据重、故障是常态</h2>
 
 <h3 id="sdp-14-2-1-容量账">2.1 容量账</h3>
 
@@ -298,7 +298,7 @@
 <p><strong>ChunkServer 故障只是容量波动，等它自愈就行。</strong> 副本数下降会继续跌破 3，故障不会自愈。心跳超时必须立即标记失效，把缺失副本放进再复制队列，按稀缺度排序并限速；读请求自动切到其他副本。</p>
 <p><strong>元数据开销可忽略，chunk 越大越省事。</strong> 单看大文件，3.2GB 装得进内存；真正的压力是小文件数量把元数据占比推高，1 亿个小文件带来 20GB 以上元数据，Master 内存与创建延迟同时吃紧。</p>
 
-<h2 id="sdp-14-3-架构与链路-master-只答元数据-客户端直连数据面">3. 架构与链路：Master 只答元数据，客户端直连数据面</h2>
+<h2 id="sdp-14-3-系统架构与链路-master-只答元数据-客户端直连数据面">3. 系统架构与链路：Master 只答元数据，客户端直连数据面</h2>
 
 <h3 id="sdp-14-3-1-服务边界与同步异步">3.1 服务边界与同步异步</h3>
 
@@ -398,7 +398,7 @@ app:     按 record_id 去重，或校验条数与摘要后再入库</code></pre
 <p>Master 通过心跳感知 ChunkServer 存活与磁盘状态，心跳超时即标记失效；副本数低于阈值或磁盘损坏时，后台按稀缺度排队再复制，并限速避免故障潮把跨机架带宽打满。校验和由 ChunkServer 写入时计算、读取时核对，后台 Scrubber 主动扫描长期没被读过的块，发现坏块后走同一修复队列。</p>
 <p>Master 的每次元数据变更先写 redo log，再改内存；checkpoint 周期生成，用来缩短重启回放时间。Master 故障时备节点接管，回放日志到最新 checkpoint，等待 ChunkServer 心跳重建位置；shadow master 提供只读视图。切换期间命名空间可能短暂不可用或只读，已提交的元数据不会丢。</p>
 
-<h2 id="sdp-14-4-数据与接口-元数据集中-数据分散">4. 数据与接口：元数据集中，数据分散</h2>
+<h2 id="sdp-14-4-数据模型与接口-元数据集中-数据分散">4. 数据模型与接口：元数据集中，数据分散</h2>
 
 <h3 id="sdp-14-4-1-事实源与数据模型">4.1 事实源与数据模型</h3>
 
@@ -433,7 +433,7 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
 <p>一致性要按操作分开写清：同一 chunk 的并发写由 primary 串行排序，各副本按相同顺序执行；多个客户端同时写同一区域时结果由 primary 排序决定，最终内容可能交错或未定义；写 pipeline 中途失败会让各副本短暂不一致，客户端重试可能补齐，也可能留下未清理的部分写；原子追加提供至少一次，重试产生重复或 Padding；读取在并发修改期间可能看到部分写，修复完成前也可能读到旧版本，靠版本号识别陈旧副本。</p>
 <p>与 HDFS 对照，HDFS 用单写者、管道复制与租约给出更可预测的一致性；GFS 用弱一致换实现简单与吞吐。两者没有高下，关键看上层能否承担幂等和去重。需要强一致语义的场景应当在应用层加唯一 ID、校验摘要、结果对账，或者直接选择单写者模型。</p>
 
-<h2 id="sdp-14-5-取舍与兜底-把耐久性拆成副本-校验与修复">5. 取舍与兜底：把耐久性拆成副本、校验与修复</h2>
+<h2 id="sdp-14-5-方案取舍与兜底-把耐久性拆成副本-校验与修复">5. 方案取舍与兜底：把耐久性拆成副本、校验与修复</h2>
 
 <h3 id="sdp-14-5-1-候选方案与关键决策">5.1 候选方案与关键决策</h3>
 
@@ -498,7 +498,7 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
   </tbody>
 </table>
 
-<h2 id="sdp-14-6-演进与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进与验收：涨十倍先坏元数据，再坏带宽与修复</h2>
+<h2 id="sdp-14-6-演进路线与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进路线与验收：涨十倍先坏元数据，再坏带宽与修复</h2>
 
 <h3 id="sdp-14-6-1-涨十倍先坏哪里与演进阈值">6.1 涨十倍先坏哪里与演进阈值</h3>
 
@@ -555,7 +555,7 @@ delete(path) -&gt; delete_mark, delayed_gc</code></pre>
 <blockquote>
   <p>如果镜像和副本都已经跨机架，你会把有限的跨机架带宽优先留给在线读取，还是留给后台再复制与校验修复？两者的限速边界该由谁来定。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-14-1-题目与边界-1pb-的大文件存储">1. 题目与边界：1PB 的大文件存储</a><a class="reading-toc-link level-2" href="#sdp-14-2-核心矛盾与容量账-元数据轻-数据重-故障是常态">2. 核心矛盾与容量账：元数据轻、数据重、故障是常态</a><a class="reading-toc-link level-2" href="#sdp-14-3-架构与链路-master-只答元数据-客户端直连数据面">3. 架构与链路：Master 只答元数据，客户端直连数据面</a><a class="reading-toc-link level-2" href="#sdp-14-4-数据与接口-元数据集中-数据分散">4. 数据与接口：元数据集中，数据分散</a><a class="reading-toc-link level-2" href="#sdp-14-5-取舍与兜底-把耐久性拆成副本-校验与修复">5. 取舍与兜底：把耐久性拆成副本、校验与修复</a><a class="reading-toc-link level-2" href="#sdp-14-6-演进与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进与验收：涨十倍先坏元数据，再坏带宽与修复</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-14-1-业务场景与边界-1pb-的大文件存储">1. 业务场景与边界：1PB 的大文件存储</a><a class="reading-toc-link level-2" href="#sdp-14-2-核心矛盾与容量-元数据轻-数据重-故障是常态">2. 核心矛盾与容量：元数据轻、数据重、故障是常态</a><a class="reading-toc-link level-2" href="#sdp-14-3-系统架构与链路-master-只答元数据-客户端直连数据面">3. 系统架构与链路：Master 只答元数据，客户端直连数据面</a><a class="reading-toc-link level-2" href="#sdp-14-4-数据模型与接口-元数据集中-数据分散">4. 数据模型与接口：元数据集中，数据分散</a><a class="reading-toc-link level-2" href="#sdp-14-5-方案取舍与兜底-把耐久性拆成副本-校验与修复">5. 方案取舍与兜底：把耐久性拆成副本、校验与修复</a><a class="reading-toc-link level-2" href="#sdp-14-6-演进路线与验收-涨十倍先坏元数据-再坏带宽与修复">6. 演进路线与验收：涨十倍先坏元数据，再坏带宽与修复</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-practice-13-database-sharding/"><small>← 上一篇</small><span>用一致性哈希把库拆开</span></a></div><div><a href="/2026/12/29/system-design-practice-15-bigtable/"><small>下一篇 →</small><span>走进 Bigtable 的 LSM-Tree</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>

@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=2">
+  <link rel="stylesheet" href="/css/system-design-practice-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
@@ -212,7 +212,7 @@
   <p>重做这套系统时，先按跳拆延迟预算，再按每跳写超时与降级，最后把短链的存储、发码、302 与 API 版本钉进契约。</p>
 </blockquote>
 
-<h2 id="sdp-07-1-题目与边界-走一遍从-dns-到数据库的链路">1. 题目与边界：走一遍从 DNS 到数据库的链路</h2>
+<h2 id="sdp-07-1-业务场景与边界-走一遍从-dns-到数据库的链路">1. 业务场景与边界：走一遍从 DNS 到数据库的链路</h2>
 
 <h3 id="sdp-07-1-1-事故现场与九跳预算">1.1 事故现场与九跳预算</h3>
 
@@ -267,7 +267,7 @@
 </table>
 <p>单向门先评审、做原型、留迁移方案；缓存层级、TTL、限流阈值、灰度比例是双向门，可以快速试错。DNS、CDN 与负载均衡选择外采，厂商的核心资产是 GSLB 调度、节点健康检查与带宽成本摊薄；业务方不能直连后端，直连省一次转发，却要换来模型变更改代码、密钥下沉、错误码各写一套、故障时没有统一的超时与熔断预算。</p>
 
-<h2 id="sdp-07-2-核心矛盾与容量账-一次请求穿过八段">2. 核心矛盾与容量账：一次请求穿过八段</h2>
+<h2 id="sdp-07-2-核心矛盾与容量-一次请求穿过八段">2. 核心矛盾与容量：一次请求穿过八段</h2>
 
 <h3 id="sdp-07-2-1-三笔算错的账">2.1 三笔算错的账</h3>
 
@@ -316,7 +316,7 @@
 </table>
 <p>读写比与峰值系数决定入口带宽，热点比例决定缓存命中率。20% 的热点必须上 CDN 与本地缓存，缓存命中率必须大于 90%；7 位 Base62 足够 5 年，日增 1 亿可用约 95 年，容量从来不是约束，唯一性才是。存储成本按 <code>short_code</code> 分片并做冷热分层与 TTL。把日增 1 亿直接当成 QPS，或把 180TB 当成单副本容量而漏掉索引与副本，都是常见算错。带宽与 CDN 是最大的成本项，计算与数据库居中，短链存储在日增 1 亿、保留 5 年的量级下成为主项，靠分片、冷热分层与 TTL 压下来。</p>
 
-<h2 id="sdp-07-3-架构与链路-从解析到-302-的走法">3. 架构与链路：从解析到 302 的走法</h2>
+<h2 id="sdp-07-3-系统架构与链路-从解析到-302-的走法">3. 系统架构与链路：从解析到 302 的走法</h2>
 
 <h3 id="sdp-07-3-1-分层链路与-4s-边界">3.1 分层链路与 4S 边界</h3>
 
@@ -396,7 +396,7 @@
   F --&gt; K["302 跳转与异步统计"]</div>
 <p>每跳的预算与硬超时要分别写下：DNS 缓存命中 0–20ms、未命中 20–120ms，TTL 变更先等递归缓存自然过期再切流；TLS 优先会话复用与 OCSP Stapling，证书到期 30 天前告警；CDN 命中 5–20ms，回源超时用 stale 缓存兜底；网关认证与限流 10–20ms，超时直接拒绝并返回 <code>Retry-After</code>；应用下游 RPC 配置独立超时、重试上限与熔断，缓存故障时熔断直查 DB 必须限流；数据库查询 P99 目标 10–40ms，深分页查询一律改游标。端到端 TTFB 目标 500ms 以内，跳转 P99 目标 100ms 以内。</p>
 
-<h2 id="sdp-07-4-数据与接口-契约与短码存储">4. 数据与接口：契约与短码存储</h2>
+<h2 id="sdp-07-4-数据模型与接口-契约与短码存储">4. 数据模型与接口：契约与短码存储</h2>
 
 <h3 id="sdp-07-4-1-事实源-短链表与短码生成">4.1 事实源、短链表与短码生成</h3>
 
@@ -470,7 +470,7 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 
 <p>排障最贵的是日志串不起来。统一事件 Envelope 至少包含 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>method</code>、<code>path</code>、<code>status_code</code>、<code>latency_ms</code>、<code>cache_hit</code>、<code>upstream</code>、<code>retry_count</code>、<code>short_code</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：接入有 <code>request.received</code>、<code>rate_limited</code>、<code>auth.failed</code>；路由有 <code>route.selected</code>、<code>canary.routed</code>；处理有 <code>cache.hit</code>、<code>cache.miss</code>、<code>upstream.timeout</code>；返回有 <code>response.sent</code>、<code>error.mapped</code>、<code>degraded</code>。原因码按前缀分组：<code>AUTH_*</code> 管认证授权，如 <code>AUTH_INVALID_TOKEN</code>、<code>AUTH_FORBIDDEN</code>；<code>RATE_*</code> 管限流，如 <code>RATE_LIMITED</code>、<code>RATE_QUOTA_EXCEEDED</code>；<code>VALID_*</code> 管参数；<code>LINK_*</code> 管短链，如 <code>LINK_NOT_FOUND</code>、<code>LINK_EXPIRED</code>、<code>LINK_BLOCKED</code>；<code>UPSTREAM_*</code> 管下游，如 <code>UPSTREAM_TIMEOUT</code>、<code>UPSTREAM_5XX</code>。</p>
 
-<h2 id="sdp-07-5-取舍与兜底-302-游标与分层降级">5. 取舍与兜底：302、游标与分层降级</h2>
+<h2 id="sdp-07-5-方案取舍与兜底-302-游标与分层降级">5. 方案取舍与兜底：302、游标与分层降级</h2>
 
 <h3 id="sdp-07-5-1-跳转码-301-与-302-的取舍">5.1 跳转码 301 与 302 的取舍</h3>
 
@@ -517,7 +517,7 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 <p>运营后台导出第 10000 页时，<code>OFFSET 100000</code> 查询 1.8 秒，换成 keyset 条件后降到 30ms 级；代价是后台不能再输入页码跳转，产品把跳页改成按时间范围筛选。内容团队翻到第 100 页看到重复条目，根因是 offset 分页在插入后发生漂移，换成 <code>(created_at, id)</code> 游标后重复消失，前端改成加载更多。游标只能向后翻，这是换取稳定性的代价。</p>
 <p>契约破坏的现场更直接：一个外部开发者把返回体的 <code>short_url</code> 当成稳定字段写进客户端，一周后字段改名成 <code>url</code>，客户端全量报错；同一周还有哈希取位不做唯一索引导致一次跳错、默认 301 的归档链接统计全丢、纯自增短码被脚本遍历、无权限用户收到 @ 通知。修复方式是 <code>/v1/</code> 版本加弃用期与双跑，短码唯一索引加加盐重试，统计改 302 旁路，发号改号段，mention 在通知发送前做权限过滤。接入文档把四类失败写死：哈希取位不做唯一索引会跳错，301 之后统计全丢，纯自增短码可被遍历，空值不缓存会穿透。</p>
 
-<h2 id="sdp-07-6-演进与验收-涨十倍先坏入口">6. 演进与验收：涨十倍先坏入口</h2>
+<h2 id="sdp-07-6-演进路线与验收-涨十倍先坏入口">6. 演进路线与验收：涨十倍先坏入口</h2>
 
 <h3 id="sdp-07-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
 
@@ -575,7 +575,7 @@ ORDER BY created_at DESC, id DESC LIMIT 20;</code></pre>
 <blockquote>
   <p>如果重新走一遍这条链路，你会先把哪一跳收进上线门禁：是把 DNS 与证书的到期检查自动化，还是先把 API 版本、幂等与游标签名做成不可绕过的契约测试？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-07-1-题目与边界-走一遍从-dns-到数据库的链路">1. 题目与边界：走一遍从 DNS 到数据库的链路</a><a class="reading-toc-link level-2" href="#sdp-07-2-核心矛盾与容量账-一次请求穿过八段">2. 核心矛盾与容量账：一次请求穿过八段</a><a class="reading-toc-link level-2" href="#sdp-07-3-架构与链路-从解析到-302-的走法">3. 架构与链路：从解析到 302 的走法</a><a class="reading-toc-link level-2" href="#sdp-07-4-数据与接口-契约与短码存储">4. 数据与接口：契约与短码存储</a><a class="reading-toc-link level-2" href="#sdp-07-5-取舍与兜底-302-游标与分层降级">5. 取舍与兜底：302、游标与分层降级</a><a class="reading-toc-link level-2" href="#sdp-07-6-演进与验收-涨十倍先坏入口">6. 演进与验收：涨十倍先坏入口</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-07-1-业务场景与边界-走一遍从-dns-到数据库的链路">1. 业务场景与边界：走一遍从 DNS 到数据库的链路</a><a class="reading-toc-link level-2" href="#sdp-07-2-核心矛盾与容量-一次请求穿过八段">2. 核心矛盾与容量：一次请求穿过八段</a><a class="reading-toc-link level-2" href="#sdp-07-3-系统架构与链路-从解析到-302-的走法">3. 系统架构与链路：从解析到 302 的走法</a><a class="reading-toc-link level-2" href="#sdp-07-4-数据模型与接口-契约与短码存储">4. 数据模型与接口：契约与短码存储</a><a class="reading-toc-link level-2" href="#sdp-07-5-方案取舍与兜底-302-游标与分层降级">5. 方案取舍与兜底：302、游标与分层降级</a><a class="reading-toc-link level-2" href="#sdp-07-6-演进路线与验收-涨十倍先坏入口">6. 演进路线与验收：涨十倍先坏入口</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-06-user-system/"><small>← 上一篇</small><span>守住用户系统的鉴权与唯一性</span></a></div><div><a href="/2026/12/28/system-design-practice-08-coupon-system/"><small>下一篇 →</small><span>算清优惠券的核销与分摊</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
