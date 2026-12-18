@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>业务系统设计 08 · 算清优惠券的核销与分摊 | 系统设计实战手记</title>
-  <meta name="description" content="100 万张券 58 秒抢空，同一张券却被两笔订单核销，退款金额比预算多出两万多：一次复盘把超发、重复核销与分摊误差压回零。">
+  <title>业务系统设计 08 · 设计优惠券系统的核销与分摊 | 系统设计实战手记</title>
+  <meta name="description" content="100 万张券 58 秒抢空，同一张券却被两笔订单核销，退款分摊差额 2.7 万元：一次复盘把超发、重复核销与分摊误差压回零。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="业务系统设计 08 · 算清优惠券的核销与分摊">
+  <meta property="og:title" content="业务系统设计 08 · 设计优惠券系统的核销与分摊">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-practice-08-coupon-system/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="100 万张券 58 秒抢空，同一张券却被两笔订单核销，退款金额比预算多出两万多：一次复盘把超发、重复核销与分摊误差压回零。">
+  <meta property="og:description" content="100 万张券 58 秒抢空，同一张券却被两笔订单核销，退款分摊差额 2.7 万元：一次复盘把超发、重复核销与分摊误差压回零。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">业务系统设计 08 ·</span>
-      <h1 class="post-title" itemprop="name headline">算清优惠券的核销与分摊</h1>
+      <h1 class="post-title" itemprop="name headline">设计优惠券系统的核销与分摊</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -208,18 +208,19 @@
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
   <p>大促开场 58 秒，100 万张「满 199 减 30」的券被领空，领取接口峰值 5 万 QPS。两个小时后客服转来第一张截图：同一个账号领了 17 张。晚上对账，超发 1842 张，37 张券被两笔订单同时核销，退款分摊差额 2.7 万元。</p>
-  <p>单看每一段技术方案都没写错。三个默认假设把它们一起带偏：Redis 计数被当成了库存，核销前查一次订单被当成了幂等，叠加规则散落在三份业务代码里也能对账。</p>
-  <p>把领取、核销、分摊、退款、过期重新拼回一张图之后，真正要守的是三本互相牵制的账：库存不超发、券只核销一次、金额只有一套口径。</p>
+  <p>每一段技术方案单独看都没写错。三个默认假设把它们一起带偏：Redis 计数被当成库存，核销前查一次订单被当成幂等，叠加规则散落在三份业务代码里也能对账。</p>
+  <p>把领取、核销、分摊、退款、过期重新拼回一张图之后，要守的是三本互相牵制的账：库存不超发、券只核销一次、金额只有一套口径。系统必须同时给出原子扣减与唯一约束、条件更新与状态机、统一规则引擎与按行分摊，再靠对账与降级把副作用兜回来。</p>
+  <p>下面先算清让利预算与峰值，再拆开领取、核销、分摊三个竞态窗口，给出模板、库存、状态机与分摊明细，最后用故障矩阵、预算对账与演进路线验收。</p>
 </blockquote>
 
-<h2 id="sdp-08-1-业务场景与边界-算清优惠券的核销与分摊">1. 业务场景与边界：算清优惠券的核销与分摊</h2>
+<h2 id="sdp-08-1-业务场景与边界-一场大促的三本账">1. 业务场景与边界：一场大促的三本账</h2>
 
 <h3 id="sdp-08-1-1-事故现场与让利预算">1.1 事故现场与让利预算</h3>
 
 <p>活动规则只有三行：100 万张「满 199 减 30」的平台券，每人限领 1 张，有效期 7 天，可叠店铺券、不可叠品类券。按平均面额 30 元算，让利预算 3000 万元；财务的对账口径是活动结束后发放、核销、退款、过期四本账差异小于 0.01%，也就是 3000 元。</p>
-<p>领取峰值 5 万 QPS，58 秒领空；核销峰值 3000 QPS，集中在开抢后的第三天晚上。两个数字差一个数量级，故障却同时出现在两端：领取端超发，核销端重复核销，退款端金额对不上。</p>
-<p>事故曝光分三段。开抢第 3 分钟，风控发现同一台设备注册了 200 个账号，其中一个账号领到 17 张；第 19 分钟，Redis 主从切换丢了一段扣减计数，库存水位从 0 回到 1.8 万，领取接口又放行 1842 张，直到数据库对账任务打出差异；晚上 11 点，订单服务与退款服务的报表差 2.7 万元，同一个订单订单侧按元分摊、退款侧按分重算，平台券与店铺券的承担方各算了一遍。</p>
-<p>三件事看似分属三个模块，根因是同一个：把「读一次、判断一下、再写回去」当成正确性。领取时读库存再扣，核销时查订单再改状态，分摊时各服务拿自己的口径算金额。并发一上来，读写之间的窗口就被放大成资损。</p>
+<p>领取峰值 5 万 QPS，约 1 分钟内领空（实测 58 秒）；核销峰值 3000 QPS，集中在开抢后的第三天晚上。两个数字差一个数量级，故障却同时出现在两端：领取端超发，核销端重复核销，退款端金额对不上。</p>
+<p>事故曝光分三段。开抢第 3 分钟，风控发现同一台设备注册了 200 个账号，其中一个账号领到 17 张；第一版既没有用户级唯一索引，也没有 Redis 已领集合，异步重试把重复请求落成了多张券。第 19 分钟，Redis 主从切换丢了一段扣减计数，库存水位从 0 回到 1.8 万，领取接口又放行 1842 张，直到数据库对账任务打出差异。晚上 11 点，订单服务与退款服务的报表差 2.7 万元，同一个订单订单侧按元分摊、退款侧按分重算，平台券与店铺券的承担方各算了一遍。</p>
+<p>三件事看似分属三个模块，根因相同：把「读一次、判断一下、再写回去」当成正确性。领取时读库存再扣，核销时查订单再改状态，分摊时各服务拿自己的口径算金额。并发一上来，读写之间的窗口就被放大成资损。</p>
 
 <h3 id="sdp-08-1-2-规模-slo-与四条原则">1.2 规模、SLO 与四条原则</h3>
 
@@ -231,7 +232,7 @@
       <tr><td>券模板数</td><td>10 万</td></tr>
       <tr><td>日发放量</td><td>1000 万张</td></tr>
       <tr><td>用户券存量</td><td>1 亿</td></tr>
-      <tr><td>大促峰值</td><td>100 万张 1 分钟抢空</td></tr>
+      <tr><td>大促峰值</td><td>100 万张约 1 分钟抢空（实测 58 秒）</td></tr>
       <tr><td>领取峰值 QPS</td><td>约 5 万</td></tr>
       <tr><td>核销峰值 QPS</td><td>约 3000</td></tr>
       <tr><td>预算</td><td>3000 万元，按活动设置上限</td></tr>
@@ -239,42 +240,29 @@
   </tbody>
 </table>
 <p>领取峰值由大促决定，核销峰值由订单量决定，两者相差一个数量级。容量与限流按领取设计，核销侧的压力主要落在幂等与状态一致性上，不在吞吐上；后来核销 QPS 从未打满，重复核销却出了 37 笔。</p>
-<p>SLO 是几条硬线：超发数为 0，重复核销为 0，领取接口 P99 小于 200ms，核销接口 P99 小于 100ms，券状态最终一致小于 5 秒，库存对账差异小于 0.01%。超发与重复核销不能用百分比衡量，「99.99% 的请求不超发」在业务上等于没有承诺。范围包含券模板、库存、发放、领取、锁定、核销、退还、过期，以及适用范围与叠加规则；范围外是支付清算、商品定价与推荐算法。成本里让利 3000 万元是大头，技术成本集中在峰值窗口的算力与规则复杂度；模板只有 10 万个，缓存后约 200MB，存储从来不是瓶颈。失败形态是退化成一张更漂亮的表单：券发出去用不了、叠加后结算比原价还贵、退款不返券、过期才发现要提醒。</p>
-<p>返工最贵的是上线后再改就要停机迁移、数据重灌、全量对账的决策：</p>
-<table>
-  <thead>
-    <tr><th scope="col">不可逆决策</th><th scope="col">为什么改不动</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>券模板与用户券分离</td><td>模板管规则与总量，用户券管归属与状态；合并后改一次模板就会污染已发出的券</td></tr>
-      <tr><td>状态机跃迁语义</td><td>领取、锁定、核销、退款、过期全部按状态判断，改跃迁等于改所有补偿逻辑</td></tr>
-      <tr><td>库存事实源</td><td>预热脚本、Redis 键名、分段路由、对账任务全部依赖它</td></tr>
-      <tr><td>领取幂等键</td><td><code>receive:{template_id}:{user_id}:{request_id}</code>，重试、限流、风控三处共用</td></tr>
-      <tr><td>核销幂等键</td><td><code>order_id</code> 唯一核销流水，支付回调、退款、对账共用</td></tr>
-      <tr><td>分摊口径</td><td>按商品行金额比例分摊，部分退款按剩余商品重算；口径一改，历史退款全部要重算</td></tr>
-  </tbody>
-</table>
+<p>SLO 是几条硬线：超发数为 0，重复核销为 0，领取接口 P99 小于 200ms，核销接口 P99 小于 100ms，券状态最终一致小于 5 秒，库存对账差异小于 0.01%。超发与重复核销不能用百分比衡量，「99.99% 的请求不超发」在业务上等于没有承诺。范围包含券模板、库存、发放、领取、锁定、核销、退还、过期，以及适用范围与叠加规则；范围外是支付清算、商品定价与推荐算法。成本里让利 3000 万元是大头，技术成本集中在峰值窗口的算力与规则复杂度；模板只有 10 万个，缓存后约 200MB，模板缓存不是瓶颈，1 亿张用户券与流水的存储靠分片、归档与冷热分层控制。失败形态是退化成一张更漂亮的表单：券发出去用不了、叠加后结算比原价还贵、退款不返券、过期才发现要提醒。</p>
 <p>四条原则贯穿后面的所有取舍：宁可少发、不可超发，宁可拒绝、不可算错；正确性靠原子操作、条件更新与唯一约束，不靠查询和分布式锁；金额只由服务端一套口径计算，调用方传来的金额一律不信；投影可以丢、可以重建，事实源只能有一个，没有对账就没有可信库存。正确性优先级只有一条线：不超发 &gt; 不重复 &gt; 不少发 &gt; 低延迟 &gt; 高吞吐；无法同时满足时先牺牲吞吐和延迟，再考虑少发，绝不超发。</p>
 
-<h2 id="sdp-08-2-核心矛盾与容量-券-库存与金额">2. 核心矛盾与容量：券、库存与金额</h2>
+<h3 id="sdp-08-1-3-批量发券-模板与不可逆决策">1.3 批量发券、模板与不可逆决策</h3>
+
+<p>返工最贵的是上线后再改就要停机迁移、数据重灌、全量对账的决策，下面六项属于单向门：</p>
+<ol>
+<li><strong>券模板与用户券分离</strong>：模板管规则与总量，用户券管归属与状态；合并后改一次模板就会污染已发出的券。</li>
+<li><strong>状态机跃迁语义</strong>：领取、锁定、核销、退款、过期全部按状态判断，改跃迁等于改所有补偿逻辑。</li>
+<li><strong>库存事实源</strong>：数据库 <code>coupon_stock</code> 与流水是真相，Redis 只做预扣投影；预热、分段路由、对账任务全部依赖这条链路。</li>
+<li><strong>领取幂等键</strong>：<code>receive:{template_id}:{user_id}:{request_id}</code>，重试、限流、风控三处共用；多张限领模板还要加 <code>claim_seq</code>。</li>
+<li><strong>核销幂等键</strong>：同一张券靠 <code>user_coupon_id</code> 条件更新保证只成功一次，同一订单重试靠 <code>(user_coupon_id, order_id, action)</code> 业务键，不给 <code>order_id</code> 单独设全局唯一。</li>
+<li><strong>分摊口径</strong>：按商品行金额比例分摊，部分退款按剩余商品重算；口径一改，历史退款全部要重算。</li>
+</ol>
+<p>缓存层级、TTL、限流阈值、灰度比例是双向门，可以快速试错；幂等键、状态码、金额单位与分摊明细一旦定下，后面的发券、核销、退款、财务都要按它写。</p>
+
+<h2 id="sdp-08-2-核心矛盾与容量-三个竞态窗口与两笔容量账">2. 核心矛盾与容量：三个竞态窗口与两笔容量账</h2>
 
 <h3 id="sdp-08-2-1-三笔算错的账">2.1 三笔算错的账</h3>
 
-<p>第一笔把 Redis 计数当成库存。第一版领取是 <code>GET</code> 库存、判断大于 0、<code>DECR</code>、异步插 <code>user_coupon</code>；<code>DECR</code> 原子，「读、判断、扣」三步不原子。两个请求在 0.2 毫秒内读到同一个库存值 1，都判断通过，各自扣一次，库存变成 -1，两张券都发出去了。5 万 QPS、16 段库存，单个热点段就有 1.2 万 QPS，这样的窗口每晚都在发生。异步落库又放大问题：落库失败时库存回滚没有幂等键，重试一次多回滚一次；数据库没有 <code>(template_id, user_id)</code> 唯一索引，同一用户多端并发插进去两张；Redis 主从切换再丢一段计数，库存比真实值多出 1.8 万。Redis 扣的是预留份额，不是真实库存；没有数据库唯一约束兜底，计数越准，超发越隐蔽。</p>
-<p>第二笔把「查订单有没有用过券」当成幂等。核销先 <code>SELECT count(*) FROM user_coupon WHERE order_id = ?</code>，等于 0 就 <code>UPDATE user_coupon SET status='USED', order_id=? WHERE id=?</code>。两笔订单并发核销同一张券时，两个查询都返回 0，两个更新都成功，最后 <code>order_id</code> 被后写的那笔覆盖，前一笔订单也认为自己用了券，37 笔重复核销就是这么来的。查询不是锁，查询与更新之间只要插进一条订单，判断就失效；正确性必须落在 <code>WHERE id=? AND status='RECEIVED'</code> 上，影响行数为 0 就说明券已被用掉或状态不对。</p>
-<p>第三笔把叠加规则写死在业务代码里。平台券、店铺券、品类券的优先级与叠加顺序散落在订单服务、营销服务、退款服务三处 <code>if/else</code> 里，订单侧按元四舍五入分摊，退款侧按分重算，财务侧按商品行汇总。一个 199 元的跨店订单，平台券 30 元、店铺券 20 元，三处算出三个退款金额，差出 2.7 万元；规则版本没有留痕，事后想回放「当时为什么这么算」都做不到。</p>
-<table>
-  <thead>
-    <tr><th scope="col">错误</th><th scope="col">实际后果</th><th scope="col">后来的做法</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 计数发券</td><td>主从切换丢计数就超发</td><td>Redis 只做预扣投影，DB 唯一索引兜底</td></tr>
-      <tr><td>核销前查订单</td><td>并发下同一张券被两笔订单用掉</td><td>条件更新加 <code>order_id</code> 唯一流水</td></tr>
-      <tr><td>叠加规则写死在代码里</td><td>三个服务三个金额，退款对不上</td><td>统一规则引擎，规则版本化可回放</td></tr>
-      <tr><td>异步落库无幂等</td><td>重试导致重复发券、重复回滚</td><td>业务键幂等加流水唯一键</td></tr>
-      <tr><td>不做库存对账</td><td>差异从几千滚到几万</td><td>分钟级对账，差异必须归因</td></tr>
-  </tbody>
-</table>
+<p>第一笔把 Redis 计数当成库存。第一版领取是 <code>GET</code> 库存、判断大于 0、<code>DECR</code>、异步插 <code>user_coupon</code>；<code>DECR</code> 原子，「读、判断、扣」三步不原子。两个请求在 0.2 毫秒内读到同一个库存值 1，都判断通过，各自扣一次，库存变成 -1，两张券都发出去了。5 万 QPS、16 段库存，单个热点段就有约 1.2 万 QPS，这样的窗口每晚都在发生。异步落库又放大问题：落库失败时库存回滚没有幂等键，重试一次多回滚一次；数据库没有 <code>(template_id, user_id)</code> 唯一索引，同一用户多端并发插进去两张；Redis 主从切换再丢一段计数，库存比真实值多出 1.8 万。Redis 扣的是预留份额，不是真实库存；没有数据库唯一约束与库存流水兜底，计数越准，超发越隐蔽。</p>
+<p>第二笔把「查订单有没有用过券」当成幂等。核销先 <code>SELECT count(*) FROM user_coupon WHERE order_id = ?</code>，等于 0 就 <code>UPDATE user_coupon SET status=3, order_id=? WHERE id=?</code>。两笔订单并发核销同一张券时，两个查询都返回 0，两个更新都成功，最后 <code>order_id</code> 被后写的那笔覆盖，前一笔订单也认为自己用了券，37 笔重复核销就是这么来的。查询不是锁，查询与更新之间只要插进一条订单，判断就失效；正确性必须落在 <code>WHERE id=? AND status=1</code> 上，影响行数为 0 就说明券已被用掉或状态不对。</p>
+<p>第三笔把叠加规则写死在业务代码里。平台券、店铺券、品类券的优先级与叠加顺序散落在订单服务、营销服务、退款服务三处 <code>if/else</code> 里，订单侧按元四舍五入分摊，退款侧按分重算，财务侧按商品行汇总。规则版本没有留痕，事后想回放「当时为什么这么算」都做不到；金额以元、分、四舍五入混用，同一个 199 元订单在三个服务里算出两个以上结果，差额累计到 2.7 万元。</p>
 
 <h3 id="sdp-08-2-2-领取-核销-分摊的窗口">2.2 领取、核销、分摊的窗口</h3>
 
@@ -286,7 +274,7 @@
 
 <h3 id="sdp-08-2-3-容量估算与热路径">2.3 容量估算与热路径</h3>
 
-<p>假设日发放 1000 万张、日常峰值 5 倍、大促 100 万张 1 分钟抢空、订单峰值 1 万 QPS 且 30% 用券：</p>
+<p>假设日发放 1000 万张、日常峰值 5 倍、大促 100 万张约 1 分钟抢空、订单峰值 1 万 QPS 且 30% 用券：</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
@@ -298,11 +286,12 @@
       <tr><td>抢购瞬时峰值</td><td>按 3 倍余量</td><td>约 5 万</td></tr>
       <tr><td>核销峰值</td><td>1 万 × 30%</td><td>约 3000 QPS</td></tr>
       <tr><td>用户券存量</td><td>1 亿</td><td>分片 64</td></tr>
-      <tr><td>过期扫描</td><td>1 亿 ÷ 86400</td><td>约 1157/s</td></tr>
+      <tr><td>过期扫描</td><td>1 亿 ÷ 86400</td><td>约 1157/s（日均值）</td></tr>
       <tr><td>模板缓存</td><td>10 万 × 2KB</td><td>约 200MB</td></tr>
   </tbody>
 </table>
 <p>瓶颈在热门模板库存与领取接口，核销量适中但对幂等要求极高。5 万 QPS 是入口峰值，经网关限流、售罄标记、资格校验三道闸之后，落到 Redis 的只有一部分，落到数据库的只有落库速率那么多；容量规划要按层算，拿入口 QPS 当数据库 QPS 会高估一个数量级。读侧靠模板缓存与活动页静态化，10 万模板 × 2KB 约 200MB 全量缓存成本很低，活动页静态化加 CDN 把浏览流量挡在源站之外；写侧靠活动级加用户级限流、排队、异步发券、Redis 预扣加分段与防刷。读写两条链路的容量分开算，活动页的 CDN 命中率证明不了领取接口扛得住。</p>
+<p>把三本账收成一套答案：<strong>领取端用 Redis Lua 分段预扣加数据库唯一索引与库存流水兜底；核销端用条件更新、状态机与业务键幂等；金额端用规则引擎统一计算、按商品行分摊、部分退款重算并落分摊明细；预算与库存靠分钟级对账、差异归因和重建 Redis 快照收敛；降级保交易、停营销。</strong> 后面的架构、数据模型、分摊与故障矩阵都围着这套答案展开。</p>
 
 <h2 id="sdp-08-3-系统架构与链路-同步只做到预扣">3. 系统架构与链路：同步只做到预扣</h2>
 
@@ -374,7 +363,9 @@ GET  /api/v1/coupons/available               可用券与最优组合</code></pr
     Q-&gt;&gt;D: 批量写 user_coupon 唯一索引兜底
     R--&gt;&gt;C: 返回 coupon_id
   end</div>
-<p>幂等键是 <code>receive:{template_id}:{user_id}:{request_id}</code>，同一个 request_id 重试只生效一次；限领 1 张的模板再用 <code>(template_id, user_id)</code> 唯一索引兜底。热点模板库存拆 16 段，按用户哈希到段，单 key 争用降到十六分之一。落库失败进重试与死信，库存回滚或由对账修复，回滚本身也要幂等。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-receive-truth-path.svg" alt="领取真相链路：Redis 预扣只是投影，数据库事务写券、条件扣库存、写流水，并对账重建分段快照" loading="lazy"><figcaption>领取真相链路：Redis 预扣只是投影，数据库事务写券、条件扣库存、写流水，并对账重建分段快照</figcaption></figure>
+<p>幂等键是 <code>receive:{template_id}:{user_id}:{request_id}</code>，同一个 request_id 重试只生效一次；限领 1 张的模板用 <code>(template_id, user_id)</code> 唯一索引兜底；多张限领模板把唯一键扩展为 <code>(template_id, user_id, claim_seq)</code>，Lua 用 <code>HINCRBY</code> 计数而不是单个 <code>SISMEMBER</code> Set。请求幂等 key 带 300 秒 TTL，避免集合无限增长；热点模板库存拆 16 段，按用户哈希到段，单 key 争用降到十六分之一。</p>
+<p>Redis Lua 成功只代表预扣成功；MQ 消费端在数据库事务里写 <code>user_coupon</code>、按事件携带的 <code>segment_no</code> 条件扣减 <code>coupon_stock</code>、写 <code>coupon_flow</code>，任何一步失败就回滚并进入重试与死信。<code>coupon_stock</code> 才是库存真相；Redis 主从切换导致计数丢失时先停领，再按数据库库存与发放流水重建分段快照，不能让 Redis 反向覆盖数据库，回滚本身也要幂等。</p>
 
 <h3 id="sdp-08-3-3-锁定-核销与退款的跨服务一致">3.3 锁定、核销与退款的跨服务一致</h3>
 
@@ -407,13 +398,14 @@ GET  /api/v1/coupons/available               可用券与最优组合</code></pr
     C-&gt;&gt;C: 条件更新 LOCKED 回 RECEIVED
     C-&gt;&gt;M: 记录补偿与对账事件
   end</div>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-redeem-refund-consistency.svg" alt="锁定、核销与退款：TCC 管理 Try、Confirm、Cancel 与超时释放，Saga 管理退款退券与补偿" loading="lazy"><figcaption>锁定、核销与退款：TCC 管理 Try、Confirm、Cancel 与超时释放，Saga 管理退款退券与补偿</figcaption></figure>
 <p>锁定与核销必须分离：下单先 <code>LOCKED</code>，支付成功再 <code>USED</code>。如果下单直接 <code>USED</code>，用户取消订单后券卡在已使用状态，只能人工退券；分离之后超时释放有明确状态依据，退款也有明确起点。<code>LOCKED</code> 必须带超时，订单取消或超时自动回到 <code>RECEIVED</code>。</p>
 
 <h2 id="sdp-08-4-数据模型与接口-模板-用户券与分摊明细">4. 数据模型与接口：模板、用户券与分摊明细</h2>
 
 <h3 id="sdp-08-4-1-模板-用户券与事实源">4.1 模板、用户券与事实源</h3>
 
-<p>事实源与投影分开：库存的真相在 MySQL 的 <code>coupon_stock</code> 表，Redis 里的分段库存、已领集合、售罄标记全是投影；投影可以丢、可以重建、可以短暂不一致，事实源不能。用户券按 <code>user_id</code> 分片，64 个分片；历史券按年归档；状态字段建索引，过期扫描与「我的券」查询都走它。限领 1 张的模板用 <code>(template_id, user_id)</code> 唯一索引，多张限领的模板靠领取流水与幂等键；唯一索引不依赖应用逻辑，即使代码有 bug 也拦得住。</p>
+<p>事实源与投影分开：库存的真相在 MySQL 的 <code>coupon_stock</code> 与 <code>coupon_flow</code>，Redis 里的分段库存、已领集合、售罄标记全是投影；投影可以丢、可以重建、可以短暂不一致，事实源不能。用户券按 <code>user_id</code> 分片，64 个分片，历史券按年归档；状态字段建索引，过期扫描与「我的券」查询都走它。限领 1 张的模板用 <code>(template_id, user_id)</code> 唯一索引，多张限领的模板把唯一键扩展为 <code>(template_id, user_id, claim_seq)</code>，靠领取流水与幂等键；唯一索引不依赖应用逻辑，即使代码有 bug 也拦得住。</p>
 <pre><code class="language-sql">CREATE TABLE coupon_template (
   id BIGINT PRIMARY KEY, name VARCHAR(64) NOT NULL,
   type TINYINT NOT NULL, discount INT NOT NULL, threshold INT NOT NULL,
@@ -424,13 +416,16 @@ GET  /api/v1/coupons/available               可用券与最优组合</code></pr
 
 CREATE TABLE user_coupon (
   id BIGINT PRIMARY KEY, template_id BIGINT NOT NULL, user_id BIGINT NOT NULL,
-  status TINYINT NOT NULL, order_id BIGINT DEFAULT NULL,
+  status TINYINT NOT NULL,
+  order_id BIGINT DEFAULT NULL,
+  segment_no INT NOT NULL DEFAULT 0,
+  rule_version VARCHAR(32) NOT NULL,
   received_at BIGINT NOT NULL, used_at BIGINT DEFAULT NULL, expired_at BIGINT NOT NULL,
   UNIQUE KEY uk_template_user (template_id, user_id),
   KEY idx_user_status (user_id, status),
   KEY idx_status_expire (status, expired_at)
 );</code></pre>
-<p><code>status</code> 用 1 RECEIVED、2 LOCKED、3 USED、4 REFUNDED、5 EXPIRED 五档。模板与用户券分离是第一条纪律：模板管规则与总量，用户券管归属与状态；模板改一次门槛，已经发出去的券不应该跟着变，用户券在领取时快照当时的 <code>rule_version</code>，核销与退款都按快照回放。这个设计当时被嫌麻烦，后来每次规则争议都靠它说清楚「这张券领的时候是什么规则」。</p>
+<p><code>status</code> 用数字状态码：1 RECEIVED、2 LOCKED、3 USED、4 REFUNDED、5 EXPIRED；SQL、状态机与代码统一用这套常量，不在字符串与数字之间来回切换。模板与用户券分离是第一条纪律：模板管规则与总量，用户券管归属与状态；模板改一次门槛，已经发出去的券不应该跟着变，用户券在领取时把当时的 <code>rule_version</code> 写进快照列，核销与退款都按快照回放。</p>
 
 <h3 id="sdp-08-4-2-分段库存-流水与-lua-原子扣减">4.2 分段库存、流水与 Lua 原子扣减</h3>
 
@@ -444,29 +439,32 @@ CREATE TABLE user_coupon (
 CREATE TABLE coupon_flow (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   user_coupon_id BIGINT NOT NULL, order_id BIGINT DEFAULT NULL,
+  biz_key VARCHAR(128) NOT NULL,
   action VARCHAR(32) NOT NULL, amount INT DEFAULT NULL,
   reason_code VARCHAR(32) NOT NULL, created_at BIGINT NOT NULL,
-  UNIQUE KEY uk_coupon_action (user_coupon_id, action, order_id)
+  UNIQUE KEY uk_flow_biz (biz_key),
+  KEY idx_coupon_action (user_coupon_id, action)
 );</code></pre>
+<p><code>coupon_flow</code> 的唯一键放在非空 <code>biz_key</code> 上，例如 <code>receive:{user_coupon_id}</code>、<code>redeem:{user_coupon_id}:{order_id}</code>、<code>refund:{order_id}:{user_coupon_id}</code>；金额字段统一用分。可空的 <code>order_id</code> 不能单独承担唯一约束，MySQL 里多个 <code>NULL</code> 互不冲突，领取阶段的重复流水就拦不住。</p>
 <pre><code class="language-lua">-- KEYS[1] coupon:stock:{template}:{seg}
 -- KEYS[2] coupon:received:{template}
--- KEYS[3] coupon:request:{template}
--- ARGV[1] user_id, ARGV[2] request_id
-if redis.call('SISMEMBER', KEYS[3], ARGV[2]) == 1 then
-  return -3                      -- 重复请求
-end
+-- KEYS[3] coupon:request:{template}:{request_id}
+-- ARGV[1] user_id
 if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
   return -2                      -- 超出限领
 end
+if not redis.call('SET', KEYS[3], '1', 'NX', 'EX', 300) then
+  return -3                      -- 重复请求
+end
 local stock = tonumber(redis.call('GET', KEYS[1]) or '-1')
 if stock &lt;= 0 then
+  redis.call('DEL', KEYS[3])
   return -1                      -- 本段库存不足
 end
 redis.call('DECR', KEYS[1])
 redis.call('SADD', KEYS[2], ARGV[1])
-redis.call('SADD', KEYS[3], ARGV[2])
 return stock - 1</code></pre>
-<p>脚本执行完还要异步落库，数据库的 <code>(template_id, user_id)</code> 唯一索引是最后一道防线。Redis 可能丢数据，Lua 成功不代表落库成功，落库成功也不代表核销成功；库存的真相始终在数据库。分段水位与库存快照纳入监控，定时对账；某段耗尽后按规则切段或按用户哈希重映射，热点模板把库存拆成 16 段，单 key 争用降到十六分之一。</p>
+<p>脚本执行完还要异步落库：消费端在 DB 事务里写 <code>user_coupon</code>、按事件里的 <code>segment_no</code> 执行 <code>coupon_stock</code> 条件扣减 <code>stock = stock - 1 WHERE stock &gt;= 1</code>、写 <code>coupon_flow</code>，数据库的 <code>(template_id, user_id)</code> 唯一索引是最后一道防线。Redis 可能丢数据，Lua 成功不代表落库成功，落库成功也不代表核销成功；库存的真相始终在数据库。分段水位与库存快照纳入监控，定时对账；某段耗尽后按规则切段或按用户哈希重映射，热点模板把库存拆成 16 段，单 key 争用降到十六分之一。</p>
 
 <h3 id="sdp-08-4-3-状态机-规则引擎与叠加剪枝">4.3 状态机、规则引擎与叠加剪枝</h3>
 
@@ -480,124 +478,99 @@ return stock - 1</code></pre>
   USED --&gt; REFUNDED: 退单退券
   REFUNDED --&gt; RECEIVED: 未过期且规则允许</div>
 <p><code>LOCKED</code> 必须带超时，订单取消或超时自动回到 <code>RECEIVED</code>；<code>REFUNDED</code> 是否可再次使用由活动规则决定，默认回到 <code>RECEIVED</code>。状态机的价值在于把「这张券现在能做什么」变成一条可校验的规则：<code>USED</code> 的券不能再 <code>LOCKED</code>，<code>EXPIRED</code> 的券不能再 <code>USED</code>，所有判断落在 <code>WHERE status=?</code> 上，不靠应用层先查再改。</p>
-<p>规则引擎把适用范围建模成条件树，节点是 AND/OR 组合：金额门槛、品类、商品白名单、用户标签、时间窗、渠道。满 199 减 30 是金额门槛，仅限生鲜是品类节点，指定 SKU 是白名单，新人或会员等级是用户标签，20:00–24:00 是时间窗，仅限 App 是渠道节点。规则要版本化、可回放：同一订单的券计算必须能复现用了哪个版本的规则、命中了哪些节点、为什么拒绝另一张券，价值在于算错时能定位到是哪一条规则、哪一个版本、哪一次发布改坏的。</p>
+<p>规则引擎把适用范围建模成条件树，节点是 AND/OR 组合：金额门槛、品类、商品白名单、用户标签、时间窗、渠道。满 199 减 30 是金额门槛，仅限生鲜是品类节点，指定 SKU 是白名单，新人或会员等级是用户标签，20:00–24:00 是时间窗，仅限 App 是渠道节点。规则要版本化、可回放：同一订单的券计算必须能复现用了哪个版本的规则、命中了哪些节点、为什么拒绝另一张券；规则版本要写进用户券快照与分摊明细。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-rule-stack-version.svg" alt="规则引擎：条件树、规则版本快照、平台到商品的叠加顺序与组合剪枝" loading="lazy"><figcaption>规则引擎：条件树、规则版本快照、平台到商品的叠加顺序与组合剪枝</figcaption></figure>
 <p>按优惠方式分，满减与立减是固定金额，折扣按比例算，兑换码要先验码，免邮通常只免运费；按适用对象分，平台券全站通用，店铺券只在一个店铺内生效，品类券与商品券要查范围树；按渠道分，新人券、活动券、定向券、裂变券、生日券的资格校验与限领规则各不相同。这些维度决定校验位置：平台券在订单层校验，店铺券在店铺子单层校验，品类券遍历商品行，商品券直接查 SKU 白名单；第一版把所有券都放在订单层，店铺券的金额被算进整单，退款时自然对不上。</p>
 <p>叠加规则先看互斥：互斥券按优先级排序取最优一张；可叠加券按「平台 → 店铺 → 品类 → 商品」顺序计算，避免重复让利。组合数等于各层候选数的乘积，3 张平台券、2 张店铺券、1 张品类券就是 6 种组合；候选一多枚举会爆炸，组合数超过 1000 时用贪心或剪枝，只对候选 Top-N 枚举。剪枝依据层级顺序：平台券先算，店铺券在平台券之后的金额上算，品类券再往后。计算结果要向用户展示明细，只给最终价，「看起来便宜、结算变贵」的投诉会持续不断。</p>
 
 <h3 id="sdp-08-4-4-核销幂等与金额分摊">4.4 核销幂等与金额分摊</h3>
 
 <p>核销的写法只有一句：</p>
-<pre><code class="language-sql">UPDATE user_coupon SET status = 'USED', order_id = ?
-WHERE id = ? AND status = 'RECEIVED';</code></pre>
-<p>影响行数为 0，表示券已被核销或状态不对，读取现状返回，不报成功。<code>order_id</code> 唯一核销流水，防同一订单重复用券；并发核销再加 <code>user_coupon_id</code> 级分布式锁，锁只降低冲突，正确性仍靠条件更新。券的状态、库存与核销流水是最难重建的三份数据，任何一次绕过条件更新的写入都要在对账时付出代价。</p>
+<pre><code class="language-sql">UPDATE user_coupon
+SET status = 3, order_id = ?, used_at = ?
+WHERE id = ? AND status = 1;</code></pre>
+<p>影响行数为 0，表示券已被核销或状态不对，读取现状返回，不报成功。同一张券只成功一次靠 <code>WHERE id = ? AND status = 1</code>；同一订单重试靠 <code>coupon_flow.biz_key = redeem:{user_coupon_id}:{order_id}</code> 唯一；一个订单可以叠平台券与店铺券，不能把 <code>order_id</code> 单独设为全局唯一。并发核销可再加 <code>user_coupon_id</code> 级分布式锁，锁只降低冲突，正确性仍靠条件更新。</p>
 <p>分摊口径固定在商品行，只有两行公式：</p>
 <pre><code class="language-text">行分摊额 = round(券面额 × 行金额 ÷ 适用商品总额, 分)
 最后一行 = 券面额 - 前面各行之和        -- 尾差由最后一行吸收</code></pre>
-<p>订单 199 元，商品 A 99 元、商品 B 100 元，平台券 30 元、店铺券 20 元只适用于 B。平台券按行分摊：A 承担 <code>round(30 × 99 ÷ 199, 2) = 14.92</code>，B 承担 <code>30 - 14.92 = 15.08</code>；店铺券 20 元全部落在 B。用户退 B 时退款 100 元，同时收回平台券分摊 15.08 元与店铺券 20 元，合计 35.08 元；退 A 时只收回 14.92 元。部分退款按剩余商品金额重算，不能拿原分摊直接退：原分摊按整单算，退掉一行后分母变了，直接退会把平台券多退给用户。退券幂等键是 <code>refund:{order_id}:{user_coupon_id}</code>，重复退款只生效一次；过期判断以退款申请时间还是完成时间为准，必须写进指标卡，两个口径的退券率能差出几个百分点。</p>
-<p>跨店订单多一步：平台券按各店铺商品金额分摊，店铺券只在该店铺内分摊，退款时各店铺按自己的分摊明细回收。订单服务、退款服务、财务结算读同一份分摊明细，不允许各自重算。金额护栏的核心是只有一个地方能算钱：订单服务、退款服务、财务结算都调规则引擎，读同一份分摊明细；任何服务自己写一段 <code>if</code> 重算，下一次退款就会多出一个版本。</p>
+<p>所有金额以分存储，舍入规则统一四舍五入到分。订单 199 元，商品 A 99 元、商品 B 100 元，平台券 30 元、店铺券 20 元只适用于 B。平台券按行分摊：A 承担 <code>round(30 × 99 ÷ 199, 2) = 14.92</code>，B 承担 <code>30 - 14.92 = 15.08</code>；店铺券 20 元全部落在 B。用户实付 A 84.08 元、B 64.92 元，合计 149.00 元。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-allocation-example.svg" alt="199 元订单分摊示例：平台券按 A、B 行金额分摊，店铺券只落 B，退款按实付金额回收优惠" loading="lazy"><figcaption>199 元订单分摊示例：平台券按 A、B 行金额分摊，店铺券只落 B，退款按实付金额回收优惠</figcaption></figure>
+<p>退款时回收优惠再退实付金额：退 B 时回收平台券分摊 15.08 元与店铺券 20 元，共回收优惠 35.08 元，实退 64.92 元；退 A 时回收 14.92 元，实退 84.08 元。部分退款按剩余商品金额重算，不能拿原分摊直接退：原分摊按整单算，退掉一行后分母变了，直接退会把平台券多退给用户。退券幂等键是 <code>refund:{order_id}:{user_coupon_id}</code>，重复退款只生效一次；过期判断以退款申请时间还是完成时间为准，必须写进指标卡，两个口径的退券率能差出几个百分点。</p>
+<p>订单服务、退款服务、财务结算读同一份分摊明细，不允许各自重算：</p>
+<pre><code class="language-sql">CREATE TABLE coupon_alloc_detail (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  order_id BIGINT NOT NULL,
+  user_coupon_id BIGINT NOT NULL,
+  line_id BIGINT NOT NULL,
+  line_amount INT NOT NULL,
+  allocated_amount INT NOT NULL,
+  refunded_amount INT NOT NULL DEFAULT 0,
+  rule_version VARCHAR(32) NOT NULL,
+  UNIQUE KEY uk_order_line_coupon (order_id, line_id, user_coupon_id)
+);</code></pre>
+<p>跨店订单多一步：平台券按各店铺商品金额分摊，店铺券只在该店铺内分摊，退款时各店铺按自己的分摊明细回收。金额护栏的核心是只有一个地方能算钱：订单服务、退款服务、财务结算都调规则引擎，读同一份分摊明细；任何服务自己写一段 <code>if</code> 重算，下一次退款就会多出一个版本。</p>
 
 <h3 id="sdp-08-4-5-过期扫描-防刷与事件归因">4.5 过期扫描、防刷与事件归因</h3>
 
-<p>过期提醒与失效按过期日期分片：Redis ZSet <code>expire:{date}</code> 存券 ID，延迟消息或时间轮触发提醒，定时任务按日期分片扫描，避免全表扫描。1 亿存量除以 86400 秒平均扫描速率约 1157/s，漏发的根因在于缺少分片与延迟消息，扫描速率本身够用。读取时惰性判断过期，避免扫描延迟导致过期券可用；定时任务按用户或模板拆分，单任务不扫全表；过期状态变更幂等，重复执行不产生副作用；提醒要有频控、退订与幂等，同一张券不能一天推三次。</p>
+<p>过期提醒与失效按过期日期分片：Redis ZSet <code>expire:{date}</code> 存券 ID，延迟消息或时间轮触发提醒，定时任务按日期分片扫描，避免全表扫描。1 亿存量除以 86400 秒平均扫描速率约 1157/s，这是分散扫描的日均值；实际按过期日 ZSet 与延迟消息分片，避免集中到期打满单任务。读取时惰性判断过期，避免扫描延迟导致过期券可用；定时任务按用户或模板拆分，单任务不扫全表；过期状态变更幂等，重复执行不产生副作用；提醒要有频控、退订与幂等，同一张券不能一天推三次。</p>
 <p>防刷分领前、领中、领后三层：领取前校验实名、设备指纹、限领、验证码、频次；领取中用活动级加用户级令牌桶，超限返回 429；领取后做团伙识别、异常核销、套现检测。三层各管一段，缺一层就留下一种攻击面。券码要足够长的随机码，加尝试次数限制与锁定，6 位数字码在 5 万 QPS 下几分钟就能被爆破一轮；风控命中直接拒绝并记录原因码，不要静默失败，否则用户只看到「领取失败」，客服也查不出原因。</p>
-<p>统一事件 Envelope 带 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>template_id</code>、<code>user_coupon_id</code>、<code>order_id</code>、<code>action</code>、<code>quantity</code>、<code>amount</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：发放有 <code>coupon.template.published</code>、<code>coupon.issued</code>；领取有 <code>coupon.receive.requested</code>、<code>coupon.received</code>、<code>coupon.receive.rejected</code>；锁定有 <code>coupon.locked</code>、<code>coupon.released</code>；核销 <code>coupon.redeemed</code>；退款 <code>coupon.refunded</code>；过期 <code>coupon.expired</code>、<code>coupon.reminded</code>。原因码按前缀分：<code>STOCK_*</code> 含 <code>STOCK_EMPTY</code>、<code>STOCK_SEGMENT_EMPTY</code>，<code>DUP_*</code> 含 <code>DUP_RECEIVE</code>、<code>DUP_REDEEM</code>，<code>RULE_*</code> 含 <code>RULE_THRESHOLD</code>、<code>RULE_SCOPE</code>、<code>RULE_STACK</code>，<code>STATE_*</code> 含 <code>STATE_INVALID</code>、<code>STATE_EXPIRED</code>，<code>RISK_*</code> 含 <code>RISK_LIMITED</code>、<code>RISK_BLOCKED</code>。有了事件与原因码，超发时能按模板、分段、用户、请求追到哪一次扣减多放，退款差额出现时能按订单、券、商品行追到哪一步口径不一致；没有它们，对账只能得出「差了 2.7 万」。</p>
+<p>统一事件 Envelope 带 <code>trace_id</code>、<code>request_id</code>、<code>user_id</code>、<code>template_id</code>、<code>user_coupon_id</code>、<code>order_id</code>、<code>action</code>、<code>quantity</code>、<code>amount</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：</p>
+<ul>
+<li>发放：<code>coupon.template.published</code>、<code>coupon.issued</code></li>
+<li>领取：<code>coupon.receive.requested</code>、<code>coupon.received</code>、<code>coupon.receive.rejected</code></li>
+<li>锁定：<code>coupon.locked</code>、<code>coupon.released</code></li>
+<li>核销与退款：<code>coupon.redeemed</code>、<code>coupon.refunded</code></li>
+<li>过期：<code>coupon.expired</code>、<code>coupon.reminded</code></li>
+</ul>
+<p>原因码按前缀分：<code>STOCK_*</code> 含 <code>STOCK_EMPTY</code>、<code>STOCK_SEGMENT_EMPTY</code>；<code>DUP_*</code> 含 <code>DUP_RECEIVE</code>、<code>DUP_REDEEM</code>；<code>RULE_*</code> 含 <code>RULE_THRESHOLD</code>、<code>RULE_SCOPE</code>、<code>RULE_STACK</code>；<code>STATE_*</code> 含 <code>STATE_INVALID</code>、<code>STATE_EXPIRED</code>；<code>RISK_*</code> 含 <code>RISK_LIMITED</code>、<code>RISK_BLOCKED</code>。有了事件与原因码，超发时能按模板、分段、用户、请求追到哪一次扣减多放，退款差额出现时能按订单、券、商品行追到哪一步口径不一致；没有它们，对账只能得出「差了 2.7 万」。</p>
 
 <h2 id="sdp-08-5-方案取舍与兜底-保交易-停营销">5. 方案取舍与兜底：保交易、停营销</h2>
 
 <h3 id="sdp-08-5-1-取舍复盘与重新评估条件">5.1 取舍复盘与重新评估条件</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">取舍</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">何时反转</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 预扣换高并发不超发</td><td>最终一致</td><td>入口不被 DB 打穿</td><td>小活动可直连 DB</td></tr>
-      <tr><td>异步落库让领取变快</td><td>短时不可查</td><td>吞吐高</td><td>资金敏感场景同步</td></tr>
-      <tr><td>分段库存抗热点</td><td>实现复杂</td><td>单 key 争用降为十六分之一</td><td>非热点模板单段</td></tr>
-      <tr><td>禁止叠加让规则简单可靠</td><td>灵活度低</td><td>少出错</td><td>复杂营销再放开</td></tr>
-      <tr><td>过期不退券让成本可控</td><td>客诉</td><td>预算可控</td><td>高价值券可退</td></tr>
-      <tr><td>TCC 一致性强</td><td>侵入大</td><td>锁券核销不出错</td><td>弱一致场景用 Saga</td></tr>
-  </tbody>
-</table>
-<p>每条取舍都有重新评估条件，不是一次选定就永远正确。发放护栏也按这条线走：模板发布走审批、规则版本化、预算与总量双上限、发放速率可配、定向发券校验人群包与权限，所有发放带幂等键与来源，批量发券失败可重试、可回滚、可对账。发放是最容易绕过库存的一环，运营后台批量发券如果直接写 <code>user_coupon</code>，库存表没有扣减，账上就会多出一批没有预算来源的券；发放必须和领取走同一套库存与流水，不能开后门。</p>
+<p>几条取舍都要写反转条件：Redis 预扣换高并发不超发，代价是最终一致，小活动可以直接连 DB；异步落库让领取变快，代价是短时不可查，资金敏感场景要同步；分段库存抗热点，实现复杂，非热点模板单段就够；限制叠加层级（平台券加店铺券可叠，品类券互斥）换来规则可控，复杂营销再放开；过期不退券控制预算与客诉，高价值券允许退；TCC 一致性强但侵入大，弱一致场景改用 Saga。每条取舍都有重新评估条件，不是一次选定就永远正确。</p>
+<p>发放护栏也按这条线走：模板发布走审批、规则版本化、预算与总量双上限、发放速率可配、定向发券校验人群包与权限，所有发放带幂等键与来源，批量发券失败可重试、可回滚、可对账。发放是最容易绕过库存的一环，运营后台批量发券如果直接写 <code>user_coupon</code>，库存表没有扣减，账上就会多出一批没有预算来源的券；发放必须和领取走同一套库存与流水，不能开后门。</p>
 
 <h3 id="sdp-08-5-2-降级顺序与失败矩阵">5.2 降级顺序与失败矩阵</h3>
 
 <p>降级顺序按「保交易、停营销」排：核销与退券关系资金，任何时候都不能停；领取、发券、提醒可以暂停，活动页可以直接下架。这条顺序和「不超发 &gt; 不重复 &gt; 不少发」是同一条线，资金正确性优先于营销效果。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-degradation-order.svg" alt="保交易、停营销：核销与退券永不停，领取、发券、提醒可暂停，每类故障都有明确降级动作" loading="lazy"><figcaption>保交易、停营销：核销与退券永不停，领取、发券、提醒可暂停，每类故障都有明确降级动作</figcaption></figure>
 <table>
   <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">降级动作</th></tr>
   </thead>
   <tbody>
-      <tr><td>风控</td><td>超时</td><td>降级</td><td>保守限领，人工复核</td></tr>
-      <tr><td>Redis 库存</td><td>不可用</td><td>熔断</td><td>停领，保核销</td></tr>
-      <tr><td>数据库</td><td>主库故障</td><td>切换</td><td>领取转异步</td></tr>
-      <tr><td>规则引擎</td><td>超时</td><td>降级</td><td>仅允许简单券</td></tr>
-      <tr><td>MQ</td><td>积压</td><td>限流</td><td>暂停批量发券</td></tr>
-      <tr><td>过期任务</td><td>延迟</td><td>惰性校验</td><td>读取时判过期</td></tr>
-  </tbody>
-</table>
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>Redis 库存不可用</td><td>无法领取</td><td>停领保核销，恢复后对账</td></tr>
-      <tr><td>DB 写入失败</td><td>券未落库</td><td>MQ 重试、死信、补偿</td></tr>
-      <tr><td>风控超时</td><td>无法判断</td><td>保守限领、人工复核</td></tr>
-      <tr><td>规则引擎超时</td><td>无法算优惠</td><td>仅允许简单券</td></tr>
-      <tr><td>MQ 积压</td><td>发券延迟</td><td>限流、扩容、批量</td></tr>
-      <tr><td>订单取消未回调</td><td>券长期锁定</td><td>TTL 释放加对账</td></tr>
+      <tr><td>风控超时</td><td>无法判断领取资格</td><td>保守限领、加验证码、人工复核</td></tr>
+      <tr><td>Redis 库存不可用</td><td>无法领取</td><td>熔断停领，保核销与退券，恢复后按 DB 对账重建</td></tr>
+      <tr><td>数据库主库故障</td><td>无法写入</td><td>切换主从，领取转异步或暂停，核销与退券优先</td></tr>
+      <tr><td>规则引擎超时</td><td>无法算优惠</td><td>仅允许简单券，拒绝复杂叠加</td></tr>
+      <tr><td>MQ 积压</td><td>发券延迟</td><td>限流、暂停批量发券、扩容消费者</td></tr>
+      <tr><td>过期任务延迟</td><td>过期券可能仍可用</td><td>读取时惰性判断过期，分片补扫</td></tr>
+      <tr><td>订单取消未回调</td><td>券长期停在 LOCKED</td><td>锁 TTL 自动释放加定时对账</td></tr>
   </tbody>
 </table>
 <p>风控超时走保守策略：降限额、加验证码、人工复核，不能默认放行；限流只按 IP 会被代理池绕过，必须叠加用户、设备、活动三个维度。订单取消未回调是最隐蔽的一类，券停在 <code>LOCKED</code>，用户用不了也退不了，只能靠 TTL 与对账捞出来。</p>
 
-<h3 id="sdp-08-5-3-四次假设验证与典型场景">5.3 四次假设验证与典型场景</h3>
+<h3 id="sdp-08-5-3-典型场景与假设验证">5.3 典型场景与假设验证</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">怎么验</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>限领与防重靠领取前一次查询就够</td><td>同一用户并发领取，比对唯一索引与 16 段库存实际拦截次数</td><td>证伪：多端并发与重试叠加时前置校验必然漏判，必须唯一索引加幂等键</td></tr>
-      <tr><td>核销直接更新状态就行</td><td>同一张券被两笔订单并发核销，看状态与 <code>order_id</code> 最终值</td><td>证伪：无条件更新会让同一张券被两笔订单核销，必须条件更新，影响行数 0 即失败</td></tr>
-      <tr><td>退款把原券原额退回就行</td><td>构造叠加平台券与店铺券的跨店部分退款，比对退款金额</td><td>证伪：叠加后的退款取决于按商品行的分摊口径，必须统一规则引擎、按行分摊、部分退款重算</td></tr>
-      <tr><td>海量券过期交给一个定时任务扫一遍就够</td><td>用 1 亿存量 ÷ 86400 算扫描速率，回查提醒漏发根因</td><td>证实但结论有限：1157/s 本身够用，漏发根因是缺少分片与延迟消息</td></tr>
-  </tbody>
-</table>
-<p>四个典型场景对应四组护栏。重复领取表现为同一用户多张券，定位到多端并发、重试与唯一索引缺失，用户在 App 和小程序同时点、两个请求带不同 request_id、前置查询都显示未领取；处置靠 <code>(template_id, user_id)</code> 唯一索引加业务键幂等，已多领的券冻结并人工处理，查重只能降低概率，唯一索引才是最终拦截。并发核销表现为同一张券被两笔订单使用，定位到两笔订单的支付回调同时到达、两个无条件更新都成功、后写的 <code>order_id</code> 覆盖先写的；处置用 <code>WHERE status='RECEIVED'</code> 条件更新加 <code>order_id</code> 唯一核销流水，券级锁让并发串行化，条件更新保证即使锁失效也只成功一次。多券叠加与退款表现为退款金额与预期不符，定位到分摊口径不统一、退券未按比例，处置是统一规则引擎、按商品行分摊、部分退款按剩余商品金额重算，分摊明细落库可追溯。券过期提醒表现为用户不知道券快过期，定位到全表扫描慢、提醒遗漏，1 亿张券扫一遍单任务跑到第二天还没扫完，处置用 ZSet 按过期日分片、延迟消息触发、分批推送，护栏是提醒频控、退订与幂等，惰性校验兜底保证即使提醒没发出去，读取时也会判过期。</p>
+<p>四组假设都用并发或回放验证过。<strong>限领与防重</strong>：同一用户并发领取，多端与重试叠加时前置查询必然漏判，靠 <code>(template_id, user_id)</code> 唯一索引加幂等键；已多领的券冻结并人工处理。<strong>核销</strong>：同一张券被两笔订单并发核销，无条件更新会让后写 <code>order_id</code> 覆盖先写，必须条件更新，影响行数 0 即失败。<strong>退款</strong>：跨店部分退款叠加平台券与店铺券时，必须统一规则引擎、按商品行分摊、部分退款重算。<strong>过期</strong>：1 亿券除以 86400 秒得日均 1157/s，扫描速率本身够用，漏发根因在缺少分片与延迟消息；用 ZSet 按过期日分片、延迟消息触发、频控退订幂等与惰性校验兜底。</p>
+<p>四个典型现场对应四组护栏：重复领取靠唯一索引与业务键幂等，查重只能降低概率，唯一索引才是最终拦截；并发核销靠条件更新与业务键流水，券级锁只让并发串行化，条件更新保证即使锁失效也只成功一次；多券叠加与退款靠统一规则引擎与分摊明细，分摊明细落库可追溯；券过期提醒靠 ZSet 分片、延迟消息、频控退订幂等，提醒没发出去，读取时也会判过期。</p>
 
 <h2 id="sdp-08-6-演进路线与验收-预算-指标与涨十倍">6. 演进路线与验收：预算、指标与涨十倍</h2>
 
-<h3 id="sdp-08-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
+<h3 id="sdp-08-6-1-演进路线与十倍先坏">6.1 演进路线与十倍先坏</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单表加人工发券</td><td>起步</td><td>模板、状态</td></tr>
-      <tr><td>L1</td><td>领取加核销</td><td>常规活动</td><td>唯一索引、状态机</td></tr>
-      <tr><td>L2</td><td>Redis 库存加限流</td><td>抢券</td><td>Lua、分段</td></tr>
-      <tr><td>L3</td><td>规则引擎加叠加</td><td>复杂营销</td><td>条件树、最优组合</td></tr>
-      <tr><td>L4</td><td>跨服务一致</td><td>订单支付联动</td><td>TCC、Saga、对账</td></tr>
-      <tr><td>L5</td><td>智能投放</td><td>规模与 ROI</td><td>人群、预算、归因</td></tr>
-  </tbody>
-</table>
-<p>L2 的分界是抢券，L3 的分界是叠加规则，L4 的分界是券与订单、支付之间出现跨服务状态；每一级的复杂度都由上一阶段的真实故障触发，没有对应流量时提前建这一层，只会多出一套没有数据校准的规则。每个动作也要配触发阈值：模板读 QPS 超过单库安全水位的 50% 做模板缓存与活动页静态化；入口 QPS 超过网关额定值 80% 启用限流、排队与异步发券；单模板扣减 QPS 超过单段能力 50% 就分段、预扣与快照；核销 P99 超过 100ms 或冲突率超过 0.1% 做分片与条件更新；待过期券超过 1000 万张或扫描延迟超过 1 分钟改分片扫描与 ZSet；依赖错误率超过 1% 或规则引擎超时率超过 5% 关闭非核心活动。没有阈值的持续优化等于没有方案。</p>
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>领取接口</td><td>P99 上升、429</td><td>限流、异步、扩容</td></tr>
-      <tr><td>2</td><td>Redis 库存</td><td>热点 key</td><td>分段、本地预扣</td></tr>
-      <tr><td>3</td><td>DB 写入</td><td>落库积压</td><td>批量、分片</td></tr>
-      <tr><td>4</td><td>规则引擎</td><td>计算慢</td><td>缓存规则、简化组合</td></tr>
-      <tr><td>5</td><td>过期扫描</td><td>任务堆积</td><td>分片、ZSet</td></tr>
-      <tr><td>6</td><td>对账</td><td>差异排查慢</td><td>自动归因</td></tr>
-  </tbody>
-</table>
+<figure class="sdp-figure"><img src="/images/system-design-practice/08-evolution-roadmap.svg" alt="演进路线：从 L0 单表人工发券到 L5 智能投放的六个阶段" loading="lazy"><figcaption>演进路线：从 L0 单表人工发券到 L5 智能投放的六个阶段</figcaption></figure>
+<p>L0 到 L5 依次是单表加人工发券、领取加核销、Redis 库存加限流、规则引擎加叠加、跨服务一致、智能投放，每个阶段都写了触发条件。L2 的分界是抢券，L3 的分界是叠加规则，L4 的分界是券与订单、支付之间出现跨服务状态；每一级的复杂度都由上一阶段的真实故障触发，没有对应流量时提前建这一层，只会多出一套没有数据校准的规则。</p>
+<p>每个动作也要配触发阈值：模板读 QPS 超过单库安全水位的 50% 做模板缓存与活动页静态化；入口 QPS 超过网关额定值 80% 启用限流、排队与异步发券；单模板扣减 QPS 超过单段能力 50% 就分段、预扣与快照；核销 P99 超过 100ms 或冲突率超过 0.1% 做分片与条件更新；待过期券超过 1000 万张或扫描延迟超过 1 分钟改分片扫描与 ZSet；依赖错误率超过 1% 或规则引擎超时率超过 5% 关闭非核心活动。没有阈值的持续优化等于没有方案。</p>
+<ol>
+<li><strong>领取接口</strong>：P99 上升、429 增多；限流、异步、扩容。</li>
+<li><strong>Redis 库存</strong>：热点 key 争用；分段、本地预扣。</li>
+<li><strong>DB 写入</strong>：落库积压；批量、分片。</li>
+<li><strong>规则引擎</strong>：计算变慢；缓存规则、简化组合。</li>
+<li><strong>过期扫描</strong>：任务堆积；分片、ZSet。</li>
+<li><strong>对账</strong>：差异排查慢；自动归因。</li>
+</ol>
 <p>先坏的是领取接口与热点库存，两者都是流量入口；存储与对账的恶化要等落库积压或差异暴露才看得见。十倍流量下，最先撑不住的往往是「先查后扣」那段代码留下的竞态窗口，数据库反而排在后面。</p>
 
 <h3 id="sdp-08-6-2-指标-对账与演练">6.2 指标、对账与演练</h3>
@@ -615,18 +588,18 @@ WHERE id = ? AND status = 'RECEIVED';</code></pre>
   <tbody>
       <tr><td>定题</td><td>模板、库存、领取、锁定、核销、退券、过期全链路</td><td>四本账差异小于 0.01%</td></tr>
       <tr><td>领取</td><td>资格校验、Lua 原子预扣、异步落库、定时对账</td><td>超发为 0，领取 P99 小于 200ms</td></tr>
-      <tr><td>核销</td><td>条件更新加 <code>order_id</code> 唯一流水，锁券与核销分离</td><td>重复核销为 0，核销 P99 小于 100ms</td></tr>
+      <tr><td>核销</td><td>条件更新加业务键流水，锁券与核销分离</td><td>重复核销为 0，核销 P99 小于 100ms</td></tr>
       <tr><td>金额</td><td>规则引擎统一计算，按商品行分摊，尾差落最后一行</td><td>分摊明细落库，部分退款重算</td></tr>
       <tr><td>跨服务</td><td>锁券核销用 TCC，退款用 Saga 加本地消息表</td><td>空回滚、悬挂、幂等、对账全部处理</td></tr>
       <tr><td>过期与风控</td><td>ZSet 分片扫描、惰性校验、三层防刷</td><td>提醒频控幂等，过期券不可用</td></tr>
       <tr><td>兜底</td><td>保交易停营销，Redis 故障停领保核销</td><td>资金链路永不停</td></tr>
   </tbody>
 </table>
-<p>主线是「模板 → 库存 → 领取 → 锁定 → 核销 → 退券 → 过期」，库存原子化靠 Lua 预扣、DB 唯一约束与分段三者缺一不可。状态机是 <code>UNRECEIVED → RECEIVED → LOCKED → USED</code>，<code>USED → REFUNDED</code>，<code>RECEIVED → EXPIRED</code>；领取幂等靠 <code>(template_id, user_id)</code> 加业务键，核销幂等靠条件更新加 <code>order_id</code> 唯一，跨服务靠 TCC 或 Saga 加本地消息表加对账。金额只由服务端规则引擎计算，过期靠惰性校验加 ZSet 分片扫描加延迟消息，防刷靠实名、设备、限领与频控。预算对账看预算池、发放、核销、退款与过期回收四本账，四本账能对上，技术指标才有意义。</p>
+<p>主线是「模板 → 库存 → 领取 → 锁定 → 核销 → 退券 → 过期」，库存原子化靠 Lua 预扣、DB 唯一约束与分段三者缺一不可。状态机是 <code>RECEIVED → LOCKED → USED → REFUNDED</code>，<code>RECEIVED → EXPIRED</code>；领取幂等靠 <code>(template_id, user_id)</code> 加业务键，核销幂等靠条件更新加业务键流水，跨服务靠 TCC 或 Saga 加本地消息表加对账。金额只由服务端规则引擎计算，过期靠惰性校验加 ZSet 分片扫描加延迟消息，防刷靠实名、设备、限领与频控。预算对账看预算池、发放、核销、退款与过期回收四本账，四本账能对上，技术指标才有意义。</p>
 <blockquote>
   <p>如果重做这场大促，你会先把哪条约束钉成上线门禁：是先堵死「发放绕过库存」的后门，还是先把退款分摊口径冻结成不可变的版本号？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-08-1-业务场景与边界-算清优惠券的核销与分摊">1. 业务场景与边界：算清优惠券的核销与分摊</a><a class="reading-toc-link level-2" href="#sdp-08-2-核心矛盾与容量-券-库存与金额">2. 核心矛盾与容量：券、库存与金额</a><a class="reading-toc-link level-2" href="#sdp-08-3-系统架构与链路-同步只做到预扣">3. 系统架构与链路：同步只做到预扣</a><a class="reading-toc-link level-2" href="#sdp-08-4-数据模型与接口-模板-用户券与分摊明细">4. 数据模型与接口：模板、用户券与分摊明细</a><a class="reading-toc-link level-2" href="#sdp-08-5-方案取舍与兜底-保交易-停营销">5. 方案取舍与兜底：保交易、停营销</a><a class="reading-toc-link level-2" href="#sdp-08-6-演进路线与验收-预算-指标与涨十倍">6. 演进路线与验收：预算、指标与涨十倍</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-08-1-业务场景与边界-一场大促的三本账">1. 业务场景与边界：一场大促的三本账</a><a class="reading-toc-link level-2" href="#sdp-08-2-核心矛盾与容量-三个竞态窗口与两笔容量账">2. 核心矛盾与容量：三个竞态窗口与两笔容量账</a><a class="reading-toc-link level-2" href="#sdp-08-3-系统架构与链路-同步只做到预扣">3. 系统架构与链路：同步只做到预扣</a><a class="reading-toc-link level-2" href="#sdp-08-4-数据模型与接口-模板-用户券与分摊明细">4. 数据模型与接口：模板、用户券与分摊明细</a><a class="reading-toc-link level-2" href="#sdp-08-5-方案取舍与兜底-保交易-停营销">5. 方案取舍与兜底：保交易、停营销</a><a class="reading-toc-link level-2" href="#sdp-08-6-演进路线与验收-预算-指标与涨十倍">6. 演进路线与验收：预算、指标与涨十倍</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-07-site-api-short-url/"><small>← 上一篇</small><span>设计短链与开放 API 系统</span></a></div><div><a href="/2026/12/28/system-design-practice-09-comment-system/"><small>下一篇 →</small><span>撑住评论区的百万级列表</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
