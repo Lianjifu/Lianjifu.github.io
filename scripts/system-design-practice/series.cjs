@@ -62,7 +62,7 @@ const TABLE = [
   [6, 'biz', 3, '设计用户系统的鉴权与唯一性', 'user-system'],
   [7, 'biz', 4, '设计短链与开放 API 系统', 'site-api-short-url'],
   [8, 'biz', 5, '设计优惠券系统的核销与分摊', 'coupon-system'],
-  [9, 'biz', 6, '撑住评论区的百万级列表', 'comment-system'],
+  [9, 'biz', 6, '设计评论系统的分页、计数与审核', 'comment-system'],
   [10, 'biz', 7, '把广告事件对成一本账', 'ad-event-pipeline'],
   [11, 'biz', 8, '追问推荐系统的召回与排序', 'recommendation-system'],
   [12, 'infra', 1, '读懂 MySQL 的 B+ 树与 MVCC', 'mysql-index-transaction'],

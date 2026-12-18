@@ -4,13 +4,13 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>业务系统设计 09 · 撑住评论区的百万级列表 | 系统设计实战手记</title>
-  <meta name="description" content="一条爆款内容带来 200 万条评论，翻页开始重复、热评缓存击穿、点赞数对不上：把评论树、游标分页、原子计数与异步审核拼回一套可核对的评论区。">
+  <title>业务系统设计 09 · 设计评论系统的分页、计数与审核 | 系统设计实战手记</title>
+  <meta name="description" content="一条爆款内容带来 200 万条评论，翻页重复、热评缓存击穿、点赞数对不上、审核队列积压到 27 万条：把评论树、游标分页、原子计数与审核状态机拼回一套可核对的评论区。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="业务系统设计 09 · 撑住评论区的百万级列表">
+  <meta property="og:title" content="业务系统设计 09 · 设计评论系统的分页、计数与审核">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/28/system-design-practice-09-comment-system/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="一条爆款内容带来 200 万条评论，翻页开始重复、热评缓存击穿、点赞数对不上：把评论树、游标分页、原子计数与异步审核拼回一套可核对的评论区。">
+  <meta property="og:description" content="一条爆款内容带来 200 万条评论，翻页重复、热评缓存击穿、点赞数对不上、审核队列积压到 27 万条：把评论树、游标分页、原子计数与审核状态机拼回一套可核对的评论区。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-12-28T10:00:00.000Z">
@@ -198,7 +198,7 @@
     <header class="post-header">
       <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design-practice/">系统设计实战手记</a></div>
       <span class="article-kicker">业务系统设计 09 ·</span>
-      <h1 class="post-title" itemprop="name headline">撑住评论区的百万级列表</h1>
+      <h1 class="post-title" itemprop="name headline">设计评论系统的分页、计数与审核</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-28T10:00:00+08:00">2026-12-28</time></span>
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design-practice/" itemprop="url" rel="index"><span itemprop="name">系统设计实战手记</span></a></span></span>
@@ -207,34 +207,22 @@
     <div class="article-reading-layout">
       <div class="post-body" itemprop="articleBody" data-toc-mode="h2">
 <blockquote>
-  <p>爆款内容发出去四十分钟，评论区先出问题。用户反馈「翻到第三页又看到第一条」，运营看到热评区的赞数比后台少了两千，审核队列积压到二十七万条，列表 P99 从 80ms 涨到 1.8 秒。</p>
-  <p>四个问题同时出现，看起来是四件事：分页、缓存、计数、审核。复盘下来，它们是同一个结构在不同位置上的投影：评论是树，读是列表，互动是洪峰，可见性是状态机，四者共享一套存储与缓存。</p>
-  <p>把树、分页、计数与审核放回同一条链路之后，关键是让「用户看到的」和「系统存下的」分开：列表是缓存里的稳定切片，计数是 Redis 里的投影，审核是状态机里的合法状态，三者都可以短暂偏离事实源，但不能各自为政。</p>
+  <p>爆款内容发出去四十分钟，评论区四处同时出问题：用户翻到第三页又看到第一条，热评区的赞数比后台少了两千，审核队列积压到二十七万条，列表 P99 从 80ms 涨到 1.8 秒。单内容 200 万条评论、列表读 30 万 QPS、发评峰值 2 万每秒、点赞峰值 10 万每秒，这些量级把四种朴素写法一起推到了失效点。</p>
+  <p>四个症状看起来分属分页、缓存、计数和审核，根因却落在同一条链路上：评论是树，读是列表，互动是洪峰，可见性是状态机，它们共享一套存储、缓存与事件。offset 翻页假设列表静止，缓存回源假设失效只是慢一点，先读后写假设计数不会并发，同步审核假设延迟不影响可见性，四个假设在爆款内容面前同时被证伪。</p>
+  <p>把树、分页、计数与审核放回同一条链路之后，关键是让「用户看到的」和「系统存下的」分开：列表是缓存里的稳定切片，计数是 Redis 里的投影，审核是状态机里的合法状态，投票明细与评论正文才是事实源。三者都可以短暂偏离，但不能各自为政。</p>
+  <p>先算 200 万评论与 30 万 QPS 的容量账，再拆开评论树、游标分页、点赞计数与审核可见性四个现场，给出表结构、条件更新、缓存失效与降级顺序，最后用演练、对账和演进路线验收。</p>
 </blockquote>
 
-<h2 id="sdp-09-1-业务场景与边界-撑住评论区的百万级列表">1. 业务场景与边界：撑住评论区的百万级列表</h2>
+<h2 id="sdp-09-1-业务场景与边界-爆款评论区的三本账">1. 业务场景与边界：爆款评论区的三本账</h2>
 
-<h3 id="sdp-09-1-1-事故现场-200-万条评论压垮列表">1.1 事故现场：200 万条评论压垮列表</h3>
+<h3 id="sdp-09-1-1-事故现场与产品底线">1.1 事故现场与产品底线</h3>
 
-<p>先看量级：DAU 2000 万，日评论 5000 万，峰值发评 2 万每秒，列表读 30 万 QPS，单内容最大评论 200 万条，平均回复深度 2 层，点赞峰值 10 万每秒，审核延迟 SLA 30 秒。</p>
-<p>爆款内容发出去四十分钟，四处同时露馅。用户翻到第三页又看到第一条，评论表用 <code>LIMIT offset, size</code> 在 200 万条评论上翻到第十页要扫描前两百万行，新评论插入后页边界整体位移，重复和漏页一起出现；热评每次请求实时计算把数据库 CPU 打满，缓存一失效所有请求同时回源；点赞先读计数再加一写回，在 10 万每秒的峰值下丢更新，赞数与投票集合对不上；审核同步做完才允许发表，发评 P99 被拖到 4 秒。第一版是最常见的那一版：按 <code>target_id</code> 分片、offset 翻页、实时热评、先读后写计数、同步审核。</p>
-<p>评论系统的产品底线落在「敢说话」上：审核延迟小于 30 秒、计数偏差小于 0.1%，决定用户是否愿意公开表达；列表 P99 小于 150ms 只是及格线。一个无人使用的快评论区，商业价值低于一个慢但可信的评论区。</p>
-<table>
-  <thead>
-    <tr><th scope="col">维度</th><th scope="col">本系统的答案</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>谁付钱</td><td>平台承担流量与审核人力；评论本身不产生收入，成本主要来自每一次列表读的缓存开销</td></tr>
-      <tr><td>买的是什么</td><td>热点内容下的列表稳定性、层叠回复不递归查询、可见性可控</td></tr>
-      <tr><td>为什么不自建</td><td>各内容方自行实现分页、计数与审核，会得到多套游标与状态机，分页漂移与计数丢失是普遍失败模式</td></tr>
-      <tr><td>为什么业务方不能直连</td><td>直连守不住三条边界：30 万 QPS 打穿主库，先读后写让计数偏差超过 0.1%，违规评论在审核完成前公开</td></tr>
-      <tr><td>成本结构</td><td>缓存占大头；热评缓存命中 90%，剩余 10% 回源就是 3 万 QPS 打向数据库；存储日增约 25GB，年增约 9TB</td></tr>
-      <tr><td>失败形态</td><td>退化成「谁都能发、谁都不敢看」：违规内容先露出再下架，赞数与实际不符，翻页重复或漏页</td></tr>
-  </tbody>
-</table>
-<p>先发后审加快速下架是商业前提，把「一条违规内容毁掉整个内容页」降级为「一条待处理记录」。评论区一旦因合规问题出现在首页，用户不会回来讨论业务，只会停止发言。系统边界划清：发表、回复、点赞、列表、排序、分页、计数、缓存、通知、搜索索引同步在范围内；审核模型、推荐算法、消息推送通道、搜索引擎实现在范围外。</p>
+<p>爆款内容发出去四十分钟，四处问题先后露馅。用户翻到第三页又看到第一条；热评区的赞数比后台少两千；审核队列积压二十七万条；列表 P99 从 80ms 涨到 1.8 秒。第一版是最常见的那一版：按 <code>target_id</code> 分片、用 <code>LIMIT offset, size</code> 翻页、每次请求实时计算热评、先读后写计数、同步审核完才允许发表。</p>
+<p>四处症状分别对应四个朴素写法。offset 在 200 万条评论上翻到第十页要扫描前两百万行，新评论插入后页边界整体位移，重复和漏页一起出现；热评每次请求实时计算把数据库 CPU 打满，缓存一失效所有请求同时回源；点赞先读计数再加一写回，在 10 万每秒的峰值下丢更新，赞数与投票集合对不上；审核同步做完才允许发表，发评 P99 被拖到 4 秒。</p>
+<p>评论区的产品底线落在「敢说话」上：审核延迟小于 30 秒、计数偏差小于 0.1%，决定用户是否愿意公开表达；列表 P99 小于 150ms 只是及格线。一个无人使用的快评论区，商业价值低于一个慢但可信的评论区。平台承担流量与审核人力，评论本身不产生收入，成本主要来自每一次列表读的缓存开销。</p>
+<p>内容合规的商业前提是默认路径不让违规内容提前公开：普通内容异步审核，审核期间仅作者可见，审核通过后公开；高风险内容先审后发；只有在审核积压且内容风险可控时才降级为先公开后快速下架，把「一条违规内容毁掉整个内容页」降级为「一条待处理记录」。业务方直连守不住三条边界：30 万 QPS 打穿主库，先读后写让计数偏差超过 0.1%，违规内容在审核完成前公开。</p>
 
-<h3 id="sdp-09-1-2-规模-slo-与四条正确性">1.2 规模、SLO 与四条正确性</h3>
+<h3 id="sdp-09-1-2-规模-slo-与成本边界">1.2 规模、SLO 与成本边界</h3>
 
 <table>
   <thead>
@@ -249,20 +237,34 @@
       <tr><td>平均回复深度</td><td>2 层</td></tr>
       <tr><td>点赞峰值</td><td>10 万每秒</td></tr>
       <tr><td>审核延迟 SLA</td><td>30 秒</td></tr>
+      <tr><td>存储增长</td><td>日增约 25GB，年增约 9TB</td></tr>
   </tbody>
 </table>
 <p>单内容 200 万评论与 30 万 QPS 决定缓存与分页设计；2 万每秒的峰值发评决定写入链路必须异步化；30 秒的审核延迟决定审核不能放在主链路；DAU 与日评论量用于容量估算，不直接决定架构。SLO 是几条硬线：列表 P99 小于 150ms，发评 P99 小于 300ms，计数偏差小于 0.1%，审核延迟小于 30 秒，可用性 99.95%。</p>
-<p>四类正确性各有各的保障手段，不能互相替代：幂等靠唯一键与原子脚本；可见靠状态机与过滤；一致靠原子更新与对账；稳定靠游标与去重。缺哪一条，对应的失败模式就会露出来。由此得到六条原则：分层展示只渲染两层，深层折叠；游标分页以 <code>(created_at, id)</code> 定序，拒绝大 offset；审核、通知、索引、计数落库全部异步；点赞用 Lua 一次完成查重与计数；缓存带版本，缓存键含排序与游标，事件失效；计数与投票集合定期核对。</p>
+<p>成本结构里缓存占大头。热评缓存命中 90%，剩余 10% 回源就是 3 万 QPS 打向数据库；存储日增约 25GB、年增约 9TB。失败形态是退化成「谁都能发、谁都不敢看」：违规内容先露出再下架，赞数与实际不符，翻页重复或漏页。系统边界划清：发表、回复、点赞、列表、排序、分页、计数、缓存、通知、搜索索引同步在范围内；审核模型、推荐算法、消息推送通道、搜索引擎实现在范围外。</p>
 
-<h2 id="sdp-09-2-核心矛盾与容量-树-列表与洪峰">2. 核心矛盾与容量：树、列表与洪峰</h2>
+<h3 id="sdp-09-1-3-不可逆决策与系统边界">1.3 不可逆决策与系统边界</h3>
+
+<p>评论系统里最贵的返工，都发生在数据结构与状态机已经跑在线上之后；下面六项一旦定下，再改就要迁移、重灌与全量对账：</p>
+<ol>
+<li><strong>评论树存储</strong>：邻接表加 <code>parent_id</code>、<code>root_id</code>、<code>depth</code>，读取只渲染两层；模型一改，所有回复查询与展示都要迁移。</li>
+<li><strong>分页方式</strong>：一级列表用 <code>(created_at, id)</code> 签名游标，子回复用 <code>root_id + cursor</code>；offset 一旦写进客户端与缓存，重复漏页会长期存在。</li>
+<li><strong>分片键</strong>：按 <code>target_id</code> 分片，<code>id</code> 全局唯一；列表查询都带 <code>target_id</code>，审核与删除任务必须同时带分片键。</li>
+<li><strong>发表幂等键</strong>：客户端 <code>request_id</code> 或服务端生成的幂等键，唯一约束落在 <code>(target_id, user_id, request_id)</code>；内容指纹只做重复提示，不能当幂等键。</li>
+<li><strong>可见性状态机</strong>：<code>PENDING</code>、<code>APPROVED</code>、<code>REJECTED</code>、<code>MANUAL</code>、<code>DELETED</code> 与合法跃迁；审核中仅作者可见，审核失败或超时默认不可见。</li>
+<li><strong>计数事实源</strong>：投票明细落库为判重与对账事实源，Redis Set 与 Hash 是投影；计数按版本异步落库，展示允许短暂偏差。</li>
+</ol>
+<p>缓存层级、TTL、限流阈值、灰度比例是双向门，可以快速试错；幂等键、状态码、分片键与投票事实源一旦定下，后面的发表、列表、点赞、审核、搜索和删除都要按它写。</p>
+
+<h2 id="sdp-09-2-核心矛盾与容量-树-列表与互动洪峰">2. 核心矛盾与容量：树、列表与互动洪峰</h2>
 
 <h3 id="sdp-09-2-1-四个同时失效的假设">2.1 四个同时失效的假设</h3>
 
 <p>第一版做过设计，四个假设都太乐观。</p>
-<p>假设一认为 offset 深分页只是慢一点。实际上 <code>LIMIT 100000, 20</code> 要扫描前十万行，新评论插入后同一页边界整体位移，翻页出现重复或漏页；重复比慢更难解释，用户会直接认为系统出错。</p>
-<p>假设二认为缓存失效后让请求自然回源就行。热评缓存命中 90% 时回源是 3 万 QPS，数据库能扛；缓存失效瞬间所有请求同时回源，回源率从 10% 变成 100%，数据库瞬间被打穿。这属于并发问题，容量本身并没有不够。</p>
-<p>假设三认为赞数先读后写、偏差压在 0.1% 以内可接受。并发下先读后写会丢更新，10 万每秒的点赞峰值直接击穿 0.1% 的目标；计数必须在一个原子操作里完成查重、写入与加减。</p>
-<p>假设四认为审核异步化只是把延迟往后移，不影响可见性。这条成立但有前提：审核失败必须默认不可见，积压必须可观测。第一版把审核做成同步，发评 P99 被审核拖到 4 秒；改成异步后又没补「审核中仅作者可见」的过滤，违规内容提前露出。</p>
+<p>offset 深分页只是慢一点。实际上 <code>LIMIT 100000, 20</code> 要扫描前十万行，新评论插入后同一页边界整体位移，翻页出现重复或漏页；重复比慢更难解释，用户会直接认为系统出错。</p>
+<p>缓存失效后让请求自然回源就行。热评缓存命中 90% 时回源是 3 万 QPS，数据库能扛；缓存失效瞬间所有请求同时回源，回源率从 10% 变成 100%，30 万 QPS 瞬间把数据库打穿。这属于并发问题，容量本身并没有不够。</p>
+<p>赞数先读后写、偏差压在 0.1% 以内可接受。并发下先读后写会丢更新，10 万每秒的点赞峰值直接击穿 0.1% 的目标；计数必须在一个原子操作里完成查重、写入与加减。</p>
+<p>审核异步化只是把延迟往后移，不影响可见性。这条成立但有前提：审核失败必须默认不可见，积压必须可观测。第一版把审核做成同步，发评 P99 被审核拖到 4 秒；改成异步后又没补「审核中仅作者可见」的过滤，违规内容提前露出。</p>
 
 <h3 id="sdp-09-2-2-三组放大器与树形矛盾">2.2 三组放大器与树形矛盾</h3>
 
@@ -270,6 +272,7 @@
 <pre><code class="language-text">爆款放大：单内容百万评论     → 列表与缓存压力
 深度放大：回复层级增加       → 递归查询与展示复杂
 互动放大：点赞洪峰           → 行锁争用、计数丢失</code></pre>
+<p>单内容 200 万评论、30 万 QPS 读和 2 万每秒写落在同一个 <code>target_id</code> 上，按 <code>target_id</code> 分片只能把不同内容拆开，拆不开一条爆款内容本身；缓存是它的第一道闸，分片库与回源限流是最后一道闸。回复树越深，递归查询与缓存失效范围越大，所以展示限制两层、查询按 <code>root_id</code> 扁平化。点赞峰值 10 万每秒会集中到少数热评，Redis 单 key 也会成为热点，计数要允许分桶或本地聚合，再靠对账收敛。</p>
 <p>改造顺序按读、写、互动、树、审核推进：读先加缓存与副本，写先分片，互动先把 Lua 本地化，树先限层级，审核先扩队列。跳步会让下一层提前成为瓶颈，例如缓存未就绪就扩审核队列，只会把积压转移到数据库。</p>
 
 <h3 id="sdp-09-2-3-容量估算与读回源账">2.3 容量估算与读回源账</h3>
@@ -284,11 +287,12 @@
       <tr><td>发评 QPS</td><td>5000 万 ÷ 86400</td><td>约 580</td></tr>
       <tr><td>峰值发评</td><td>约 2 万每秒</td><td>35 倍峰</td></tr>
       <tr><td>缓存回源</td><td>30 万 × 10%</td><td>3 万 QPS</td></tr>
+      <tr><td>缓存击穿瞬间</td><td>30 万 × 100%</td><td>30 万 QPS</td></tr>
       <tr><td>点赞集合</td><td>5000 万 × 约 20B</td><td>约 1GB 每天</td></tr>
       <tr><td>审核任务</td><td>5000 万每天</td><td>异步队列</td></tr>
   </tbody>
 </table>
-<p>读放大靠缓存，写靠分片与异步，审核与索引是异步瓶颈；三条结论对应三种扩容动作，不能互相替代：加缓存解决不了写入峰值，扩队列也解决不了缓存击穿。3 万 QPS 的回源是数据库的常态压力，缓存失效瞬间回源率冲到 100% 才是击穿，容量表里这一行最容易被漏算。</p>
+<p>读放大靠缓存，写靠分片与异步，审核与索引是异步瓶颈；三条结论对应三种扩容动作，不能互相替代：加缓存解决不了写入峰值，扩队列也解决不了缓存击穿。3 万 QPS 的常态回源是数据库的日常压力，缓存失效瞬间回源率冲到 100% 才是击穿，容量表里这一行最容易被漏算。</p>
 
 <h2 id="sdp-09-3-系统架构与链路-发表落库-其余异步">3. 系统架构与链路：发表落库，其余异步</h2>
 
@@ -296,16 +300,16 @@
 
 <table>
   <thead>
-    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th></tr>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th><th scope="col">关键点</th></tr>
   </thead>
   <tbody>
-      <tr><td>评论服务</td><td>发表、删除、状态</td><td>同步</td></tr>
-      <tr><td>列表服务</td><td>分页、排序、热评</td><td>同步</td></tr>
-      <tr><td>互动服务</td><td>点赞、踩、取消</td><td>同步</td></tr>
-      <tr><td>审核服务</td><td>敏感词、模型、人工</td><td>异步</td></tr>
-      <tr><td>通知服务</td><td>回复与点赞通知</td><td>异步</td></tr>
-      <tr><td>搜索服务</td><td>索引同步与查询</td><td>异步</td></tr>
-      <tr><td>计数服务</td><td>聚合与对账</td><td>异步</td></tr>
+      <tr><td>评论服务</td><td>发表、删除、状态</td><td>同步</td><td>幂等、状态机</td></tr>
+      <tr><td>列表服务</td><td>分页、排序、热评</td><td>同步</td><td>游标、缓存</td></tr>
+      <tr><td>互动服务</td><td>点赞、踩、取消</td><td>同步</td><td>Lua、幂等</td></tr>
+      <tr><td>审核服务</td><td>敏感词、模型、人工</td><td>异步</td><td>状态回写</td></tr>
+      <tr><td>通知服务</td><td>回复与点赞通知</td><td>异步</td><td>合并补发</td></tr>
+      <tr><td>搜索服务</td><td>索引同步与查询</td><td>异步</td><td>过滤状态</td></tr>
+      <tr><td>计数服务</td><td>聚合与对账</td><td>异步</td><td>版本、对账</td></tr>
   </tbody>
 </table>
 <p>同步与异步的分界是调用方是否必须等到结果。发表、列表与互动需要立即返回，放在主链路；审核、通知、索引同步与计数落库不阻塞发评。审核服务虽然异步，但它的状态决定评论是否可见，所以状态写回必须先于列表缓存失效。</p>
@@ -320,12 +324,11 @@
   S --&gt; N["通知服务"]
   CN --&gt; R["Redis 计数与投票"]
   DB --&gt; ES["binlog 到 ES 搜索"]
-  L --&gt; CA["列表 热评 缓存"]
+  L --&gt; CA["列表 热评缓存"]
   CA --&gt; L</div>
-<p>读路径先查缓存，未命中再回源数据库并回填；写路径先落库，再投递审核，审核通过后写 binlog 供搜索消费。通知与计数都在主链路之外，任一环节故障都不应阻塞发评。</p>
-<p>核心 API 只有六个：发表、列表、删除、点赞、子回复、搜索。列表必须接受 cursor，未携带时返回首屏，不允许缺省 offset；删除做软删，status 置为 deleted，保留审计与恢复窗口；发表请求携带幂等键，重复提交返回首次结果；<code>parent_id</code> 与 <code>root_id</code> 由服务端校验和推导，客户端不能自行指定 <code>root_id</code>；sort 只接受白名单值。</p>
+<p>读路径先查缓存，未命中再回源数据库并回填；写路径先落库，再投递审核，审核通过后写 binlog 供搜索消费。通知与计数都在主链路之外，任一环节故障都不应阻塞发评。互动服务的点赞写入 Redis，投票明细异步落库，计数按版本批量刷回数据库。</p>
 
-<h3 id="sdp-09-3-2-发表与审核的时序">3.2 发表与审核的时序</h3>
+<h3 id="sdp-09-3-2-发表-审核与可见性时序">3.2 发表、审核与可见性时序</h3>
 
 <div class="mermaid">sequenceDiagram
   participant C as 客户端
@@ -333,23 +336,25 @@
   participant D as MySQL 分片
   participant Q as 审核队列
   participant A as 审核 Worker
-  participant X as 缓存与通知与计数和索引
-  C-&gt;&gt;S: POST 发表 带幂等键与 parent_id
-  S-&gt;&gt;S: 校验长度 频率 parent_id 同一 target
+  participant X as 缓存 通知 计数 索引
+  C-&gt;&gt;S: POST 发表 带 request_id 与 parent_id
+  S-&gt;&gt;S: 校验长度 频率 幂等键 parent_id 同一 target
   S-&gt;&gt;S: root_id 与 depth 由服务端推导
   S-&gt;&gt;D: 写入 PENDING 状态
-  S-&gt;&gt;Q: 投递审核任务 comment_id 与版本
+  S-&gt;&gt;Q: 投递审核任务 comment_id 与 target_id 与 version
   S--&gt;&gt;C: 返回 comment_id 仅作者可见
   Q-&gt;&gt;A: 敏感词 模型 人工
   alt 审核通过
-    A-&gt;&gt;D: 条件更新 PENDING 转 APPROVED
-    A-&gt;&gt;X: 失效列表缓存 投递通知 计数 索引
+    A-&gt;&gt;D: 条件更新 PENDING 转 APPROVED version 加一
+    A-&gt;&gt;X: 状态写回后失效列表缓存 投递通知 计数 索引
   else 审核拒绝或超时
     A-&gt;&gt;D: 更新 REJECTED 保持不可见
   end</div>
-<p>链路的顺序不能交换：先落库再发审核，审核通过才对普通用户可见，先写 binlog 再同步索引；任何一步提前或并行，都会产生无法回滚的可见性或一致性问题。发表幂等键由用户、内容指纹与时间窗组成，重复请求返回首次结果；内容长度、频率与敏感词前置校验，超限返回明确错误码；<code>parent_id</code> 必须指向同一 <code>target_id</code> 下的评论，<code>depth</code> 超过上限直接拒绝。删除只做软删，保留审计与恢复窗口。</p>
+<p>链路的顺序不能交换：先落库再发审核，审核通过才对普通用户可见，状态写回后再失效缓存，先写 binlog 再同步索引；任何一步提前或并行，都会产生无法回滚的可见性或一致性问题。发表幂等键是客户端 <code>request_id</code>，唯一约束 <code>(target_id, user_id, request_id)</code> 落在同一分片，重复提交返回首次结果；内容指纹只用来提示重复内容或触发防刷，不能把同一用户正常重复发表判成幂等命中。内容长度、频率与敏感词前置校验，超限返回明确错误码；<code>parent_id</code> 必须指向同一 <code>target_id</code> 下的评论，<code>root_id</code> 与 <code>depth</code> 由服务端推导，深度超过上限直接拒绝。删除只做软删，保留审计与恢复窗口。</p>
+<p>可见性口径在链路里必须说清楚：普通内容默认异步审核，审核中仅作者可见，通过后公开；高风险内容先审后发；只有在审核队列积压且内容风险可控时，低风险内容才降级为先公开后快速下架。审核失败、超时或审核服务不可用，都默认不可见，恢复后补审，不能默认放行。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-audit-sla-budget.svg" alt="审核链路与 30 秒 SLA：异步执行，状态写回先于缓存失效" loading="lazy"><figcaption>审核链路与 30 秒 SLA：异步执行，状态写回先于缓存失效</figcaption></figure>
 
-<h3 id="sdp-09-3-3-列表读路径与缓存回源">3.3 列表读路径与缓存回源</h3>
+<h3 id="sdp-09-3-3-列表读路径与缓存重建">3.3 列表读路径与缓存重建</h3>
 
 <div class="mermaid">flowchart TD
   A["GET 评论列表 cursor"] --&gt; B{"cursor 签名与排序白名单"}
@@ -360,28 +365,46 @@
   G --&gt; H["按 created_at id 小于游标取 N 条"]
   H --&gt; I["过滤审核中 已删除 不可见"]
   I --&gt; J["回填缓存并返回 next_cursor"]</div>
-<p>列表缓存键由 <code>target_id</code>、排序方式与游标组成，缺一不可；新评论插入后同一游标仍指向原来的位置，缓存页不会错位，offset 缓存则会漂移。失效采用写后删缓存，跨机房场景用延迟双删，删除失败进入重试队列；热点 key 用互斥重建或逻辑过期，避免失效瞬间并发回源打满数据库。热评列表单独缓存，冷评按需回源；热评缓存的 TTL 短于列表缓存，因为它更容易因新点赞而失效。列表只返回摘要字段与一级评论及其前三条子回复，正文与完整回复走详情接口，子回复是独立请求，不随一级列表返回全量；监控命中率与回源率，回源率突增触发告警。</p>
+<p>列表缓存键由 <code>target_id</code>、排序方式与游标组成，缺一不可；新评论插入后同一游标仍指向原来的位置，缓存页不会错位，offset 缓存则会漂移。写后删缓存，删除、下架先完成状态写回再删首屏与热评缓存，跨机房用延迟双删，删除失败进重试队列；读路径返回前仍过滤状态，防止旧缓存把已下架内容重新放出来。新评论通过只影响首屏与最新排序，游标页是不可变切片，靠 TTL 自然过期，不按 <code>target_id</code> 全量扫 key。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-read-cache-rebuild.svg" alt="列表读路径：缓存命中直接返回，未命中互斥重建，回源限流保护数据库" loading="lazy"><figcaption>列表读路径：缓存命中直接返回，未命中互斥重建，回源限流保护数据库</figcaption></figure>
+<p>热点 key 用互斥重建或逻辑过期，避免失效瞬间并发回源打满数据库；回源必须限流，常态 10% 回源约 3 万 QPS，击穿瞬间 100% 回源是 30 万 QPS，限流保护数据库。热评列表单独缓存，TTL 短于列表缓存，因为它更容易因新点赞而失效；冷评按需回源；列表只返回摘要字段与一级评论及其前三条子回复，正文与完整回复走详情接口，子回复独立请求按 <code>root_id + cursor</code> 分页，不随一级列表返回全量；监控命中率与回源率，回源率突增触发告警。</p>
 
-<h2 id="sdp-09-4-数据模型与接口-邻接表-游标与投影">4. 数据模型与接口：邻接表、游标与投影</h2>
+<h2 id="sdp-09-4-数据模型与接口-邻接表-游标与计数投影">4. 数据模型与接口：邻接表、游标与计数投影</h2>
 
-<h3 id="sdp-09-4-1-表结构-树存储与索引">4.1 表结构、树存储与索引</h3>
+<h3 id="sdp-09-4-1-评论主表-分片与接口">4.1 评论主表、分片与接口</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">数据</th><th scope="col">存储</th><th scope="col">关键设计</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>评论主表</td><td>MySQL 分片</td><td><code>target_id</code> 加 <code>id</code></td></tr>
-      <tr><td>评论树</td><td>邻接表</td><td><code>parent_id</code>、<code>root_id</code>、<code>depth</code></td></tr>
-      <tr><td>计数</td><td>Redis 加数据库</td><td>Hash 或 String</td></tr>
-      <tr><td>投票集合</td><td>Redis Set 或 Bitmap</td><td><code>(user, target)</code></td></tr>
-      <tr><td>列表缓存</td><td>Redis</td><td><code>target + sort + cursor</code></td></tr>
-      <tr><td>审核任务</td><td>MQ 加数据库</td><td>状态机</td></tr>
-      <tr><td>搜索索引</td><td>Elasticsearch</td><td>增量同步</td></tr>
-  </tbody>
-</table>
-<p>评论主表按 <code>target_id</code> 分片，因为列表查询总带这个字段；主键 <code>id</code> 全局唯一，排序键 <code>(created_at, id)</code> 同时用于游标。<code>root_id</code> 与 <code>depth</code> 是冗余字段，前者避免递归，后者用于层级校验。计数与投票集合分开存，展示读计数，判重与对账读集合。表结构围绕两条查询设计：一级列表按 <code>target_id</code> 与 <code>(created_at, id)</code> 翻页，子回复按 <code>root_id</code> 与游标加载；两个查询都能命中索引，不需要递归。</p>
-<p>评论树存储方案有三种：</p>
+<p>事实源与投影分开：评论正文与状态在 MySQL 分片，列表缓存、热评集合是派生读模型；投票明细与计数的关系在点赞小节展开。评论主表按 <code>target_id</code> 分片，因为列表查询总带这个字段；主键 <code>id</code> 全局唯一，排序键 <code>(created_at, id)</code> 同时用于游标。<code>root_id</code> 与 <code>depth</code> 是冗余字段，前者避免递归，后者用于层级校验。</p>
+<pre><code class="language-sql">CREATE TABLE comment (
+  id BIGINT PRIMARY KEY,
+  target_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  parent_id BIGINT NOT NULL DEFAULT 0,
+  root_id BIGINT NOT NULL,
+  depth TINYINT NOT NULL,
+  content VARCHAR(2000) NOT NULL,
+  status TINYINT NOT NULL,
+  version INT NOT NULL DEFAULT 0,
+  request_id VARCHAR(64) NOT NULL,
+  like_count INT NOT NULL DEFAULT 0,
+  reply_count INT NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL,
+  deleted_at BIGINT DEFAULT NULL,
+  UNIQUE KEY uk_target_user_request (target_id, user_id, request_id),
+  KEY idx_target_status_time (target_id, status, created_at, id),
+  KEY idx_root_time (root_id, created_at, id)
+);</code></pre>
+<p><code>status</code> 用数字状态码：1 PENDING、2 APPROVED、3 REJECTED、4 MANUAL、5 DELETED；SQL、状态机与代码统一用这套常量，不在字符串与数字之间来回切换。按 <code>target_id</code> 分片后，所有按评论 id 操作的任务必须同时携带 <code>target_id</code>，或者由全局 id 编码直接算出分片；审核任务、删除任务、通知事件与投票写入都带 <code>target_id</code>，否则无法定位分片。评论主表的两条查询索引分别支撑一级列表与子回复：一级列表走 <code>(target_id, status, created_at, id)</code>，子回复走 <code>(root_id, created_at, id)</code>；状态放进索引，过滤审核中与已删除不会退化成扫完再丢。</p>
+<p>核心 API 围绕这条链路收敛：</p>
+<pre><code class="language-text">POST /api/v1/comments                         发表
+GET  /api/v1/comments?target_id=&amp;cursor=&amp;sort=  列表
+POST /api/v1/comments/{id}/like               点赞
+DELETE /api/v1/comments/{id}                  删除
+GET  /api/v1/comments/{root_id}/replies?cursor= 子回复
+GET  /api/v1/search/comments                  搜索</code></pre>
+<p>列表必须接受 cursor，未携带时返回首屏，不允许缺省 offset；删除做软删，<code>status</code> 置为 DELETED，保留审计与恢复窗口；发表请求携带幂等键，重复提交返回首次结果；<code>parent_id</code> 与 <code>root_id</code> 由服务端校验和推导，客户端不能自行指定 <code>root_id</code>；sort 只接受白名单值。</p>
+
+<h3 id="sdp-09-4-2-评论树与两层展示">4.2 评论树与两层展示</h3>
+
 <table>
   <thead>
     <tr><th scope="col">方案</th><th scope="col">写入</th><th scope="col">子树查询</th><th scope="col">维护成本</th><th scope="col">适用</th></tr>
@@ -392,30 +415,49 @@
       <tr><td>嵌套集</td><td>复杂</td><td>范围查询快</td><td>高</td><td>静态树</td></tr>
   </tbody>
 </table>
-<p>邻接表写入只追加一行，读取一级楼层与子回复预览时按 <code>root_id</code> 过滤，适合评论这种写入远多于结构变更的场景；物化路径把祖先编码进字段，前缀匹配可一次取出子树，代价是移动或删除节点要重写路径；嵌套集用左右值表示区间，子树查询是范围扫描，但插入要调整大量节点的值，只适合结构稳定的树。评论树因此选邻接表加 <code>root_id</code>，并把展示层级限制在两层。</p>
-
-<h3 id="sdp-09-4-2-嵌套模型与两层展示">4.2 嵌套模型与两层展示</h3>
-
-<p>回复关系只存 <code>parent_id</code> 与 <code>root_id</code>，不存完整路径；<code>parent_id</code> 表达直接回复，<code>root_id</code> 指向一级评论，<code>depth</code> 用于限制层级。展示只取两层：一级评论与其前三条子回复，更深回复折叠为「查看更多」。选这个模型的原因是写入只追加一行，且「某楼全部回复」可借 <code>root_id</code> 一次命中，不需要递归。展示只取两层也限制了单次响应的体积，一级列表里每条评论带三条子回复预览，完整子回复由独立接口按 <code>root_id + cursor</code> 分页加载。</p>
+<p>邻接表写入只追加一行，读取一级楼层与子回复预览时按 <code>root_id</code> 过滤，适合评论这种写入远多于结构变更的场景；物化路径把祖先编码进字段，前缀匹配可一次取出子树，代价是移动或删除节点要重写路径；嵌套集用左右值表示区间，子树查询是范围扫描，但插入要调整大量节点的值，只适合结构稳定的树。评论树因此选邻接表加 <code>root_id</code>，展示只取两层。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-comment-tree-two-layer.svg" alt="评论树与两层展示：邻接表存 parent_id 与 root_id，读只渲染两层" loading="lazy"><figcaption>评论树与两层展示：邻接表存 parent_id 与 root_id，读只渲染两层</figcaption></figure>
+<p>回复关系只存 <code>parent_id</code> 与 <code>root_id</code>，不存完整路径；<code>parent_id</code> 表达直接回复，<code>root_id</code> 指向一级评论，<code>depth</code> 用于限制层级。展示只渲染两层：一级评论与其前三条子回复，更深回复折叠为「查看更多」；完整子回复由独立接口按 <code>root_id + cursor</code> 分页加载，返回扁平列表，不做递归。写入时 <code>parent_id</code> 必须指向同一 <code>target_id</code> 下的评论，<code>root_id</code> 与 <code>depth</code> 由服务端推导，超过深度上限直接拒绝。</p>
 
 <h3 id="sdp-09-4-3-游标分页-排序与搜索">4.3 游标分页、排序与搜索</h3>
 
-<p>一级列表与子回复的翻页方式不同：一级评论按 <code>(created_at, id)</code> 或热度排序，子回复按 <code>root_id + cursor</code> 加载，「查看更多回复」是独立请求。分页键必须用游标，不能用 offset；offset 表示跳过前 N 行，新评论插入后同一页的边界会整体位移，翻页出现重复或漏页，<code>(created_at, id)</code> 游标定位上一页末尾那一行，之后插入的记录只会出现在更靠前的位置，不影响已翻过的区间。游标校验签名与时间范围，防止伪造；offset 参数直接拒绝，排序参数走白名单，非法值返回 400。</p>
-<p>排序白名单只有最新、最热、默认三档。最新按 <code>(created_at DESC, id DESC)</code> 生成游标；最热读取预计算的热评集合，集合由离线或近线任务定时刷新，不在请求时计算。排序参数参与缓存键，非白名单值直接拒绝；列表只返回摘要字段与前三条子回复，正文与完整回复走详情接口。</p>
+<p>一级列表与子回复的翻页方式不同：一级评论按 <code>(created_at, id)</code> 或热度排序，子回复按 <code>root_id + cursor</code> 加载，「查看更多回复」是独立请求。分页键必须用游标，不能用 offset；offset 表示跳过前 N 行，新评论插入后同一页的边界整体位移，翻页出现重复或漏页，<code>(created_at, id)</code> 游标定位上一页末尾那一行，之后插入的记录只会出现在更靠前的位置，不影响已翻过的区间。游标携带签名、<code>target_id</code>、排序方式、<code>created_at</code>、<code>id</code> 与时间范围，防伪造；offset 参数直接拒绝，排序参数走白名单，非法值返回 400。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-cursor-pagination.svg" alt="游标分页：offset 页边界随插入漂移，cursor 锚定上一页末尾" loading="lazy"><figcaption>游标分页：offset 页边界随插入漂移，cursor 锚定上一页末尾</figcaption></figure>
+<p>排序白名单只有最新、最热、默认三档：最新按 <code>(created_at DESC, id DESC)</code> 生成游标；最热读取预计算的热评集合，集合由离线或近线任务定时刷新，不在请求时计算。排序参数参与缓存键，非白名单值直接拒绝；列表只返回摘要字段与前三条子回复，正文与完整回复走详情接口。</p>
+<p>热度按 <code>score = w1·log(likes+1) + w2·replies - w3·age_hours</code> 计算。log 压缩点赞量的长尾，时间项让老评论逐步退出热榜；权重可按业务调整，三项不能省：只有点赞会让刷量直接霸榜，只有时间会让新评论永远上不来。防刷依靠设备与 IP 频控、异常行为识别，命中后降权而不是直接删除，避免误伤正常用户。</p>
 <p>搜索走独立 ES 索引，由 binlog 或 Canal 增量同步，查询时过滤审核中、已删除与不可见状态；索引延迟可以接受秒级，但必须监控积压。搜索与列表分离，搜索故障时关闭入口，不影响评论主链路。</p>
 
-<h3 id="sdp-09-4-4-计数-点赞-lua-与热度防刷">4.4 计数、点赞 Lua 与热度防刷</h3>
+<h3 id="sdp-09-4-4-点赞计数-投票事实源与-lua">4.4 点赞计数、投票事实源与 Lua</h3>
 
-<p>赞数与踩数放 Redis Hash，用户投票放 Set 或 Bitmap，两者分开存：计数用于展示，集合用于判重与对账。计数异步批量刷数据库，降低行锁争用；定时任务以投票集合重算计数，差异超过阈值时修正并告警。对账只能发现并修正偏差，不能阻止写入阶段的丢失，因此它必须与原子更新同时存在。</p>
+<p>赞数与踩数放 Redis Hash，用户投票放 Set 或 Bitmap，两者分开存：计数用于展示，集合用于判重与对账。计数异步批量刷数据库，降低行锁争用；定时任务以投票明细重算计数，差异超过阈值时修正并告警。对账只能发现并修正偏差，不能阻止写入阶段的丢失，因此它必须与原子更新同时存在。</p>
+<p>投票明细与计数表落在 MySQL，Redis 只做投影：</p>
+<pre><code class="language-sql">CREATE TABLE comment_vote (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  target_id BIGINT NOT NULL,
+  comment_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  action TINYINT NOT NULL,
+  created_at BIGINT NOT NULL,
+  UNIQUE KEY uk_comment_user (comment_id, user_id)
+);
+
+CREATE TABLE comment_count (
+  comment_id BIGINT PRIMARY KEY,
+  like_count INT NOT NULL DEFAULT 0,
+  dislike_count INT NOT NULL DEFAULT 0,
+  version BIGINT NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL
+);</code></pre>
+<p><code>comment_vote</code> 按 <code>target_id</code> 分片，唯一键 <code>(comment_id, user_id)</code> 保证同一用户对同一评论只有一条当前投票；取消点赞更新 <code>action</code> 或写相反事件，重算按当前有效投票汇总。<code>comment_count</code> 保存最终展示计数与版本号，Redis Set 或 Bitmap 是判重投影，Redis Hash 是展示计数投影；投票明细落库才是事实源，Redis 故障后可从明细重建 Set 与 Hash，对账也有依据。</p>
 <p>点赞在一个 Lua 脚本内完成查重、集合写入、计数加减三步，Redis 单线程执行保证原子：</p>
 <pre><code class="language-text">if SISMEMBER(votes, user) == 1 then return unchanged
 SADD(votes, user)
 HINCRBY(counts, comment_id, 1)
 return added + current_count</code></pre>
-<p>重复点赞直接返回当前状态，取消点赞对称处理；脚本返回是否新增、当前计数与错误码，调用方据此决定是否落库与发通知。状态机与脚本共同保证幂等：同一用户对同一评论重复请求，结果与首次一致。唯一键或 Set 防重复，重复请求幂等返回；异步批量落库按版本覆盖，旧版本不回写，定时对账差异超过 0.1% 告警并修正。</p>
-<p>热度按 <code>score = w1·log(likes+1) + w2·replies - w3·age_hours</code> 计算。log 压缩点赞量的长尾，时间项让老评论逐步退出热榜；权重可按业务调整，但三项不能省：只有点赞会让刷量直接霸榜，只有时间会让新评论永远上不来。防刷依靠设备与 IP 频控、异常行为识别，命中后降权而不是直接删除，避免误伤正常用户。</p>
+<p>重复点赞直接返回当前状态，取消点赞对称处理；脚本返回是否新增、当前计数与错误码，调用方据此决定是否落库与发通知。唯一键与 Lua 脚本共同保证幂等：同一用户对同一评论重复请求，结果与首次一致。异步批量落库按版本覆盖，旧版本不回写，定时对账差异超过 0.1% 告警并修正。单条爆款评论的点赞会集中到同一个 Redis key，Lua 只保证单 key 原子，热点评论按用户哈希拆成多个计数桶或先本地聚合再合并，读取时聚合，允许短暂偏差并由对账校准。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-like-count-pipeline.svg" alt="点赞与计数：Redis Set 去重、Hash 展示、Lua 原子更新，投票明细落库对账" loading="lazy"><figcaption>点赞与计数：Redis Set 去重、Hash 展示、Lua 原子更新，投票明细落库对账</figcaption></figure>
 
-<h3 id="sdp-09-4-5-审核状态机-异步任务与事件">4.5 审核状态机、异步任务与事件</h3>
+<h3 id="sdp-09-4-5-审核状态机-任务模型与事件">4.5 审核状态机、任务模型与事件</h3>
 
 <p>敏感词过滤、模型审核、人工复审三级串联，全部异步执行，前一级拒绝则不再进入下一级：</p>
 <div class="mermaid">stateDiagram-v2
@@ -424,116 +466,82 @@ return added + current_count</code></pre>
   PENDING --&gt; REJECTED: 审核拒绝
   PENDING --&gt; MANUAL: 转人工复核
   MANUAL --&gt; APPROVED: 人工通过
-  MANUAL --&gt; REJECTED: 人工拒绝
+  MANUAL --&gt; REJECTED: 人工拒绝或超时
   APPROVED --&gt; DELETED: 作者或管理员软删
-  PENDING --&gt; DELETED: 作者删除</div>
-<p>状态机只允许合法跃迁，非法跃迁记录原因码并拒绝；普通内容先发后审，审核期间仅作者可见，高风险场景先审后发；审核失败或超时时默认不可见，不能默认放行；审核服务不可用时默认不可见，恢复后补审。审核完成前仅作者可见，列表与搜索都过滤；状态写回必须先于列表缓存失效。</p>
-<p>审核、通知、计数落库、索引同步、图片处理都走队列。每条任务携带 <code>comment_id</code> 与版本号，消费端比较版本，旧任务不覆盖新状态；失败重试有上限，超过后进入死信队列并告警；消费必须幂等，重复投递不产生第二次副作用。</p>
-<p>统一事件 Envelope 带 <code>trace_id</code>、<code>comment_id</code>、<code>target_id</code>、<code>user_id</code>、<code>root_id</code>、<code>status</code>、<code>audit_stage</code>、<code>cache_hit</code>、<code>cursor</code>、<code>like_delta</code>、<code>count_after</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：发表有 <code>comment.created</code>、<code>comment.deleted</code>、<code>comment.duplicated</code>；审核有 <code>audit.queued</code>、<code>audit.approved</code>、<code>audit.rejected</code>、<code>audit.manual</code>；互动有 <code>like.added</code>、<code>like.removed</code>、<code>like.duplicated</code>；列表有 <code>list.served</code>、<code>list.cache_miss</code>、<code>list.cursor_reset</code>。原因码按前缀分组：<code>CMT_*</code> 表示评论问题，<code>AUD_*</code> 表示审核状态，<code>LIKE_*</code> 表示互动问题，<code>CACHE_*</code> 表示缓存问题；排障时看到 <code>LIKE_COUNT_MISMATCH</code> 就知道该去对账，而不是先怀疑缓存。</p>
+  PENDING --&gt; DELETED: 作者删除
+  REJECTED --&gt; DELETED: 作者删除</div>
+<p>状态机只允许合法跃迁，非法跃迁记录原因码并拒绝；状态写回使用 <code>UPDATE comment SET status=?, version=version+1 WHERE id=? AND target_id=? AND status=? AND version=?</code>，影响行数为 0 表示状态已被其他任务改动，不覆盖。审核任务表记录 <code>comment_id</code>、<code>target_id</code>、<code>version</code>、<code>stage</code>、<code>status</code> 与 <code>retry_count</code>；每条任务携带 <code>comment_id</code> 与版本号，消费端比较版本，旧任务不覆盖新状态；失败重试有上限，超过后进入死信队列并告警；消费必须幂等，重复投递不产生第二次副作用。</p>
+<p>审核完成前仅作者可见，列表与搜索都过滤；状态写回必须先于列表缓存失效。普通内容默认异步审核，审核中仅作者可见，审核通过后公开；高风险内容先审后发；审核队列积压时只对低风险内容降级为先公开后快速下架，高风险队列优先处理，普通队列可抽样降级，保证高风险内容不会因为排队而延后拦截。审核失败或超时时默认不可见，不能默认放行；审核服务不可用时默认不可见，恢复后补审。</p>
+<p>统一事件 Envelope 带 <code>trace_id</code>、<code>target_id</code>、<code>comment_id</code>、<code>user_id</code>、<code>root_id</code>、<code>status</code>、<code>audit_stage</code>、<code>cache_hit</code>、<code>cursor</code>、<code>like_delta</code>、<code>count_after</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：</p>
+<ul>
+<li>发表：<code>comment.created</code>、<code>comment.deleted</code>、<code>comment.duplicated</code></li>
+<li>审核：<code>audit.queued</code>、<code>audit.approved</code>、<code>audit.rejected</code>、<code>audit.manual</code></li>
+<li>互动：<code>like.added</code>、<code>like.removed</code>、<code>like.duplicated</code></li>
+<li>列表：<code>list.served</code>、<code>list.cache_miss</code>、<code>list.cursor_reset</code></li>
+</ul>
+<p>原因码按前缀分组：<code>CMT_*</code> 表示评论问题，<code>AUD_*</code> 表示审核状态，<code>LIKE_*</code> 表示互动问题，<code>CACHE_*</code> 表示缓存问题；排障时看到 <code>LIKE_COUNT_MISMATCH</code> 就知道该去对账，不必先怀疑缓存。</p>
 
 <h2 id="sdp-09-5-方案取舍与兜底-保住内容主链路">5. 方案取舍与兜底：保住内容主链路</h2>
 
-<h3 id="sdp-09-5-1-候选方案对比与取舍">5.1 候选方案对比与取舍</h3>
+<h3 id="sdp-09-5-1-候选方案对比与反转条件">5.1 候选方案对比与反转条件</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">决策</th><th scope="col">代价</th><th scope="col">收益</th><th scope="col">重新评估条件</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>两层展示</td><td>深层体验受限</td><td>查询简单</td><td>小规模可全树</td></tr>
-      <tr><td>游标分页</td><td>不能跳页</td><td>稳定不漂移</td><td>静态列表可 offset</td></tr>
-      <tr><td>异步审核</td><td>短暂可见延迟</td><td>主链路快</td><td>高风险先审</td></tr>
-      <tr><td>Redis 计数</td><td>可能短暂偏差</td><td>高并发</td><td>强一致同步落库</td></tr>
-      <tr><td>热评缓存</td><td>略滞后</td><td>命中率高</td><td>强实时可缩短 TTL</td></tr>
-      <tr><td>软删除</td><td>存储增长</td><td>可恢复审计</td><td>定期归档</td></tr>
-  </tbody>
-</table>
+<p>几条取舍都要写反转条件：两层展示换查询简单，深层体验受限，小规模可全树；游标分页换翻页稳定，代价是不能跳页，静态列表才适合 offset；异步审核换主链路快，代价是短暂可见延迟，高风险场景必须改回顾先审后发；Redis 计数换高并发，代价是短暂偏差，强一致场景需要同步落库；热评缓存换命中率，代价是略滞后，强实时活动可缩短 TTL；软删除换可恢复审计，代价是存储增长，需要定期归档。</p>
 <p>存储方案之间也有明确边界：关系库加 Redis 简单可控，是主流选择；文档库结构灵活，适合快速迭代；图数据库适合深树关系；搜索引擎存储以检索优先。评论树选邻接表加 <code>root_id</code>，计数选 Redis 加异步落库，审核选异步队列加状态机，三处选择都围绕同一条线：读路径要稳定，写路径要可补偿，可见性要可拦截。</p>
 
 <h3 id="sdp-09-5-2-降级顺序与失败矩阵">5.2 降级顺序与失败矩阵</h3>
 
+<p>降级保留内容主链路，牺牲辅助能力。审核积压时不能直接关闭审核，按前面口径只对低风险内容降级为先公开后快速下架，高风险队列优先；缓存故障时回源必须限流，否则保护数据库的动作本身会打穿数据库。</p>
 <table>
   <thead>
-    <tr><th scope="col">依赖或环节</th><th scope="col">故障</th><th scope="col">策略</th><th scope="col">降级动作</th></tr>
+    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">降级与兜底</th></tr>
   </thead>
   <tbody>
-      <tr><td>审核</td><td>积压</td><td>限流</td><td>先发后审加快下架</td></tr>
-      <tr><td>搜索</td><td>故障</td><td>跳过</td><td>关闭搜索入口</td></tr>
-      <tr><td>缓存</td><td>故障</td><td>回源</td><td>限流保护数据库</td></tr>
-      <tr><td>通知</td><td>故障</td><td>丢弃</td><td>合并补发</td></tr>
-      <tr><td>计数</td><td>故障</td><td>本地缓存</td><td>恢复后对账</td></tr>
-      <tr><td>索引</td><td>延迟</td><td>旁路</td><td>搜索降级</td></tr>
+      <tr><td>数据库主库故障</td><td>发评与列表回源失败</td><td>切换主从，发评排队重试，列表只读缓存或降级</td></tr>
+      <tr><td>Redis 故障</td><td>计数与缓存失效</td><td>本地缓存计数、回源限流、恢复后按投票明细重建与对账</td></tr>
+      <tr><td>审核队列积压</td><td>可见延迟</td><td>高风险优先，低风险降级先公开后快速下架，扩容消费者</td></tr>
+      <tr><td>审核服务不可用</td><td>评论停留在 PENDING</td><td>默认不可见，恢复后补审，不能绕过审核</td></tr>
+      <tr><td>缓存击穿</td><td>回源打满数据库</td><td>互斥重建、逻辑过期、回源限流</td></tr>
+      <tr><td>搜索故障</td><td>评论搜不到</td><td>关闭搜索入口，不影响评论主链路</td></tr>
+      <tr><td>通知故障</td><td>回复与点赞通知延迟</td><td>合并补发，允许丢弃后按事件重试</td></tr>
+      <tr><td>索引延迟</td><td>新评论搜不到</td><td>监控积压，搜索降级，读列表兜底</td></tr>
   </tbody>
 </table>
-<p>降级保留内容主链路，牺牲辅助能力。审核积压时不能直接关闭审核，改为降级为先发后审并加快下架；缓存故障时回源必须限流，否则保护数据库的动作本身会打穿数据库。审核积压期间优先处理高风险队列，普通队列降级为抽样，保证高风险内容不会因为排队而延后拦截。</p>
-<table>
-  <thead>
-    <tr><th scope="col">故障</th><th scope="col">影响</th><th scope="col">兜底</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>数据库主库故障</td><td>发评失败</td><td>切换、排队重试</td></tr>
-      <tr><td>Redis 故障</td><td>计数与缓存失效</td><td>本地缓存、回源限流</td></tr>
-      <tr><td>审核队列积压</td><td>可见延迟</td><td>降级先发后审</td></tr>
-      <tr><td>搜索故障</td><td>搜不到</td><td>关闭入口</td></tr>
-      <tr><td>通知故障</td><td>通知延迟</td><td>合并补发</td></tr>
-      <tr><td>索引延迟</td><td>新评论搜不到</td><td>监控加降级</td></tr>
-  </tbody>
-</table>
+<p>缓存故障时回源必须限流，否则保护数据库的动作本身会打穿数据库；审核积压期间优先处理高风险队列，普通队列降级为抽样，保证高风险内容不会因为排队而延后拦截；审核服务不可用时默认不可见，恢复后补审，不能默认放行。任何降级开关都必须打点 <code>degraded</code> 与原因码，恢复后自动对账。</p>
 
-<h3 id="sdp-09-5-3-四次假设验证与典型场景">5.3 四次假设验证与典型场景</h3>
+<h3 id="sdp-09-5-3-典型场景与假设验证">5.3 典型场景与假设验证</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">假设</th><th scope="col">结果</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>offset 深分页在百万级评论下只是慢一点</td><td>证伪：新评论插入后会出现重复与遗漏，重复比慢更难解释</td></tr>
-      <tr><td>热评缓存失效后让请求自然回源即可</td><td>证伪：击穿瞬间回源率从 10% 变成 100%，数据库被打穿，需要互斥重建与逻辑过期</td></tr>
-      <tr><td>赞数先读后写，偏差控制在 0.1% 以内可接受</td><td>证伪：并发下先读后写会丢更新，改为 Redis Set 加 Hash 加 Lua，再异步落库与对账</td></tr>
-      <tr><td>审核异步化只是把延迟往后移，不影响可见性</td><td>证实，但有前提：审核失败默认不可见，积压可观测</td></tr>
-  </tbody>
-</table>
-<p>爆款评论区把需求钉成：单内容 200 万评论、列表 P99 小于 150ms、支持楼中楼；存储按 <code>target_id</code> 分片，邻接表加 <code>root_id</code>；一级列表按 <code>(created_at, id)</code> 游标，热评单独集合；回复按 <code>root_id + cursor</code> 加载，限两层展示；缓存分列表页、热评与计数；点赞用 Redis Set 去重加 Lua 原子计数，异步落库；审核走敏感词、模型、人工三级异步状态机；搜索由 binlog 同步到 ES，过滤未通过状态。常见失败有三类：offset 深分页导致重复、递归查整棵树导致超时、点赞先读后写丢计数，三者都不会在发表时立刻报错，只在翻页、列表加载或对账时暴露。</p>
-<p>四个场景各有护栏。分页漂移表现为翻页重复或漏页，定位到列表使用 offset 且翻页期间有新评论插入；处置把一级列表改为 <code>(created_at, id)</code> 游标、子回复改为 <code>root_id + cursor</code>，护栏是游标签名校验与参数范围限制，游标只能向后翻，这是换取稳定性的代价。热评缓存击穿表现为热点缓存失效瞬间数据库打满，定位到重建没有互斥、所有请求同时回源；处置是互斥锁重建、逻辑过期与缓存预热，护栏是回源率告警，互斥重建会让部分请求等待，等待时间远小于数据库被打满后的全局超时。计数不一致表现为赞数与投票集合不符，定位到更新非原子或重复点赞；处置是 Lua 原子执行、唯一键防重、定时对账，护栏是偏差告警，对账只能发现并修正偏差，不能防止写入阶段丢失，因此原子更新与去重必须同时存在。审核积压表现为新评论长时间停留在「审核中」，定位到队列容量不足或消费变慢；处置是分级审核、队列扩容与先发后审，护栏是积压量与审核延迟监控，积压时优先处理高风险队列。</p>
+<p>四组假设都用并发或回放验证过：</p>
+<ul>
+<li><strong>分页漂移</strong>：offset 深分页在百万级评论下不只是慢，新评论插入后会出现重复与遗漏；处置是 <code>(created_at, id)</code> 游标、子回复 <code>root_id + cursor</code>、游标签名与参数范围限制，游标只能向后翻，换取稳定性的代价是不能跳页。</li>
+<li><strong>热评缓存击穿</strong>：让请求自然回源会从 10% 变成 100%，数据库被打穿；处置是互斥重建、逻辑过期与缓存预热，护栏是回源率告警，互斥重建让部分请求等待，等待时间远小于数据库打满后的全局超时。</li>
+<li><strong>计数不一致</strong>：点赞先读后写在并发下丢更新，偏差压不进 0.1%；处置是 Redis Set 加 Hash 加 Lua、唯一键防重、投票明细落库、异步按版本落库与定时对账，护栏是偏差告警。</li>
+<li><strong>审核积压</strong>：审核异步化只是把延迟往后移，不影响可见性，前提是审核失败默认不可见、积压可观测；处置是分级审核、队列扩容与低风险降级，护栏是积压量与审核延迟监控。</li>
+</ul>
+<p>四个问题都不会在发表时立刻报错，只在翻页、列表加载、对账或审批时暴露；每个场景都要有对应护栏，查重只能降低概率，唯一索引与条件更新才是最终拦截。</p>
 
 <h2 id="sdp-09-6-演进路线与验收-涨十倍先坏列表读">6. 演进路线与验收：涨十倍先坏列表读</h2>
 
-<h3 id="sdp-09-6-1-演进路线与涨十倍先坏哪里">6.1 演进路线与涨十倍先坏哪里</h3>
+<h3 id="sdp-09-6-1-演进路线与十倍先坏">6.1 演进路线与十倍先坏</h3>
 
-<table>
-  <thead>
-    <tr><th scope="col">阶段</th><th scope="col">形态</th><th scope="col">触发条件</th><th scope="col">关键改造</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>L0</td><td>单表列表</td><td>起步</td><td>offset 分页</td></tr>
-      <tr><td>L1</td><td>嵌套加游标</td><td>回复需求</td><td>parent 与 root</td></tr>
-      <tr><td>L2</td><td>缓存加计数</td><td>热点</td><td>Redis</td></tr>
-      <tr><td>L3</td><td>异步审核、通知、索引</td><td>合规与体验</td><td>队列</td></tr>
-      <tr><td>L4</td><td>热评与冷热分离</td><td>规模</td><td>独立集合</td></tr>
-      <tr><td>L5</td><td>搜索与治理平台</td><td>平台化</td><td>ES、风控</td></tr>
-  </tbody>
-</table>
-<p>L0 到 L1 的分界是回复需求，L1 到 L2 的分界是热点，L2 到 L3 的分界是合规；没有热点就上缓存与异步，是把复杂度用在不存在的问题上，热点已经出现仍停留在 L1，游标与数据库都会先撑不住。冷热分离按访问频次划分，而不是按时间一刀切，否则刚发布就无人访问的评论会长期占着热存储；热评集合由离线或近线任务计算并定时刷新，冷评归档到冷存储按需回源。</p>
-<table>
-  <thead>
-    <tr><th scope="col">顺序</th><th scope="col">先坏的点</th><th scope="col">现象</th><th scope="col">对策</th></tr>
-  </thead>
-  <tbody>
-      <tr><td>1</td><td>列表读</td><td>P99 上升</td><td>缓存、只读副本</td></tr>
-      <tr><td>2</td><td>热点内容</td><td>单分片过载</td><td>热点拆分、独立缓存</td></tr>
-      <tr><td>3</td><td>点赞写入</td><td>锁争用</td><td>Lua 本地化、分片</td></tr>
-      <tr><td>4</td><td>审核队列</td><td>积压</td><td>扩容、分级</td></tr>
-      <tr><td>5</td><td>搜索索引</td><td>延迟</td><td>独立集群</td></tr>
-      <tr><td>6</td><td>存储</td><td>成本</td><td>归档、冷热分离</td></tr>
-  </tbody>
-</table>
-<p>列表读与热点内容先出问题，因为读放大与热点集中不随节点数线性下降；点赞写入与审核队列次之；存储成本最后才显现。扩容时先加缓存与副本，再拆分热点，最后才动存储。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/09-evolution-roadmap.svg" alt="演进路线：从单表列表到评论治理平台的六个阶段" loading="lazy"><figcaption>演进路线：从单表列表到评论治理平台的六个阶段</figcaption></figure>
+<p>L0 到 L1 的分界是回复需求，L1 到 L2 的分界是热点，L2 到 L3 的分界是合规；没有热点就上缓存与异步，是把复杂度用在不存在的问题上，热点已经出现仍停留在 L1，游标与数据库都会先撑不住。冷热分离按访问频次划分，不按时间一刀切，否则刚发布就无人访问的评论会长期占着热存储；热评集合由离线或近线任务计算并定时刷新，冷评归档到冷存储按需回源。</p>
+<ol>
+<li><strong>列表读</strong>：P99 上升；缓存、只读副本。</li>
+<li><strong>热点内容</strong>：单分片过载；热点拆分、独立缓存。</li>
+<li><strong>点赞写入</strong>：锁争用；Lua 本地化、分桶。</li>
+<li><strong>审核队列</strong>：积压；扩容、分级。</li>
+<li><strong>搜索索引</strong>：延迟；独立集群。</li>
+<li><strong>存储</strong>：成本；归档、冷热分离。</li>
+</ol>
+<p>列表读与热点内容先出问题，因为读放大与热点集中不随节点数线性下降；点赞写入与审核队列次之；存储成本最后才显现。扩容时先加缓存与副本，再拆分热点，最后才动存储。十倍流量下，最先撑不住的是列表读与缓存回源，缓存击穿是把并发问题伪装成容量问题。</p>
+<p>触发阈值要能落到监控：列表 P99 超过 150ms 或回源率超过 10% 先查缓存与索引；单内容读 QPS 超过单缓存分片水位做热点拆分；点赞冲突或对账偏差超过 0.1% 查 Lua 与分桶；审核延迟接近 30 秒或积压持续增长扩容并分级；索引延迟超过可接受窗口告警；存储年增接近预算做归档与冷热分离。</p>
 
-<h3 id="sdp-09-6-2-指标-演练与成本">6.2 指标、演练与成本</h3>
+<h3 id="sdp-09-6-2-指标-对账与演练">6.2 指标、对账与演练</h3>
 
-<p>指标按延迟、稳定、互动、审核、搜索分组：列表与发评 P99；错误率与缓存命中；重复点赞与计数偏差；队列积压与拦截率；索引延迟。按层级看：延迟判断体验，稳定判断可靠，互动判断一致，审核判断合规，成本判断效率。</p>
-<p>压测覆盖爆款内容百万评论、点赞洪峰、审核积压、缓存击穿与深分页；前四项验证护栏是否生效，深分页验证游标边界是否正确。演练要覆盖爆款内容压测、点赞洪峰与对账、缓存击穿与重建、审核积压降级、深分页与游标回归，核心是验证兜底路径；压测时同时注入故障，观察降级开关是否按预期生效，比单独跑峰值更有价值。上线前核对嵌套只存 <code>parent_id</code> 与 <code>root_id</code> 且限制层级，列表只用游标，发表幂等，审核状态机闭环，点赞 Lua 原子且可取消，计数异步落库加对账，缓存带排序与游标并写后失效，搜索过滤不可见状态，有热评缓存与降级开关，并压测过爆款与点赞洪峰。</p>
-<p>成本优化跟着读路径走：先砍列表返回的字段，再砍缓存里的冷数据，最后才动存储；热评缓存与冷评归档、审核分级与抽样、搜索独立资源按需扩容共同压低单读成本。三类风险要在三个地方兜：会出事故的风险，例如审核状态机被跳过、递归查全树超时、热评失效瞬间数据库打满，兜在护栏与故障兜底里，靠事前拦截；会算错钱的风险，例如先读后写丢赞数、把 3 万 QPS 回源漏算成数据库正常负载，兜在计数对账与指标体系里，靠事后发现；会答错题的风险，例如把「跑通了」当成「设计对了」，offset、递归、先读后写、审核前公开，要靠认知纠偏。</p>
+<p>指标按延迟、稳定、互动、审核、搜索分组：列表与发评 P99；错误率与缓存命中；重复点赞与计数偏差；队列积压与拦截率；索引延迟。按层级看：延迟判断体验，稳定判断可靠，互动判断一致，审核判断合规，成本判断效率。每类有独立看板，不能只看总量。</p>
+<p>计数对账以投票明细重算为事实源，比较 Redis Hash、Redis Set 与 <code>comment_count</code> 三处差异，超过 0.1% 告警并修正；审核对账看 <code>comment.status</code> 与缓存、搜索索引是否一致，防止已删除或未通过内容仍在列表与搜索结果里。对账只能发现并修正偏差，不能阻止写入丢失，原子更新与对账必须同时存在。</p>
+<p>压测覆盖爆款内容百万评论、点赞洪峰、审核积压、缓存击穿与深分页；前四项验证护栏是否生效，深分页验证游标边界是否正确。演练要覆盖爆款内容压测、点赞洪峰与对账、缓存击穿与重建、审核积压降级、深分页与游标回归，核心是验证兜底路径；压测时同时注入故障，观察降级开关是否按预期生效，比单独跑峰值更有价值。上线前核对嵌套只存 <code>parent_id</code> 与 <code>root_id</code> 且限制层级，列表只用游标，发表幂等，审核状态迁移完整，点赞 Lua 原子且可取消，投票明细落库并按版本刷计数，缓存带排序与游标并写后失效，搜索过滤不可见状态，有热评缓存与降级开关，并压测过爆款与点赞洪峰。</p>
+<p>成本优化跟着读路径走：先砍列表返回的字段，再砍缓存里的冷数据，最后才动存储；热评缓存与冷评归档、审核分级与抽样、搜索独立资源按需扩容共同压低单读成本。</p>
 
 <h3 id="sdp-09-6-3-一页纸速查">6.3 一页纸速查</h3>
 
@@ -545,17 +553,17 @@ return added + current_count</code></pre>
       <tr><td>树与展示</td><td>邻接表加 <code>parent_id</code>、<code>root_id</code>、<code>depth</code>，只渲染两层</td><td>深层折叠，子回复独立分页</td></tr>
       <tr><td>列表分页</td><td><code>(created_at, id)</code> 签名游标，子回复 <code>root_id + cursor</code></td><td>翻页不重不漏，拒绝 offset</td></tr>
       <tr><td>缓存</td><td>缓存键含 <code>target + sort + cursor</code>，写后删或延迟双删</td><td>热评失效互斥重建，回源率告警</td></tr>
-      <tr><td>计数</td><td>Set 去重加 Hash 计数加 Lua 原子，异步落库与对账</td><td>计数偏差小于 0.1%，重复点赞幂等</td></tr>
+      <tr><td>计数</td><td>Set 去重加 Hash 计数加 Lua 原子，投票明细落库与对账</td><td>计数偏差小于 0.1%，重复点赞幂等</td></tr>
       <tr><td>排序与搜索</td><td>热度公式加时间衰减与防刷；ES 增量同步过滤状态</td><td>新评论可搜到，搜索故障可关闭</td></tr>
       <tr><td>审核</td><td>敏感词、模型、人工三级异步状态机</td><td>审核延迟小于 30 秒，失败默认不可见</td></tr>
       <tr><td>性能与可用性</td><td>列表 P99 小于 150ms，发评 P99 小于 300ms，可用性 99.95%</td><td>爆款 200 万评论下仍达标</td></tr>
   </tbody>
 </table>
-<p>树与分页靠邻接表、两层展示和 <code>(created_at, id)</code> 游标；缓存键是 <code>target + sort + cursor</code>，热点 key 互斥重建；计数用 Set 去重、Hash 展示、Lua 原子更新，再异步落库与定时对账；热度按 <code>w1·log(likes+1) + w2·replies - w3·age_hours</code>，配合设备与 IP 频控；审核走三级异步状态机，审核中仅作者可见；搜索由 binlog 增量同步到 ES，过滤不可见状态。常见扣分点只有七个：offset 深分页、递归查全树、先读后写计数、无去重、同步审核阻塞、缓存键缺排序、审核前公开。</p>
+<p>常见扣分点只有七个：offset 深分页、递归查全树、先读后写计数、无去重、同步审核阻塞、缓存键缺排序、审核前公开。</p>
 <blockquote>
   <p>如果重做评论区，你会先接受哪一条代价：翻页不能跳页、热评略滞后，还是审核期间只有作者自己看得见？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-09-1-业务场景与边界-撑住评论区的百万级列表">1. 业务场景与边界：撑住评论区的百万级列表</a><a class="reading-toc-link level-2" href="#sdp-09-2-核心矛盾与容量-树-列表与洪峰">2. 核心矛盾与容量：树、列表与洪峰</a><a class="reading-toc-link level-2" href="#sdp-09-3-系统架构与链路-发表落库-其余异步">3. 系统架构与链路：发表落库，其余异步</a><a class="reading-toc-link level-2" href="#sdp-09-4-数据模型与接口-邻接表-游标与投影">4. 数据模型与接口：邻接表、游标与投影</a><a class="reading-toc-link level-2" href="#sdp-09-5-方案取舍与兜底-保住内容主链路">5. 方案取舍与兜底：保住内容主链路</a><a class="reading-toc-link level-2" href="#sdp-09-6-演进路线与验收-涨十倍先坏列表读">6. 演进路线与验收：涨十倍先坏列表读</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sdp-09-1-业务场景与边界-爆款评论区的三本账">1. 业务场景与边界：爆款评论区的三本账</a><a class="reading-toc-link level-2" href="#sdp-09-2-核心矛盾与容量-树-列表与互动洪峰">2. 核心矛盾与容量：树、列表与互动洪峰</a><a class="reading-toc-link level-2" href="#sdp-09-3-系统架构与链路-发表落库-其余异步">3. 系统架构与链路：发表落库，其余异步</a><a class="reading-toc-link level-2" href="#sdp-09-4-数据模型与接口-邻接表-游标与计数投影">4. 数据模型与接口：邻接表、游标与计数投影</a><a class="reading-toc-link level-2" href="#sdp-09-5-方案取舍与兜底-保住内容主链路">5. 方案取舍与兜底：保住内容主链路</a><a class="reading-toc-link level-2" href="#sdp-09-6-演进路线与验收-涨十倍先坏列表读">6. 演进路线与验收：涨十倍先坏列表读</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/28/system-design-practice-08-coupon-system/"><small>← 上一篇</small><span>设计优惠券系统的核销与分摊</span></a></div><div><a href="/2026/12/28/system-design-practice-10-ad-event-pipeline/"><small>下一篇 →</small><span>把广告事件对成一本账</span></a></div><a class="article-series-return" href="/categories/system-design-practice/">返回系统设计实战手记 ↗</a></nav>
   </article>
