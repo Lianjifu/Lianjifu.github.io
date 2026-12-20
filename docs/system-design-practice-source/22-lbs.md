@@ -20,14 +20,16 @@ type: design
 
 订单归属是整套系统唯一不可妥协的一致性边界。坐标精度可以差几十米，索引可以晚两秒刷新，派单前的最终判断必须读权威状态；锁定必须是单次原子操作，释放必须让 `order_id`、`offer_token`、`state_version`、`expire_at` 四个条件全匹配。拿位置更准一点去换归属更松一点，是把可以模糊的东西拿去换不能模糊的东西。
 
+![派单事故：位置可以旧，归属一次都不能错](figs/22-incident-layers.svg)
+
 ### 规模、SLO 与系统边界
 
-规模按 100 万在线司机、每 3 秒上报一次位置计算，平均上报约 33.3 万 QPS，高峰翻倍到约 66.6 万 QPS；乘客请求峰值 5 万 QPS；单次检索取 9 宫格，每格约 50 个活跃司机，候选约 450，过滤后取 Top 200；派单半径按 1km、3km、5km 逐步扩圈，邀约锁定 15 秒；城市 300 多个，热点集中在商圈与机场。
+规模按 100 万在线司机、每 3 秒上报一次位置计算，平均上报约 33.3 万 QPS，高峰翻倍到约 66.6 万 QPS；乘客请求峰值 5 万 QPS；单次检索取 9 宫格，每格约 50 个活跃司机，候选约 450，过滤后取 Top 20；派单半径按 1km、3km、5km 逐步扩圈，邀约锁定 15 秒；城市 300 多个，热点集中在商圈与机场。
 
 | 维度 | 取值或目标 |
 |---|---|
 | 在线规模 | 100 万在线司机，每 3 秒上报，平均约 33.3 万 QPS，高峰约 66.6 万 QPS |
-| 检索与派单 | 9 宫格每格约 50 人，候选约 450，Top 200；半径 1km、3km、5km |
+| 检索与派单 | 9 宫格每格约 50 人，候选约 450，Top 20；半径 1km、3km、5km |
 | 订单与邀约 | 乘客请求峰值 5 万 QPS，邀约锁定 15 秒，商圈与机场为热点 |
 | SLO | 位置处理 P99 小于 200ms，附近检索 P99 小于 100ms，新鲜度小于 5 秒 |
 | 正确性 | 重复派单为 0，误杀新单为 0，可用性 99.95% |
@@ -68,7 +70,7 @@ type: design
 | 平均上报 QPS | 100 万 ÷ 3 | 约 33.3 万 |
 | 峰值上报 QPS | 33.3 万 × 2 | 约 66.6 万 |
 | 单次检索候选 | 9 格 × 50 | 约 450 |
-| 单次派单过滤后 | Top 200 | 内存排序 |
+| 单次派单过滤后 | Top 20 | 内存排序 |
 | 位置索引内存 | 100 万 × 约 200B | 约 200MB |
 | 状态记录 | 100 万 × 约 300B | 约 300MB |
 | 轨迹日增 | 100 万 × 28800 点 × 50B | 约 1.4TB 每天 |
@@ -120,37 +122,25 @@ flowchart LR
 
 同一司机按 `driver_id` 路由到同一分片，天然串行；跨分片只影响历史轨迹，不影响最新位置。这是位置侧唯一的强规则：位置可以旧，不能倒流，倒流会让派单在司机已经开走与司机还在原地之间反复判断。实时索引只存最新位置与接单状态，只有在线且空闲可接单的司机进入活跃检索池；忙碌与离线司机只维护基础状态与最新坐标，避免无效扫描与热点。最新位置允许丢，下一条会覆盖；历史轨迹要求完整，缺口靠异步补偿。
 
+![位置上报与防乱序：比较 report_ts 丢弃旧包，按 driver_id 路由覆盖写索引](figs/22-location-write.svg)
+
 ### 附近检索：9 宫格、距离与扩圈
 
 Geohash 把经纬度交替二分后编成 Base32 字符串，前缀表示更大的区域，位数越长精度越高：1 位约 5000km，6 位约 1.2km，7 位约 150m。北京约 `(39.9042, 116.4074)` 编码为 `wx4g0...`，6 位到公里级，7 位到百米级。格子的切分边界让距离很近的两点可能落在不同格，实际大小还随纬度变化，单查本格会漏车；替代方案包括 H3 六边形、R 树与 Redis GEO。精度选择的标准是单格内有多少候选，取 6 位、每格约几十个活跃司机，是候选规模与检索半径之间的平衡点。
 
 查询半径可能跨格，因此取本格与周围 8 格做粗筛，再按真实球面距离过滤。Haversine 公式为 `d = 2R·asin(√(sin²(Δφ/2) + cosφ1·cosφ2·sin²(Δλ/2)))`。半径为格边长的 1 倍以内时 9 宫格够用；半径更大时扩到 5×5，或先按半径反推所需前缀长度。热点区域细化编码精度，或按 1km、3km、5km 动态扩圈，控制单次候选集大小。
 
-硬过滤条件包括 `IDLE`、心跳未超时、车型座位与资质匹配、没有未完结的冲突订单；软排序看直线或路网距离、ETA、历史应答率、服务分与顺路度，取 Top N。硬过滤尽量前置到索引层，软排序只对 Top N 计算 ETA，避免每一单都跑路径规划。两者的边界要划死：硬过滤是不满足就不能派，软排序是同样满足时谁更优；把软指标当硬条件会把可派司机筛光，把硬条件当软排序会派出接不了单的人。
+硬过滤条件包括 `IDLE`、心跳未超时、车型座位与资质匹配、没有未完结的冲突订单；软排序看直线或路网距离、ETA、历史应答率、服务分与顺路度，取 Top 20。硬过滤尽量前置到索引层，软排序只对 Top N 计算 ETA，避免每一单都跑路径规划。两者的边界要划死：硬过滤是不满足就不能派，软排序是同样满足时谁更优；把软指标当硬条件会把可派司机筛光，把硬条件当软排序会派出接不了单的人。
+
+![附近检索：9 宫格粗筛、Haversine 精算与 1km 到 5km 扩圈](figs/22-nearby-search.svg)
 
 ### 派单流程与原子锁定
 
-扩圈按 1km、3km、5km 逐级收紧，设次数与总时长上限，避免乘客长时间等待；每次扩圈只重新检索增量格子，不重跑全量排序。典型流程里先按起点取 9 宫格查 1km 内的 `IDLE` 司机，硬过滤车型、资质与心跳后软排序取 Top 20，逐个原子锁定 15 秒并推送邀约；有人接单则其余邀约取消，全部超时则释放并扩圈到 3km 继续。
-
-```mermaid
-sequenceDiagram
-  participant P as 乘客
-  participant E as 派单引擎
-  participant I as 空间索引
-  participant S as 司机状态存储
-  participant D as 司机端
-  P->>E: 创建订单并请求派单
-  E->>E: 按起点计算 geohash 取 9 宫格
-  E->>I: 半径 1km 检索候选
-  I-->>E: 返回候选司机
-  E->>E: 硬过滤与软排序取 Top N
-  E->>S: 原子锁定绑定 order_id 与 token
-  S-->>E: 锁定成功
-  E->>D: 推送邀约 15 秒有效
-  D-->>E: 接单或拒单或超时释放
-```
+扩圈按 1km、3km、5km 逐级放宽，设次数与总时长上限，避免乘客长时间等待；每次扩圈只重新检索增量格子，不重跑全量排序。典型流程里先按起点取 9 宫格查 1km 内的 `IDLE` 司机，硬过滤车型、资质与心跳后软排序取 Top 20，逐个原子锁定 15 秒并推送邀约；有人接单则其余邀约取消，全部超时则释放并扩圈到 3km 继续。
 
 步骤固定为算格、检索、硬过滤、软排序、原子锁定与推送、超时释放并派下一批，任一步失败都有明确的下一步：无结果扩格，过滤为空扩圈，锁定失败跳过。派单前用分布式锁或原子条件更新把 `IDLE` 置为 `OFFERING`，绑定 `order_id`、`offer_token` 与 TTL，锁 TTL 应略大于业务超时，例如 15 秒加缓冲；也可以用到期回调或延迟消息做带 token 校验的释放。锁定失败立即跳过，不阻塞等待。
+
+![派单主链路：检索缩小范围，原子锁定定归属](figs/22-dispatch-lock.svg)
 
 ## 数据模型与接口：索引、状态机与安全释放
 
@@ -181,13 +171,16 @@ sequenceDiagram
 
 ### 司机与订单状态机
 
-订单状态依次为请求、匹配、接单、到达、行程中、完成或取消。司机状态为 `OFFLINE` 离线，与 `IDLE` 空闲互相转换，派单后进入 `OFFERING` 锁定，被接受后进入 `ACCEPTED`，开始行程进入 `ON_TRIP`，结束后回到 `IDLE`。司机与订单两侧都要状态机，司机锁成功不代表订单锁成功；条件更新不匹配就拒绝，状态机让误杀在状态层面无法发生。
+订单状态依次为请求、匹配、接单、到达、行程中、完成或取消。司机状态为 `OFFLINE` 离线，与 `IDLE` 空闲互相转换；抢单预锁进入 `GRABBING`，抢占订单成功转 `ACCEPTED`，失败或短 TTL 到期回到 `IDLE`；派单锁定进入 `OFFERING`，被接受后进入 `ACCEPTED`，拒单或超时回到 `IDLE`；开始行程进入 `ON_TRIP`，结束后回到 `IDLE`。司机与订单两侧都要状态机，司机锁成功不代表订单锁成功；条件更新不匹配就拒绝，状态机让误杀在状态层面无法发生。
 
 ```mermaid
 stateDiagram-v2
   [*] --> OFFLINE
   OFFLINE --> IDLE: 上线心跳
   IDLE --> OFFLINE: 下线或心跳超时
+  IDLE --> GRABBING: 抢单预锁
+  GRABBING --> ACCEPTED: 订单抢占成功
+  GRABBING --> IDLE: 抢单失败或短 TTL 回滚
   IDLE --> OFFERING: 派单锁定
   OFFERING --> ACCEPTED: 司机接单
   OFFERING --> IDLE: 拒单或超时释放
@@ -195,11 +188,11 @@ stateDiagram-v2
   ON_TRIP --> IDLE: 行程结束
 ```
 
-核心字段有五个：`status`、`active_order_id`、`offer_token`、`state_version` 与 `expire_at`。`offer_token` 每次邀约全局唯一，比 `order_id` 更细，能区分重试与跨轮次；`state_version` 单调递增，配合条件更新防止旧写覆盖新写。释放或回退必须校验 `status == 'OFFERING' && active_order_id == expected_order_id && offer_token == expected_token && now >= expire_at`，再置 `IDLE`、清空字段、`state_version + 1`。
+核心字段有五个：`status`、`active_order_id`、`offer_token`、`state_version` 与 `expire_at`。`offer_token` 每次邀约全局唯一，比 `order_id` 更细，能区分重试与跨轮次；`state_version` 单调递增，配合条件更新防止旧写覆盖新写。超时释放必须校验 `status == 'OFFERING'`、`active_order_id == expected_order_id`、`offer_token == expected_token`、`state_version == expected_state_version`，且 `now >= expire_at`；拒单或抢单失败后的同步回退校验前四项即可，不要求已经过期。释放或回退成功后再置 `IDLE`、清空字段、`state_version + 1`。
 
 ### 原子锁定、安全释放与接口契约
 
-数据库侧用条件更新，影响行数等于 1 才算释放成功，返回 0 说明归属已经转移，绝不能触碰新订单：
+超时释放的数据库侧条件更新如下，影响行数等于 1 才算成功，返回 0 说明归属已经转移或尚未到期，绝不能触碰新订单：
 
 ```text
 UPDATE driver_dispatch_state
@@ -209,18 +202,22 @@ WHERE driver_id = :driver_id
   AND status = 'OFFERING'
   AND active_order_id = :expected_order_id
   AND offer_token = :expected_offer_token
+  AND state_version = :expected_state_version
   AND expire_at <= :now_ts;
 ```
 
-Redis Lua 的思路是把读取状态、判断四条件、写入新状态放进一段脚本，Redis 单线程执行，中间不会插入其他请求：
+Redis Lua 对超时释放的判断同样把读取状态、校验四项归属与过期时间、写入新状态放进一段脚本，Redis 单线程执行，中间不会插入其他请求：
 
 ```text
-local status = redis.call('HGET', KEYS[1], 'status')
-local order  = redis.call('HGET', KEYS[1], 'active_order_id')
-local token  = redis.call('HGET', KEYS[1], 'offer_token')
-local expire = tonumber(redis.call('HGET', KEYS[1], 'expire_at'))
+local status  = redis.call('HGET', KEYS[1], 'status')
+local order   = redis.call('HGET', KEYS[1], 'active_order_id')
+local token   = redis.call('HGET', KEYS[1], 'offer_token')
+local version = tonumber(redis.call('HGET', KEYS[1], 'state_version'))
+local expire  = tonumber(redis.call('HGET', KEYS[1], 'expire_at'))
+local now     = tonumber(ARGV[4])
 if status == 'OFFERING' and order == ARGV[1]
-   and token == ARGV[2] and now() >= expire then
+   and token == ARGV[2] and version == tonumber(ARGV[3])
+   and now >= expire then
   redis.call('HSET', KEYS[1], 'status', 'IDLE',
     'active_order_id', '', 'offer_token', '')
   redis.call('HINCRBY', KEYS[1], 'state_version', 1)
@@ -239,19 +236,9 @@ return 0
 
 司机锁定成功后要原子抢订单，订单已被抢走则带 token 回滚司机状态，避免空锁。误杀发生在回滚与新邀约交错时：司机 D1 抢订单 O1 预锁，状态处于 `GRABBING` 或 `OFFERING`，`grab_token = G1`；O1 被抢走准备回滚时，派单引擎把 O2 派给 D1，写入 `order_id = O2`、`offer_token = T2`。回滚若只执行 `SET status = IDLE` 或删除锁，就会误杀 O2。
 
-每次锁定生成唯一 token，与 `order_id`、`state_version` 绑定；回滚必须全量匹配，不匹配直接跳过。抢单失败后在同步路径立即执行 Lua 或 CAS 条件回滚，条件为 `status IN ('GRABBING','OFFERING') AND active_order_id = O1 AND token = G1`，成功才置 `IDLE` 并 `state_version + 1`，不要等 TTL 自然过期。抢单预锁设 3 到 5 秒短 TTL，防进程崩溃后司机永久卡在 `GRABBING`；同步回滚失败时投递带 `order_id` 与 token 的补偿事件重试，消费端同样做原子条件校验。司机 App 重连后主动拉取服务端权威状态。
+每次锁定生成唯一 token，与 `order_id`、`state_version` 绑定；回滚必须全量匹配，不匹配直接跳过。抢单失败后在同步路径立即执行 Lua 或 CAS 条件回滚，条件为 `status IN ('GRABBING','OFFERING') AND active_order_id = O1 AND offer_token = G1 AND state_version = 期望版本`，成功才置 `IDLE` 并 `state_version + 1`，不要等 TTL 自然过期。抢单预锁设 3 到 5 秒短 TTL，防进程崩溃后司机永久卡在 `GRABBING`；同步回滚失败时投递带 `order_id` 与 token 的补偿事件重试，消费端同样做原子条件校验。司机 App 重连后主动拉取服务端权威状态。
 
-```mermaid
-flowchart TD
-  A["D1 抢 O1 预锁完成"] --> B{"订单 O1 抢占结果"}
-  B -->|成功| C["司机状态转 ACCEPTED"]
-  B -->|失败| D["O1 被抢走 需要回滚"]
-  D --> E{"回滚时状态仍为 O1 与 G1"}
-  E -->|是| F["条件更新回 IDLE 版本加一"]
-  E -->|否| G["跳过 不碰新邀约 O2"]
-  F --> H["失败则投递补偿事件 带 token 重试"]
-  G --> H
-```
+![安全释放与回滚：状态、订单、token、版本与过期时间全匹配，旧释放不误杀新单](figs/22-safe-release.svg)
 
 ### 先锁司机与先抢订单
 
@@ -291,25 +278,15 @@ flowchart TD
 
 演进从关系库范围查询起步，数据增长后引入 Geohash 加 9 宫格；上报频率上升后把最新位置放进内存索引或 Redis GEO；第一次出现一车多单时建立状态机与原子锁定；规模扩张后按城市或网格分片；体验要求提高时引入多分辨率索引与预测。L3 的触发条件很具体：第一次出现一车多单。在那之前先查再改可能够用，在那之后任何不原子的写法都是定时炸弹。
 
-![派单事故：位置可以旧，归属一次都不能错](figs/22-incident-layers.svg)
-
-![位置接入与附近检索：防倒退、9 宫格与逐圈扩圈](figs/22-write-geohash.svg)
+![派单系统从 L0 到 L5 的演进路线](figs/22-evolution-roadmap.svg)
 
 量化阈值写成五条：单分片位置写入 QPS 超过额定 70% 时扩分片或细化网格；附近检索 P99 超过 100ms 时查候选数与热点格；锁定冲突率持续高于 1% 时查抢单并发与重试；超时释放误杀或空锁出现一次即触发复盘；位置新鲜度 P99 超过 5 秒时检查长连接与上报间隔。阈值要在压测里校准，不能等事故后再拍数字。
-
-![派单主链路：检索缩小范围，原子锁定定归属](figs/22-dispatch-lock.svg)
-
-![司机状态机：只允许表内跃迁](figs/22-driver-state.svg)
 
 ### 十倍扩容的失效顺序
 
 规模放大十倍时，先坏的是位置写入与热点网格：处理延迟上升、单分片过载，用长连接批量、压缩与细化拆片应对；随后是派单引擎的尖峰排队，扩大邀约批次与限流退避；再往后是状态存储锁冲突、轨迹存储写入与推送积压。按订单量做容量规划会得到相反的顺序，位置上报 QPS 是订单量的几十倍，扩容压力主要来自那 66.6 万 QPS 的覆盖写。
 
-![安全释放与回滚：四条件全匹配，旧释放不误杀新单](figs/22-safe-release.svg)
-
 每波失效都要有监控指标与演练脚本：写入看上报 QPS、处理延迟与丢弃率；索引看活跃司机数与热点格大小；检索看 P99 与候选数；派单看成功率、接单时长与重复率；状态看冲突数、误杀数、幽灵数与轨迹缺口。重复派单与误杀新单属于一票否决指标，出现一次就要复盘。
-
-![派单系统从 L0 到 L5 的演进路线](figs/22-evolution-roadmap.svg)
 
 ### 验收与一页纸速查
 

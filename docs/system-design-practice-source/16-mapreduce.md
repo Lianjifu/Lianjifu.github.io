@@ -127,18 +127,10 @@ stateDiagram-v2
 
 Input Split 是逻辑切分，通常与 HDFS 或 GFS Block 对齐；每个 Split 由一个 Map 处理，调度尽量把计算放到数据所在节点。本地性分三级：同节点、同机架、跨机架。调度可以短暂等待本地槽位，等待上限要与 SLA 权衡；等待过久省下的网络流量可能换来更长的作业时间。小文件先合并再切分，避免 Map 数爆炸；gzip 等不可切分格式会让单个 Map 过长，应换成可切分格式，或者在入口先解压重写。
 
+![Input Split 与数据本地性：Split 对齐 Block、三级本地性与等待上限](figs/16-input-split-locality.svg)
+
 ### Map 与 Shuffle：环形缓冲、溢写排序
 
-```mermaid
-flowchart LR
-  MO["Map 输出 key value"] --> RING["环形缓冲区 达到阈值触发溢写"]
-  RING --> PART["按 hash key 取模分到 R 个分区"]
-  PART --> SORT["分区内按 key 排序"]
-  SORT --> COMB["可选 Combiner 局部预聚合"]
-  COMB --> SP["溢写为本地磁盘文件"]
-  SP --> MERGE["溢写过多时先合并成大文件"]
-  MERGE --> FETCH["Reduce 通过 HTTP 拉取所属分区"]
-```
 
 Map 读取分片记录，执行 `map(k1, v1)` 到 `list(k2, v2)`，输出先写内存缓冲区。缓冲区达到阈值后，溢写线程按分区号与 key 排序写出，可选的 Combiner 在落盘前做局部预聚合，减少后续网络传输。溢写产生的磁盘文件数影响 Reduce 拉取效率，Map 端在结束前把多个溢写合并，再等 Reduce 拉取。
 
@@ -146,23 +138,6 @@ Map 读取分片记录，执行 `map(k1, v1)` 到 `list(k2, v2)`，输出先写�
 
 ### Reduce：拉取、归并与输出
 
-```mermaid
-sequenceDiagram
-  participant R as Reduce 任务
-  participant M as Master
-  participant MP as Map 任务节点
-  participant O as 分布式文件系统
-  R->>M: 查询作业的 Map 输出位置
-  M-->>R: 返回分区对应的任务列表
-  R->>MP: 通过 HTTP 拉取所属分区
-  MP-->>R: 返回溢写文件数据
-  alt 拉取失败
-    R->>MP: 重试拉取 必要时请求重算 Map
-  end
-  R->>R: Merge Sort 归并并聚合相同 key
-  R->>R: 调用 reduce 函数生成输出
-  R->>O: 写入任务临时目录与校验摘要
-```
 
 Reduce 侧按分区拉取全部 Map 的输出，执行 Merge Sort 把相同 key 的 value 聚合成 `(k2, list(v2))`，调用 `reduce(k2, list(v2))` 生成 `list(k3, v3)`，写入分布式文件系统的临时路径。拉取阶段对网络最敏感，失败会触发重新拉取，源文件不可用或 Map 节点失联时由 Master 安排重算 Map。
 
@@ -173,6 +148,8 @@ Reduce 侧按分区拉取全部 Map 的输出，执行 Merge Sort 把相同 key 
 Partitioner 决定 key 去哪个 Reducer，必须与业务分组语义一致。默认用 `hash(key) % R`；热点 key 可以自定义分区打散，但打散后必须保证同组数据仍能聚合。Reducer 数量与分区数一致：过多产生小文件与调度开销，过少并行不足，长尾问题也被放大。
 
 Combiner 是 Map 端的迷你 Reduce，必须满足结合律与交换律。SUM、COUNT、MAX、MIN 可以直接用，AVG 要拆成 SUM 加 COUNT 再在 Reduce 端相除。Combiner 只减少网络与磁盘传输，不改变最终结果；不可交换的聚合或依赖全局顺序的逻辑不能交给 Combiner。中间结果压缩用 Snappy 或 LZ4，用 CPU 换 Shuffle 网络与磁盘；输出压缩按下游是否可读选择。
+
+![Partitioner 与 Combiner：hash 分区、自定义打散与预聚合边界](figs/16-combiner-partitioner.svg)
 
 ### 容错、重试与推测执行
 
@@ -209,6 +186,8 @@ output commit: write _temporary/task_attempt -> validate -> rename to output -> 
 
 倾斜的表现是 99% 的任务很快完成，少数任务卡在 99%，甚至出现 OOM、磁盘打满或超时，拖垮整个作业。排查分三步：先对比同阶段 Task 的最大耗时与中位数、均值，结合 Shuffle Read 与 Write、GC 与 Spill 大小，个别 Task 输入是均值几十上百倍即可锁定；再抽样统计 Top-K key，重点看 NULL、空串、默认值 0、-1、unknown 与头部热点 ID；最后区分 Map 端与 Reduce 端：Map 端来自切分不均、超大不可切分压缩文件与小文件过多，Reduce 端来自热点 key 哈希集中。
 
+![数据倾斜定位：先对比最大耗时与中位数，再抽样 Top-K key，最后区分 Map 端与 Reduce 端](figs/16-skew-diagnosis.svg)
+
 | 手段 | 原理 | 适用 | 代价 |
 |---|---|---|---|
 | 源头清洗 | 过滤 NULL 与无效 key | 默认值热点 | 需要改 SQL 或作业逻辑 |
@@ -220,7 +199,7 @@ output commit: write _temporary/task_attempt -> validate -> rename to output -> 
 
 加盐两阶段写成 `salted_key = key + "_" + rand(0, N-1)`，先按加盐 key 局部聚合，再去盐按原 key 全局聚合；只对 Top-K 热点 key 加盐，全量加盐会平白多出一轮 Shuffle。大表 Join 大表时把 key 分为热点与非热点：热点侧按 `0` 到 `M-1` 加盐打散，另一侧按 `0` 到 `M-1` 复制扩充后局部 Join，再 Union；非热点走常规哈希分区。M 必须控制，否则结果膨胀或 OOM。MapJoin 或广播把小表放进 Map 内存直接关联，省去按 Join key 的 Shuffle，从根源消除该 key 的 Reduce 倾斜；小表变大时要换回分区 Join。
 
-![数据倾斜：先定位，再决定源头清洗、加盐两阶段、广播 Join 或大表拆热点](figs/16-skew-handling.svg)
+![数据倾斜治理：按热点来源选择源头清洗、加盐两阶段、MapJoin 或大表拆热点](figs/16-skew-mitigation.svg)
 
 ### 引擎选型与经典题目
 

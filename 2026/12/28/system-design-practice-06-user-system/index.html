@@ -276,7 +276,7 @@
 <p><strong>权限缓存没有失效通道。</strong> 封禁、改密、角色变更只写了数据库，本地缓存靠 TTL 自然过期；TTL 设 30 分钟，越权就能持续 30 分钟，对身份系统这是安全事故而不是性能问题。</p>
 <p><strong>密码哈希混在业务线程池里算。</strong> 7000 QPS 的登录峰值，bcrypt cost 12 每次约 250ms，需要约 1750 核；哈希占用 Auth Service 的请求线程后，查用户状态这种轻请求也排不上队。</p>
 <pre><code class="language-text">业务请求数  &gt;&gt;  登录请求数    → 鉴权是读放大的主来源，20 万 : 7000 约 29 : 1
-一次登录的后端调用数  &gt;&gt;  1    → 登录是链路扇出最重的写路径，约 5 次后端调用
+一次登录的后端调用数  &gt;&gt;  1    → 登录是链路扇出最重的写路径，约 6 次后端调用
 账号的影响面  &gt;&gt;  单个账号     → 一次泄露波及全部业务，一次误封影响全部会话</code></pre>
 <p>六条原则由此立住：身份正确性优先于可用性；凭证用慢哈希；缓存是加速层，数据库是唯一真相源；唯一性必须在写入点原子保证；权限必须可失效；安全默认分级，高风险 fail-closed。</p>
 
@@ -292,14 +292,14 @@
       <tr><td>登录 QPS</td><td>1 亿 × 2 ÷ 86400</td><td>平均 2315，峰值 7000</td></tr>
       <tr><td>业务 API QPS</td><td>1 亿 × 20 ÷ 86400</td><td>平均 23148，峰值 20 万</td></tr>
       <tr><td>鉴权 QPS</td><td>每次业务请求一次</td><td>20 万</td></tr>
-      <tr><td>一次登录的后端调用</td><td>身份、用户、凭证、风控、写 refresh、写日志</td><td>约 5 次</td></tr>
-      <tr><td>登录的后端真实负载</td><td>7000 × 5</td><td>3.5 万次每秒</td></tr>
+      <tr><td>一次登录的后端调用</td><td>身份、用户、凭证、风控、写 refresh、写日志</td><td>约 6 次</td></tr>
+      <tr><td>登录的后端真实负载</td><td>7000 × 6</td><td>4.2 万次每秒</td></tr>
       <tr><td>一次鉴权的后端调用</td><td>本地验签 0，用户状态回源 0.05，权限点位回源 0.01</td><td>约 0.06 次</td></tr>
       <tr><td>鉴权的后端真实负载</td><td>20 万 × 0.06</td><td>1.2 万 QPS</td></tr>
       <tr><td>直连回源的后端负载</td><td>20 万 × 2</td><td>40 万 QPS，是优化后的 33 倍</td></tr>
   </tbody>
 </table>
-<p>直连回源 40 万 QPS 与优化后 1.2 万 QPS 差 33 倍，指的是后端负载的差距；20 万请求与 1.2 万后端调用之间约 17 倍，才是请求到后端的读放大。本地验签与 L1/L2 让 94% 的鉴权在进程内完成，平均每请求只产生 0.06 次后端调用；登录路径是另一笔账，7000 QPS 乘 5 次调用，后端真实负载 3.5 万次每秒。</p>
+<p>直连回源 40 万 QPS 与优化后 1.2 万 QPS 差 33 倍，指的是后端负载的差距；20 万请求与 1.2 万后端调用之间约 17 倍，才是请求到后端的读放大。本地验签与 L1/L2 让 94% 的鉴权在进程内完成，平均每请求只产生 0.06 次后端调用；登录路径是另一笔账，7000 QPS 乘 6 次调用，后端真实负载 4.2 万次每秒。</p>
 
 <h3 id="sdp-06-2-3-密码哈希成本与登录预算">2.3 密码哈希成本与登录预算</h3>
 
@@ -362,7 +362,7 @@
 </table>
 <p>对外接口统一走用户服务，业务方不直连 <code>users</code> 表；读他人公开资料只返回公开字段，敏感字段按字段级权限在服务端裁剪。</p>
 
-<h3 id="sdp-06-3-2-登录时序与-300ms-预算">3.2 登录时序与 300ms 预算</h3>
+<h3 id="sdp-06-3-2-登录链路时序">3.2 登录链路时序</h3>
 
 <div class="mermaid">sequenceDiagram
   participant C as 客户端
@@ -381,16 +381,19 @@
   R--&gt;&gt;A: 风险等级
   A--&gt;&gt;C: access 15 分钟 加 refresh 30 天
   A-&gt;&gt;D: 异步写登录日志</div>
+
+<h3 id="sdp-06-3-3-登录预算拆分与-hash-worker">3.3 登录预算拆分与 Hash Worker</h3>
+
 <figure class="sdp-figure"><img src="/images/system-design-practice/06-login-latency-budget.svg" alt="登录 300ms 预算：六段分别计时，密码哈希在独立队列，总预算约 140ms，余量约 160ms" loading="lazy"><figcaption>登录 300ms 预算：六段分别计时，密码哈希在独立队列，总预算约 140ms，余量约 160ms</figcaption></figure>
 <p>300ms SLO 不靠压缩单段耗时，靠把六段预算分开：网关与 TLS、限流与风控、身份状态查询、密码哈希、Token 签发、refresh 与日志各自计时，每段超时上限大于等于预算。按 bcrypt cost 10 计，六段合计 140ms，留出 160ms 余量；Hash Worker 独立排队，队列上限 100ms，避免哈希占满业务请求线程。</p>
 <p>登录时 Auth 先按 HMAC 索引查身份表拿到 <code>user_id</code>，再查用户状态，冻结、封禁、已注销直接拒绝；密码交给 Hash Worker，队列上限 100ms；风险评分判断新设备、异地、异常时间，中高风险要求 MFA；签发生成 15 分钟 access 与 30 天 refresh，refresh 存 Redis 并绑定设备与 family；登录日志异步写，失败转本地缓冲。</p>
 
-<h3 id="sdp-06-3-3-鉴权链路-本地验签与两级缓存">3.3 鉴权链路：本地验签与两级缓存</h3>
+<h3 id="sdp-06-3-4-鉴权链路-本地验签与两级缓存">3.4 鉴权链路：本地验签与两级缓存</h3>
 
 <p>业务请求占 20 万 QPS，鉴权链路必须比登录短得多。请求进入业务进程后先在本地验证 JWT 签名与过期时间，再从 L1 本地缓存、L2 Redis 读取用户状态与权限点位；只有缓存未命中或版本号落后时才回源用户服务与权限服务。</p>
 <p>本地验签 0.5ms，用户状态缓存读 1ms，权限点位缓存读 2ms，合计约 4ms，目标 P99 小于 20ms。权限与封禁状态每次都要对照 <code>perm_version</code>、<code>status</code> 的本地缓存版本；读不到缓存或版本落后只代表不知道，敏感操作必须按不允许处理，鉴权超时走 fail-closed。缓存 key 必须带版本号，版本号用自增整数，广播只是加速，TTL 小于等于 5 秒才是兜底；这样既能做到 94% 本地完成，也能在权限变更 5 秒内生效。</p>
 
-<h3 id="sdp-06-3-4-风控分级与注册链路">3.4 风控分级与注册链路</h3>
+<h3 id="sdp-06-3-5-风控分级与注册链路">3.5 风控分级与注册链路</h3>
 
 <p>登录失败按账号、IP、设备三个维度同时计数。只按账号会被撞库绕过，一个 IP 试一万个账号；只按 IP 会被分布式慢速爆破绕过。失败提示必须模糊，注册接口不能回显「该手机号已存在」，否则接口本身成了账号枚举器。</p>
 <table>
@@ -414,7 +417,7 @@
 <h3 id="sdp-06-4-1-事实源-表结构与加密">4.1 事实源、表结构与加密</h3>
 
 <p>用户系统的事实源只有数据库里的几类核心表。<strong>用户主表</strong>、<strong>登录凭证</strong>、<strong>身份表</strong>（手机号与邮箱）、<strong>用户资料</strong>、<strong>第三方绑定</strong>、<strong>角色与权限</strong>都以 MySQL 为事实源：身份表唯一键是 <code>(provider, identifier_h)</code>，第三方绑定用 <code>(provider, open_id)</code> 唯一；登录日志落日志或数仓，按审计要求保留。</p>
-<p><strong>权限版本号</strong>、<strong>会话</strong>、<strong>Token 黑名单</strong>、<strong>资料缓存</strong>、<strong>唯一性预占</strong>以及 Redis 或本地缓存里的其他副本都是投影，可以丢、可以重建、可以短暂不一致。Refresh Token 如果只存 Redis 就是可撤销投影，需要跨机房持久化时落 MySQL 作为事实源，两套存储只能选一个写入点。</p>
+<p>Redis 里的<strong>权限版本缓存</strong>、<strong>会话</strong>、<strong>Token 黑名单</strong>、<strong>资料缓存</strong>、<strong>唯一性预占</strong>以及本地缓存里的其他副本都是投影，可以丢、可以重建、可以短暂不一致。Refresh Token 如果只存 Redis 就是可撤销投影，需要跨机房持久化时落 MySQL 作为事实源，两套存储只能选一个写入点。</p>
 <p>用户表的 <code>status</code> 是账号生命周期的唯一真相，所有会话与鉴权都要读它；<code>perm_version</code> 必须存在用户表，权限变更的持久化记录放事实源，Redis 只是加速。手机号不存明文，<code>identifier</code> 存 HMAC，<code>identifier_h</code> 用于唯一索引与等值查询，展示用 KMS 加密的密文列单独存，数据库被拖库时攻击者拿不到可直接使用的手机号清单。</p>
 <pre><code class="language-text">CREATE TABLE users (
   user_id       BIGINT PRIMARY KEY,
@@ -456,7 +459,28 @@ CREATE TABLE user_identities (
 <p>基因法与预占服务不能共用同一个故障域，两者同时失效时没有任何一层能拦住重复账号，所以必须有注册量异常告警作为最后一道探测。两者各自解决一件事：基因法解决路由并让唯一索引有效，唯一性服务解决并发。</p>
 <p>全局 ID 的候选各有依赖：数据库自增有序但只适合单库；号段模式每次取一批 ID 缓存在本地，数据库压力小且 ID 有序，适合分库分表；Snowflake 近似有序但依赖时钟，回拨时等待、报错或用备用位；Redis INCR 适合计数型；UUID 不要求有序时可用。</p>
 
-<h3 id="sdp-06-4-3-接口契约与账号生命周期">4.3 接口契约与账号生命周期</h3>
+<h3 id="sdp-06-4-3-注册预占与并发提交时序">4.3 注册预占与并发提交时序</h3>
+
+<div class="mermaid">sequenceDiagram
+  participant C as 客户端
+  participant U as 唯一性服务
+  participant R as Redis
+  participant D as MySQL 分片
+  C-&gt;&gt;U: 提交手机号注册
+  U-&gt;&gt;U: HMAC 后计算基因分片
+  U-&gt;&gt;R: SETNX uid:provider:hmac，TTL 5 分钟
+  alt 预占成功
+    R--&gt;&gt;U: 占位成功
+    U-&gt;&gt;D: 在该分片插入用户记录
+    D--&gt;&gt;U: 唯一索引通过或冲突
+    U-&gt;&gt;R: 提交成功或失败后释放占位
+    U--&gt;&gt;C: 返回注册结果
+  else 已有预占
+    R--&gt;&gt;U: 占位失败
+    U--&gt;&gt;C: 返回注册进行中或稍后重试
+  end</div>
+
+<h3 id="sdp-06-4-4-接口契约与账号生命周期">4.4 接口契约与账号生命周期</h3>
 
 <p>核心 API 收敛成九组：注册、登录、刷新、登出、MFA 校验、读当前用户、改当前用户、读他人公开资料、下线某端会话。写接口都要幂等，登录接口不幂等但必须限流；读他人公开资料只返回公开字段，敏感字段按字段级权限在服务端裁剪。</p>
 <p>账号生命周期用 <code>users.status</code> 做唯一真相：</p>
@@ -483,29 +507,50 @@ CREATE TABLE user_identities (
 <figure class="sdp-figure"><img src="/images/system-design-practice/06-session-token-revocation.svg" alt="会话与 Token 撤销：access 15 分钟本地验签，refresh 30 天轮换并检测 family 重放，五种撤销手段按生效时延选择" loading="lazy"><figcaption>会话与 Token 撤销：access 15 分钟本地验签，refresh 30 天轮换并检测 family 重放，五种撤销手段按生效时延选择</figcaption></figure>
 <p>JWT 撤销有三种解法，成本递增：靠 access 的 15 分钟 TTL 自然过期，零成本但延迟生效；jti 黑名单需要存储，TTL 等于剩余有效期；<code>token_version</code> 全端失效，一次自增全部作废，每次校验多读一个 key。选哪种取决于多久内必须踢下线，与具体技术无关。登出与强制下线有五种手段：Session 删除 <code>sess:{id}</code> 立即生效；JWT 单端加黑名单；JWT 全端自增 <code>token_version</code>；refresh 吊销并标记 family 失效；强制冻结变更账号状态并撤销全部会话，5 秒内生效。</p>
 
-<h3 id="sdp-06-5-2-权限模型与秒级失效">5.2 权限模型与秒级失效</h3>
+<h3 id="sdp-06-5-2-refresh-轮换与重放检测">5.2 Refresh 轮换与重放检测</h3>
+
+<div class="mermaid">sequenceDiagram
+  participant C as 客户端
+  participant A as Auth Service
+  participant R as Redis refresh 存储
+  participant U as 用户与审计
+  C-&gt;&gt;A: 登录成功
+  A-&gt;&gt;R: 写入 refresh 与 family，绑定设备
+  A--&gt;&gt;C: 返回 access 15 分钟与 refresh 30 天
+  C-&gt;&gt;A: 用 refresh 换新 access
+  A-&gt;&gt;R: 校验当前 refresh 并标记已使用
+  alt 仍在有效期内且首次使用
+    A-&gt;&gt;R: 轮换出新 refresh，同一 family
+    A--&gt;&gt;C: 返回新 access 与新 refresh
+  else 旧 refresh 再次出现
+    A-&gt;&gt;R: 吊销整个 token family
+    A-&gt;&gt;U: 记录重放事件并撤销全部会话
+    A--&gt;&gt;C: 拒绝并提示重新登录
+  end</div>
+
+<h3 id="sdp-06-5-3-权限模型与秒级失效">5.3 权限模型与秒级失效</h3>
 
 <p>权限模型按决策依据选。RBAC 用角色到权限点的映射，简单、可复用、易审计，适合后台管理与通用业务，缺点是角色爆炸、粒度粗；ABAC 用用户属性、资源属性与环境做策略，灵活、贴合真实规则，但策略复杂、难调试，适合金融、风控与内容分级；ReBAC 用关系做推导，天然表达社交与组织，但需要图查询、关系变化频繁，适合社交、协作与文档共享。</p>
 <p>权限点编码用 <code>resource:action</code>，例如 <code>article:edit</code>、<code>order:refund</code>、<code>user:ban</code>。用户实际拥有的权限等于直接授予、角色映射与关系推导的并集。调用链是业务服务携带用户身份、资源与动作询问权限服务，PDP 决策，PAP 取策略，返回允许、拒绝或需要额外条件。</p>
 <p>资源级鉴权必须做两次判断：这个角色能不能做这件事，这个资源是不是他的。只查权限点是常见漏洞，「有 <code>article:edit</code> 权限」不等于「能编辑这篇文章」，前者是能力，后者是归属，两者必须同时成立。</p>
 <figure class="sdp-figure"><img src="/images/system-design-practice/06-permission-invalidation.svg" alt="权限判定与秒级失效：权限点加资源归属双校验，变更写库后自增版本号、广播失效，TTL 5 秒兜底" loading="lazy"><figcaption>权限判定与秒级失效：权限点加资源归属双校验，变更写库后自增版本号、广播失效，TTL 5 秒兜底</figcaption></figure>
-<p>权限变更 5 秒生效靠一套组合：先写数据库，再自增 Redis 里的 <code>perm_version</code>，广播消息让各节点删除本地缓存，缓存 key 带版本号，读到旧版本强制回源，节点没收到广播就靠 TTL 小于等于 5 秒兜底。三条铁律：key 必须带版本；版本号用自增整数，不用时间戳；广播是加速手段，TTL 是兜底手段，不能只靠广播。</p>
+<p>权限变更 5 秒生效靠一套组合：先在数据库事务里写权限变更并自增用户表的 <code>perm_version</code>；提交后刷新 Redis 里的版本缓存并广播消息，让各节点删除本地缓存；缓存 key 带版本号，读到旧版本强制回源；节点没收到广播就靠 TTL 小于等于 5 秒兜底。三条铁律：key 必须带版本；版本号用自增整数，不用时间戳；广播是加速手段，TTL 是兜底手段，不能只靠广播。</p>
 
-<h3 id="sdp-06-5-3-密码-凭证与-hash-worker">5.3 密码、凭证与 Hash Worker</h3>
+<h3 id="sdp-06-5-4-密码-凭证与-hash-worker">5.4 密码、凭证与 Hash Worker</h3>
 
 <p>凭证存储有几条硬规则：用 bcrypt cost 10 到 12 或 argon2id；每用户独立随机盐，嵌在 hash 串里；pepper 放 KMS，不落库、不进配置；比较用恒定时间防时序攻击；强度策略以长度优先，叠加弱密码库；注册与改密时比对泄露库；重置令牌一次性、短有效期、绑定设备。绝不使用 MD5、SHA1、明文或可逆加密存密码。密码只走 HTTPS，绝不进日志、链路追踪 attributes 或异常堆栈。</p>
 <p>生产做法固定为独立 Hash Worker 集群加令牌桶排队削峰，按实测硬件定 cost，不照抄推荐值；cost 随硬件提升定期上调，代价是全量重算，用基准测试替代「每 N 天改一次」这类拍脑袋策略。把算力密集步骤从在线请求路径上剥离，扩容业务服务时不必同时扩哈希算力。队列等待上限 100ms，超过上限直接拒绝或要求验证码后再试。</p>
 
-<h3 id="sdp-06-5-4-缓存模式-三防与权限失效">5.4 缓存模式、三防与权限失效</h3>
+<h3 id="sdp-06-5-5-缓存模式-三防与权限失效">5.5 缓存模式、三防与权限失效</h3>
 
 <p>缓存模式以 Cache Aside 为主线：先读缓存，miss 读库回填；更新数据库后删缓存，下次读时回填。删缓存而不是更新缓存，是因为并发写下更新缓存可能旧值覆盖新值，删缓存是惰性的，也避免为聚合结果做昂贵更新。Read Through 让缓存层代理读库，Write Through 写缓存并同步写库，一致性好但写延迟高，Write Behind 写缓存即返回、异步批量写库，写快但可能丢数据，Refresh Ahead 异步提前刷新热点，用来降低击穿。</p>
 <p>Cache Aside 的写路径是更新数据库、删除缓存、下次读时回填。延迟双删只能降低脏读概率，延迟是拍脑袋的，进程在删缓存与更新数据库之间崩溃时两次删除都不执行；更可控的方案是版本号、binlog 订阅、关键读走主库。资料读写推荐 Cache Aside 加版本号加广播失效 L1；权限与会话这类错了会出安全事故的数据，宁可多花一次 Redis 往返。</p>
 <p>多级缓存顺序是本地 L1、Redis L2、数据库，更新时通过消息广播失效 L1，L1 的 TTL 短于 L2。无法保证所有节点同时失效，接受秒级延迟，这是架构选择。资料读回填 TTL 5 到 10 分钟加随机抖动，写的顺序是更新数据库并带版本号、删除缓存、广播失效本地缓存、异步写审计。</p>
 <p>缓存三防各管一种死法：穿透查的是不存在的数据，每次打库，用布隆过滤器、空值缓存与短 TTL；击穿是热点 key 过期瞬间大量请求回源，用互斥锁重建、逻辑过期加异步刷新；雪崩是大量 key 同时过期或缓存宕机，用随机 TTL、多级缓存、熔断降级与集群高可用。</p>
-<p>用户系统有两点特殊：空值缓存必须有 TTL，注册判断手机号是否已注册，不存在就返回未注册，这个查询会被批量枚举打穿，布隆过滤器加短 TTL 空值是必备；大 key 与热 key 多出现在大 V 粉丝列表与热门榜单，Redis 单线程会被拖住，需要拆 key 或本地缓存。主数据与凭证用 MySQL 获取事务、唯一约束与复杂查询，会话、预占、权限版本号、资料缓存用 Redis，登录日志与画像用数仓或列存，搜索用 Elasticsearch 只作索引，不作真相源。</p>
+<p>用户系统有两点特殊：空值缓存必须有 TTL，注册判断手机号是否已注册，不存在就返回未注册，这个查询会被批量枚举打穿，布隆过滤器加短 TTL 空值是必备；大 key 与热 key 多出现在大 V 粉丝列表与热门榜单，Redis 单线程会被拖住，需要拆 key 或本地缓存。主数据与凭证用 MySQL 获取事务、唯一约束与复杂查询；权限版本号的持久记录在用户表，会话、预占、权限版本缓存与资料缓存用 Redis；登录日志与画像用数仓或列存，搜索用 Elasticsearch 只作索引，不作真相源。</p>
 <p>一致性分层不能一句最终一致带过：密码与凭证绝不缓存，只存 hash，校验走数据库；权限与封禁状态要求秒级强一致，用版本号、广播失效加短 TTL；用户资料可以最终一致，Cache Aside 加删缓存；在线状态最弱，Redis 为准，丢了也能重建。</p>
 
-<h3 id="sdp-06-5-5-降级-故障矩阵与安全护栏">5.5 降级、故障矩阵与安全护栏</h3>
+<h3 id="sdp-06-5-6-降级-故障矩阵与安全护栏">5.6 降级、故障矩阵与安全护栏</h3>
 
 <table>
   <thead>

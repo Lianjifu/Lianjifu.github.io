@@ -282,6 +282,7 @@
 </table>
 <p>峰值下行 28 万 QPS 与发送侧 9.3 万 QPS 差着一个扩散倍数，同一份消息在群聊里会被复制给多个在线设备。十万人群若全部按写扩散处理，存储与推送成本都随成员数线性上升，单次公告就足以打满下行链路；改读扩散后，存储只保留一份，下行压力退回到在线成员数。</p>
 <p>热存 12TB、冷存 2 年、连接内存 60GB、未读位点 16GB，这些数字都不大，真正先撞墙的是连接数与突发下行。容量规划因此把单网关连接上限、心跳频率、下行带宽与补拉吞吐作为一级指标，把消息条数放在后面。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-connection-fanout.svg" alt="聊天容量账：先算连接与扩散，再算消息存储" loading="lazy"><figcaption>聊天容量账：先算连接与扩散，再算消息存储</figcaption></figure>
 
 <h3 id="sdp-19-2-3-第一版的四个假设">2.3 第一版的四个假设</h3>
 
@@ -325,31 +326,16 @@
 <h3 id="sdp-19-3-2-发送链路与两段-ack">3.2 发送链路与两段 ack</h3>
 
 <p>一次发送要经过入口鉴权限流、消息服务幂等检查、按会话分配 seq、写分片存储、返回服务端 ack，之后才投递事件给推送服务。两段 ack 必须分清：服务端 ack 表示消息已经持久化，发送方只有收到它才算成功；接收方 ack 表示消息已经送达设备，离线时由补拉接手。</p>
-<div class="mermaid">sequenceDiagram
-  participant U as 发送端
-  participant G as 长连接网关
-  participant M as 消息服务
-  participant DB as 消息存储
-  participant P as 推送服务
-  participant R as 接收端
-  U-&gt;&gt;G: 发送消息 携带 client_msg_id
-  G-&gt;&gt;M: 鉴权限流后转发
-  M-&gt;&gt;M: 幂等检查并分配会话 seq
-  M-&gt;&gt;DB: 持久化消息
-  DB--&gt;&gt;M: 写入成功
-  M--&gt;&gt;U: 服务端 ack 已持久化
-  M-&gt;&gt;P: 投递事件
-  P-&gt;&gt;G: 查路由并在线推送
-  G-&gt;&gt;R: 下发消息
-  R--&gt;&gt;P: 接收端 ack
-  R--&gt;&gt;U: 位点更新</div>
 <p>发送失败重试必须携带同一个 <code>client_msg_id</code>，服务端命中唯一索引时返回首次落库的结果与 seq，不再分配新 seq；缺失 <code>client_msg_id</code> 的请求直接拒绝。存储写入慢时宁可让 ack 变慢或失败重试，也不能先回成功再补写；推送服务拥塞时，事件积压或转离线补拉，绝不阻塞发送主链路。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-write-ack-path.svg" alt="发送主链路：先落盘再 ack，推送失败转补拉" loading="lazy"><figcaption>发送主链路：先落盘再 ack，推送失败转补拉</figcaption></figure>
 
 <h3 id="sdp-19-3-3-会话内定序与长连接网关">3.3 会话内定序与长连接网关</h3>
 
 <p>顺序只需要在会话内保证。按 <code>conversation_id</code> 分区，同一会话路由到固定分片，单分片内串行或分段锁分配 seq；客户端按 seq 排序渲染，丢弃小于 <code>last_seq</code> 的重复项，发现缺口触发区间补拉。全局顺序既无必要也很难做到，需要全局时间线时另建索引，不把成本压到发送链路。</p>
 <p>网关维护 <code>user_id</code> 到连接的映射，负责握手鉴权、心跳保活与连接限流。握手校验 token 版本，单用户与单 IP 都设连接上限；优雅下线先摘流量再断开连接并提示重连；心跳用 Ping 与 Pong，连续超时判定断线并清理连接，重连携带 <code>last_sync_seq</code>。弱网或切后台不立即判离线，保留离线宽限期，避免状态抖动。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-gateway-reconnect.svg" alt="长连接网关：握手校验、心跳保活、优雅下线与重连补拉" loading="lazy"><figcaption>长连接网关：握手校验、心跳保活、优雅下线与重连补拉</figcaption></figure>
 <p>每台设备有独立 <code>device_id</code> 与同步位点，上线后按 <code>last_sync_seq + 1</code> 到会话最大 seq 拉取缺失区间，本地按 seq 去重排序。多端登录时消息按用户维度分发到所有活跃设备，已读回执以会话、用户、seq 三元组表示，只上报位点，旧回执到达时直接忽略，防止手机与电脑来回拉扯未读状态。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-seq-device-sync.svg" alt="会话内 seq 与每设备同步位点：缺口补拉，已读只前移" loading="lazy"><figcaption>会话内 seq 与每设备同步位点：缺口补拉，已读只前移</figcaption></figure>
 
 <h2 id="sdp-19-4-数据模型与接口-按访问模式拆存储与契约">4. 数据模型与接口：按访问模式拆存储与契约</h2>
 
@@ -376,27 +362,13 @@
 
 <p>Channel 是群聊与房间的统一抽象，维护成员列表、路由与最后序号。成员表与消息表按 <code>channel_id</code> 分片，成员变更做分片广播并刷新路由缓存；分片键保证同频道消息有序，跨频道没有顺序要求。小群写扩散，每个成员一份收件箱；大群读扩散，消息只存频道一份，只推在线成员，离线成员按需增量拉取。</p>
 <p>阈值按成员数、活跃度与当前下行水位共同调整，僵尸成员多的群读扩散更省。五十人以下的小群写入放大有限、读延迟最低，默认写扩散；超过阈值后转读扩散并只推在线。大群读扩散让扩散倍数从成员总数回落到在线成员数，是峰值带宽最直接的止损手段。</p>
-<div class="mermaid">flowchart TD
-  A["群消息写入"] --&gt; B["按 channel_id 定位分片"]
-  B --&gt; C["写频道消息表并分配 seq"]
-  C --&gt; D["查询在线成员"]
-  D --&gt; E["在线成员批量推送"]
-  D --&gt; F["离线成员记录同步位点"]
-  F --&gt; G["重新上线按 seq 增量拉取"]
-  E --&gt; H["网关按连接批量下发"]</div>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-group-write-diffusion.svg" alt="小群写扩散：消息复制进每个成员收件箱" loading="lazy"><figcaption>小群写扩散：消息复制进每个成员收件箱</figcaption></figure>
 <p>群发链路按频道分片串行落库，再按成员是否在线分流。在线成员走批量推送，离线成员不复制消息，只保留可拉取的位点。一次万人群公告在存储里只有一份，写放大停在频道粒度；下发侧压力取决于在线成员数，与群总人数解耦。推送批次要控制大小与节奏，避免把一次群发拆成几千条独立请求同时打向网关。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-group-read-diffusion.svg" alt="大群读扩散：频道只存一份，只推在线，离线按 seq 补拉" loading="lazy"><figcaption>大群读扩散：频道只存一份，只推在线，离线按 seq 补拉</figcaption></figure>
 
 <h3 id="sdp-19-4-3-幂等-接口契约与多端同步">4.3 幂等、接口契约与多端同步</h3>
 
 <p>核心接口收敛为五个：发送消息、按 seq 增量拉取、客户端确认收到、上报已读位点、建立长连接。发送接口接收 <code>conversation_id</code>、<code>client_msg_id</code>、消息体与类型，发送者身份由服务端写入，不信任客户端传来的身份字段。重复的 <code>client_msg_id</code> 返回首次落库的结果与 seq；拉取接口返回 seq 连续区间内的消息与 <code>max_seq</code>，发现缺口由客户端触发区间补拉。</p>
-<div class="mermaid">flowchart TD
-  A["设备上线或重连"] --&gt; B["携带 last_sync_seq"]
-  B --&gt; C["拉取 max_seq 与缺失区间"]
-  C --&gt; D{"区间是否连续"}
-  D --&gt;|是| E["按 seq 排序并去重渲染"]
-  D --&gt;|否| F["分段补拉缺口区间"]
-  F --&gt; E
-  E --&gt; G["上报已读位点 单调前移"]</div>
 <p>消息体大小与发送频率在网关与消息服务双层限制；单会话 seq 严格递增，写入冲突或重复分配由唯一索引拦下。未读数按会话最大 seq 减 <code>last_read_seq</code> 计算，不逐条计数；@ 提醒走独立索引与更高推送优先级；免打扰会话照常累计未读，只抑制强提醒。已读回执只上报位点，群聊已读人数按位点聚合，开启回执功能也要限流。</p>
 <p>接口幂等口径覆盖整条异步链路：发送落库只认一次，扇出与推送以 <code>msg_id</code> 去重，客户端确认收到与位点更新单调前移，重复上报不会让位点倒退。任何一段缺少幂等，重复或丢失都会从那个缺口漏出来。</p>
 
@@ -449,6 +421,7 @@
   </tbody>
 </table>
 <p>群发限速、防刷屏与敏感内容处理的分工也要写清：高风险内容先审后发，普通消息先发后审并保留下架能力，审核服务故障时优先保证消息链路可用。风控在写路径同步做前置拦截，超时走旁路放行，不能把风控失败变成发送失败。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-degrade-matrix.svg" alt="降级矩阵：消息可靠性与会话内顺序不能降级" loading="lazy"><figcaption>降级矩阵：消息可靠性与会话内顺序不能降级</figcaption></figure>
 
 <h3 id="sdp-19-5-4-护栏-原因码与观测">5.4 护栏、原因码与观测</h3>
 
@@ -460,18 +433,13 @@
 <h3 id="sdp-19-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
 <p>演进从轮询拉取起步，出现实时需求后引入长轮询或 SSE；在线规模上升、轮询连接成本压不住时引入 WebSocket 网关；可靠性成为投诉来源时引入消息服务、持久化、ack 与去重；大群出现、下行带宽被群发打满时做读写扩散切换；平台化后补多端独立位点、在线状态与风控治理。L2 的触发条件是在线规模而不是消息量，连接数上来之后网关、路由与心跳才成为瓶颈，WebSocket 也才值得引入；L3 之后才有条件谈可靠投递，因为长连接稳定后持久化与 ack 的收益才能被用户感知。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-connection-fanout.svg" alt="聊天容量账：先算连接与扩散，再算消息存储" loading="lazy"><figcaption>聊天容量账：先算连接与扩散，再算消息存储</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-write-ack-path.svg" alt="发送主链路：先落盘再 ack，推送失败转补拉" loading="lazy"><figcaption>发送主链路：先落盘再 ack，推送失败转补拉</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/19-evolution-roadmap.svg" alt="演进路线：从轮询拉取到多端同步与风控治理" loading="lazy"><figcaption>演进路线：从轮询拉取到多端同步与风控治理</figcaption></figure>
 <p>量化阈值写成五条：单网关连接数超过额定 80% 时扩网关分区并限流；单会话峰值发送超过 200 条每秒时检查分片热点与群扩散策略；下行峰值 QPS 连续 5 分钟超过预算 70% 时收紧大群推送批次；MQ 或推送队列积压超过 30 秒时触发补拉兜底；重连速率超过正常在线数 5% 每秒时启用退避与区间合并。阈值在压测中校准，不等到事故现场再拍数字。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-seq-device-sync.svg" alt="会话内 seq 与每设备同步位点" loading="lazy"><figcaption>会话内 seq 与每设备同步位点</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-group-diffusion.svg" alt="群聊扩散：小群写扩散，大群读扩散只推在线" loading="lazy"><figcaption>群聊扩散：小群写扩散，大群读扩散只推在线</figcaption></figure>
 
 <h3 id="sdp-19-6-2-十倍扩容失效顺序">6.2 十倍扩容失效顺序</h3>
 
 <p>连接与流量同时涨十倍时，失效顺序与容量规划顺序一致：先坏网关连接，单节点 50 万连接的内存与心跳报文顶到上限，建连失败和心跳超时同时增多；再坏下行带宽与推送队列，群发扩散把下行峰值推到预算之外，推送超时又引发补拉；然后坏在消息分片热点，热门会话的 seq 分配与写入排队；最后才是冷存、状态服务与补拉服务。按消息条数做扩容会得到相反的顺序，重连风暴与在线连接的放大倍数都高于消息条数。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-degrade-matrix.svg" alt="降级矩阵：消息可靠性与会话内顺序不能降级" loading="lazy"><figcaption>降级矩阵：消息可靠性与会话内顺序不能降级</figcaption></figure>
 <p>每类失效都要有对应的监控指标与演练脚本。网关看连接数、心跳超时与内存水位；推送看队列积压、下行 QPS 与失败率；消息看 ack P99、拒绝率与分片热点；同步看补拉量、补拉耗时与区间合并率；可靠性看重复消息数、丢失数与 seq 乱序数，其中丢失数与重复数必须恒为 0。只盯发送 QPS 不看网关与下行，会把问题推迟到群发或重连风暴爆发时。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/19-evolution-roadmap.svg" alt="演进路线：从轮询拉取到多端同步与风控治理" loading="lazy"><figcaption>演进路线：从轮询拉取到多端同步与风控治理</figcaption></figure>
 
 <h3 id="sdp-19-6-3-验收与一页纸速查">6.3 验收与一页纸速查</h3>
 

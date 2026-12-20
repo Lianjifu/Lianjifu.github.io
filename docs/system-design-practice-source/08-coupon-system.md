@@ -62,7 +62,7 @@ SLO 是几条硬线：超发数为 0，重复核销为 0，领取接口 P99 小�
 
 第一笔把 Redis 计数当成库存。第一版领取是 `GET` 库存、判断大于 0、`DECR`、异步插 `user_coupon`；`DECR` 原子，「读、判断、扣」三步不原子。两个请求在 0.2 毫秒内读到同一个库存值 1，都判断通过，各自扣一次，库存变成 -1，两张券都发出去了。5 万 QPS、16 段库存，单个热点段就有约 1.2 万 QPS，这样的窗口每晚都在发生。异步落库又放大问题：落库失败时库存回滚没有幂等键，重试一次多回滚一次；数据库没有 `(template_id, user_id)` 唯一索引，同一用户多端并发插进去两张；Redis 主从切换再丢一段计数，库存比真实值多出 1.8 万。Redis 扣的是预留份额，不是真实库存；没有数据库唯一约束与库存流水兜底，计数越准，超发越隐蔽。
 
-第二笔把「查订单有没有用过券」当成幂等。核销先 `SELECT count(*) FROM user_coupon WHERE order_id = ?`，等于 0 就 `UPDATE user_coupon SET status=3, order_id=? WHERE id=?`。两笔订单并发核销同一张券时，两个查询都返回 0，两个更新都成功，最后 `order_id` 被后写的那笔覆盖，前一笔订单也认为自己用了券，37 笔重复核销就是这么来的。查询不是锁，查询与更新之间只要插进一条订单，判断就失效；正确性必须落在 `WHERE id=? AND status=1` 上，影响行数为 0 就说明券已被用掉或状态不对。
+第二笔把「查订单有没有用过券」当成幂等。核销先 `SELECT count(*) FROM user_coupon WHERE order_id = ?`，等于 0 就 `UPDATE user_coupon SET status=3, order_id=? WHERE id=?`。两笔订单并发核销同一张券时，两个查询都返回 0，两个更新都成功，最后 `order_id` 被后写的那笔覆盖，前一笔订单也认为自己用了券，37 笔重复核销就是这么来的。查询不是锁，查询与更新之间只要插进一条订单，判断就失效；正确性必须落在 `WHERE id=? AND status=2` 上，影响行数为 0 就说明券已被用掉或状态不对。
 
 第三笔把叠加规则写死在业务代码里。平台券、店铺券、品类券的优先级与叠加顺序散落在订单服务、营销服务、退款服务三处 `if/else` 里，订单侧按元四舍五入分摊，退款侧按分重算，财务侧按商品行汇总。规则版本没有留痕，事后想回放「当时为什么这么算」都做不到；金额以元、分、四舍五入混用，同一个 199 元订单在三个服务里算出两个以上结果，差额累计到 2.7 万元。
 
@@ -175,6 +175,8 @@ sequenceDiagram
   end
 ```
 
+### 领取真相链路与对账重建
+
 ![领取真相链路：Redis 预扣只是投影，数据库事务写券、条件扣库存、写流水，并对账重建分段快照](figs/08-receive-truth-path.svg)
 
 幂等键是 `receive:{template_id}:{user_id}:{request_id}`，同一个 request_id 重试只生效一次；限领 1 张的模板用 `(template_id, user_id)` 唯一索引兜底；多张限领模板把唯一键扩展为 `(template_id, user_id, claim_seq)`，Lua 用 `HINCRBY` 计数而不是单个 `SISMEMBER` Set。请求幂等 key 带 300 秒 TTL，避免集合无限增长；热点模板库存拆 16 段，按用户哈希到段，单 key 争用降到十六分之一。
@@ -190,27 +192,6 @@ Redis Lua 成功只代表预扣成功；MQ 消费端在数据库事务里写 `us
 | 事务消息 | 半消息加本地事务加投递 | 可靠 | 实现复杂 |
 
 锁券与核销用 TCC：Try 把券置为 `LOCKED`，Confirm 置为 `USED`，Cancel 释放回 `RECEIVED`；TCC 要处理空回滚与悬挂，Cancel 先到、Try 后到时后到的 Try 必须被识别并拒绝，Confirm 重试必须幂等。退款用 Saga 加本地消息表，正向退券、反向补偿，中间态允许短暂可见，靠对账收敛。补偿必须幂等，跨服务链路里没有 2PC 的位置：券服务、订单服务、支付服务各自有数据库，2PC 的阻塞代价在 5 万 QPS 下不可接受。
-
-```mermaid
-sequenceDiagram
-  participant O as 订单服务
-  participant C as 券服务
-  participant P as 支付服务
-  participant M as 本地消息表
-  O->>C: Try 锁券 order_id
-  C->>C: 条件更新 RECEIVED 转 LOCKED 带 TTL
-  C-->>O: 锁定成功
-  O->>P: 发起支付
-  alt 支付成功
-    P->>C: Confirm 核销
-    C->>C: 条件更新 LOCKED 转 USED
-    C-->>P: 核销成功
-  else 支付失败或取消
-    P->>C: Cancel 释放
-    C->>C: 条件更新 LOCKED 回 RECEIVED
-    C->>M: 记录补偿与对账事件
-  end
-```
 
 ![锁定、核销与退款：TCC 管理 Try、Confirm、Cancel 与超时释放，Saga 管理退款退券与补偿](figs/08-redeem-refund-consistency.svg)
 
@@ -293,7 +274,7 @@ return stock - 1
 
 脚本执行完还要异步落库：消费端在 DB 事务里写 `user_coupon`、按事件里的 `segment_no` 执行 `coupon_stock` 条件扣减 `stock = stock - 1 WHERE stock >= 1`、写 `coupon_flow`，数据库的 `(template_id, user_id)` 唯一索引是最后一道防线。Redis 可能丢数据，Lua 成功不代表落库成功，落库成功也不代表核销成功；库存的真相始终在数据库。分段水位与库存快照纳入监控，定时对账；某段耗尽后按规则切段或按用户哈希重映射，热点模板把库存拆成 16 段，单 key 争用降到十六分之一。
 
-### 状态机、规则引擎与叠加剪枝
+### 券状态机与合法跃迁
 
 用户券的状态机只有几条合法跃迁，所有跃迁只能通过条件更新，禁止跨状态覆盖：
 
@@ -310,6 +291,8 @@ stateDiagram-v2
 
 `LOCKED` 必须带超时，订单取消或超时自动回到 `RECEIVED`；`REFUNDED` 是否可再次使用由活动规则决定，默认回到 `RECEIVED`。状态机的价值在于把「这张券现在能做什么」变成一条可校验的规则：`USED` 的券不能再 `LOCKED`，`EXPIRED` 的券不能再 `USED`，所有判断落在 `WHERE status=?` 上，不靠应用层先查再改。
 
+### 规则引擎与叠加剪枝
+
 规则引擎把适用范围建模成条件树，节点是 AND/OR 组合：金额门槛、品类、商品白名单、用户标签、时间窗、渠道。满 199 减 30 是金额门槛，仅限生鲜是品类节点，指定 SKU 是白名单，新人或会员等级是用户标签，20:00–24:00 是时间窗，仅限 App 是渠道节点。规则要版本化、可回放：同一订单的券计算必须能复现用了哪个版本的规则、命中了哪些节点、为什么拒绝另一张券；规则版本要写进用户券快照与分摊明细。
 
 ![规则引擎：条件树、规则版本快照、平台到商品的叠加顺序与组合剪枝](figs/08-rule-stack-version.svg)
@@ -325,10 +308,10 @@ stateDiagram-v2
 ```sql
 UPDATE user_coupon
 SET status = 3, order_id = ?, used_at = ?
-WHERE id = ? AND status = 1;
+WHERE id = ? AND status = 2;
 ```
 
-影响行数为 0，表示券已被核销或状态不对，读取现状返回，不报成功。同一张券只成功一次靠 `WHERE id = ? AND status = 1`；同一订单重试靠 `coupon_flow.biz_key = redeem:{user_coupon_id}:{order_id}` 唯一；一个订单可以叠平台券与店铺券，不能把 `order_id` 单独设为全局唯一。并发核销可再加 `user_coupon_id` 级分布式锁，锁只降低冲突，正确性仍靠条件更新。
+影响行数为 0，表示券已被核销或状态不对，读取现状返回，不报成功。同一张券只成功一次靠 `WHERE id = ? AND status = 2`；同一订单重试靠 `coupon_flow.biz_key = redeem:{user_coupon_id}:{order_id}` 唯一；一个订单可以叠平台券与店铺券，不能把 `order_id` 单独设为全局唯一。并发核销可再加 `user_coupon_id` 级分布式锁，锁只降低冲突，正确性仍靠条件更新。
 
 分摊口径固定在商品行，只有两行公式：
 
@@ -364,6 +347,8 @@ CREATE TABLE coupon_alloc_detail (
 ### 过期扫描、防刷与事件归因
 
 过期提醒与失效按过期日期分片：Redis ZSet `expire:{date}` 存券 ID，延迟消息或时间轮触发提醒，定时任务按日期分片扫描，避免全表扫描。1 亿存量除以 86400 秒平均扫描速率约 1157/s，这是分散扫描的日均值；实际按过期日 ZSet 与延迟消息分片，避免集中到期打满单任务。读取时惰性判断过期，避免扫描延迟导致过期券可用；定时任务按用户或模板拆分，单任务不扫全表；过期状态变更幂等，重复执行不产生副作用；提醒要有频控、退订与幂等，同一张券不能一天推三次。
+
+![过期扫描、对账与事件归因：惰性判断、ZSet 分片扫描、四本账、防刷三层与原因码](figs/08-reconciliation-expiry.svg)
 
 防刷分领前、领中、领后三层：领取前校验实名、设备指纹、限领、验证码、频次；领取中用活动级加用户级令牌桶，超限返回 429；领取后做团伙识别、异常核销、套现检测。三层各管一段，缺一层就留下一种攻击面。券码要足够长的随机码，加尝试次数限制与锁定，6 位数字码在 5 万 QPS 下几分钟就能被爆破一轮；风控命中直接拒绝并记录原因码，不要静默失败，否则用户只看到「领取失败」，客服也查不出原因。
 

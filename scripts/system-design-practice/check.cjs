@@ -6,7 +6,7 @@
  * 查五件事：
  *   1. 25 篇文章页齐全，外壳（标题、面包屑、目录、上一篇/下一篇）完整
  *   2. 源稿按两类文体各守六段结构：method（方法论）/ design（独立系统设计）
- *   3. Mermaid 图、表格、小节数量与篇幅在约定范围内
+ *   3. 图示、表格、小节数量与篇幅符合约束；图示数量按内容配置，不设固定配额
  *   4. 正文不出现跨篇编号引用、外部总纲说法与同系列链接
  *   5. 篇内 § 引用只指向本篇真实小节
  */
@@ -104,26 +104,25 @@ targets.forEach((chapter) => {
   });
   if (h3.length < 8 || h3.length > 26) errors.push(chapter.no + ' ### 小节 ' + h3.length + ' 个，应为 8–26 个');
 
-  /* 图表与篇幅 */
+  /* 图表与篇幅：图示数量由内容决定，不设固定配额 */
   const mermaid = [...text.matchAll(/```mermaid\n([\s\S]*?)```/g)].map((m) => m[1]);
-  const minFig = type === 'method' ? 1 : 3;
-  const maxFig = type === 'method' ? 4 : 6;
-  if (mermaid.length < minFig || mermaid.length > maxFig) {
-    errors.push(chapter.no + ' Mermaid 图 ' + mermaid.length + ' 张，应为 ' + minFig + '–' + maxFig + ' 张');
-  }
   mermaid.forEach((m, i) => {
     if (!m.trim()) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 图为空');
     if (/\b(style|classDef|class|click)\b/.test(m)) errors.push(chapter.no + ' 第 ' + (i + 1) + ' 张 Mermaid 不要写样式或点击指令');
   });
-  const figureRefs = [...text.matchAll(/^!\[[^\]]*\]\((figs\/[^)\s]+)\)\s*$/gm)].map((m) => m[1]);
+  const figureRefs = [...text.matchAll(/^!\[([^\]]*)\]\((figs\/[^)\s]+)\)\s*$/gm)].map((m) => ({ alt: m[1].trim(), src: m[2] }));
+  if (mermaid.length + figureRefs.length === 0) errors.push(chapter.no + ' 没有任何图示');
   if (figureRefs.length !== (text.match(/!\[[^\]]*\]\(/g) || []).length) {
     errors.push(chapter.no + ' 有插图未写成独立一行的 ![图注](figs/xxx.svg) 格式');
   }
   if (/!\[[^\]]*\]\((?!figs\/)/.test(text)) errors.push(chapter.no + ' 插图路径必须以 figs/ 开头');
-  figureRefs.forEach((src) => {
+  figureRefs.forEach(({ alt, src }) => {
+    if (!alt) errors.push(chapter.no + ' 插图缺少图注：' + src);
     const f = path.join(ROOT, 'images/system-design-practice', src.replace(/^figs\//, ''));
     if (!fs.existsSync(f)) errors.push(chapter.no + ' 缺 SVG 插图文件：' + src);
   });
+  const dupAlts = figureRefs.map(({ alt }) => alt).filter((v, i, a) => v && a.indexOf(v) !== i);
+  if (dupAlts.length) errors.push(chapter.no + ' 插图图注重复：' + [...new Set(dupAlts)].slice(0, 2).join('、'));
   const tableCount = lines.filter((l) => /^\|[^\n]+\|\s*$/.test(l) && !/^\|[\s:|-]+\|$/.test(l.trim())).length;
   const minTable = type === 'method' ? 2 : 2;
   if (tableCount < minTable) errors.push(chapter.no + ' 表格行 ' + tableCount + ' 行，至少需要 ' + minTable + ' 行');
@@ -201,21 +200,22 @@ targets.forEach((chapter) => {
   const book = body.match(/原书|系统设计知识点总纲|第\s*\d+\s*[篇章]/g);
   if (book) errors.push(chapter.no + ' 页面残留跨篇或总纲说法：' + [...new Set(book)].slice(0, 2).join('、'));
 
-  built.push({ chapter, html, body, type, mermaid: mermaid.length, plainLen });
+  built.push({ chapter, html, body, type, mermaid: mermaid.length, svg: figureRefs.length, plainLen });
 });
 
 const counts = built.reduce(
   (acc, b) => {
     acc[b.type] += 1;
     acc.figs += b.mermaid;
+    acc.svgs += b.svg || 0;
     acc.anchors += 1;
     return acc;
   },
-  { method: 0, design: 0, figs: 0, anchors: 0 }
+  { method: 0, design: 0, figs: 0, svgs: 0, anchors: 0 }
 );
 
 notes.push('方法论篇 ' + counts.method + ' 篇，独立系统设计篇 ' + counts.design + ' 篇');
-notes.push('Mermaid 图合计 ' + counts.figs + ' 张');
+notes.push('Mermaid 图合计 ' + counts.figs + ' 张，SVG 插图合计 ' + counts.svgs + ' 张');
 notes.push('源稿与页面外壳逐篇核对完成');
 
 notes.forEach((n) => console.log('  ' + n));

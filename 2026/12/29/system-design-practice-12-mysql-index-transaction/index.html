@@ -258,7 +258,7 @@
 <h3 id="sdp-12-2-1-页与三层-b-树的容量">2.1 页与三层 B+ 树的容量</h3>
 
 <p>表空间以 <code>.ibd</code> 文件存在，内部按段、区、页组织，一个区 1MB 等于 64 个 16KB 页，页是 IO 的基本单位。B+ 树的节点就是页：非叶子页只存键值与页号，扇出大、树矮；聚簇索引叶子存整行，二级索引叶子存索引列加主键。读一行时 InnoDB 读的是一页，改一行时写的也是一页，回表、覆盖索引与页分裂的账都从这里起算。</p>
-<p>按 8B 主键加 6B 指针算，一个非叶子页大约容纳 1170 个孩子。3 层 B+ 树约有 <code>1170² ≈ 137 万</code> 个叶子页；单页放 500B 的行约 32 行，叶子总容量约 <code>137 万 × 32 ≈ 4400 万</code> 行。5000 万行已经越过这条线，树高变成 4 层；根页常驻内存，点查沿根到叶子走 3 到 4 次页访问，目标是 P99 小于 10ms。把 3 层树当成 16 亿行容量会高估一个数量级，差出来的是一整层磁盘访问。</p>
+<p>按 8B 主键加 6B 指针算，一个非叶子页大约容纳 1170 个孩子。3 层 B+ 树约有 <code>1170² ≈ 137 万</code> 个叶子页；单页放 500B 的行约 32 行，叶子总容量约 <code>137 万 × 32 ≈ 4400 万</code> 行。5000 万行已经越过这条线，树高变成 4 层；根页常驻内存，点查沿根到叶子走 4 次页访问，根页命中缓冲池时热路径只剩 3 次磁盘页读取，目标是 P99 小于 10ms。把 3 层树当成 16 亿行容量会高估一个数量级，差出来的是一整层磁盘访问。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">计算</th><th scope="col">结果</th></tr>
@@ -309,41 +309,16 @@
 
 <h3 id="sdp-12-3-2-读链路-点查-范围扫描与覆盖索引">3.2 读链路：点查、范围扫描与覆盖索引</h3>
 
-<div class="mermaid">flowchart TD
-  ROOT["根页 16KB&lt;br/&gt;键值与子页号"] --&gt; INT1["内部页&lt;br/&gt;约 1170 个子节点"]
-  ROOT --&gt; INT2["内部页&lt;br/&gt;约 1170 个子节点"]
-  INT1 --&gt; LF1["叶子页&lt;br/&gt;约 32 行完整记录"]
-  INT1 --&gt; LF2["叶子页&lt;br/&gt;约 32 行完整记录"]
-  INT2 --&gt; LF3["叶子页&lt;br/&gt;约 32 行完整记录"]
-  LF1 --&gt;|双向链表| LF2
-  LF2 --&gt;|双向链表| LF3</div>
-<p>点查从根页沿键值向下定位到叶子页，3 到 4 次页访问返回一行。范围扫描沿叶子页之间的双向链表向后走，不需要回到根节点，排序也能借这个顺序完成。B+ 树替代哈希与二叉结构的理由落在三处：树矮，磁盘 IO 少；叶子链表支持范围与排序；哈希不支持范围与排序，二叉结构层高过高。</p>
+<p>点查从根页沿键值向下定位到叶子页，4 层树需要 4 次页访问，根页常驻缓冲池时热路径约 3 次磁盘页读取返回一行。范围扫描沿叶子页之间的双向链表向后走，不需要回到根节点，排序也能借这个顺序完成。B+ 树替代哈希与二叉结构的理由落在三处：树矮，磁盘 IO 少；叶子链表支持范围与排序；哈希不支持范围与排序，二叉结构层高过高。</p>
 <p>二级索引的叶子只存索引列与主键。查询非索引列时先拿主键回聚簇索引取行，这一步就是回表，代价是一次真实的随机 IO。所需列都在索引中时执行计划显示 <code>Using index</code>，查询不用回表。订单列表按用户查最近订单，若索引是 <code>(user_id, created_at, status)</code>，只取 <code>id, status, created_at</code> 就能在二级索引上完成；多取一个 <code>amount</code>，覆盖失效，每一行都要回表。覆盖索引的边界是列宽，把大字段塞进索引省了回表却把索引撑大，写放大更贵，索引体积还会挤占缓冲池，把别的热页挤出去。</p>
 <p>索引下推让存储引擎层先用索引字段过滤，再把剩余条件交给 Server 层，执行计划表现为 <code>Using index condition</code>。索引 <code>(user_id, status)</code> 上查 <code>user_id = ? AND status = 3 AND amount &gt; 100</code>，引擎层能用 <code>status</code> 滤掉不匹配的行，<code>amount</code> 不在索引里，仍需回表判断。下推省的是不该回的表，全部回表它省不掉。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-read-path.svg" alt="读路径：点查、范围扫描、回表与覆盖索引，以及索引下推边界" loading="lazy"><figcaption>读路径：点查、范围扫描、回表与覆盖索引，以及索引下推边界</figcaption></figure>
 
 <h3 id="sdp-12-3-3-写链路-更新-两阶段提交与复制">3.3 写链路：更新、两阶段提交与复制</h3>
 
-<div class="mermaid">sequenceDiagram
-  participant A as 应用
-  participant E as 执行器
-  participant B as Buffer Pool
-  participant U as undo log
-  participant R as redo log
-  participant G as binlog
-  participant S as 从库
-  A-&gt;&gt;E: BEGIN 与 UPDATE
-  E-&gt;&gt;B: 定位页并加行锁
-  E-&gt;&gt;U: 写旧版本与回滚指针
-  E-&gt;&gt;B: 修改页并标记脏页
-  E-&gt;&gt;R: 写 redo 准备提交
-  E-&gt;&gt;G: 写 binlog
-  E-&gt;&gt;R: 写 redo 提交
-  E--&gt;&gt;A: 返回结果并释放锁
-  R--&gt;&gt;S: 异步推送 binlog
-  S-&gt;&gt;S: Relay Log 重放</div>
 <p>更新先在缓冲池里找到页并加行锁，把旧版本写进 undo 并挂上回滚指针，再修改页、标记脏页，同时写 redo。提交时按 redo prepare、binlog、redo commit 的顺序落盘，binlog 与 redo 的状态对齐，保证主从一致。脏页不必在提交时同步刷盘，后台线程按节奏把缓冲池里的脏页写回表空间；checkpoint 记录已经持久化的位置，推进之后崩溃恢复不必从日志头重放，只需从 checkpoint 往后恢复。这样提交延迟只看 redo 的顺序写，随机写被推迟并合并成批量落盘。</p>
 <p>redo 的顺序写让写入吞吐上去了，代价是崩溃后恢复要先回放 redo，再根据 undo 回滚未提交事务。缓冲池越大，脏页积压越多，checkpoint 刷脏越容易与前台读争 IO，64GB 池子需要配合刷脏节奏与长事务治理一起看。提交后的 binlog 由主库异步发给从库，从库先由 I/O 线程落到 Relay Log，再由 SQL 线程按位点重放，因此复制天生存在延迟。读请求落到从库时，刚提交的数据可能还没重放出来；关键读需要走主库，或者在会话内记录写入位点，在复制追上之前强制读主库。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/12-read-write-paths.svg" alt="读写路径：二级索引回表、覆盖索引、缓冲池脏页与两阶段提交" loading="lazy"><figcaption>读写路径：二级索引回表、覆盖索引、缓冲池脏页与两阶段提交</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-write-path.svg" alt="写路径：缓冲池脏页、undo、redo 与两阶段提交，以及 binlog 复制边界" loading="lazy"><figcaption>写路径：缓冲池脏页、undo、redo 与两阶段提交，以及 binlog 复制边界</figcaption></figure>
 
 <h3 id="sdp-12-3-4-事务边界与消息一致性">3.4 事务边界与消息一致性</h3>
 
@@ -352,6 +327,7 @@
 SET available = available - 1
 WHERE sku_id = ? AND available &gt;= 1;</code></pre>
 <p>跨系统消息用本地消息表：订单创建事务同时写订单、扣库存、写消息表，三件事在同一个本地事务提交；投递程序异步发送并重试，下游按唯一键幂等消费。事务消息用半消息加回查能缩短不一致窗口，代价是协议更复杂；两条路都要求下游幂等。本地消息表的代价是延迟，收益是把跨系统一致问题收敛进一张同库表，事务里不必出现远程调用。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/12-local-message-table.svg" alt="事务边界与本地消息表：同一本地事务写订单、扣库存与消息表，投递异步重试" loading="lazy"><figcaption>事务边界与本地消息表：同一本地事务写订单、扣库存与消息表，投递异步重试</figcaption></figure>
 
 <h2 id="sdp-12-4-数据模型与接口-索引-行格式与事务契约">4. 数据模型与接口：索引、行格式与事务契约</h2>
 

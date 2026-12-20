@@ -46,7 +46,7 @@ async(page)=>{
   await page.waitForTimeout(200);
   const overflow390=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);
   rows.push({url,total,drawn,errored,figures:figureTotal,brokenFigures:figureBroken.length,overflow1440,overflow390});
-  if(total<1)failures.push({url,issue:'no diagrams'});
+  if(total+figureTotal<1)failures.push({url,issue:'no diagrams'});
   if(total!==drawn)failures.push({url,issue:'mermaid not drawn',total,drawn});
   if(errored>0)failures.push({url,issue:'mermaid error',errored});
   if(figureBroken.length)failures.push({url,issue:'svg figure not loaded',files:figureBroken});

@@ -6,7 +6,7 @@ type: design
 
 > 集群扩容那天，写入 QPS 从 20 万涨到 22 万，按容量算还有余量。半小时后写请求开始排队，日志里出现 `write stall`；同时点查 P99 从 18ms 涨到 300ms。运维先加 TabletServer，没有用；再换更快的磁盘，还是没有用。真正的问题埋在后台：compaction 队列积压了 1.7TB，追不上前台写入。
 >
-> 同一套集群还有两个老问题。row key 用时间戳前缀，新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 1% 的分片；删除操作只写墓碑，三个月前的数据还占着磁盘，空间使用率只涨不降。三件事落在同一个设计的三个面上：LSM 把随机写变成顺序写，代价是写放大、读放大与空间放大。
+> 同一套集群还有两个老问题。row key 用时间戳前缀，新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 0.001% 的分片：10 万个 tablet 里约 1 个在承接写入，其余 99.999% 基本空闲；删除操作只写墓碑，三个月前的数据还占着磁盘，空间使用率只涨不降。三件事落在同一个设计的三个面上：LSM 把随机写变成顺序写，代价是写放大、读放大与空间放大。
 >
 > 设计一套以 Bigtable 为参照的分布式列族存储，需要把 row key 当成分区与索引的共同入口，把后台 compaction 当成一等公民，并在单行原子、多版本、列族局部性与二级索引之间划出清晰边界。
 
@@ -27,7 +27,7 @@ type: design
 | tablet 数量 | 约 10 万个 |
 | 副本数 | 3，约 300TB |
 
-那次事故从 20 万 QPS 涨到 22 万 QPS 开始，按容量算还有余量，半小时后写请求开始排队，日志里出现 `write stall`，点查 P99 从 18ms 涨到 300ms。先加 TabletServer 没有用，再换更快的磁盘还是没有用；后台 compaction 队列积压 1.7TB，追不上前台写入，才是根因。同一套集群还有两个老问题：时间戳前缀 row key 让新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 1% 的分片；删除只写墓碑，三个月前的数据还占着磁盘。
+那次事故从 20 万 QPS 涨到 22 万 QPS 开始，按容量算还有余量，半小时后写请求开始排队，日志里出现 `write stall`，点查 P99 从 18ms 涨到 300ms。先加 TabletServer 没有用，再换更快的磁盘还是没有用；后台 compaction 队列积压 1.7TB，追不上前台写入，才是根因。同一套集群还有两个老问题：时间戳前缀 row key 让新写入全部落到最后一个 tablet，20 万 QPS 实际只用到约 0.001% 的分片：10 万个 tablet 里约 1 个在承接写入，其余 99.999% 基本空闲；删除只写墓碑，三个月前的数据还占着磁盘。
 
 ### 目标、SLO 与非目标
 
@@ -115,17 +115,6 @@ flowchart LR
 
 ### 写路径：WAL、MemTable 与 SSTable
 
-```mermaid
-flowchart TD
-  P["Put 或 Delete 请求"] --> W["顺序追加 WAL 到 GFS"]
-  W --> M["写 MemTable 新版本或墓碑"]
-  M --> K{"MemTable 达到阈值"}
-  K -->|否| R["返回写入成功"]
-  K -->|是| F["冻结为只读 MemTable 并切换新 WAL"]
-  F --> S["顺序刷写为不可变 SSTable"]
-  S --> C["分层 compaction 归并版本与墓碑"]
-  C --> E["清理过期数据并回收空间"]
-```
 
 写请求先顺序追加 WAL 保证崩溃恢复，再写入内存里的 MemTable，通常用跳表或红黑树支持有序遍历与并发读写。MemTable 达到阈值后转为只读，后台线程顺序刷写成不可变 SSTable，同时建立新的活跃 MemTable 与 WAL。更新写新版本，删除写墓碑；同一个 key 因此可能分散在多个 SSTable 里，由 minor 与 major compaction 归并、清理过期版本与被覆盖数据，回收空间并降低读放大。写路径只有追加，没有原地更新，LSM 把随机写转成顺序写的机制全部在这里。
 
@@ -133,25 +122,6 @@ flowchart TD
 
 ### 读路径：MemTable、Bloom 与多层合并
 
-```mermaid
-sequenceDiagram
-  participant C as 客户端
-  participant T as TabletServer
-  participant MM as MemTable
-  participant BL as Bloom 与稀疏索引
-  participant ST as 多层 SSTable
-  C->>T: 按 row_key 点查
-  T->>MM: 查活跃与只读 MemTable
-  alt MemTable 命中最新版本
-    MM-->>T: 返回 value 与 timestamp
-  else 需要查磁盘
-    T->>BL: 逐层判断 SSTable 是否可能存在
-    BL-->>T: 返回候选 SSTable 与块起始偏移
-    T->>ST: 读块缓存或磁盘块并按新到旧合并
-    ST-->>T: 返回最新版本
-  end
-  T-->>C: 返回 value 或不存在
-```
 
 读操作按新到旧的顺序检查活跃 MemTable、只读 MemTable 与各层 SSTable。Block Cache 缓存热数据块；Sparse Index 在 SSTable 内按块记录起始 key 与偏移，先二分定位块再读磁盘；Bloom Filter 回答「一定不存在」或「可能存在」，返回「一定不存在」时直接跳过该 SSTable，省掉无效随机 IO。读放大的根在层数：一次点查可能碰多个 SSTable，每层都可能产生一次 IO，Bloom 挡不住「确实存在但分散在多层」的合并开销。
 
@@ -159,16 +129,7 @@ sequenceDiagram
 
 ### Tablet 分裂、迁移与负载均衡
 
-```mermaid
-flowchart LR
-  W["持续写入与扫描"] --> T1["TabletServer 上的 tablet"]
-  T1 --> H{"row 分布或负载超阈值"}
-  H -->|单个 tablet 过大| S["按 row range 边界分裂"]
-  H -->|热点或节点更忙| M["Master 迁移 tablet"]
-  S --> L["分裂与迁移限速错峰"]
-  M --> L
-  L --> C["Chubby 记录根元数据并刷新路由"]
-```
+![Tablet 分裂、迁移与负载均衡：按 row range 切分，分裂与迁移限速错峰](figs/15-tablet-split-migration.svg)
 
 tablet 按 row range 划分，过大时沿 row key 边界分裂；Master 根据负载迁移 tablet，避免热点集中在少数节点；TabletServer 故障后，Master 将其上的 tablet 重新分配。分裂与迁移会短暂增加延迟，需要限速与错峰安排。预分区能避免上线即热点，分区数远超实际需要又会增加 Master 的元数据负担。数据模型适合海量稀疏宽表与按 row key 的读写，不适合复杂 join；选型要看访问模式，而不是盯着「哪个更新」。
 
@@ -205,7 +166,7 @@ row key 同时决定分区与索引，设计前缀时要同时回答写入是否
 
 column family 是访问控制与局部性单位，同一列族的数据存在一起，减少无关 IO；列限定符可以动态增加，适合稀疏宽表。列族按访问模式划分，控制数量；按业务名词建十几个列族会把 compaction 与内存开销一起放大。一个具体例子是 `row_key = com.google/www/2026-11-22#abc`，列族取 `anchor` 与 `contents`，限定符为 `cnn.com`，timestamp 记录版本，同一行里不存在其他列时无需预留空间。
 
-![Row key 与 Tablet 分区：时间戳前缀把写入压到最后一个分片，预分区与加盐打散](figs/15-rowkey-hotspot-tablet.svg)
+![Row key 热点：时间戳前缀把 20 万 QPS 压到一个 tablet，其余 99.999% 基本空闲](figs/15-rowkey-hotspot.svg)
 
 ### Bloom Filter 的边界
 
@@ -215,9 +176,13 @@ Bloom 由 m 位 bit 数组与 k 个哈希函数组成。插入时把 k 个位置
 
 timestamp 支持多版本读取，读取可取最新版本或指定历史版本；TTL 控制历史保留时长，墓碑与过期版本在 compaction 后真正回收。删除写入墓碑而不是释放空间，没有 TTL 与定期 major compaction，墓碑和旧版本会长期占着磁盘，空间账单对不上。只读性能优化与空间回收之间靠分层 compaction 和 major compaction 排期平衡。
 
+![多版本、墓碑与二级索引：删除不会立即释放空间，二级索引由应用维护](figs/15-bloom-multiversion.svg)
+
+### 二级索引的写入与补偿
+
 需要按标签等非 row key 字段查询时，应用维护 `index:field:value` 到 `row_key` 的索引表。索引表与主表要么同事务写入，要么异步补偿，再用对账任务修正偏差；索引延迟必须进入监控。选型阶段能接受单行原子就继续使用，需要跨行事务的场景直接换数据库。
 
-![多版本、墓碑与二级索引：删除不会立即释放空间，二级索引由应用维护](figs/15-bloom-multiversion.svg)
+![二级索引的写入与补偿：异步队列重试、幂等写入与对账任务](figs/15-secondary-index-compensation.svg)
 
 ## 方案取舍与兜底：compaction 是一等公民
 

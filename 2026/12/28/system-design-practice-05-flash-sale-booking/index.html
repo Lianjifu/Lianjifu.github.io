@@ -244,7 +244,7 @@
 <h3 id="sdp-05-1-4-先定义核心对象">1.4 先定义核心对象</h3>
 
 <p>先把后文反复出现的对象认清楚。<strong>库存</strong>是活动剩余可售数量，事实源在 MySQL <code>stock</code> 表；<strong>座位</strong>是车次、区间、席别下的具体位置，事实源是数据库里的预占记录。<strong>预扣</strong>是抢购时在 Redis 预留的份额，返回排队凭证，不代表订单已经创建；<strong>回补</strong>负责把未成交的预扣份额还回库存，走三条通道，幂等且带条件更新。<strong>订单状态机</strong>把待支付、已支付、已出票、已使用、退改与取消串成一条可校验的路径，所有写操作按状态条件更新。</p>
-<p>其余都是投影：<strong>售罄标记</strong>是本地或 Redis 的快速失败标志，不能被回补自动清除；<strong>已购集合</strong>记录用户在某活动里的已购，用于限购与查重；<strong>座位位图</strong>每车次一张、记录座位是否被占，锁座时原子置位；<strong>预占到期集合</strong>用 <code>hold_id</code> 与过期时间 ZSet 支撑 15 分钟未支付释放。事实源只有数据库里的库存、座位预占、订单与流水，这些投影可以重建，也可以与事实源短暂不一致。</p>
+<p>其余都是投影：<strong>售罄标记</strong>是本地或 Redis 的快速失败标志，不能被回补自动清除；<strong>已购集合</strong>记录用户在某活动里的已购，用于限购与查重；<strong>座位区间位图</strong>每车次一张，按「座位 × 线路段」记录每个座位在各区间是否被占，锁座时原子置位；<strong>预占到期集合</strong>用 <code>hold_id</code> 与过期时间 ZSet 支撑 15 分钟未支付释放。事实源只有数据库里的库存、座位预占、订单与流水，这些投影可以重建，也可以与事实源短暂不一致。</p>
 
 <h2 id="sdp-05-2-核心矛盾与容量-三笔算错的账与五层漏斗">2. 核心矛盾与容量：三笔算错的账与五层漏斗</h2>
 
@@ -286,7 +286,7 @@
   </tbody>
 </table>
 <p>入口 80 万、网关 50 万、业务 15 万对应三层不同的机器，混在一起做容量规划会买多或买少。分段数按业务层 15 万计算，多出来的机器不会带来任何成交；入口带宽只由入口请求数与单请求大小决定，网关压缩与限流要在容量评审里单列。10 万件对 150 万次预扣请求，成功率上限就是 6.7%，把正常的售罄误判成系统故障，会在流量最高的一刻触发最贵的扩容。</p>
-<p>订票侧按 2000 车次、每车次 1200 座、锁座 1 万 QPS、成功率 10% 算：座位总量 240 万，锁座成功 60 万次，订单写入约 1000 TPS，位图每车次约 150 字节。一次成功预扣会引发多次下游写，Redis 扣减、MQ 投递、消费端订单插入、库存流水、索引更新、通知各一次，容量必须按 2 次同步数据库写加 2 次异步下游写来算。</p>
+<p>订票侧按 2000 车次、每车次 1200 座、锁座 1 万 QPS、成功率 10% 算：座位总量 240 万，锁座成功 60 万次，订单写入约 1000 TPS，座位区间位图按 1200 座 × 10 个线路段约 1.5KB 每车次。一次成功预扣会引发多次下游写，Redis 扣减、MQ 投递、消费端订单插入、库存流水、索引更新、通知各一次，容量必须按 2 次同步数据库写加 2 次异步下游写来算。</p>
 
 <h2 id="sdp-05-3-系统架构与链路-同步只做到预扣-锁座与投递">3. 系统架构与链路：同步只做到预扣、锁座与投递</h2>
 
@@ -335,7 +335,7 @@
   U-&gt;&gt;G: POST /seckill
   G-&gt;&gt;S: 限流后转发
   S-&gt;&gt;R: Lua 查重 校验库存 扣减
-  R--&gt;&gt;S: 0 成功 或 -1 售罄 或 -2 重复
+  R--&gt;&gt;S: 0 成功 / -1 售罄 / -2 重复 / -3 参数无效
   S-&gt;&gt;M: 投递预扣成功事件
   S--&gt;&gt;U: 返回排队凭证
   M-&gt;&gt;O: 消费事件
@@ -344,7 +344,7 @@
   O-&gt;&gt;M: 投递延迟消息 15 分钟
   U-&gt;&gt;O: 轮询下单结果
   O--&gt;&gt;U: 订单号或失败原因</div>
-<p>本地售罄标记先做快速失败，通过后 Lua 原子执行查重、校验库存、扣减、记录已购，成功则投递消息并返回排队凭证。脚本把结果收成五个返回码：<code>0</code> 表示预扣成功，客户端展示排队中并轮询结果；<code>-1</code> 表示库存不足，直接展示售罄；<code>-2</code> 表示重复购买，展示已参与；<code>-3</code> 表示参数或活动无效，提示错误；<code>-4</code> 表示队列已满，提示稍后再试或转预约。</p>
+<p>本地售罄标记先做快速失败，通过后 Lua 原子执行查重、参数校验、库存校验、扣减、记录已购，成功则投递消息并返回排队凭证。预扣脚本把结果收成四个返回码：<code>0</code> 表示预扣成功，客户端展示排队中并轮询结果；<code>-1</code> 表示库存不足，直接展示售罄；<code>-2</code> 表示重复购买，展示已参与；<code>-3</code> 表示参数或活动无效，提示错误。队列层取号时若队列已满返回 <code>-4</code>，提示稍后再试或转预约。</p>
 <p>MQ 生产者开启确认，失败重试，本地消息表兜底；分区键用 <code>activity_id</code> 或 <code>user_id</code> 保证同一用户顺序；消费端以 <code>order_id</code> 或 <code>(user_id, activity_id)</code> 唯一键幂等；建单失败走重试、死信、落库失败回补与对账；消费能力按数据库承载设上限，必要时降速。</p>
 
 <h3 id="sdp-05-3-3-排队只解决顺序公平">3.3 排队只解决顺序公平</h3>
@@ -362,20 +362,37 @@
   </thead>
   <tbody>
       <tr><td>区间计数表</td><td><code>(train_id, from, to, seat_type, available)</code></td><td>查询简单</td><td>区间组合多，更新放大</td></tr>
-      <tr><td>座位位图加区间</td><td>每个座位记录已占区间</td><td>精确、可复用</td><td>查询与更新复杂</td></tr>
+      <tr><td>座位区间位图</td><td>每个座位按线路段记录占用，支持区间复用</td><td>精确、可复用</td><td>查询与更新复杂</td></tr>
       <tr><td>分段库存</td><td>把线路切成小区间分别计数</td><td>实现简单</td><td>跨段组合需校验</td></tr>
   </tbody>
 </table>
-<p>余票查询读 Redis 快照，短 TTL，页面上的余票只是估算值，锁座时以实时校验为准。锁座先校验实名与限购，再用 Lua 检查位图、置位、写 ZSet 到期时间、返回 <code>hold_id</code>，最后写数据库预占记录，唯一约束兜底。</p>
-<pre><code class="language-text">-- KEYS[1] seatmap, KEYS[2] hold zset
--- ARGV[1] seat_no, ARGV[2] expire_ts
-if redis.call('GETBIT', KEYS[1], ARGV[1]) == 1 then
+<p>余票查询读 Redis 快照，短 TTL，页面上的余票只是估算值，锁座时以实时校验为准。线路被切成有序区段，位图下标 = <code>(seat_no - 1) × 区段数 + 段号</code>，同一座位在已售区段之外仍可复用。锁座先校验实名与限购，再用 Lua 检查整段位图、全部置位、写 ZSet 到期时间并返回 <code>hold_id</code>，最后写数据库预占记录，唯一约束兜底。</p>
+<pre><code class="language-text">-- KEYS[1] seat segment bitmap, KEYS[2] hold zset
+-- ARGV[1] seat_no, ARGV[2] from_seg, ARGV[3] to_seg
+-- ARGV[4] segments_per_seat, ARGV[5] expire_ts, ARGV[6] hold_id
+local seat = tonumber(ARGV[1])
+local from_seg = tonumber(ARGV[2])
+local to_seg = tonumber(ARGV[3])
+local m = tonumber(ARGV[4])
+if seat &lt; 1 or from_seg &lt; 0 or to_seg &lt;= from_seg then
   return 0
 end
-redis.call('SETBIT', KEYS[1], ARGV[1], 1)
-redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
-return 1</code></pre>
+for seg = from_seg, to_seg - 1 do
+  local idx = (seat - 1) * m + seg
+  if redis.call('GETBIT', KEYS[1], idx) == 1 then
+    return 0
+  end
+end
+for seg = from_seg, to_seg - 1 do
+  local idx = (seat - 1) * m + seg
+  redis.call('SETBIT', KEYS[1], idx, 1)
+end
+redis.call('ZADD', KEYS[2], tonumber(ARGV[5]), ARGV[6])
+return ARGV[6]</code></pre>
 <p>确认时先做支付回调幂等校验，再条件更新 <code>LOCKED</code> 到 <code>PAID</code>，移除 ZSet、保留位图、生成票号。释放前必须校验座位归属，避免误放他人座位；超时由定时任务扫描到期集合并检查订单状态。</p>
+
+<h3 id="sdp-05-3-5-锁座-确认与支付回调时序">3.5 锁座、确认与支付回调时序</h3>
+
 <div class="mermaid">sequenceDiagram
   participant U as 用户
   participant T as 订票服务
@@ -384,7 +401,7 @@ return 1</code></pre>
   participant P as 支付服务
   U-&gt;&gt;T: 选座锁座
   T-&gt;&gt;T: 校验实名与限购
-  T-&gt;&gt;R: Lua 查位图 置位 写到期 ZSet
+  T-&gt;&gt;R: Lua 检查区间位图 置位 写到期 ZSet
   R--&gt;&gt;T: 返回 hold_id 或冲突
   T-&gt;&gt;D: 写预占记录 hold_id 唯一
   U-&gt;&gt;P: 支付
@@ -393,7 +410,7 @@ return 1</code></pre>
   T-&gt;&gt;R: 移出到期 ZSet 保留位图
   T--&gt;&gt;U: 生成票号</div>
 
-<h3 id="sdp-05-3-5-订单状态机与统一写入规则">3.5 订单状态机与统一写入规则</h3>
+<h3 id="sdp-05-3-6-订单状态机与统一写入规则">3.6 订单状态机与统一写入规则</h3>
 
 <p>订单状态机把所有跃迁收进一条可校验的规则：</p>
 <div class="mermaid">stateDiagram-v2
@@ -448,9 +465,10 @@ CREATE TABLE stock_flow (
 
 <p>从 Redis 预扣成功到数据库条件扣减成功，中间有几秒到几十秒的窗口。数据库条件扣减是唯一的超卖防线，Redis 扣了而数据库扣失败的那一份必须在之后归还，否则就是少卖。</p>
 <figure class="sdp-figure"><img src="/images/system-design-practice/05-prehold-backfill-window.svg" alt="预扣窗口与三条回补通道：Redis 可用数、DB 可用数与真实可售数并存，数据库扣减失败后按幂等键进入回补" loading="lazy"><figcaption>预扣窗口与三条回补通道：Redis 可用数、DB 可用数与真实可售数并存，数据库扣减失败后按幂等键进入回补</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/05-order-timeout-compensation.svg" alt="订单状态机与超时回补：状态条件更新、超时关单链路、三条回补通道与硬规则" loading="lazy"><figcaption>订单状态机与超时回补：状态条件更新、超时关单链路、三条回补通道与硬规则</figcaption></figure>
 <p>三条回补通道各自盯着一种失败。<strong>落库失败回补</strong>处理 MQ 消费建单失败或 DB 条件扣减失败，靠 version CAS 保证顺序；<strong>超时未支付回补</strong>由延迟消息在到期时触发，前提是订单仍为待支付，同样走 version CAS；<strong>对账修正回补</strong>留给定时对账发现 Redis 与 DB 偏差的情况，只在停售窗口内批量修正。</p>
 <p>回补最常出的事故是超发，漏补反而少见，根因是回补与扣减并发时缺少顺序保证。version CAS 最常用，库存带版本号，回补时校验期望版本，失败重试；先 DB 后 Redis 加信号驱动允许短暂落后；只写流水交由对账修正代价是回补延迟到分钟级，少卖持续更久。</p>
-<p>回补有四条硬规则：必须条件更新，只回补未成交的预留；必须幂等，流水唯一键保证重复执行不生效；不得自动清除售罄标记；补偿本身不得造成超卖。超时关单的链路把这几条约束落到代码里：过期消息查订单状态，已支付或已取消直接结束，待支付条件更新为已取消，写 <code>(order_id,'TIMEOUT')</code> 流水，按 version CAS 恢复 DB 库存，异步回补 Redis，清理已购集合，售罄标记保持不动。</p>
+<p>回补有四条硬规则：必须条件更新，只回补未成交的预留；必须幂等，流水唯一键保证重复执行不生效；不得自动清除售罄标记；补偿本身不得造成超卖。超时关单的链路把这几条约束落到代码里：过期消息查订单状态，已支付、已出票、已退改或已过期直接结束；订单仍为 <code>LOCKED</code> 时条件更新为 <code>EXPIRED</code>，写 <code>(order_id,'TIMEOUT')</code> 流水，按 version CAS 恢复 DB 库存，异步回补 Redis，清理已购集合，售罄标记保持不动。</p>
 <p>对账与补偿给出最后一道防线，修正一律走上面三条回补通道，不另开旁路：</p>
 <p>对账按频率分三档。分钟级盯四件事：Redis 库存与 DB 库存出现偏差时以 DB 为准修正 Redis；支付流水与订单状态不一致时主动查询支付渠道；座位占用找不到对应订单就释放无主占用；分段库存总量与总配额不匹配时重路由或回收配额。小时级核对订单数与扣减流水，缺订单的补建，多扣的走回补库存。天级把已售库存与出票数对一遍，差异交人工核查。</p>
 
@@ -484,16 +502,20 @@ WHERE sku_id = #{skuId} AND count &gt;= #{qty};</code></pre>
 <p>影响行数为 0 就是库存不足，不需要显式加锁，靠数据库行锁与条件判断保证原子性。抗量的那一层是 Redis Lua，查重、校验库存、扣减、记录已购四步在同一个脚本里完成，Redis 单线程执行，中间不会插入其他命令：</p>
 <pre><code class="language-text">-- KEYS[1] stock key, KEYS[2] bought set
 -- ARGV[1] user_id, ARGV[2] qty
+local qty = tonumber(ARGV[2])
+if not ARGV[1] or not qty or qty &lt;= 0 then
+  return -3
+end
 if redis.call('SISMEMBER', KEYS[2], ARGV[1]) == 1 then
   return -2
 end
 local stock = tonumber(redis.call('GET', KEYS[1]) or '-1')
-if stock &lt; tonumber(ARGV[2]) then
+if stock &lt; qty then
   return -1
 end
-redis.call('DECRBY', KEYS[1], ARGV[2])
+redis.call('DECRBY', KEYS[1], qty)
 redis.call('SADD', KEYS[2], ARGV[1])
-return stock - tonumber(ARGV[2])</code></pre>
+return 0</code></pre>
 <p>热点再往上走就是分段：<code>seg = hash(user_id) % N</code>，每段独立扣减，段内不超卖。代价是某段售罄而其他段还有库存时少卖，优化手段是售罄段标记加请求重路由，或用全局计数器兜底。分段把一个热点拆成 N 个热点加一套汇总逻辑，汇总、重路由与对账的复杂度都要算进成本。</p>
 <p>Redis 扣减成功不代表订单创建成功，Redis 扣的也只是预留份额，所以数据库条件扣减必须做最终兜底。预热分四步：按分段结论写入 Redis 并设置与活动一致的 TTL，清空已购集合，校验 Redis 与 DB 库存一致，灰度打开活动开关。</p>
 

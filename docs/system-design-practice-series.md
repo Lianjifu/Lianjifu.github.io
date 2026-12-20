@@ -54,7 +54,7 @@
 - 恰好六个 `##`，标题不写编号；构建时自动补 `1.`，`###` 自动补 `1.1`，每篇从 1 重新编号。
 - `###` 小节 8–26 个（建议 12–20 个），不使用 `#`。
 - 每篇独立自足：不写「第 NN 篇」「第 NN 章」这类跨篇引用，不放同系列篇目链接，不出现「原书」「系统设计知识点总纲」「本章」；篇内需要指回前面内容时用「见「小节标题」」。
-- 方法论篇 Mermaid 1–4 张，独立系统设计篇 Mermaid 3–6 张；不写 `style`、`classDef`、`class`、`click`。
+- 图示按内容配置，不设固定数量：每篇至少一张总览图，核心链路每一步配专属图；静态结构、数据模型、容量账等用 SVG，时序、状态、循环与判定树用 Mermaid，不重复表达同一内容。Mermaid 不写 `style`、`classDef`、`class`、`click`。
 - 正文去空白约 5,500–18,000 字（建议 8,000–13,000 字），表格至少 2 行。
 - 每篇结尾留一个落到本题取舍上的开放问题引用块。
 
@@ -87,7 +87,7 @@ type: design
 ```
 
 - front matter 必填 `title`、`desc`、`type`（`method` 或 `design`）。
-- 不写 Markdown 链接与内联 HTML；Mermaid 用 ` ```mermaid ` 代码块，由 `md.cjs` 渲染成 `<div class="mermaid">`，页面由 `js/article-diagrams.js` 绘制。
+- 不写 Markdown 链接与内联 HTML；SVG 插图写成独立一行 `![图注](figs/xx.svg)`，文件放在 `images/system-design-practice/`；Mermaid 用 ` ```mermaid ` 代码块，由 `md.cjs` 渲染成 `<div class="mermaid">`，页面由 `js/article-diagrams.js` 绘制。
 - 引言直接写在源稿里，不再单独维护 `leads.cjs`，也不再保留从外部总纲导入的脚本。
 - 修改正文后先跑 `build.cjs` 重建页面，再 `update-manifest.cjs --write` 更新基准。
 
@@ -99,17 +99,21 @@ type: design
 | `scripts/system-design-practice/series.cjs` | 专题总表：篇号 ↔ 标题 ↔ slug ↔ 分组 ↔ 日期 |
 | `scripts/system-design-practice/md.cjs` | Markdown → HTML，支持表格、代码块、引用、列表、粗体、行内代码与 Mermaid |
 | `scripts/system-design-practice/build.cjs` | 解析 `##`/`###`，按篇内顺序编号、生成锚点与目录、套全站文章页外壳 |
-| `scripts/system-design-practice/check.cjs` | 结构体检：两类文体六段前缀、图表数量、篇幅、锚点、目录、独立成篇与页面外壳 |
+| `scripts/system-design-practice/check.cjs` | 结构体检：两类文体六段前缀、图示、篇幅、锚点、目录、独立成篇与页面外壳；图示不设固定数量 |
+| `scripts/system-design-practice/check-svg.cjs` | SVG 插图几何体检：文本超出画布/方框、同行重叠、线段或方框跑出画布 |
+| `scripts/system-design-practice/audit-figures.cjs` | 图示审计：按六段统计 SVG/Mermaid，提示图集中在末章、同节双图与图注重复 |
 | `scripts/system-design-practice/audit-prose.cjs` | 正文体检：AI 味、同篇重复、跨篇重复与段首同构 |
 | `scripts/system-design-practice/integrate.cjs` | 接进全站：专题页、博客面板、首页、归档、探索其他专题 |
 | `scripts/system-design-practice/integrate-index.cjs` | 索引与订阅：search.xml、atom.xml、正文基准与期望篇数 |
-| `scripts/system-design-practice/verify-browser.js` | Playwright 检查：25 页 Mermaid 全部绘制，1440px 与 390px 无横向溢出 |
+| `scripts/system-design-practice/verify-browser.js` | Playwright 检查：25 页所有 SVG 加载、Mermaid 全部绘制，1440px 与 390px 无横向溢出 |
 
 ```bash
 node scripts/system-design-practice/build.cjs          # 从源稿生成 25 篇文章页
 node scripts/system-design-practice/build.cjs 04       # 只重生成第 04 篇
 node scripts/system-design-practice/check.cjs          # 结构体检（可传篇号：check.cjs 04）
 node scripts/system-design-practice/audit-prose.cjs    # 正文体检（可传篇号）
+node scripts/system-design-practice/check-svg.cjs      # SVG 几何体检
+node scripts/system-design-practice/audit-figures.cjs  # 图示分布与图注审计
 node scripts/system-design-practice/integrate.cjs      # 接进全站
 node scripts/update-manifest.cjs --write               # 改正文后重算基准
 node scripts/verify-articles.cjs

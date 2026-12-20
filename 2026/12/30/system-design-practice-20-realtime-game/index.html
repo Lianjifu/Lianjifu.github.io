@@ -271,32 +271,22 @@
   <tbody>
       <tr><td>同时在线</td><td>100 万 × 10%</td><td>10 万</td></tr>
       <tr><td>并发对局</td><td>10 万 ÷ 2</td><td>5 万</td></tr>
+      <tr><td>日均对局</td><td>5 万并发 × 24h ÷ 10 分钟</td><td>约 720 万局</td></tr>
       <tr><td>平均走子 QPS</td><td>5 万 × 60 ÷ 600s</td><td>约 5000</td></tr>
       <tr><td>峰值走子 QPS</td><td>5000 × 2</td><td>约 1 万</td></tr>
       <tr><td>网关节点</td><td>10 万 ÷ 5000 连接每节点</td><td>20 节点</td></tr>
-      <tr><td>事件日志</td><td>5 万 × 60 × 100B</td><td>约 300MB 每天</td></tr>
-      <tr><td>快照</td><td>5 万 × 2 × 2KB</td><td>约 200MB 每天</td></tr>
+      <tr><td>事件日志</td><td>720 万局 × 60 × 100B</td><td>约 43GB 每天</td></tr>
+      <tr><td>快照</td><td>720 万局 × 2 × 2KB</td><td>约 29GB 每天</td></tr>
       <tr><td>观战广播</td><td>热门局千人级订阅</td><td>需分级推送</td></tr>
   </tbody>
 </table>
-<p>单局状态体积很小，事件与快照的存储相对连接成本可以忽略。主要压力在并发连接与热点观战，热门对局一次走子可能放大成上千次推送；匹配峰值远低于走子峰值，可以放在异步路径上独立扩展。</p>
+<p>单局状态体积很小，但按每天完成的 720 万局累计，事件日志与快照约 72GB 每天，存储不能按“可忽略”处理，需要按保留期归档并定期清理。主要压力仍在并发连接与热点观战，热门对局一次走子可能放大成上千次推送；匹配峰值远低于走子峰值，可以放在异步路径上独立扩展。</p>
 
 <h2 id="sdp-20-3-系统架构与链路-校验在写入之前">3. 系统架构与链路：校验在写入之前</h2>
 
 <h3 id="sdp-20-3-1-主架构与服务边界">3.1 主架构与服务边界</h3>
 
 <p>网关只做连接与转发，对局服务按 <code>game_id</code> 分片，匹配、结算、风控与历史归档异步执行。对局内的写走 Actor 串行，对局外的结算与归档异步完成，这条分层把实时与持久分开。</p>
-<div class="mermaid">flowchart LR
-  C["客户端"] --&gt; G["WebSocket 网关"]
-  G --&gt; A["对局 Actor"]
-  A --&gt; R["活跃对局缓存与队列"]
-  A --&gt; D["事件日志与历史库"]
-  A --&gt; Q["消息队列"]
-  Q --&gt; E["结算与风控"]
-  A --&gt; B["广播服务"]
-  B --&gt; G
-  M["匹配服务"] --&gt; A
-  S["观战与回放服务"] --&gt; B</div>
 <table>
   <thead>
     <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">同步或异步</th><th scope="col">关键点</th></tr>
@@ -313,26 +303,14 @@
   </tbody>
 </table>
 <p>核心接口收敛为七个：长连接入口 <code>/ws/game</code>、进入匹配 <code>POST /api/v1/match</code>、对局快照 <code>GET /api/v1/games/{id}</code>、增量事件 <code>GET /api/v1/games/{id}/events?since_seq=</code>、提交走子 <code>POST /api/v1/games/{id}/moves</code>、认输 <code>POST /api/v1/games/{id}/resign</code>、导出 PGN <code>GET /api/v1/games/{id}/pgn</code>。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-authority-layers.svg" alt="棋类对战：客户端交意图，服务端做唯一事实源" loading="lazy"><figcaption>棋类对战：客户端交意图，服务端做唯一事实源</figcaption></figure>
 <p>走子接口只接受意图，字段包括 <code>from</code>、<code>to</code>、<code>promotion</code> 与 <code>move_id</code>，客户端提交的完整棋盘一律不信任。校验、写事件、更新状态在同一条同步路径上，Elo 更新、PGN 归档、风控采样与历史落盘在异步路径上，同步边界只以服务端状态是否写入为准。</p>
 
 <h3 id="sdp-20-3-2-走子写链路与两段顺序">3.2 走子写链路与两段顺序</h3>
 
-<p>一次走子先到网关鉴权限流，再进对局 Actor 校验轮次、走法、终局与计时，通过后把事件与状态放在同一事务或原子操作里写入并推进 version，落库成功后才广播 seq 与版本给双方与观战者。链路里有两条顺序不能颠倒：校验在写入之前，防止非法走子落库；事件在广播之前，防止断线重连丢步。申诉邮件那起事故的直接根因，就是广播先于落库。</p>
-<div class="mermaid">sequenceDiagram
-  participant U as 客户端
-  participant G as 网关
-  participant A as 对局 Actor
-  participant D as 事件日志
-  participant B as 广播服务
-  U-&gt;&gt;G: 提交走子意图与 move_id
-  G-&gt;&gt;A: 鉴权限流后转发
-  A-&gt;&gt;A: 校验轮次、走法、终局与计时
-  A-&gt;&gt;D: 原子写事件与状态 版本加一
-  D--&gt;&gt;A: 落库成功
-  A-&gt;&gt;B: 广播 seq 与版本
-  B--&gt;&gt;G: 双方与观战分级下发
-  G--&gt;&gt;U: 确认与最新棋盘</div>
+<p>一次走子先到网关鉴权限流，再进对局 Actor 校验轮次、走法、终局与计时，通过后把事件与状态放在同一事务或原子操作里写入并推进 version，落库成功后才广播 seq 与版本给双方与观战者。链路里有两条顺序不能颠倒：校验在写入之前，防止非法走子落库；事件在广播之前，防止断线重连丢步。申诉邮件那起事故的直接根因，是客户端先本地落子、服务端未收到，重连时按事件日志恢复便少了一步；广播先于落库则是另一条更严重的顺序破坏，同样会让对手看到而服务端查不到。</p>
 <p>客户端收到确认后按 seq 排序渲染；重复的 <code>move_id</code> 返回原结果，版本冲突返回最新状态；终局之后任何走子请求直接拒绝。播报顺序按 seq 串行，客户端丢弃旧 seq 的重复广播，发现缺口就拉取增量事件。对局外的结算失败通过幂等重试补齐，不阻塞走子。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-move-write-path.svg" alt="走子写链路：先校验、再落库、后广播" loading="lazy"><figcaption>走子写链路：先校验、再落库、后广播</figcaption></figure>
 
 <h3 id="sdp-20-3-3-状态机-单局串行与-cas">3.3 状态机、单局串行与 CAS</h3>
 
@@ -382,8 +360,10 @@ WHERE id = ? AND version = ?</code></pre>
 <h3 id="sdp-20-4-3-幂等-重连计时与接口契约">4.3 幂等、重连计时与接口契约</h3>
 
 <p>走子接口以 <code>move_id</code> 建幂等记录，重复提交返回第一次的结果与 seq，不再落新事件；并发提交两个不同 <code>move_id</code>，由 Actor 串行处理，后到者因轮次不符被拒绝；旧版本写入由 CAS 拒绝。三者配合，把重复、越权与覆盖分别关在门外。走子、认输、超时判负与认和都要走同一套校验与事件写入，不能有绕过事件日志的旁路接口。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-idempotency-cas.svg" alt="seq、move_id 与 version 各管一件事" loading="lazy"><figcaption>seq、move_id 与 version 各管一件事</figcaption></figure>
 <p>计时由服务端保存 <code>remaining_ms</code> 与 <code>last_move_at</code>，走子时按服务端收到时间扣除经过时间，费舍尔加秒或倒计时都按服务端时间计算。网络延迟由服务端补偿，客户端只负责显示平滑，超时判定以服务端时间为准。宽限期通常取 30 到 120 秒，是否停表由产品规则决定，规则文档与实现必须使用同一口径。</p>
 <p>重连流程是：session token 鉴权，拉取快照、<code>since_seq</code> 之后的增量事件与双方剩余时间，恢复界面；心跳用 Ping 与 Pong，超时判定离线；宽限期后托管或判负。离线期间的新事件保存在队列或数据库，重连补发。客户端收到 <code>RECONNECT_REQUIRED</code> 后重新拉取状态，不在本地重放旧状态，任何情况下都不接受客户端推送整张棋盘。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-clock-reconnect.svg" alt="服务端计时与断线宽限：争议只在服务端裁决" loading="lazy"><figcaption>服务端计时与断线宽限：争议只在服务端裁决</figcaption></figure>
 
 <h2 id="sdp-20-5-方案取舍与兜底-权威-接管与防作弊">5. 方案取舍与兜底：权威、接管与防作弊</h2>
 
@@ -401,24 +381,19 @@ WHERE id = ? AND version = ?</code></pre>
   </tbody>
 </table>
 <p>匹配用 Elo 期望胜率 <code>E = 1 / (1 + 10^((Rb - Ra) / 400))</code>，赢棋按 <code>R' = R + K(S - E)</code> 更新，K 常取 16 到 32，新手更高。匹配先找分差小的对手，等待越久窗口越大，初始窗口正负 50 分并设上限；频繁匹配同一对手加冷却，防共谋刷分。匹配只影响体验，不影响正确性，是低频后台动作，可以独立扩展，不进走子关键路径。窗口越宽匹配越快，对局质量越差，这是供给约束的落点。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-matching.svg" alt="匹配算法：Elo 期望胜率、随时间扩大的分差窗口与防共谋冷却" loading="lazy"><figcaption>匹配算法：Elo 期望胜率、随时间扩大的分差窗口与防共谋冷却</figcaption></figure>
 
 <h3 id="sdp-20-5-2-观战回放与防作弊">5.2 观战回放与防作弊</h3>
 
 <p>观战走只读通道，按需延迟若干秒防偷看；热门对局千人订阅会把一次走子放大成上千次推送，需要分级推送与延迟观战。聊天限流、敏感词过滤、可关闭，大赛可设只读。回放用事件重放加快照，支持 PGN 导出，历史对局归档到对象存储按需加载。</p>
 <p>防作弊靠多个弱信号叠加，单个信号都会误判，叠加后才能把疑似与确认分开。服务端全量校验合法性、轮次与时间；引擎着法相似度识别外挂，异常胜率与连胜识别代打，设备指纹识别多开与团伙，操作时序识别脚本，举报与复盘交给人工复核。处罚可申诉、可回放，没有事件日志就没有可申诉的证据链。关键对局留痕时序、相似度与胜率样本，高风险对局转人工复审。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-spectate-replay.svg" alt="观战回放与防作弊：只读延迟通道，弱信号叠加后转人工复核" loading="lazy"><figcaption>观战回放与防作弊：只读延迟通道，弱信号叠加后转人工复核</figcaption></figure>
 
 <h3 id="sdp-20-5-3-节点接管与-fencing">5.3 节点接管与 fencing</h3>
 
 <p>对局状态持久化到缓存与数据库，新节点从最新快照与事件恢复。接管时对局级加锁防止双主，原节点恢复后凭 fencing token 拒绝写入；客户端收到 <code>RECONNECT_REQUIRED</code> 后重新拉取状态，不在本地重放。接管的难点在于防旧节点复活后继续写，双主只需要几十毫秒就能写出两条互相矛盾的 seq，fencing token 是这条路径上的直接防线。</p>
-<div class="mermaid">flowchart TD
-  A["原节点宕机"] --&gt; B["客户端连接断开"]
-  B --&gt; C["新节点加载快照与事件"]
-  C --&gt; D["获取对局锁并递增 fencing token"]
-  D --&gt; E["恢复时钟与状态并接受重连"]
-  E --&gt; F["客户端带 token 拉取增量"]
-  G["原节点恢复"] --&gt; H["持旧 fencing token 的写入被拒"]
-  H --&gt; I["客户端按服务端状态重新同步"]</div>
 <p>接管演练要定期做，并且故意让原节点复活一次，确认 fencing token 真的拦住旧写入。只加载状态不演练双主，问题只会在最不该发生的时刻出现。接管前要确认快照与事件均已持久化，事件日志缺失时不能用旧快照构造出一个看似合理的新状态。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-fencing-takeover.svg" alt="节点接管：快照恢复加 fencing 拦住旧主" loading="lazy"><figcaption>节点接管：快照恢复加 fencing 拦住旧主</figcaption></figure>
 
 <h3 id="sdp-20-5-4-降级矩阵-护栏与观测">5.4 降级矩阵、护栏与观测</h3>
 
@@ -444,18 +419,13 @@ WHERE id = ? AND version = ?</code></pre>
 <h3 id="sdp-20-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
 <p>演进从房间内存态起步，出现实时需求后引入 WebSocket 与房间服务；公平性需求出现时建立服务端权威、事件日志与 seq；稳定性问题暴露后补快照与断线重连；规模化后补匹配、Elo 与防作弊；赛事与生态需求出现时建设观战、回放与审计平台。L1、L2、L3 各有触发点，不能合并推进；先有服务端权威再谈断线恢复，顺序反了只会恢复出不可信的状态。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-authority-layers.svg" alt="棋类对战：客户端交意图，服务端做唯一事实源" loading="lazy"><figcaption>棋类对战：客户端交意图，服务端做唯一事实源</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-move-write-path.svg" alt="走子写链路：先校验、再落库、后广播" loading="lazy"><figcaption>走子写链路：先校验、再落库、后广播</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/20-evolution-roadmap.svg" alt="棋类对战从 L0 到 L5 的演进路线" loading="lazy"><figcaption>棋类对战从 L0 到 L5 的演进路线</figcaption></figure>
 <p>量化阈值写成五条：单网关连接数超过额定 80% 扩分区并限流；单局走子广播 P99 超过 100ms 时砍观战或批量推送；版本冲突率持续超过 1% 时查同局并发与客户端重试；快照加载加事件重放超过 1 秒时提高快照频率；重连速率超过同时在线 5% 每秒时启用退避并检查网关健康。争议对局每月复盘，把新样本补进接管演练与回放测试。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-idempotency-cas.svg" alt="seq、move_id 与 version 各管一件事" loading="lazy"><figcaption>seq、move_id 与 version 各管一件事</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-fencing-takeover.svg" alt="节点接管：快照恢复加 fencing 拦住旧主" loading="lazy"><figcaption>节点接管：快照恢复加 fencing 拦住旧主</figcaption></figure>
 
 <h3 id="sdp-20-6-2-十倍扩容失效顺序">6.2 十倍扩容失效顺序</h3>
 
 <p>规模放大十倍时，故障不会均匀落在每个节点，先后次序有迹可循。第一波坏在 WebSocket 网关：10 万在线变 100 万，连接内存与心跳报文先顶到上限，新连接握手失败，需要分区扩容与连接限流。第二波坏在广播，热门局从千人观战变成万人订阅，一次走子放大成上万次推送，延迟上升，用分级推送与延迟观战应对；同时检查广播风暴是否挤占双方走子的通道。第三波坏在对局分片热点，顶级选手或热门房间集中写入，单局 Actor 虽然串行但排队变长；随后是缓存热 key、事件存储与匹配队列。按走子 QPS 规划会得到相反的顺序，连接数、观战扇出与断线重连的放大倍数都高于走子量。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-clock-reconnect.svg" alt="服务端计时与断线宽限：争议只在服务端裁决" loading="lazy"><figcaption>服务端计时与断线宽限：争议只在服务端裁决</figcaption></figure>
 <p>每类失效都要有监控指标与演练脚本：网关看连接数、重连率与心跳超时；对局看走子 QPS、校验耗时与拒绝率；一致性看版本冲突、重复走子与非法走子；匹配看等待时长与分差；广播看延迟、丢弃与观战人数。非法与重复走子、双主写入属于一票否决指标，任何一次都要触发复盘。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/20-evolution-roadmap.svg" alt="棋类对战从 L0 到 L5 的演进路线" loading="lazy"><figcaption>棋类对战从 L0 到 L5 的演进路线</figcaption></figure>
 
 <h3 id="sdp-20-6-3-验收与一页纸速查">6.3 验收与一页纸速查</h3>
 

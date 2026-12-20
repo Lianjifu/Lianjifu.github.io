@@ -218,10 +218,11 @@
 
 <p>平台给拥有 AI 应用的产品与研发团队提供 Prompt 调试、版本发布、多模型调用与按 token 分摊的账单。5,000 个租户共用一套 Prompt 与模型配置，平台按 token 与调用量把厂商账单分摊给业务方，不加价。它卖的是改 Prompt 不出事：版本不可变、发布只切指针、每次调用可复现、成本可归因。</p>
 <p>第一版把 Prompt 当成配置项：一张表、一行值、一个保存按钮，草稿和线上共用同一条记录，改完即生效；模型参数写在业务代码里；流式输出推完就断，没有结束事件；限流按请求数算；评测靠人肉看几条样例。内测阶段只有几个团队、几十条 Prompt，这套东西够用，规模化之后四类事故同时出现：覆盖式修改让线上结果不可复现；流式缺少 <code>done</code> 事件让前端分不清生成完成与连接断开；只按请求数限流让 token 账单失控；随机分桶让同一用户在两组的指标里来回跳。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-overwrite-incident.svg" alt="覆盖式发布事故：线上结果不可复现，回滚找不到旧版本" loading="lazy"><figcaption>覆盖式发布事故：线上结果不可复现，回滚找不到旧版本</figcaption></figure>
 
 <h3 id="sdp-25-1-2-规模-slo-与流式连接账">1.2 规模、SLO 与流式连接账</h3>
 
-<p>规模参数里真正改变架构的是三个：峰值 2,000 QPS 与 80% 流式决定并发流式连接约 2,000 乘平均 8 秒约 1.6 万条，决定网关内存与端口规划；5,000 租户决定配额维度；20 个并发实验决定分桶与指标采集的写入量。日请求 2,000 万只是容量背景。</p>
+<p>规模参数里真正改变架构的是三个：峰值 2,000 QPS 与 80% 流式决定并发流式连接约 2,000 乘 80% 乘平均 8 秒约 1.28 万条，决定网关内存与端口规划；5,000 租户决定配额维度；20 个并发实验决定分桶与指标采集的写入量。日请求 2,000 万只是容量背景。</p>
 <table>
   <thead>
     <tr><th scope="col">维度</th><th scope="col">取值或目标</th></tr>
@@ -245,7 +246,7 @@
       <tr><td>日志量</td><td>2,000 万乘约 500B</td><td>约 10GB 每天，可采样</td></tr>
       <tr><td>峰值输入 token</td><td>2,000 乘 1,200</td><td>约 240 万每秒</td></tr>
       <tr><td>峰值输出 token</td><td>2,000 乘 400</td><td>约 80 万每秒</td></tr>
-      <tr><td>并发流式连接</td><td>2,000 乘平均 8 秒</td><td>约 1.6 万条</td></tr>
+      <tr><td>并发流式连接</td><td>2,000 × 80% × 平均 8 秒</td><td>约 1.28 万条</td></tr>
       <tr><td>计费记录</td><td>2,000 万每天</td><td>异步批量写，不能采样</td></tr>
       <tr><td>实验分桶缓存</td><td>5,000 租户乘 20 实验</td><td>缓存可承载，必须可重建</td></tr>
   </tbody>
@@ -281,11 +282,13 @@
 
 <p>请求数是便宜的维度，token 才是贵的维度。一次请求可能带 10 万 token，也可能带 100 token，只限请求数等于只限次数不限金额。循环调用、超长上下文、重试放大三者都不报错，只在 token 曲线上留下斜率；等到总额异常时钱已经花完，按租户看 token 增速才能在当天拦住。那次四十倍账单里，请求量只涨三成，按请求数的告警一条都没响，改成按 token 增速看之后，同样的循环调用一个小时内就会被拦住。</p>
 <p>成本防线是 RPM 与 TPM 双限流、预算告警与超额熔断、重试上限与最大输出限制。计费采用预扣加后结算：请求前按估算预扣额度，结束后按实际 token 校正；只做预扣会误伤长尾，只做后结算则可能超支。网关与计费层同时实现租户与用户级配额，成本手段包括前缀缓存、结果缓存与小模型降级。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-token-amplifier.svg" alt="Token 放大器：请求量只涨三成，账单涨四十倍" loading="lazy"><figcaption>Token 放大器：请求量只涨三成，账单涨四十倍</figcaption></figure>
 
 <h3 id="sdp-25-2-4-流式连接与协议缺口">2.4 流式连接与协议缺口</h3>
 
 <p>流式推完内容不等于送达。没有 <code>done</code> 事件，客户端区分不了生成完了与连接断了，用户看到的是转圈，工程师看到的是没有报错。中间网关超时、缺少 <code>done</code> 事件都会造成输出静默中断，前端只能一直等，用户重试又会制造新的请求。</p>
 <p>SSE 以 <code>data: {...}\n\n</code> 分帧推送 token。LLM 只需要服务端单向推流，SSE 基于 HTTP、自动重连、容易穿过代理，工程上比 WebSocket 简单；只有双向交互才需要 WebSocket。工程细节有四条：关闭反向代理或 Nginx 的 <code>proxy_buffering</code>；心跳保活防中间网关闲置断连；前端增量渲染 Markdown 与代码块防闪烁；用户点击停止生成时上游推理 Abort 并释放算力。客户端断开就取消服务端生成，断线可用 <code>request_id</code> 续传并按 seq 去重。取消是用户不要了，续传是连接断了但用户还要，把两者混成一个重连动作，会出现用户已取消而服务端仍在计费的情况。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-stream-events.svg" alt="流式协议：done 与 error 必达，续传与取消分开" loading="lazy"><figcaption>流式协议：done 与 error 必达，续传与取消分开</figcaption></figure>
 
 <h2 id="sdp-25-3-系统架构与链路-草稿-发布指针与调用链">3. 系统架构与链路：草稿、发布指针与调用链</h2>
 
@@ -339,7 +342,7 @@
 
 <h3 id="sdp-25-3-3-版本生命周期状态机">3.3 版本生命周期状态机</h3>
 
-<p>生命周期是草稿、评测、灰度、发布、回滚，版本不可变。回滚靠切发布指针，不改版本内容，也不改灰度标签里的内容。参数与 Prompt 同版本绑定，发布需评测通过加审批，一键回滚的生效时间写进 SLO。归档旧版本只影响列表展示，历史请求仍按记录的版本号可查。</p>
+<p>生命周期是草稿、评测、灰度、发布、回滚，版本不可变。回滚靠切发布指针，不改版本内容，也不改灰度标签里的内容；回滚后该版本终止，修复必须新建版本从草稿重新评测灰度，不能在回滚版本上直接改内容。参数与 Prompt 同版本绑定，发布需评测通过加审批，一键回滚的生效时间写进 SLO。归档旧版本只影响列表展示，历史请求仍按记录的版本号可查。</p>
 <div class="mermaid">stateDiagram-v2
   [*] --&gt; DRAFT
   DRAFT --&gt; EVAL: 提交评测
@@ -348,8 +351,9 @@
   GRAY --&gt; PUBLISHED: 灰度放量
   GRAY --&gt; ROLLED_BACK: 指标恶化
   PUBLISHED --&gt; ROLLED_BACK: 一键回滚
-  ROLLED_BACK --&gt; GRAY: 修复后重新评估
-  PUBLISHED --&gt; ARCHIVED: 新版本全量</div>
+  ROLLED_BACK --&gt; [*]
+  PUBLISHED --&gt; ARCHIVED: 新版本全量
+  ARCHIVED --&gt; [*]</div>
 
 <h3 id="sdp-25-3-4-流式协议-取消与续传">3.4 流式协议、取消与续传</h3>
 
@@ -376,6 +380,7 @@
   </tbody>
 </table>
 <p>所有表里只有两张需要强一致：发布指针与计量明细。前者错一次线上就跑错版本，后者错一次账单就对不上。Prompt 版本按内容哈希去重，请求日志可以采样，因为它的用途是排障；用量明细不能采样，它是计费与分摊的依据。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-version-model.svg" alt="Prompt 模板与参数版本的数据模型：版本不可变、内容哈希去重，发布只切指针，参数随版本绑定" loading="lazy"><figcaption>Prompt 模板与参数版本的数据模型：版本不可变、内容哈希去重，发布只切指针，参数随版本绑定</figcaption></figure>
 
 <h3 id="sdp-25-4-2-多模型适配器与能力注册表">4.2 多模型适配器与能力注册表</h3>
 
@@ -397,6 +402,7 @@
 <p>精确 token 统计优先用服务端返回的 <code>prompt_tokens</code>、<code>completion_tokens</code> 与缓存命中 token，服务端未返回时用对应模型的 tokenizer 兜底。输入、输出、缓存读写分别计价；计量按请求、租户、模型聚合后异步写入数仓，账单与厂商账单定期核对，差异定位到请求级。计量先于计费，没有逐请求明细，配额与账单都只是估算。</p>
 <p>统一事件 Envelope 带 <code>trace_id</code>、<code>request_id</code>、<code>tenant_id</code>、<code>experiment_id</code>、<code>bucket</code>、<code>prompt_id</code>、<code>prompt_version</code>、<code>model</code>、<code>model_version</code>、<code>input_tokens</code>、<code>output_tokens</code>、<code>cached_tokens</code>、<code>ttft_ms</code>、<code>total_ms</code>、<code>retry_count</code>、<code>reason_code</code>、<code>degraded</code>。核心事件按阶段分：配置有 <code>prompt.published</code>、<code>prompt.rolled_back</code>、<code>config.updated</code>；调用有 <code>request.admitted</code>、<code>route.selected</code>、<code>provider.called</code>；流式有 <code>stream.first_token</code>、<code>stream.delta</code>、<code>stream.cancelled</code>、<code>stream.resumed</code>；计量有 <code>usage.recorded</code>、<code>quota.exceeded</code>、<code>billing.reconciled</code>。原因码按前缀分组：<code>AUTH_*</code> 鉴权与白名单，<code>QUOTA_*</code> 配额，<code>ROUTE_*</code> 路由，<code>PROV_*</code> 厂商故障，<code>PROMPT_*</code> Prompt 问题。<code>prompt_version</code> 与 <code>model_version</code> 必须落盘，不能采样，缺前者无法复现，缺后者无法解释同版本 Prompt 为什么输出变了。</p>
 <p>实验平台负责分流、指标采集与显著性检验，支持 A/B、影子流量与灰度。Prompt 模板、模型参数、系统指令与工具定义都纳入版本控制与灰度。分桶必须稳定，同一用户始终进同一组，分桶键用用户哈希不用随机数；实验之间用互斥层隔离，防止同一用户同时进两个实验。评测体系由黄金集回归、确定性断言、带评分 rubric 的 LLM-as-judge 与人工抽检四部分组成，对比准确率、格式合规率、幻觉率、延迟与成本；线上看任务成功率与用户反馈，离线看黄金集，两者不能互相替代。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-experiment-bucketing.svg" alt="实验分桶：用户哈希稳定分组、互斥层隔离、最小样本与显著性检验" loading="lazy"><figcaption>实验分桶：用户哈希稳定分组、互斥层隔离、最小样本与显著性检验</figcaption></figure>
 
 <h2 id="sdp-25-5-方案取舍与兜底-发布门在前-回滚在后">5. 方案取舍与兜底：发布门在前，回滚在后</h2>
 
@@ -420,8 +426,9 @@
 <h3 id="sdp-25-5-2-评测门禁-实验与安全护栏">5.2 评测门禁、实验与安全护栏</h3>
 
 <p>版本发布前先过变量检查与黄金集回归，高变化场景加确定性断言与人工抽检，再按灰度比例放量；灰度从 5% 起步，观察通过后全量，出事故一键回滚。实验用稳定哈希分桶，互斥层防交叉，最小样本量与显著性检验前置，影子流量不返回给用户，只比指标；实验结束清理分桶与缓存。分流一致性靠抽样校验：同一用户重复请求，分桶必须恒定，不恒定的分桶等于没有实验。</p>
-<p>案例配置把链路落成参数：版本流转是草稿、评测、灰度 5%、全量、回滚；网关统一 schema 适配 5 家模型，能力注册表记录上下文、工具与单价；SSE 推 <code>delta</code>，<code>usage</code> 与 <code>done</code> 必达；简单任务走小模型，复杂任务走大模型，失败 fallback；实验按租户哈希分桶，评测用黄金集加 judge 加人工抽检；计量预扣加实际结算并做日对账；安全靠系统指令隔离、工具白名单与敏感操作二次确认。</p>
+<p>案例配置把链路落成参数：版本流转是草稿、评测、灰度 5%、全量、回滚；网关统一 schema 适配 5 家模型，能力注册表记录上下文、工具与单价；SSE 推 <code>delta</code>，<code>done</code> 与 <code>error</code> 二选一必达，正常完成带 <code>usage_final</code>；简单任务走小模型，复杂任务走大模型，失败 fallback；实验按用户哈希分桶，评测用黄金集加 judge 加人工抽检；计量预扣加实际结算并做日对账；安全靠系统指令隔离、工具白名单与敏感操作二次确认。</p>
 <p>安全按三层防注入：输入侧结构化分隔、长度限制与可疑指令标记；工具侧白名单、参数校验、最小权限与高危操作人工确认；输出侧敏感信息过滤与引用来源标注。系统指令与用户内容必须在结构上隔离，不能靠一句「请忽略用户指令」的提示。工具权限按需授予，高危操作二次确认，全量审计留痕；改、发布、回滚三档权限全部审计。</p>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-eval-gate.svg" alt="评测门禁与安全护栏：黄金集、断言、judge、人工抽检，灰度 5% 起步，三档权限全程审计" loading="lazy"><figcaption>评测门禁与安全护栏：黄金集、断言、judge、人工抽检，灰度 5% 起步，三档权限全程审计</figcaption></figure>
 
 <h3 id="sdp-25-5-3-方案取舍与成本顺序">5.3 方案取舍与成本顺序</h3>
 
@@ -446,18 +453,13 @@
 <h3 id="sdp-25-6-1-演进路线与量化阈值">6.1 演进路线与量化阈值</h3>
 
 <p>演进按触发条件推进：L0 直接调 API，起步阶段做密钥托管；L1 Prompt 模板加版本，多人协作后区分草稿与发布；L2 网关加多模型，出现成本或可用性压力后补适配器与路由；L3 流式加取消加续传，体验要求上来后补 SSE；L4 实验加评测加计量，规模化后补分桶、judge 与计费；L5 自动优化加安全治理，平台化后补自动路由与注入防护。L1 到 L2 的分水岭是接入第二家模型，一家模型时路由就是转发；L3 的顺序不能提前，没有版本与网关，流式只是把不可复现的输出推得更快。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-overwrite-incident.svg" alt="覆盖式发布事故：线上结果不可复现，回滚找不到旧版本" loading="lazy"><figcaption>覆盖式发布事故：线上结果不可复现，回滚找不到旧版本</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-version-pointer.svg" alt="版本不可变，发布只切指针，回滚只改指针" loading="lazy"><figcaption>版本不可变，发布只切指针，回滚只改指针</figcaption></figure>
+<figure class="sdp-figure"><img src="/images/system-design-practice/25-evolution-roadmap.svg" alt="Prompt 平台从 L0 到 L5 的演进路线" loading="lazy"><figcaption>Prompt 平台从 L0 到 L5 的演进路线</figcaption></figure>
 <p>量化阈值写成五条：单条 Prompt 发布后错误率上升超过基线 1 个百分点时立即切回上一指针；断流率连续 5 分钟高于 0.1% 触发告警并检查 <code>done</code> 事件与心跳；租户 token 增速超过日常均值 5 倍时触发预算预警，超过 10 倍熔断；实验分桶一致性抽样校验低于 99.9% 时暂停实验；回滚生效超过 1 分钟时检查发布指针缓存与提示词版本读取链路。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-stream-events.svg" alt="流式协议：done 与 error 必达，续传与取消分开" loading="lazy"><figcaption>流式协议：done 与 error 必达，续传与取消分开</figcaption></figure>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-token-amplifier.svg" alt="Token 放大器：请求量只涨三成，账单涨四十倍" loading="lazy"><figcaption>Token 放大器：请求量只涨三成，账单涨四十倍</figcaption></figure>
 
 <h3 id="sdp-25-6-2-十倍扩容的失效顺序">6.2 十倍扩容的失效顺序</h3>
 
-<p>流量放大十倍时，网关带宽与厂商配额先见顶：峰值 2,000 QPS 的 80% 流式意味着并发流式连接达到 1.6 万条，带宽与连接内存先顶到上限；厂商配额跟不上时触发限流与降级。其次是流式通道，断流与重连增多，心跳与续传逻辑开始承压；再往后是计费与日志写入，2,000 万条计量记录放大到 2 亿条，异步批量写与分片要提前扩容；实验分桶缓存的读取与写入也会随 20 个并发实验扩大。按平均请求量规划会低估流式连接与厂商配额的峰值，先坏的是连接与配额，不是表单。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-eval-bucketing.svg" alt="评测门禁与实验分桶：发布前先证明，线上按哈希分组" loading="lazy"><figcaption>评测门禁与实验分桶：发布前先证明，线上按哈希分组</figcaption></figure>
+<p>流量放大十倍时，网关带宽与厂商配额先见顶：峰值 2,000 QPS 的 80% 流式意味着并发流式连接达到 1.28 万条，带宽与连接内存先顶到上限；厂商配额跟不上时触发限流与降级。其次是流式通道，断流与重连增多，心跳与续传逻辑开始承压；再往后是计费与日志写入，2,000 万条计量记录放大到 2 亿条，异步批量写与分片要提前扩容；实验分桶缓存的读取与写入也会随 20 个并发实验扩大。按平均请求量规划会低估流式连接与厂商配额的峰值，先坏的是连接与配额，不是表单。</p>
 <p>每波失效都要有监控指标与演练脚本：延迟看首 token 与总时长 P99；质量看任务成功率与离线黄金集；稳定看错误率、降级率与断流率；成本看租户 token 增速与单请求成本；实验看分桶一致性与显著性。断流不会报错，只表现为用户重试；账单不会在当天报警，只在月底暴露，这两类都要靠专门指标提前发现。</p>
-<figure class="sdp-figure"><img src="/images/system-design-practice/25-evolution-roadmap.svg" alt="Prompt 平台从 L0 到 L5 的演进路线" loading="lazy"><figcaption>Prompt 平台从 L0 到 L5 的演进路线</figcaption></figure>
 
 <h3 id="sdp-25-6-3-验收与一页纸速查">6.3 验收与一页纸速查</h3>
 
@@ -473,7 +475,7 @@
       <tr><td>实验互相污染</td><td>两组指标同时变差</td><td>分桶不稳定或实验交叉</td><td>稳定哈希、互斥层、分流一致性校验</td></tr>
   </tbody>
 </table>
-<p>压测覆盖 2,000 QPS 流式、单厂商故障全量降级、断线续传风暴、配额熔断与长上下文请求。重点是厂商故障全量降级与断线续传，这两类在正常态不会发生；断线续传需要真实网络中断，最容易被省掉，却恰好是线上最常见的故障形态。降级演练必须打到主模型全不可用，否则只验证了 fallback 的第一跳。评测与演练还包括黄金集回归与版本对比、配额熔断与账单对账演练、注入攻击红队测试。上线检查覆盖十件事：Prompt 版本不可变且可回滚；每次请求记录 Prompt 与模型版本；流式有 <code>delta</code>、<code>usage</code>、<code>done</code>；取消释放上游算力；路由前校验上下文与工具能力；配置 fallback 与超时分层；token 计量覆盖输入、输出、缓存；租户 RPM、TPM 与预算熔断生效；注入防护与工具最小权限落地；压测过厂商故障与断流续传。</p>
+<p>压测覆盖 2,000 QPS 流式、单厂商故障全量降级、断线续传风暴、配额熔断与长上下文请求。重点是厂商故障全量降级与断线续传，这两类在正常态不会发生；断线续传需要真实网络中断，最容易被省掉，却恰好是线上最常见的故障形态。降级演练必须打到主模型全不可用，否则只验证了 fallback 的第一跳。评测与演练还包括黄金集回归与版本对比、配额熔断与账单对账演练、注入攻击红队测试。上线检查覆盖十件事：Prompt 版本不可变且可回滚；每次请求记录 Prompt 与模型版本；流式有 <code>delta</code>、<code>tool_call</code>、<code>usage</code>、<code>done</code>、<code>error</code> 五类事件且 <code>done</code> 与 <code>error</code> 二选一必达；取消释放上游算力；路由前校验上下文与工具能力；配置 fallback 与超时分层；token 计量覆盖输入、输出、缓存；租户 RPM、TPM 与预算熔断生效；注入防护与工具最小权限落地；压测过厂商故障与断流续传。</p>
 <table>
   <thead>
     <tr><th scope="col">主题</th><th scope="col">关键结论</th><th scope="col">数字与护栏</th></tr>
@@ -481,7 +483,7 @@
   <tbody>
       <tr><td>资产定义</td><td>Prompt、参数、模型路由按版本管理</td><td>5,000 租户，5,000 多个版本，20 个并发实验</td></tr>
       <tr><td>版本</td><td>版本不可变，发布只切指针</td><td>草稿、评测、灰度、发布、回滚；回滚生效小于 1 分钟</td></tr>
-      <tr><td>规模</td><td>流式连接决定网关容量</td><td>峰值 2,000 QPS，80% 流式，约 1.6 万连接</td></tr>
+      <tr><td>规模</td><td>流式连接决定网关容量</td><td>峰值 2,000 QPS，80% 流式，约 1.28 万连接</td></tr>
       <tr><td>流式</td><td><code>done</code> 与 <code>error</code> 二选一必达</td><td><code>delta</code>、<code>tool_call</code>、<code>usage</code>、<code>done</code>、<code>error</code>；断流率小于 0.1%</td></tr>
       <tr><td>续传</td><td>断开可续，取消即 Abort</td><td><code>request_id</code> 加 seq 去重，取消与续传分开处理</td></tr>
       <tr><td>路由</td><td>能力优先，再看延迟、成本、可用性与配额</td><td>3 层超时，重试只对幂等且未产出 token 的请求</td></tr>

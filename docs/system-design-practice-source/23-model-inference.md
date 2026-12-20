@@ -84,6 +84,8 @@ type: design
 | 按显存所需卡数 | 5,500 ÷ 34 | 约 162 卡 |
 | 结论 | 两条线取较大者 | 显存是瓶颈 |
 
+![容量两条线：吞吐线 88 卡，显存线约 162 卡](figs/23-capacity-two-lines.svg)
+
 KV Cache 的每 token 占用按公式 `2 × layers × kv_heads × head_dim × 2 bytes` 估算。以 32 层、32 头、head_dim 128、FP16 为例，约 0.5MB 每 token，4k 上下文单请求约 2GB。下表按 MHA 参数计算，GQA 与 KV 量化会显著压低每 token 占用。
 
 | 上下文 | 每 token | 单请求 KV | 80GB 卡可容纳（60GB 可用） |
@@ -102,6 +104,8 @@ KV Cache 的每 token 占用按公式 `2 × layers × kv_heads × head_dim × 2 
 显存一满，Worker 抛 `CUDA out of memory`，进程崩溃重启，重启窗口里的请求转到其他副本；其他副本的在途数上升，KV 占用跟着上升，于是第二个副本也 OOM。扩四台副本只把请求摊薄了，在途总数没有下降，半小时后又回到同一水位。GPU 利用率四成的时候，显存可能已经九成，盯着利用率看不见崩溃循环。
 
 批越大，尾延迟越长，用户感受到的是 P99；批上限应由 TTFT 与 TPOT 的 SLO 倒推，GPU 利用率只能当结果指标。Prefix 缓存不带模型版本，灰度时新旧模型共用同一段前缀的 KV，输出出现半新半旧，缓存命中率看起来很好，答案已经错了。
+
+![OOM 崩溃循环：扩副本为什么半小时后回到原点](figs/23-oom-loop.svg)
 
 ## 系统架构与链路：从网关到 KV 槽位
 
@@ -138,29 +142,9 @@ flowchart LR
 
 客户端带 `stream=true` 进来，网关完成鉴权、配额、请求体与 token 上限校验后把请求交给调度器。调度器检查队列上限、组批并挑选副本，Worker 做 Prefill、分配 KV Block，返回首个 token，之后按 token 流式回传。请求结束时 Worker 把 usage 和 `request_id` 交给计量服务，客户端收到 `done` 与 `usage_final`。
 
-```mermaid
-sequenceDiagram
-  participant C as 客户端
-  participant G as API 网关
-  participant S as 调度器
-  participant W as 推理 Worker
-  participant M as 计量服务
-  C->>G: POST /v1/chat/completions stream=true
-  G->>G: 鉴权 配额检查 请求体与 token 上限
-  G->>S: 入队 request_id 优先级 租户
-  S->>S: 队列上限检查 组批 选择副本
-  S->>W: Prefill 并分配 KV Block
-  W-->>G: 首个 token
-  G-->>C: SSE 首事件
-  loop 逐 token 生成
-    W-->>G: Decode token
-    G-->>C: content delta
-  end
-  W->>M: usage 与 request_id
-  G-->>C: done 与 usage_final
-```
-
 客户端中途断开时，取消信号必须沿链路送回 Worker，否则 Worker 还在生成，KV 不释放，显存会被看不见的请求慢慢吃掉。健康检查里带显存水位，只看进程存活会把「已经装不下新序列但还能回包」的 Worker 当成健康副本，负载均衡继续往上派流量；健康判据至少同时看进程、显存水位与队列长度。
+
+![推理请求主链路：网关鉴权、调度组批、Worker 分配 KV](figs/23-request-path.svg)
 
 ### 调度、快速失败与两阶段
 
@@ -169,16 +153,17 @@ sequenceDiagram
 ```mermaid
 stateDiagram-v2
   [*] --> ADMITTED
-  ADMITTED --> QUEUED: 入队并预分配预算
+  ADMITTED --> QUEUED: 显存水位低于 85% 且入队
+  ADMITTED --> REJECTED: 显存水位达到 85% 或队列超限
   QUEUED --> PREFILL: 选中组批
-  QUEUED --> REJECTED: 队列超限或等待超时
+  QUEUED --> REJECTED: 等待超时或取消
   PREFILL --> DECODE: 首个 token 发出
   DECODE --> FINISHED: 生成结束或客户端取消
-  DECODE --> DRAINED: 显存水位达到 85%
-  DRAINED --> [*]
   REJECTED --> [*]
   FINISHED --> [*]
 ```
+
+显存水位达到 85% 时入口拒绝新请求，不中断已进入 Decode 的在途请求，让在途序列自然结束并释放 KV。
 
 Prefill 并行计算输入 Prompt 的 Attention 与 KV Cache，受算力限制，决定 TTFT；Decode 逐个生成输出 token，每步只处理新 token，受显存带宽限制，决定 TPOT 与 TPS。长 Prompt 的 Prefill 会阻塞正在 Decode 的请求，两个阶段放在同一张卡上，无论怎么调批，总有一半资源处在浪费状态。
 
@@ -186,19 +171,9 @@ Prefill 并行计算输入 Prompt 的 Attention 与 KV Cache，受算力限制�
 
 批处理从静态批、动态批走到 continuous batching，真正的变化是调度单位从整批变成 iteration。最大批大小与最大等待窗口双约束，最大批按 SLO 倒推，等待窗口按 TTFT 预算设。离线批任务与在线对话不共享批，防止长任务把在线 P99 拖下去。长请求与短请求混批会拉高尾延迟，按输出长度分桶或隔离，监控批内平均长度与最大长度差，差值拉大说明分桶失效。
 
-```mermaid
-flowchart TD
-  A["请求进入调度器"] --> B{"显存水位高于 85%"}
-  B -->|是| C["停止接新请求并快速失败"]
-  B -->|否| D{"主模型副本健康"}
-  D -->|否| E["摘除副本并切 7B 模型"]
-  D -->|是| F{"Prefix 与结果缓存可用"}
-  F -->|否| G["跳过缓存直连推理"]
-  F -->|是| H["按 continuous batching 执行"]
-  H --> I["流式返回并写 request_id 计量"]
-```
-
 高吞吐架构把 Prefill 池与 Decode 池分开部署，通过高速网络传输 KV Cache，按算力与显存配比独立扩缩容。代价是 KV 跨节点传输占用网络，需要高带宽互联、失败重试与同机 PD 回退。PagedAttention 借鉴虚拟内存分页，把 KV Cache 切成固定大小物理块，用 Block Table 映射逻辑块与物理块，允许非连续显存存储同一序列，降低内外碎片并支持跨请求共享相同前缀。块表管理和碎片整理有少量开销，换来的是同样显存能承载更多并发。
+
+![批处理与 PD 分离：从静态批到按 iteration 调度](figs/23-batching-pd.svg)
 
 ## 数据模型与接口：KV、缓存与账本
 
@@ -223,6 +198,8 @@ Prefix 缓存把多个请求共享的 System Prompt、Few-shot 示例或公共�
 
 稳定版本上线后，新模型独立建 prefix 缓存，代价是灰度期缓存命中率短暂下降，收益是回答不会错乱。缓存设容量上限并用 LRU 淘汰，防止挤占 KV 主池；TTL 与版本一起参与失效。结果缓存只用于确定性请求，`temperature` 为 0 且语义稳定时可缓存，高随机性场景禁用。Embedding 缓存用文本哈希加模型版本加 TTL。命中率低时先查 key 设计，再考虑容量。
 
+![KV Cache、PagedAttention 与 Prefix 缓存键](figs/23-kv-cache-prefix.svg)
+
 ### 计量、幂等与事件
 
 统一事件 Envelope 带 `trace_id`、`request_id`、`tenant_id`、`model`、`model_version`、`replica_id`、`batch_id`、`queue_ms`、`prefill_ms`、`input_tokens`、`output_tokens`、`ttft_ms`、`tpot_ms`、`cache_hit`、`reason_code`、`degraded`。事件按阶段分为接入的 `request.admitted`、`request.rejected`、`quota.exceeded`，调度的 `queue.enqueued`、`batch.formed`、`request.preempted`，推理的 `prefill.done`、`token.emitted`、`request.finished`，资源的 `gpu.oom`、`kv.evicted`、`replica.cold_start`，缓存的 `prefix.hit`、`prefix.miss`、`result.hit`。
@@ -242,6 +219,8 @@ Prefix 缓存把多个请求共享的 System Prompt、Few-shot 示例或公共�
 
 权重与激活量化路径同样要按场景选：FP16 或 BF16 是 16 位基线，精度高但显存占用大；FP8 是 8 位，显存减半、带宽减半，部分模型有精度损失；INT8 成熟、部署广，激活离群值需要处理；INT4、AWQ、GPTQ 是 4 位，显存大幅下降，质量下降明显，必须评测。量化降低权重、激活与 KV 位宽，减少显存与访存带宽压力，高风险场景保留全精度副本并允许回退。
 
+![批处理、显存与量化：GQA 减 KV 头，KV 量化降位宽，PagedAttention 降碎片](figs/23-quant-gqa.svg)
+
 ### 失败矩阵与降级顺序
 
 降级可以牺牲模型质量、上下文长度、并发数与缓存命中；不能牺牲计量幂等性与请求的完整返回。前者是体验问题，后者是账目问题。请求被截断要在响应里明确标记，不能悄悄少给一半内容再按完整请求计费。
@@ -257,13 +236,15 @@ Prefix 缓存把多个请求共享的 System Prompt、Few-shot 示例或公共�
 
 降级触发要有阈值：主模型限流、5xx 或延迟飙升时切备用模型或区域；显存水位到 85% 就停止接新请求；OOM 后的坏 Worker 先隔离，避免雪崩式重启；版本升级滚动替换，保留旧副本承接流量。重试只对幂等且未产出 token 的请求生效，已经生成部分内容的请求重试会放大成本并制造重复输出。
 
+![显存水位 85% 快速失败：入口拒新、在途完成、取消释放 KV、健康检查看水位与队列](figs/23-admission-85.svg)
+
 ### 租户隔离、护栏与观测
 
 多租户靠配额、加权公平队列与优先级分层，单租户并发设上限，大租户仍压垮同池时给隔离副本。网关校验租户身份、模型白名单、QPS 与并发配额、每天 token 配额；请求体大小与输入长度设上限；租户级 TTFT 与错误率单独看板，防止大租户把噪声藏进全局平均里。
 
 GPU 与显存护栏包括显存水位告警、超过阈值停止接新请求、单请求上下文与最大输出 token 限制、取消即释放 KV。观测分五组：延迟看 TTFT、TPOT、端到端与排队时间；吞吐看输出 tokens 每秒、QPS 与批大小分布；资源看 GPU 利用率、显存水位与 KV 使用率；质量看错误率、截断率与投机接受率；缓存看 Prefix 与结果命中率。GPU 利用率高并不代表服务健康，显存水位与排队长度更早预警。
 
-容量复核要同时保留吞吐线与显存线。示例规格是峰值 347 QPS、输入 800 token、输出 300 token、TTFT 800ms、TPOT 50ms、70B 模型、8 卡一副本；按吞吐需 88 卡，按显存需约 162 卡。成本口径是每千 token 约等于 GPU 每小时价格除以每小时产出 token 数；提高批处理与缓存命中率是降本主路径，量化、蒸馏与投机采样降低单 token 成本，闲置副本缩容、夜间批任务填谷。
+容量复核要同时保留吞吐线与显存线。示例规格是峰值 347 QPS、输入 800 token、输出 300 token、TTFT 800ms、TPOT 50ms、70B 模型、8 卡一副本；按吞吐需 88 卡，按显存需约 162 卡。成本口径是每千 token 成本约等于 GPU 每小时价格 ÷（每小时产出 token 数 ÷ 1000）；提高批处理与缓存命中率是降本主路径，量化、蒸馏与投机采样降低单 token 成本，闲置副本缩容、夜间批任务填谷。
 
 ## 演进路线与验收：涨十倍先坏显存
 
@@ -271,25 +252,15 @@ GPU 与显存护栏包括显存水位告警、超过阈值停止接新请求、�
 
 演进顺序按触发条件走，不按团队偏好跳级。L0 单机单模型，直接加载；L1 网关加多副本，流量上升后补负载均衡与健康检查；L2 动态批加队列，吞吐不足时补批处理与优先级；L3 continuous batching 加 PagedAttention，触发条件是并发开始挤压显存，吞吐不足靠批处理就能解决，KV 管理只在显存成为瓶颈后才必需；L4 PD 分离加量化，规模上去之后按阶段拆分并启用 FP8；L5 多租户、自动扩缩容与投机采样，进入平台化阶段后补公平调度与预热池。
 
-![OOM 崩溃循环：扩副本为什么半小时后回到原点](figs/23-oom-loop.svg)
-
-![容量两条线：吞吐线 88 卡，显存线约 162 卡](figs/23-capacity-two-lines.svg)
+![推理服务从 L0 到 L5 的演进路线](figs/23-evolution-roadmap.svg)
 
 量化阈值写成五条：单卡显存水位持续高于 80% 时触发告警并限制新请求，达到 85% 停止接新；`gpu.oom` 出现一次即隔离副本并复盘容量账；排队 P99 超过 300ms 时先查队列上限与调度器分片；Prefix 缓存命中率下降超过一半时先查模型版本与 key 格式；批内平均长度与最大长度差超过阈值时启用长度分桶。
-
-![推理请求主链路：网关鉴权、调度组批、Worker 分配 KV](figs/23-request-path.svg)
-
-![KV Cache、PagedAttention 与 Prefix 缓存键](figs/23-kv-cache-prefix.svg)
 
 ### 十倍扩容的失效顺序
 
 流量放大十倍时，先坏的是显存：KV 不足导致 OOM 与拒绝新请求，靠量化、GQA、PagedAttention 与上下文限制压低单序列占用；其次是调度器队列积压，靠分片调度与分层队列消化；然后是 Prefill 池 TTFT 上升，靠 PD 分离扩容与 Prefix 缓存；再往后是权重分发冷启动变慢、KV 跨节点传输拥塞、计量与日志写入瓶颈。GPU 利用率是最晚反映问题的指标，显存水位与 `gpu.oom` 会先报警。
 
-![批处理与 PD 分离：从静态批到按 iteration 调度](figs/23-batching-pd.svg)
-
 每波失效都要有对应的监控指标与演练脚本：延迟看 TTFT、TPOT 与排队；资源看显存水位、KV 使用率与 `kv.evicted`；调度看队列长度、批大小与抢占次数；缓存看 Prefix 与结果命中率；质量看错误率、截断率与投机接受率。只盯 GPU 利用率不做显存打满演练，崩溃循环会在流量最高时出现。
-
-![推理服务从 L0 到 L5 的演进路线](figs/23-evolution-roadmap.svg)
 
 ### 验收与一页纸速查
 
@@ -304,6 +275,6 @@ GPU 与显存护栏包括显存水位告警、超过阈值停止接新请求、�
 | 批处理 | 以 iteration 为单位动态进出 | 最大批 32，最大等待 20ms |
 | 缓存 | 按模型版本与租户隔离 | Prefix 用版本、分词、租户；结果缓存只限确定性请求 |
 | 显存护栏 | 水位先于崩溃触发拒绝 | 85% 停接新请求，OOM Worker 隔离 |
-| 成本 | 每千 token 等于 GPU 时价除以每小时 token | 先提批处理与缓存命中，再量化与蒸馏 |
+| 成本 | 每千 token = GPU 时价 ÷（每小时 token ÷ 1000） | 先提批处理与缓存命中，再量化与蒸馏 |
 
 一页纸速查压成几句：推理产能看显存里的 KV 槽位，吞吐线 88 卡、显存线约 162 卡，取较大者；在途请求按到达率乘平均延迟估算，5,500 条乘 1.75GB 约 9.6TB；Prefill 决定 TTFT，Decode 决定 TPOT；批处理按 iteration 调度，高吞吐时 PD 分离；Prefix 缓存键带模型版本、分词器与租户；显存到 85% 就停接新请求，OOM 副本先隔离；涨十倍先坏显存，再坏调度器与 Prefill 池。
