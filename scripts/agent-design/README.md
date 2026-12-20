@@ -55,7 +55,8 @@ desc: 一句 meta description，进搜索索引与订阅摘要
 - `##` 自动编号为「篇.段」（如 `1.1`），`###` 自动编号为「篇.段.节」（如 `1.1.1`）；标题文字里不要自己写编号。
 - 每篇恰好四个 `##`，最后一段标题含「总结」或「结语」；正文末尾要有一个带问号的引用块。
 - `md.cjs` 会转义所有 HTML，只放行 `<a>` 标签。不要写内联 HTML；`<` `>` 在正文里由生成器转义。
-- 插图写成独立一行的 `![图注](figs/01-xxx.svg)`，文件放在 `images/agent-design/01-xxx.svg`；Mermaid 用 ```` ```mermaid ```` 代码块，页面加载 `js/article-diagrams.js` 渲染。SVG 可用 `node scripts/agent-design/check-svg.cjs` 做几何体检。
+- 插图写成独立一行的 `![图注](figs/01-xxx.svg)`，文件放在 `images/agent-design/01-xxx.svg`；Mermaid 用 ```` ```mermaid ```` 代码块，页面加载 `js/article-diagrams.js` 渲染。SVG 可用 `node scripts/agent-design/check-svg.cjs` 做几何体检，另用 `xmllint --noout` 检查 XML 合法性。
+- 图示数量按内容决定，不设固定配额：每篇一张总览图，核心机制的每一步至少一张专属图；静态结构用 SVG，时序、状态、循环与判定树用 Mermaid；工程段只在有独立机制时补图。不要用 SVG 和 Mermaid 重复画同一内容，合并步骤的图要拆开，图注与图内标题、所在小节一致。
 
 ## 锚点 id
 
