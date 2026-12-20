@@ -134,12 +134,12 @@ node scripts/verify-links.cjs
 | 09 | 设计合同审查 Agent 系统——逐条可判定的审查结论 | `31-contract-review.md` |
 | 10 | 设计办公写作 Agent 系统——从素材到可核验的交付物 | `32-office-writing.md` |
 | 11 | 设计供应链 Agent 系统——预测、补货与履约的约束求解 | `27-supply-chain.md` |
-| 12 | 设计律师 Agent 系统——AI 跑流程，律师做判断 | `36-digital-lawyer.md` |
-| 13 | 设计医生 Agent 系统——分诊、用药与转诊的受控边界 | `37-digital-doctor.md` |
-| 14 | 设计导购 Agent 系统——跨品牌比较，不替用户成交 | `38-digital-shopping-guide.md` |
-| 15 | 设计导游 Agent 系统——史实可查，叙事随人而变 | `39-digital-tour-guide.md` |
-| 16 | 设计教师 Agent 系统——把答案按住，把思考推回轨道 | `40-digital-teacher.md` |
-| 17 | 设计 HR Agent 系统——事务自动流转，重大决定交人 | `41-digital-hr.md` |
-| 18 | 设计财务 Agent 系统——规则裁决，AI 备料，人签字 | `42-digital-finance.md` |
+| 12 | 设计虚拟数字律师系统——AI 跑流程，律师做判断 | `36-digital-lawyer.md` |
+| 13 | 设计虚拟数字医生系统——分诊、用药与转诊的受控边界 | `37-digital-doctor.md` |
+| 14 | 设计虚拟数字导购系统——跨品牌比较，不替用户成交 | `38-digital-shopping-guide.md` |
+| 15 | 设计虚拟数字导游系统——史实可查，叙事随人而变 | `39-digital-tour-guide.md` |
+| 16 | 设计虚拟数字教师系统——把答案按住，把思考推回轨道 | `40-digital-teacher.md` |
+| 17 | 设计虚拟数字 HR 系统——事务自动流转，重大决定交人 | `41-digital-hr.md` |
+| 18 | 设计虚拟数字财务系统——规则裁决，AI 备料，人签字 | `42-digital-finance.md` |
 
 阅读顺序按博客篇号排。源稿文件名是早期从总纲冻结时留下的编号，仅作文件名使用，页面与正文里不出现总纲篇号。
