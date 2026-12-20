@@ -124,22 +124,22 @@ node scripts/verify-links.cjs
 | 博客篇号 | 标题 | 源稿文件 |
 | --- | --- | --- |
 | 01 | 设计问数 Agent 系统——把口径、权限与结果集变成执行约束 | `23-text2sql.md` |
-| 02 | 设计问答 Agent 系统 | `24-rag.md` |
-| 03 | 客服 Agent——从答疑到受控代办 | `22-customer-service.md` |
-| 04 | 营销 Agent——从自然语言目标到可归因的触达 | `25-marketing.md` |
-| 05 | 电商 Agent——导购、交易与售后的受控编排 | `26-ecommerce.md` |
-| 06 | 文旅 Agent——行程、资源与动态重排 | `28-travel.md` |
-| 07 | 运维 Agent——从告警风暴到受控止血 | `29-sre-ops.md` |
-| 08 | 安全运营 Agent——跨源取证与最小遏制 | `30-secops.md` |
-| 09 | 合同审查 Agent——逐条可判定的审查结论 | `31-contract-review.md` |
-| 10 | 办公写作 Agent——文档、PPT 与周报的生成 | `32-office-writing.md` |
-| 11 | 供应链 Agent——预测、补货与履约的约束求解 | `27-supply-chain.md` |
-| 12 | 虚拟数字律师——法律服务的 AI 数字员工 | `36-digital-lawyer.md` |
-| 13 | 虚拟数字医生——分诊、用药安全与健康服务 | `37-digital-doctor.md` |
-| 14 | 虚拟数字导购——跨品牌顾问式导购 | `38-digital-shopping-guide.md` |
-| 15 | 虚拟数字导游——讲解叙事与在场陪伴 | `39-digital-tour-guide.md` |
-| 16 | 虚拟数字教师——引导式教学 | `40-digital-teacher.md` |
-| 17 | 虚拟数字 HR——员工服务台与雇佣关系 | `41-digital-hr.md` |
-| 18 | 虚拟数字财务——单据审核、对账与结账 | `42-digital-finance.md` |
+| 02 | 设计问答 Agent 系统——让检索、重排与引用都能被验证 | `24-rag.md` |
+| 03 | 设计客服 Agent 系统——从答疑到受控代办 | `22-customer-service.md` |
+| 04 | 设计营销 Agent 系统——从自然语言目标到可归因触达 | `25-marketing.md` |
+| 05 | 设计电商 Agent 系统——导购、交易与售后的受控编排 | `26-ecommerce.md` |
+| 06 | 设计文旅 Agent 系统——行程、资源与动态重排 | `28-travel.md` |
+| 07 | 设计运维 Agent 系统——从告警风暴到受控止血 | `29-sre-ops.md` |
+| 08 | 设计安全运营 Agent 系统——跨源取证与最小遏制 | `30-secops.md` |
+| 09 | 设计合同审查 Agent 系统——逐条可判定的审查结论 | `31-contract-review.md` |
+| 10 | 设计办公写作 Agent 系统——从素材到可核验的交付物 | `32-office-writing.md` |
+| 11 | 设计供应链 Agent 系统——预测、补货与履约的约束求解 | `27-supply-chain.md` |
+| 12 | 设计律师 Agent 系统——AI 跑流程，律师做判断 | `36-digital-lawyer.md` |
+| 13 | 设计医生 Agent 系统——分诊、用药与转诊的受控边界 | `37-digital-doctor.md` |
+| 14 | 设计导购 Agent 系统——跨品牌比较，不替用户成交 | `38-digital-shopping-guide.md` |
+| 15 | 设计导游 Agent 系统——史实可查，叙事随人而变 | `39-digital-tour-guide.md` |
+| 16 | 设计教师 Agent 系统——把答案按住，把思考推回轨道 | `40-digital-teacher.md` |
+| 17 | 设计 HR Agent 系统——事务自动流转，重大决定交人 | `41-digital-hr.md` |
+| 18 | 设计财务 Agent 系统——规则裁决，AI 备料，人签字 | `42-digital-finance.md` |
 
 阅读顺序按博客篇号排。源稿文件名是早期从总纲冻结时留下的编号，仅作文件名使用，页面与正文里不出现总纲篇号。
