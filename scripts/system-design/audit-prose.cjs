@@ -22,7 +22,13 @@ const SRC = path.join(ROOT, 'docs/system-design-source');
 const args = process.argv.slice(2);
 const showAll = args.includes('--all');
 const picked = args.filter((a) => !a.startsWith('--'));
+
 const list = picked.length ? picked : series.CHAPTERS.map((c) => c.no);
+
+function resolve(no) {
+  const c = series.byNo[no];
+  return c ? { no, title: c.title, file: c.source } : null;
+}
 
 /* ---------- 一、AI 味表达 ---------- */
 const TELLS = [
@@ -97,7 +103,7 @@ const OPENERS = [
 
 /* ---------- 读取与切分 ---------- */
 function readSource(c) {
-  const f = path.join(SRC, c.source + '.md');
+  const f = path.join(SRC, c.file + '.md');
   return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null;
 }
 
@@ -158,7 +164,7 @@ const totals = { tells: 0, dup: 0, opener: 0 };
 const rows = [];
 
 list.forEach((no) => {
-  const c = series.byNo[no];
+  const c = resolve(no);
   if (!c) return;
   const text = readSource(c);
   if (!text) return;
@@ -276,7 +282,8 @@ if (showAll || picked.length) {
 {
   const all = [];
   rows.forEach((r) => {
-    const c = series.byNo[r.no];
+    const c = resolve(r.no);
+    if (!c) return;
     const text = readSource(c);
     if (!text) return;
     sentences(proseOnly(text)).forEach((t) => all.push({ no: r.no, text: t, g: grams(t) }));

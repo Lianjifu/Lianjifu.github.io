@@ -2,7 +2,7 @@
 title: 服务化与容器化
 desc: 单体、SOA、微服务与云原生的取舍，横向拆分落在哪里，容器与编排各解什么，Serverless 与 Service Mesh 的责任边界。
 date: 2026-12-04
-section: 架构设计基础
+section: 架构基础与方法论
 slug: service-architecture
 ---
 

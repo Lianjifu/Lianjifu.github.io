@@ -1,0 +1,437 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>高可用与高并发 12 · 限流、降级与熔断 | 软件系统设计手记</title>
+  <meta name="description" content="限流让过载状态不发生，单机与分布式两种形态与三种算法；熔断是带探测的反馈回路，恢复时有二次冲击；降级是产品决策，容错链有固定次序。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="高可用与高并发 12 · 限流、降级与熔断">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/23/system-design-12-rate-limit-degrade-circuit/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="限流让过载状态不发生，单机与分布式两种形态与三种算法；熔断是带探测的反馈回路，恢复时有二次冲击；降级是产品决策，容错链有固定次序。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-23T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-23T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/23/system-design-12-rate-limit-degrade-circuit/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=18">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">高可用与高并发 12 ·</span>
+      <h1 class="post-title" itemprop="name headline">限流、降级与熔断</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-23T10:00:00+08:00">2026-12-23</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>上游依赖开始变慢时，调用方的线程池在四十秒内被占满。这四十分钟里，没有一次请求失败在依赖上——它们都还在等，只是等不到。</p>
+  <p>依赖最终恢复了，调用方的线程池也空了。但这一次故障留下的不是超时日志，是「接口超时」这张标签，而根因是没有任何一道闸在依赖变慢的第一时间把它切掉。</p>
+</blockquote>
+
+<h2 id="sd-12-1-过载链条上的三道闸">过载链条上的三道闸</h2>
+
+<p>过载不是一件事，是一条链条：请求进来 → 缓存未命中要回源 → 回源的下游变慢 → 慢请求占住线程 → 线程耗尽后新请求排队 → 排队让延迟涨到超时 → 超时触发重试 → 重试让流量翻倍 → 翻倍的流量让下游更慢。</p>
+<p>链条上可以下手的点有三个，它们不是三个可选方案，是三道位置不同的闸：</p>
+<figure class="sd-figure"><img src="/images/system-design/conc-three-axes-layers.svg" alt="三板斧在请求链路上的三个拦截位置：入口限流、中间缓存、出口降级与熔断" loading="lazy"><figcaption>三板斧在请求链路上的三个拦截位置：入口限流、中间缓存、出口降级与熔断</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">位置</th><th scope="col">手段</th><th scope="col">切掉链条上的哪一段</th><th scope="col">这一层要交出的东西</th><th scope="col">失效时系统会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>入口</td><td><strong>限流</strong></td><td>第 1 段之前，超载还没形成</td><td>可观测的拒绝计数，明确的阈值</td><td>拒绝计数上涨，队列变长</td></tr>
+      <tr><td>中段</td><td><strong>缓存</strong></td><td>回源放大</td><td>可度量的命中率，穿透与雪崩的防护</td><td>命中率下跌，后端 QPS 翻倍</td></tr>
+      <tr><td>出口</td><td><strong>降级与熔断</strong></td><td>失败传播</td><td>熔断状态机，可用的兜底</td><td>熔断器跳闸，错误率骤降</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>三道防线互不替代。缓存再高命中率也挡不住突发的全量新数据请求；限流再精确也不能保证依赖不挂；熔断再灵敏也不会让数据库少扛一次全表扫描。任何一道缺失，级联链仍然成立，只是断在了不同的地方。</p>
+</aside>
+<p>限流的位置最靠前，因此它也是唯一一道在「问题出现之前」生效的防线。它需要精确配数字——阈值、限流键、返回内容，缺一个都会让它从闸门退化成摆设。</p>
+
+<h2 id="sd-12-2-限流-让过载状态不发生">限流：让过载状态不发生</h2>
+
+<p>限流的定义是：当流量超过服务能力上限时，系统以牺牲部分请求或延迟处理请求为代价，保证系统整体仍然可用。</p>
+<p>「牺牲部分请求」是定义的核心。限流不把请求处理得更好，它明确拒绝一部分。过载时被丢弃的请求本就无效，用户拿到「系统繁忙，请稍后重试」，好过三十秒后的网关超时——后者的代价是连接被占满三十秒，而连接正是过载时最稀缺的东西。</p>
+<p>限流解决的是过载，不是故障。下游慢查询打满 CPU 是故障，限流管不了；下游正常但流量太大，才是它的战场。把这两个混在一起，得到的常见结果是：限流阈值按故障时的量级设置，正常业务被大面积拒绝。</p>
+<p>限流和排队是一对，用哪个有明确取舍。<strong>快速失败</strong>不占线程，资源立刻还给系统；<strong>排队</strong>把请求留到服务恢复，代价是排队的请求占着线程，而过载时线程最稀缺。用排队限流，等于把过载从拒绝变成延迟扩散。确需排队的地方（比如秒杀）应该放在网关前端，用专门的排队服务承接。</p>
+
+<h2 id="sd-12-3-单机限流与分布式限流">单机限流与分布式限流</h2>
+
+<p>单机限流只限制单进程内的请求量，三种常见做法：</p>
+<table>
+  <thead>
+    <tr><th scope="col">做法</th><th scope="col">怎么实现</th><th scope="col">特点</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>并发计数</strong></td><td>AtomicInteger 统计当前并发数，超阈值直接拒绝</td><td>实现最简单</td><td>瞬时高峰也立刻被拒</td></tr>
+      <tr><td><strong>信号量</strong></td><td>Semaphore 控制并发执行数，超出的进入阻塞队列</td><td>瞬时高并发可被削峰</td><td>排队占用请求线程</td></tr>
+      <tr><td><strong>线程池 + 有界队列</strong></td><td>线程池和队列都设上限，超出走拒绝策略</td><td>实际是资源隔离</td><td>队列满即拒绝，等价于背压</td></tr>
+  </tbody>
+</table>
+<p>分布式限流才能限全局总量。典型实现是 Redis + Lua 脚本（判断与扣减放进一个 Lua 保证原子性）、Nginx + Lua / OpenResty，以及 Sentinel 这类框架。</p>
+<p>分布式限流的成本必须算清：<strong>每次限流判定都要走一次网络</strong>，Redis 单实例在万级 QPS 量级就已吃力；它还引入一个新单点——Redis 挂了，限流要么全放行（保护失效），要么全拒绝（业务全挂）。</p>
+<p>工程上常用「单机兜底 + 全局校准」的组合：入口用本地计数器做第一道快速拒绝，判定不依赖网络；同时从全局配额源按比例分配额度到各节点、周期刷新。这样即使全局配额源不可用，本地兜底仍在挡。</p>
+<p>精度问题绕不开：额度按周期下发，节点在周期中途扩容时新额度还没到；会话保持让流量分布不均，某些节点计数打满而另一些还很空。<strong>分布式限流的精度是量级级，不是精确级</strong>——别指望它做精细配额，那需要另一个量级的成本。</p>
+
+<h2 id="sd-12-4-三种算法的取舍">三种算法的取舍</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">令牌桶 Token Bucket</th><th scope="col">漏桶 Leaky Bucket</th><th scope="col">滑动窗口 / 计数器</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>突发容忍</strong></td><td>允许，桶容量就是突发额度</td><td>不允许，出水恒定</td><td>固定窗口允许，滑动窗口不允许</td></tr>
+      <tr><td><strong>平滑度</strong></td><td>平时平滑，突发时被放行</td><td>完全平滑，恒定出水</td><td>固定窗口有阶梯，滑动窗口平滑</td></tr>
+      <tr><td><strong>实现复杂度</strong></td><td>中，需定时补令牌</td><td>中，需队列或出水定时器</td><td>低，计数器即可</td></tr>
+      <tr><td><strong>分布式可行性</strong></td><td>较好，令牌数可集中发放</td><td>较差，需真正的排队语义</td><td>最好，天然可聚合计数</td></tr>
+      <tr><td><strong>典型实现</strong></td><td>Guava <code>RateLimiter</code> 的 <code>SmoothBursty</code></td><td><code>SmoothWarmingUp</code>、Nginx <code>limit_req</code></td><td>固定窗口计数、Semaphore 并发计数</td></tr>
+  </tbody>
+</table>
+<p>令牌桶按固定速率放令牌，取到才放行；空闲时桶里攒下令牌，下次突发一次取走，这就是它允许突发的来源。</p>
+<figure class="sd-figure"><img src="/images/system-design/conc-token-bucket.svg" alt="令牌桶的注入与取用：令牌按固定速率注入桶中，请求取到令牌才被放行，取不到则丢弃" loading="lazy"><figcaption>令牌桶的注入与取用：令牌按固定速率注入桶中，请求取到令牌才被放行，取不到则丢弃</figcaption></figure>
+<p>图里「丢弃数据包」那一支是被拒绝的请求，「输出数据包」的速率恒等于补令牌的速率。令牌桶限制平均流入速率，不是瞬时速率；攒出的额度会让某一段的瞬时速率超过平均值，这是它换来平滑的代价。</p>
+<p>Guava 的 <code>SmoothBursty</code> 是典型实现：<code>RateLimiter.create(5)</code> 表示每秒补 5 个令牌、桶容量 5（突发量 = 速率 × <code>maxBurstSeconds</code>，默认 1 秒）。<code>acquire()</code> 阻塞等待，<code>tryAcquire()</code> 立即返回——在线接口应该用 <code>tryAcquire</code> 快速失败，用 <code>acquire</code> 把请求线程堵死是反模式。</p>
+<p>漏桶把请求放进桶里，按固定速率匀速放出，桶满就拒绝。两者方向相反、参数相同时效果接近，区别在于漏桶主动平滑掉突发：冷启动流量爬升时，漏桶保证下游看到的速率恒定。<code>SmoothWarmingUp</code> 是梯形速率，从较低速率爬升到目标速率，模拟服务端从冷到热的承受能力。</p>
+<p>计数器最简单，用来限制总并发数（连接池、线程池、访问并发数都是它）。它有一个必须知道的缺陷：固定窗口在边界允许 2 倍突发——每分钟限 N 次、窗口切在 12:00:00，11:59:59 放 N 个、12:00:00 又放 N 个，一秒内实际通过 2N 个。消除边界效应要用滑动窗口：把窗口切成多个小格，或维护最近若干秒的时间戳列表，按实际经过的时间加权计数。</p>
+
+<h2 id="sd-12-5-限流键-位置-返回内容与阈值">限流键、位置、返回内容与阈值</h2>
+
+<p><strong>限流键的选择</strong>决定限流是保护了系统还是误伤了用户。</p>
+<table>
+  <thead>
+    <tr><th scope="col">按什么限</th><th scope="col">挡得住</th><th scope="col">挡不住</th><th scope="col">典型误伤</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>IP</td><td>爬虫、单 IP 暴力请求</td><td>分布式的小号</td><td>公司 NAT 出口后所有员工共用一个 IP，一人触发全公司被拦</td></tr>
+      <tr><td>用户</td><td>单个账号被刷</td><td>批量小号与脚本</td><td>共享账号的正常用户</td></tr>
+      <tr><td>接口</td><td>单个重接口被打爆</td><td>每个接口都不超限但总数极大</td><td>正常用户调用高频接口</td></tr>
+      <tr><td>租户</td><td>共享资源的公平性</td><td>租户内部的滥用</td><td>流量分布差异大时阈值难定</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>限流键选错的后果是双向的：按 IP 会误伤 NAT 后的正常用户，按用户挡不住脚本。限流键的选择回答的是「我到底在保护什么」——保护下游资源就按下游能承受的粒度选，挡滥用就得同时上 IP 和用户两层。</p>
+</aside>
+<p><strong>放在哪</strong>有四个位置，各有分工：网关是全局入口的第一道闸，在流量进入集群前拒掉多余部分；服务按接口维度保护自己，比全局一刀切精确；客户端 / SDK 在请求发出前就知道超配额，省掉无意义往返；连接池是最后一道计数器，但限流要放在它之前——池满会排队，队列会耗尽内存并拖慢所有请求。</p>
+<p><strong>返回什么。</strong> 限流触发时快速失败优于排队。返回内容要区分「稍后重试」和「永久不可用」：前者是过载，客户端可以重试；后者是配额用尽或权限问题，重试没有意义。这两种情况返回同一个状态码，客户端的重试策略就会把过载放大。</p>
+<p><strong>能不能被观测。</strong> 限流次数是判断阈值的第一手指标，必须单独埋点。它常年为 0 还是随业务量上涨，区分「闸门虚设」和「容量跟不上而非流量异常」两种情况——前者说明阈值定得太高，后者说明该扩容。</p>
+<p><strong>阈值怎么定。</strong> 先用压测从低到高逐步加压，记录各压力点的吞吐与 P99，吞吐不再增长、P99 突然抬升的那个点就是单实例真实容量拐点；再按稳态水位留余量，把阈值定在拐点的 70%–80%。</p>
+<p>限流特有的一条：阈值不能按入口总量定，要按回源量定。缓存命中率 90% 时，按「后端能承受的 QPS ÷ 0.1」算；再取拐点的 70%–80%，余量留给突发和重试。按入口总量定限流阈值，等于把缓存失效时的洪峰放了过去——闸门的位置在入口，账单在后端。</p>
+
+<h2 id="sd-12-6-熔断-带探测的反馈回路">熔断：带探测的反馈回路</h2>
+
+<p>断路器（Circuit Breaker）来自电子工程：下游因压力过大变慢或失败时，上游为保护整体可用性，可以暂时切断调用。</p>
+<p>基本结构是两个状态加一个动作：Closed（闭合）时请求直接通过；Open（断开）时不再转发，直接返回；Trip（跳闸）是 Closed 下游持续超时或报错达到阈值，转为 Open。加上恢复机制后是完整三态：等待固定时间进入 Half-Open（半开），放少量请求试探，成功切回 Closed，失败则重新 Open 并把等待时间调长。</p>
+<figure class="sd-figure"><img src="/images/system-design/conc-circuit-breaker-cycle.svg" alt="熔断器三状态流转：Closed 统计失败率、Open 走 fallback、Half-Open 放少量请求试探" loading="lazy"><figcaption>熔断器三状态流转：Closed 统计失败率、Open 走 fallback、Half-Open 放少量请求试探</figcaption></figure>
+<p>图里的回流箭头是关键：熔断不是单向开关，而是带探测的反馈回路。完整流程是：Closed 状态下统计失败率与慢调用比例，超过阈值（例如失败率 50%、最小请求数 20、统计窗口 10 秒）则 trip 进入 Open；Open 状态下所有调用直接走 fallback；等待固定时间后进入 Half-Open，放少量请求试探，成功则切回 Closed，失败则重新 Open 并把等待时间调长。</p>
+<p>熔断器设计要落实七点：</p>
+<p><strong>异常处理。</strong> 下游不可用时切到可替换服务、提示稍后重试或执行 fallback，不能让异常裸奔到调用方。</p>
+<p><strong>异常类型要分开。</strong> 远端崩溃要几分钟恢复，临时过载几秒就好。前者应该多次超时才断开，后者几次明确错误就该快速断开——把这两类混在一个阈值里，要么太灵敏（抖动一次就跳闸），要么太迟钝（真正崩溃时还在傻等）。</p>
+<p><strong>日志。</strong> 记录失败请求和部分成功的请求，「部分成功」是最难查的一类。</p>
+<p><strong>手动重置。</strong> 提供强制切换 Closed 或 Open 的开关。自动判断在边界情况下不如让人来判断一次。</p>
+<p><strong>并发。</strong> 同一断路器被大量并发访问时不应阻塞——状态机的读路径要做成无锁的读。</p>
+<p><strong>资源差异。</strong> 分片部署时，统计所有分片的失败率会把局部故障放大成全局熔断——一个分片挂了就全部停掉。</p>
+<p><strong>重复失败请求。</strong> Open 时记录请求细节，恢复后重放，但<strong>只对幂等操作安全</strong>。非幂等操作重放会造成重复扣减。</p>
+
+<h2 id="sd-12-7-熔断恢复时的二次冲击">熔断恢复时的二次冲击</h2>
+
+<p>半开试探的流量要拿捏：放得太少恢复慢，太多会压垮刚恢复的下游。常见做法是放固定一小批（5–10 个并发），成功就关闭。</p>
+<p>断路器从 Open 转 Closed 的那一刻，所有被挡住的请求会同时恢复，上万个请求在同一瞬间涌向下游，刚恢复的服务立刻再次被打挂，熔断器再次打开，形成抖动（flapping）。</p>
+<p>解法有三条：恢复时先放一小部分流量并逐渐放开（爬坡）；客户端配合随机退避重试；把熔断打开的时间设得足够长，让下游有真实的恢复余量。三条常常要一起用——只做爬坡，下游还没缓过来，爬坡的那部分流量就足以再打挂一次。</p>
+<p>熔断粒度按接口切比按整个依赖精确得多：依赖的查询接口和写入接口，只有一个挂了不该把另一个一起挡掉。但粒度越细熔断器越多，状态管理成本越高，常见折中是按「依赖 + 接口类别」分组。</p>
+
+<h2 id="sd-12-8-降级-是产品决策-不是删代码">降级：是产品决策，不是删代码</h2>
+
+<p>依赖已经不可用，此时要做的不是继续抢救，而是止损——把失败挡在调用链内部。这一段用到的容错手段有五种：主动超时、限流、熔断、隔离、降级。超时是地基，熔断是开关，降级是兜底内容。没有超时，慢请求会一直占着线程，熔断器统计到的永远是「成功但很慢」，触发不了保护。</p>
+<p>降级是有策略地放弃一些服务，缓解系统压力，保证主要业务运行——某些业务无法执行时，给出统一的返回结果。</p>
+<p>可降级服务的特征有五个维度：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">取值</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>原因</strong></td><td>整体负荷超出承受能力</td></tr>
+      <tr><td><strong>目的</strong></td><td>保证重要服务正常运行，非重要服务延迟或暂停</td></tr>
+      <tr><td><strong>粒度</strong></td><td>按重要性分组，可设 1 到 10 级</td></tr>
+      <tr><td><strong>可控性</strong></td><td>后台开关是必要配置，分手动与自动</td></tr>
+      <tr><td><strong>次序</strong></td><td>从链路外围往里降</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/conc-degrade-func.svg" alt="降级方式的功能分解：读降级、写降级、页面降级与功能降级各自的两种典型做法" loading="lazy"><figcaption>降级方式的功能分解：读降级、写降级、页面降级与功能降级各自的两种典型做法</figcaption></figure>
+<p>图里每一格都对应一种已经想清楚「返回什么」的路径——延迟服务（积分累加延后，先写缓存、平稳后再执行）、片段降级（关闭整个推荐区）、页面异步请求降级（详情页的推荐、配送信息降级为占位）、写降级（秒杀只更新缓存，库存扣减异步同步到库，等于把数据库降级成缓存）、读降级（后端有问题时只读缓存）。共同点是兜底结果在降级之前就定好了，不是故障发生后再临时决定。</p>
+<p>降级预案要在降级之前梳理好并分级：</p>
+<table>
+  <thead>
+    <tr><th scope="col">等级</th><th scope="col">判据</th><th scope="col">处置</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>一般</td><td>偶发网络抖动</td><td>自动降级</td></tr>
+      <tr><td>警告</td><td>成功率在 95%–100% 之间波动</td><td>自动或人工降级并告警</td></tr>
+      <tr><td>错误</td><td>可用率低于 90%、连接池被打爆</td><td>人工确认后降级</td></tr>
+      <tr><td>严重错误</td><td>数据错误</td><td>紧急人工降级</td></tr>
+  </tbody>
+</table>
+<p>自动降级有四种触发条件：超时（配好超时与重试，异步探测恢复）；失败次数达阈值；故障（网络、DNS、HTTP 错误码、RPC 异常直接降级，返回默认值、兜底数据或缓存旧值）；限流（秒杀量过大，挡住后降级为排队页或无货提示）。</p>
+<p>降级要提前想清楚三件事：是不是核心服务；支不支持降级，降级后返回什么；降级时业务要不要放行。降级不是删代码，是需要产品和业务一起签字的决策——「返回兜底数据」意味着用户拿到次优甚至错误的结果，口径必须提前对齐。</p>
+
+<h2 id="sd-12-9-容错链的顺序-超时-限流-熔断-隔离-降级">容错链的顺序：超时、限流、熔断、隔离、降级</h2>
+
+<p>依赖导致调用失败时，常见的处理顺序是限流 → 熔断 → 隔离 → 降级，用来防止雪崩。</p>
+<figure class="sd-figure"><img src="/images/system-design/08-fault-tolerance-ring.svg" alt="五种容错手段首尾相接：超时、限流、熔断、隔离、降级各管一种失败，任一环失守都会顺环传导" loading="lazy"><figcaption>五种容错手段首尾相接：超时、限流、熔断、隔离、降级各管一种失败，任一环失守都会顺环传导</figcaption></figure>
+<p>这五种手段不是五个可选件，是一条链。超时管住「等多久」，限流管住「进多少」，熔断管住「还调不调」，隔离管住「资源会不会被占光」，降级管住「用户看到什么」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">环节</th><th scope="col">定位</th><th scope="col">解决的具体问题</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>超时</strong></td><td>最先执行，给每一次等待划上限</td><td>慢请求无限等待，线程被占光</td><td>调用方线程池被拖满，上游跟着变慢</td></tr>
+      <tr><td><strong>限流</strong></td><td>防止过载状态发生</td><td>入口流量超过处理能力</td><td>拒绝计数上涨，队列变长</td></tr>
+      <tr><td><strong>熔断</strong></td><td>切断已经失败的依赖</td><td>下游变慢或不可用，调用方线程被拖住</td><td>熔断器跳闸，错误率骤降</td></tr>
+      <tr><td><strong>隔离</strong></td><td>防止资源被拖垮</td><td>一个依赖耗尽共享资源池</td><td>池打满，但隔离组之间互不影响</td></tr>
+      <tr><td><strong>降级</strong></td><td>保证核心功能仍可用</td><td>部分功能真的提供不了</td><td>降级返回占比上升</td></tr>
+  </tbody>
+</table>
+<p>顺序是一条因果链。</p>
+<p>先限流，避免进入过载——过载一旦形成，资源全被慢请求占满，熔断跳闸要靠统计窗口，窗口要靠请求完成，请求完成要靠资源，熔断和降级都成了废墟上的补救。</p>
+<p>再熔断，切断已确认失败的依赖——总量正常时某个依赖照样会挂，熔断把「等一个必然失败的调用」变成「立刻返回已知结果」，让上游线程立刻释放。</p>
+<p>再隔离，防止资源被拖垮——熔断解决失败，隔离解决卡住：请求不返回，线程池会被一个个占光，此时它还没「失败」，熔断器统计不到足够样本。</p>
+<p>最后降级，保证核心功能可用——剩下的问题是部分功能真的提供不了，用兜底数据把用户旅程接住。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>这五者里隔离最常被漏掉。它的具体形态有三种：给不同下游各分一个线程池（线程池隔离，最彻底也最费线程）；给每个下游一个信号量（信号量隔离，共享线程池，省线程但拿不到对「卡住」的隔离效果）；给每个下游独立连接池（连接池隔离，最贴近资源语义）。给 A、B 两个下游各分一半线程，A 挂住时不会耗尽 B 的资源，这就是舱壁模式。</p>
+</aside>
+<p>隔离的代价是资源利用率：线程池隔离下每个下游都要留线程余量，池子一多空闲线程就多；连接池隔离会推高数据库连接数，而数据库连接是容量估算里最容易先到顶的资源——连接池每多一个，能承载的应用实例就少几台。边界很清楚：隔离管的是进程内资源池，跨实例、跨机房的冗余与切换要靠多副本、多机房与故障转移。</p>
+
+<h2 id="sd-12-10-怎么验证三道闸真的在起作用">怎么验证三道闸真的在起作用</h2>
+
+<p>三组数字。</p>
+<p><strong>第一组是限流的拒绝计数。</strong> 它常年为 0，说明阈值定得太高，闸门虚设；它随业务量同步上涨，说明容量跟不上；它在某个时刻突然出现一个尖峰，要顺着时间去查那一刻发生了什么——通常是某个上游开始重试。</p>
+<p><strong>第二组是熔断器的状态轨迹。</strong> 每个熔断器被跳闸的次数、每次跳闸持续多久、跳闸期间放过了多少请求。这组数字能回答「熔断有没有真的在起作用」：一个从未跳闸过的熔断器，要么是下游一直健康，要么是阈值定得不对。</p>
+<p><strong>第三组是降级返回的占比。</strong> 降级是静默的——用户拿到兜底数据，监控上的错误率甚至可能下降。降级占比这条线要在平时就画出来，它突然上升的那一瞬间就是一次真实的降级事件。</p>
+<p>还有两件事必须演练，不然上面三组数字都是纸面的：<strong>把依赖真的掐断一次</strong>，看熔断跳闸到降级返回是否按预期发生；<strong>把限流阈值调到低于当前流量</strong>，看拒绝是不是干脆利落，返回给客户端的内容对不对。</p>
+<p>这两件事都在低峰期做。演练的产出不是「演练完成」，是三组数字的实测值：熔断跳闸用了多久、降级生效用了多久、从故障发生到用户感知到恢复用了多久。这条时间线才是这三道闸的真实水平。</p>
+
+<h2 id="sd-12-11-小结">小结</h2>
+
+<p>过载链条上能下手的有三处：入口限流、中段缓存、出口降级与熔断，三者互不替代。限流是唯一一道在问题出现之前生效的防线，它牺牲一部分请求换取整体可用，快照分布式限流的精度是量级级而非精确级，令牌桶、漏桶与滑动窗口在突发容忍、平滑度与实现成本上各有取舍。</p>
+<p>限流键决定保护谁，位置决定在哪挡，返回内容决定客户端会不会重试放大，阈值要按回源量而不是入口总量来定。熔断是带探测的反馈回路，三态之间靠统计窗口与半开试探连起来，设计要落实异常分类、日志、手动重置、并发安全与分片粒度，恢复时会有二次冲击，靠爬坡、退避与足够长的打开时间化解。降级是产品决策，五维特征、四种自动触发条件与预案分级都要提前定好。</p>
+<p>容错链的次序是超时、限流、熔断、隔离、降级，每一步都是因为上一步失效才需要。隔离最常被漏，它的代价是资源利用率。验证这三道闸靠拒绝计数、熔断状态轨迹与降级占比三组数字，加上两次真实的演练。</p>
+<p>回到你们自己的系统：上一次过载是怎么结束的——是限流拒绝了，还是等到下游自己恢复？如果没有闸门，系统是靠什么撑到那一刻的？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-12-1-过载链条上的三道闸">过载链条上的三道闸</a><a class="reading-toc-link level-2" href="#sd-12-2-限流-让过载状态不发生">限流：让过载状态不发生</a><a class="reading-toc-link level-2" href="#sd-12-3-单机限流与分布式限流">单机限流与分布式限流</a><a class="reading-toc-link level-2" href="#sd-12-4-三种算法的取舍">三种算法的取舍</a><a class="reading-toc-link level-2" href="#sd-12-5-限流键-位置-返回内容与阈值">限流键、位置、返回内容与阈值</a><a class="reading-toc-link level-2" href="#sd-12-6-熔断-带探测的反馈回路">熔断：带探测的反馈回路</a><a class="reading-toc-link level-2" href="#sd-12-7-熔断恢复时的二次冲击">熔断恢复时的二次冲击</a><a class="reading-toc-link level-2" href="#sd-12-8-降级-是产品决策-不是删代码">降级：是产品决策，不是删代码</a><a class="reading-toc-link level-2" href="#sd-12-9-容错链的顺序-超时-限流-熔断-隔离-降级">容错链的顺序：超时、限流、熔断、隔离、降级</a><a class="reading-toc-link level-2" href="#sd-12-10-怎么验证三道闸真的在起作用">怎么验证三道闸真的在起作用</a><a class="reading-toc-link level-2" href="#sd-12-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/system-design-11-cache-consistency/"><small>← 上一篇</small><span>缓存：多级缓存与一致性</span></a></div><div><a href="/2026/12/23/system-design-13-load-balance-failover/"><small>下一篇 →</small><span>负载均衡与故障转移</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

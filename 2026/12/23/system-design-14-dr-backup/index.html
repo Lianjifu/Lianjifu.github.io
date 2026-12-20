@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>高可用与高并发 14 · 容灾与备份 | 软件系统设计手记</title>
+  <meta name="description" content="容灾等级与结构形态、RTO 与 RPO 的换算、同步与异步复制对 RPO 的影响，备份三形态与恢复验证，切换期的监控盲区与演练标准。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="高可用与高并发 14 · 容灾与备份">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/23/system-design-14-dr-backup/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="容灾等级与结构形态、RTO 与 RPO 的换算、同步与异步复制对 RPO 的影响，备份三形态与恢复验证，切换期的监控盲区与演练标准。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-23T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-23T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/23/system-design-14-dr-backup/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=18">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记</strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记</strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记</strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记</strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">高可用与高并发 14 ·</span>
+      <h1 class="post-title" itemprop="name headline">容灾与备份</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-23T10:00:00+08:00">2026-12-23</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>演练做了三次，每次都「切换成功」。事故当天，值班在凌晨两点把流量切到灾备中心，看着监控面板上的流量曲线平稳爬升，宣布恢复。</p>
+  <p>半小时后业务方打来电话：用户下的单在灾备中心查不到。复制位点还差 12 分钟，追平要等，切换本身是不完整的——而演练时没人看复制位点。</p>
+</blockquote>
+
+<h2 id="sd-14-1-容灾要回答的三个问题">容灾要回答的三个问题</h2>
+
+<p>容灾是运行期能力，不是文档属性。它真正要回答的只有三个问题：</p>
+<p><strong>切到哪儿去。</strong> 备用中心必须有一套完整的东西——应用、配置、证书、密钥、依赖、部署脚本——而且这套东西不能因为常年不承接流量而悄悄腐化。一个备用站点如果与主系统共用宿主机、磁盘或网段，故障时会一起消失，切换退化成「重启服务」。</p>
+<p><strong>切换要多久。</strong> 这是 RTO，它由一串动作的时间构成：发现、判定、隔离旧中心、改指入口、追平、放开流量。每一段都有它自己的耗时，其中「发现与判定」常常最长——因为它需要回答「这是真故障还是抖动」。</p>
+<p><strong>丢多少数据。</strong> 这是 RPO，它由复制方式决定，不由架构图决定。同步复制下它接近零，异步复制下它等于复制延迟。</p>
+<p>三层冗余里，容错层回答不了这三个问题，备份层也回答不了——备份产出的只是数据，恢复一套能对外服务的东西还需要一整套物料。只有容灾层能把它们变成数字。</p>
+
+<h2 id="sd-14-2-容灾等级-按保护到哪一层分">容灾等级：按保护到哪一层分</h2>
+
+<p>行业通用的划分从本地磁带备份一直到跨中心实时切换共分七层，恢复时间从几天缩到零数据丢失。企业里更常用的是三档：</p>
+<table>
+  <thead>
+    <tr><th scope="col">级别</th><th scope="col">产出什么</th><th scope="col">切换时间量级</th><th scope="col">典型失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>数据级容灾</strong></td><td>异地数据副本</td><td>天到小时级</td><td>灾难时应用中断，只能靠人工重建与导入</td></tr>
+      <tr><td><strong>应用级容灾</strong></td><td>异地数据 + 一套可切换的应用</td><td>分钟级</td><td>依赖广域网传输，链路抖动直接影响切换速度</td></tr>
+      <tr><td><strong>业务级容灾</strong></td><td>上述全部 + 能继续办公的场所</td><td>取决于基础设施恢复</td><td>非 IT 环节（场地、电话、人员）无人过问，业务仍跑不起来</td></tr>
+  </tbody>
+</table>
+<p>业务级那一档经常被跳过，因为它的成本不在机房里，而在流程上：异地办公场地、值班人员轮转、供应商的联系方式与合同能不能在断电时立刻生效。这些东西平时不产生任何告警，只在灾难当天才被翻出来，而那时多半是过期的。</p>
+<p>三个等级不是三选一，是三件事。数据级是底线——没有异地数据副本，前面两档都无从谈起；应用级让切换时间从小时级降到分钟级；业务级处理的是「系统起来了，但业务还是没法开展」这个最容易被忽略的失败。</p>
+<p>等级不是一次定完就冻结的。业务在变，某个系统昨天还是内部工具，今天变成了对外服务的一部分，它对应的等级就该重评一次。反过来，一个曾经是核心交易的系统被降级成内部系统，它的容灾投入就该往下调一档。<strong>等级评审要有周期</strong>——每半年或每年把在册的业务重新过一遍，问三个问题：它现在还重要吗，它停摆一小时损失多少，这个损失和容灾的常驻成本比合算不算。</p>
+<p>评审要拉上业务方，因为等级的判断依据是损失而不是技术复杂度。只让技术团队定等级，定出来的必然是「所有系统都按最高等级来」，然后预算不够，最后谁也做不到——既没有真正的容灾，也没有明确的责任人。</p>
+
+<h2 id="sd-14-3-结构形态-同城双活-两地三中心-异地多活">结构形态：同城双活、两地三中心、异地多活</h2>
+
+<p>另一套划分按结构分，三种形态的差别在「生产中心有几个、常态是否承压、切换要多久」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">结构</th><th scope="col">切换时间</th><th scope="col">成本</th><th scope="col">主要局限</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>同城双活</strong></td><td>分钟级</td><td>低</td><td>覆盖机房级故障；同城级事件（光缆、市电）会同时命中两个中心</td></tr>
+      <tr><td><strong>两地三中心</strong></td><td>十分钟到小时级</td><td>中</td><td>异地常态不承压，平时不验证会静默腐化</td></tr>
+      <tr><td><strong>异地多活</strong></td><td>无需切换，秒级</td><td>高</td><td>数据冲突与写倾斜；跨城 RTT 拖累全局延迟</td></tr>
+  </tbody>
+</table>
+<div class="layers">
+  <div class="layer">
+    <div class="layer-head"><b>生产中心</b><span>Primary · 同城 A 机房</span></div>
+    <p class="layer-body">承接主写入与大部分读流量；数据库主库、应用实例与入口 VIP 均在此</p>
+    <p class="layer-out">产出：常态主力承接 · 切换代价：等同城中心确认可写后再放量</p>
+  </div>
+  <div class="layer">
+    <div class="layer-head"><b>同城灾备中心</b><span>Same-City Standby · 同城 B 机房</span></div>
+    <p class="layer-body">独立机房与独立机柜，高速链路连接；常态可分担流量，数据通过复制保持准实时一致</p>
+    <p class="layer-out">产出：分钟级切换 · 失效边界：同城级事件（光缆、市电）会同时命中两个中心</p>
+  </div>
+  <div class="layer layer-run">
+    <div class="layer-head"><b>异地灾备中心</b><span>Remote DR · 另一个城市</span></div>
+    <p class="layer-body">完全独立的机房、电力与网络；常态不承接对外流量，只承接数据复制与定期验证</p>
+    <p class="layer-out">产出：城市级灾难的最后防线 · 失效边界：切换受 DNS 生效与数据追平约束，平时不验证会静默腐化</p>
+  </div>
+</div>
+<p>两地三中心的价值在于分级承接：同城中心先扛，因为它切换快；同城整体失效时由异地中心扛，它慢但能活。代价是第三套机房、跨城带宽复制，以及持续同步给生产库带来的压力。</p>
+<p>它的边界在同城光缆与市电的共同故障域——如果两个机房走同一条光缆、接同一路市电，那么同城双活只是把同一个故障域复制了两份。这种情况下「两个中心」给的是心理安慰，不是可用性。</p>
+
+<h2 id="sd-14-4-rto-与-rpo-两个数字与它们的关系">RTO 与 RPO：两个数字与它们的关系</h2>
+
+<p>RPO（Recovery Point Objective，数据恢复点目标）是业务能容忍的数据丢失量。RPO = 5 分钟意味着灾难时最多丢 5 分钟内产生的数据。</p>
+<p>RTO（Recovery Time Objective，恢复时间目标）是能容忍的业务停止服务的最长时间，即从灾难发生到业务恢复服务功能的最短周期。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>RPO 针对数据丢失，RTO 针对服务中断，两者没有必然关联。做得到 RPO = 0 但 RTO 很长；也可以 RTO 极短而 RPO 很大（异步复制丢 10 分钟数据）。一个业务完全可以只选其中一个紧的。</p>
+</aside>
+<p>这个非对称性有实际后果。RPO 紧意味着同步复制，代价是每次写要等跨城往返；RTO 紧意味着快速切换，代价是要有常驻的备用能力。业务真正在意的常常是「别丢整单」而不是「一秒内恢复」，把它翻译成技术指标时，要问清楚「丢一整单」和「丢半条记录」在业务上差多少。</p>
+<p>不同业务等级的目标组合如下（示例数字，需由业务方按实际损失核定）：</p>
+<table>
+  <thead>
+    <tr><th scope="col">业务等级</th><th scope="col">RTO 目标</th><th scope="col">RPO 目标</th><th scope="col">成本与代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>核心交易</strong>（下单、支付、扣库存）</td><td>≤ 15 分钟</td><td>≈ 0（不丢单）</td><td>同步复制到同城中心，写延迟受最慢副本拖累，链路抖动会放大为写超时</td></tr>
+      <tr><td><strong>会员与营销</strong>（积分、活动、券）</td><td>≤ 2 小时</td><td>≤ 15 分钟</td><td>异步复制，切换时最多丢 15 分钟营销数据，活动名单可能对不上</td></tr>
+      <tr><td><strong>内部系统</strong>（报表、审批流、工单）</td><td>≤ 24 小时</td><td>≤ 24 小时</td><td>每日备份 / 冷备，恢复靠重新部署与人工导入，流程比技术更耗时</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>这些数字必须由业务方按「停摆一小时损失多少钱」换算出来，不是技术团队拍出来的。技术单方面定一个 RPO = 0，只会把同步复制的延迟推到生产写链路上，而业务只需要「不丢一整单」。</p>
+</aside>
+
+<h2 id="sd-14-5-容灾的常驻成本">容灾的常驻成本</h2>
+
+<p>容灾的账单与其他手段不同：它不是一次性的投入，而是从此每月都要付的常驻成本。这笔账要先算出来，再谈等级。</p>
+<table>
+  <thead>
+    <tr><th scope="col">成本项</th><th scope="col">怎么算</th><th scope="col">常被低估的地方</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>机房与硬件</strong></td><td>三套机房的基础设施与设备</td><td>备用中心也要有与生产同规格的机器，不能按「低配够用」采购</td></tr>
+      <tr><td><strong>跨城带宽</strong></td><td>按峰值写量与复制流量算</td><td>复制流量随业务增长而涨，高峰期可能撞上限速</td></tr>
+      <tr><td><strong>同步延迟</strong></td><td>生产写的 P99 与最慢副本绑定</td><td>异地链路抖动会放大为生产写超时，代价落在主链路上</td></tr>
+      <tr><td><strong>人力</strong></td><td>两地都要有能操作这套东西的人</td><td>异地值班需要轮转、培训与准入，人员流动会带走经验</td></tr>
+      <tr><td><strong>纪律</strong></td><td>异地配置变更必须同步过去</td><td>这条没有技术手段强制，靠流程，流程一松就出事</td></tr>
+  </tbody>
+</table>
+<p>同步复制那一项最容易被忽略，因为它把成本藏进了主链路：每次写都要等异地确认，异地链路一抖动，生产的写延迟就跟着抖。有一类现象是「平时没事，某天某个时段的写入量特别高，然后生产开始超时」——查下来不是数据库的问题，是同步复制把生产的 P99 绑到了跨城链路上。</p>
+<p>带宽那一项也会随业务增长而恶化。复制流量按峰值写量算，峰值涨了带宽需求就涨，而带宽扩容要走采购流程。这意味着一旦确定了同步复制的策略，跨城带宽的采购周期就变成了系统演进速度的上限。</p>
+<p>人力与纪律这两项不产生任何技术信号，所以最容易被当成「软成本」。它们的后果出现在演练和真实切换的时候：异地值班的人不熟悉那套环境，切过去之后每一步都要现查；配置没有同步过去，切过去的系统起来却读不到任何配置。这两件事在平时的监控上完全看不出来。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>判断一笔容灾投入值不值，要看的不是它能不能在演练里切成功，而是它能覆盖多大概率、多大损失的事件，以及那个概率乘以损失，是否大于常驻成本乘以三五年。覆盖不了大事件的高级容灾，往往不如把同样的钱花在更细的监控、更快的自动化恢复上。</p>
+</aside>
+
+<h2 id="sd-14-6-复制方式决定-rpo">复制方式决定 RPO</h2>
+
+<p>同步复制要求异地确认落盘后本地才提交，RPO 接近 0，代价是每次写要等跨城往返（几十毫秒），异地链路一抖动，生产写就跟着超时甚至被拖慢。</p>
+<p>异步复制本地提交即返回，异地按位点追赶，RPO 等于复制延迟（秒级到分钟级），主链路不受影响。</p>
+<p>核心交易通常只在同城之间同步、跨城走异步——生产链路便不受跨城 RTT 拖累。</p>
+<figure class="sd-figure"><img src="/images/system-design/avail-dr-rpo-layers.svg" alt="两地三中心的复制方式与 RPO 刻度：同城走同步复制把 RPO 压到接近零，异地走异步复制用复制延迟换生产链路不被跨城往返拖累" loading="lazy"><figcaption>两地三中心的复制方式与 RPO 刻度：同城走同步复制把 RPO 压到接近零，异地走异步复制用复制延迟换生产链路不被跨城往返拖累</figcaption></figure>
+<p>这张图是结构图的另一面：结构图回答「谁在哪里」，这张图回答「切换时要丢多少数据、要等多久」。三层中心的 RPO 不是一个数，而是三档：同城接近零，异地等于复制延迟。</p>
+<p>复制方式的另一个维度是「谁先谁后」。同步复制（异地先确认、本地再提交）保护数据但拖慢写入；异步复制（本地先提交、异地后追平）保护写入速度但容忍数据丢失。金融级强一致要求同步，普通业务可接受异步——但要接受异步，就必须接受 RPO 等于复制延迟这个数字，而不是假装它是零。</p>
+<p>复制还有第三个容易忽略的维度：<strong>复制的是不是所有数据</strong>。日志、缓存、配置、消息队列里的状态，有些不参与复制，有些复制方式不同。演练时如果只查数据库的位点，就会漏掉「订单在库里、但 MQ 里的消息没复制过来」这类问题。</p>
+
+<h2 id="sd-14-7-备份的三种形态">备份的三种形态</h2>
+
+<p>备份是容灾的地基，但备份策略和保留策略是两件事。</p>
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">保存与同步方式</th><th scope="col">恢复时间量级</th><th scope="col">成本</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>冷备</strong></td><td>介质离线保存（磁带、离线对象存储）</td><td>天到小时级，取决于取回介质与重建环境</td><td>低</td><td>到灾难时才发现介质读不出、密钥丢失、格式不兼容</td></tr>
+      <tr><td><strong>温备</strong></td><td>在线保存，低频同步</td><td>小时级</td><td>中</td><td>同步窗口外的数据全丢；介质可用但环境未预置，要临时搭环境</td></tr>
+      <tr><td><strong>热备</strong></td><td>实时同步，在线可接管</td><td>分钟级</td><td>高</td><td>常态占用生产资源；同步链路故障时积压，恢复要追平</td></tr>
+  </tbody>
+</table>
+<figure class="sd-figure"><img src="/images/system-design/avail-backup-func.svg" alt="备份的三种形态：冷备、温备、热备在恢复时间、成本和典型失效方式上的取舍，每一档都有自己最容易暴露的破绽" loading="lazy"><figcaption>备份的三种形态：冷备、温备、热备在恢复时间、成本和典型失效方式上的取舍，每一档都有自己最容易暴露的破绽</figcaption></figure>
+<p>选备份形态，等于选一种失效方式。冷备省成本，但把风险押在「介质在若干年后仍能读出」上；热备恢复快，但常态占用生产资源，且同步链路的积压在恢复时集中爆发。</p>
+<p>同步与异步的取舍在备份场景里同样成立：同步写入延迟被最慢副本拖住，生产写的 P99 会被备份中心的表现绑定；异步不拖累主链路，但 RPO 等于同步间隔。</p>
+<p>保留策略要回答「留多久、留几份、放哪里」，往往由合规要求定。这一项不由技术决定。</p>
+
+<h2 id="sd-14-8-备份的验收标准是恢复成功-不是任务成功">备份的验收标准是恢复成功，不是任务成功</h2>
+
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>保留策略不等于备份策略。保留策略规定「留什么、留多久」，备份策略规定「能不能取回来用」。一个只统计「备份任务成功率 100%」的系统，可能在恢复演练时才发现：备份文件打不开、恢复脚本依赖已下线的组件、恢复出的数据缺了最后几张表。验收标准不是任务成功，是恢复成功。</p>
+</aside>
+<p>备份的恢复清单必须包含一整套物料，缺一样就起不来：</p>
+<table>
+  <thead>
+    <tr><th scope="col">物料</th><th scope="col">常见丢失方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据本体</td><td>备份任务成功但文件损坏，恢复时才校验出来</td></tr>
+      <tr><td>应用二进制与版本</td><td>版本与数据不匹配，回滚到旧版本后字段对不上</td></tr>
+      <tr><td>配置（含数据库与中间件地址）</td><td>环境地址变了，旧配置连不上</td></tr>
+      <tr><td>证书与密钥</td><td>到期或被吊销，私钥找不到</td></tr>
+      <tr><td>依赖版本</td><td>基础镜像的补丁级别变了，行为与当初不同</td></tr>
+      <tr><td>部署脚本</td><td>依赖了已下线的组件</td></tr>
+      <tr><td>运维手册</td><td>最后一项，也是最常被忘的</td></tr>
+  </tbody>
+</table>
+<p>恢复验证可以分层：每天对最近一份备份做隔离环境的抽样恢复，每月做一次完整恢复演练并记录耗时，每季度换机房重跑——最后一项才真正验证「异地可恢复」。</p>
+<p>备份这笔账主要花在存储介质成本和恢复演练的人力投入上，收益是兜底能力。它的边界是恢复时间通常远长于 RTO——它只能兜「业务可以停」的场景，不能兜「业务不能停」的场景。指望用备份满足 4 个 9 的系统，等于把分钟级的要求交给天级的能力。</p>
+<p>RTO/RPO 定得再漂亮，没人验证过它能不能兑现，那它就只是一个数字。这一层尤其如此——备份平时最不起眼，出事时却是最后一道。</p>
+
+<h2 id="sd-14-9-切换期间的监控本身可能是盲区">切换期间的监控本身可能是盲区</h2>
+
+<p>容灾是运行期能力，不是文档属性。切换能不能成，取决于切换期间你能不能看清状态。</p>
+<p>流量已经切到灾备中心，旧中心的指标还在正常上报，看板上「一切正常」——实际上所有用户都在另一个中心。机房整体失联时，那里的监控 agent 也会消失，指标变成断点而不是零值。只依赖单点存活指标，会得到「系统已恢复」的错误结论。</p>
+<figure class="sd-figure"><img src="/images/system-design/avail-observability-func.svg" alt="切换期能看见什么：存活、合成探测与一致性校验" loading="lazy"><figcaption>切换期能看见什么：存活、合成探测与一致性校验</figcaption></figure>
+<p>图里三个口径各有各的盲区，所以要多口径交叉看。合成探测的价值在于它是唯一能证伪「服务已恢复」的证据——只有从外部发起真实业务链路（登录 → 浏览 → 下单 → 支付），比对错误率、延迟与关键字段的正确性，才能穿透负载均衡、缓存与数据库去确认用户此刻真的能下单。</p>
+<table>
+  <thead>
+    <tr><th scope="col">观测口径</th><th scope="col">它回答什么</th><th scope="col">切换期的失效方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>存活指标</strong>（进程存活、端口可达、主机心跳）</td><td>设备还在不在</td><td>流量已切走时旧中心照常上报，看板显示「一切正常」；机房失联时指标变断点，容易被当成零值</td></tr>
+      <tr><td><strong>业务合成探测</strong>（外部发起真实链路）</td><td>用户此刻能不能真的下单</td><td>探测点自身网络抖动会误报，但能穿透负载均衡、缓存与数据库，是唯一能证伪「服务已恢复」的证据</td></tr>
+      <tr><td><strong>数据一致性校验</strong>（复制位点、写入落库核对）</td><td>数据有没有丢、是不是分叉</td><td>只看复制位点会漏掉写入冲突；需要同时核对旧中心已不可写</td></tr>
+  </tbody>
+</table>
+<p>可观测性的账单是存储与采样成本，边界是观测精度与采集开销的反比——把每个指标采到 1 秒粒度，存储成本可能超过业务本身。切换期的关键指标应该单独拉一套高精度采样，而不是全量拉。</p>
+
+<h2 id="sd-14-10-演练怎样算合格">演练怎样算合格</h2>
+
+<p>一份可判定的标准：</p>
+<ol>
+<li><strong>场景覆盖</strong>：至少覆盖主机房断电、核心依赖超时、数据库主库切换、DNS 解析异常四类。</li>
+<li><strong>实测达标</strong>：实测 RTO ≤ 目标 RTO，实测 RPO ≤ 目标 RPO。</li>
+<li><strong>业务方确认</strong>：恢复的判定权在业务方手里，不是 SRE 说「服务起来了」就算数。</li>
+<li><strong>脑裂防护与回切都要演练</strong>：切换中明确检查旧中心已不可写，且这一步在脚本里是显式项；只练切换不练回切，等于把第二次故障留在了真实故障那天。</li>
+</ol>
+<p>每条差距都要有负责人和完成时间，进 ADR。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>演练的次数不构成高可用，只演练的场景才构成。只在「模拟故障」的环境里演练，而真实故障总是带一条你没演练过的副作用——专线割接、光模块老化、证书过期。演练要覆盖的是「你以为会发生的故障」和「你希望不会发生的故障」之间的重叠部分。</p>
+</aside>
+<p>演练记录必须包含实际 RTO/RPO 与目标值的差距，而不是「演练完成，切换成功」。实测切换耗时 25 分钟而目标是 15 分钟时，真正的产出就是那 10 分钟的差距和它的时间构成——这正是时间轴表里「典型耗时」一列该填的数字：表上写的 30 秒 ~ 3 分钟是估算，演练量出来的才是实数。</p>
+<p>演练还要留下一样东西：<strong>切过去的系统是不是真的能承接业务</strong>。有一次演练里，切换成功了，但灾备中心的缓存是空的，第一个请求把数据库压垮；另一次，切换成功了，但配置中心在异地不可用，服务起来却读不到任何配置。这两件事在「切换成功」的结论下都不会被发现。</p>
+
+<h2 id="sd-14-11-小结">小结</h2>
+
+<p>容灾要回答切到哪儿去、切换要多久、丢多少数据三个问题，只有它能把这些变成数字。等级按保护到哪一层分：数据级、应用级、业务级，三件事不是三选一；结构按同城双活、两地三中心、异地多活排，边界在同城的光缆与市电这个共同故障域。</p>
+<p>RTO 对应服务中断、RPO 对应数据丢失，两者没有必然关联，业务真正在意的常常是「别丢整单」。复制方式决定 RPO：同步接近零但拖慢写入，异步不拖累主链路但 RPO 等于复制延迟，还要确认复制的是不是所有数据。备份的三形态各自选了一种失效方式，验收标准是恢复成功而不是任务成功，恢复清单里的七项物料缺一样就起不来。</p>
+<p>切换期间监控本身是盲区，存活指标、业务合成探测、数据一致性校验三个口径要交叉看。演练的合格标准有四条，演练记录要留下实测值与目标值的差距。</p>
+<p>回到你们自己的系统：最近一次容灾演练，实测 RTO 是多少，与目标差的那几分钟花在了哪一段？那份差距是估出来的，还是演练量出来的？</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-14-1-容灾要回答的三个问题">容灾要回答的三个问题</a><a class="reading-toc-link level-2" href="#sd-14-2-容灾等级-按保护到哪一层分">容灾等级：按保护到哪一层分</a><a class="reading-toc-link level-2" href="#sd-14-3-结构形态-同城双活-两地三中心-异地多活">结构形态：同城双活、两地三中心、异地多活</a><a class="reading-toc-link level-2" href="#sd-14-4-rto-与-rpo-两个数字与它们的关系">RTO 与 RPO：两个数字与它们的关系</a><a class="reading-toc-link level-2" href="#sd-14-5-容灾的常驻成本">容灾的常驻成本</a><a class="reading-toc-link level-2" href="#sd-14-6-复制方式决定-rpo">复制方式决定 RPO</a><a class="reading-toc-link level-2" href="#sd-14-7-备份的三种形态">备份的三种形态</a><a class="reading-toc-link level-2" href="#sd-14-8-备份的验收标准是恢复成功-不是任务成功">备份的验收标准是恢复成功，不是任务成功</a><a class="reading-toc-link level-2" href="#sd-14-9-切换期间的监控本身可能是盲区">切换期间的监控本身可能是盲区</a><a class="reading-toc-link level-2" href="#sd-14-10-演练怎样算合格">演练怎样算合格</a><a class="reading-toc-link level-2" href="#sd-14-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/system-design-13-load-balance-failover/"><small>← 上一篇</small><span>负载均衡与故障转移</span></a></div><div><a href="/2026/12/23/system-design-15-security-infra-app/"><small>下一篇 →</small><span>基础设施层与应用系统层</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

@@ -118,9 +118,12 @@ function reorderSections(region) {
   const byName = {};
   const re = new RegExp(SECTION_RE.source, 'g');
   region.replace(re, (m) => {
-    const t = m.match(/<h2>([^<]*)<\/h2>/);
-    if (!t) throw new Error('阅读路径小节里读不到专题名');
-    byName[t[1]] = m;
+    /* 受密码保护的专题在小节里先插一段门禁，门禁自己也有一个 h2，
+     * 专题名在后面的阅读路径头部里，所以要在所有 h2 里挑出对得上的那个。 */
+    const titles = [...m.matchAll(/<h2[^>]*>([^<]*)<\/h2>/g)].map((x) => x[1]);
+    const name = titles.find((x) => NAMES.includes(x)) || titles[titles.length - 1];
+    if (!name) throw new Error('阅读路径小节里读不到专题名');
+    byName[name] = m;
     return m;
   });
   const missing = NAMES.filter((n) => !byName[n]);

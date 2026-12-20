@@ -1,17 +1,21 @@
 'use strict';
 /* 「软件系统设计手记」专题总表：博客篇号 ↔ 标题 ↔ URL ↔ 发布日期。
  *
- * 源稿来自独立的架构笔记站，七组并列：
- *   架构设计基础 01–11   概念、度量、视角、分层、服务化、演进、模式、并发、可用、安全、资料
- *   架构系统案例 12–20   导读 + 八个真实系统的架构演进复盘
- *   分布式系统 21–33   单机假设失效之后多出来的那批问题
- *   微服务系统 34–40   拆完之后：耦合、契约、南北向入口与异步出口
- *   领域驱动设计 41–47   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
- *   AI 时代的架构设计 48–55   推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
- *   AI 时代的分布式系统 56–64   推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
+ * 源稿来自独立的架构笔记站，十组并列（按「架构与系统设计」知识地图重排）：
+ *   架构基础与方法论 01–06   概念、度量、视角、演进、服务化与学习方法
+ *   架构与模式       07–10   模式全景、分层与分隔、集群与冗余、自动化与自愈
+ *   高可用与高并发   11–14   缓存、限流降级熔断、负载均衡与故障转移、容灾与备份
+ *   架构安全         15–16   基础设施与应用系统、数据保护与密钥
+ *   架构系统案例     17–25   导读 + 八个真实系统的架构演进复盘
+ *   分布式系统       26–38   单机假设失效之后多出来的那批问题
+ *   微服务系统       39–45   拆完之后：耦合、契约、南北向入口与异步出口
+ *   领域驱动设计     46–52   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
+ *   AI 时代的架构设计 53–60  推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
+ *   AI 时代的分布式系统 61–69 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
  *
- * 全站编号连续 01–64。每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接；
- * md.cjs 里按组内编号换算全站编号的 rewriteRefs 仅作历史机制保留。
+ * 全站编号连续 01–69。每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
+ *
+ * 重排前的 64 个 URL 由 LEGACY_* 记录，用于生成 _redirects。
  */
 
 const SERIES = '软件系统设计手记';
@@ -20,126 +24,159 @@ const CAT = 'system-design';
 const GROUPS = [
   {
     key: 'arch',
-    name: '架构设计基础',
+    name: '架构基础与方法论',
     no: '01',
     date: '2026-12-23',
-    desc: '把「架构」拆成能讲清楚、能动手验证的东西：它是什么、复杂性从哪来、拿什么尺子量、用哪些视角看、怎么分层、怎么服务化、怎么随业务演进、有哪些可复用的模式，高并发、高可用、安全各自对应哪些手段。',
+    desc: '架构是什么、它的本质与特点、拿什么尺子量、用哪些视角看、怎么随业务演进、怎么服务化，以及架构师怎么学架构。',
+  },
+  {
+    key: 'mode',
+    name: '架构与模式',
+    no: '07',
+    date: '2026-12-23',
+    desc: '把模式表里的每一行展开成独立成篇：分层与分隔、集群与冗余、自动化，以及十个模式的代价与选型三问。',
+  },
+  {
+    key: 'hac',
+    name: '高可用与高并发',
+    no: '11',
+    date: '2026-12-23',
+    desc: '缓存、限流、降级与熔断、负载均衡与故障转移、容灾与备份——每一种手段讲清代价、适用边界与失效现象。',
+  },
+  {
+    key: 'sec',
+    name: '架构安全',
+    no: '15',
+    date: '2026-12-23',
+    desc: '基础设施层、应用系统层、数据保护层与算法选型——安全不是第四层，是横穿各层的属性。',
   },
   {
     key: 'case',
     name: '架构系统案例',
-    no: '12',
+    no: '17',
     date: '2026-12-24',
     desc: '京东商品详情页、闲鱼搜索与商品结构化、闲鱼拉新投放与交易链路、美团配送与即时物流、美团外卖客户端——八个真实系统的演进复盘，按「架构决策的杠杆点在哪里」递进。',
   },
   {
     key: 'dist',
     name: '分布式系统',
-    no: '21',
+    no: '26',
     date: '2026-12-25',
     desc: '超过一台机器之后凭空出现的那批问题：部分失败与全局时钟、一致性算法、全局 ID、存储与文件系统、缓存、锁、事务、会话、任务、计算、链路追踪，最后收在八谬误的自查清单上。',
   },
   {
     key: 'ms',
     name: '微服务系统',
-    no: '34',
+    no: '39',
     date: '2026-12-26',
     desc: '拆完之后的事：耦合为什么不会自动消失、Command 与 Event 按什么判据选、调用怎么约定成一份能管的契约，再往上是南北向的 API 网关与异步出口的消息网关。',
   },
   {
     key: 'ddd',
     name: '领域驱动设计',
-    no: '41',
+    no: '46',
     date: '2026-12-27',
     desc: '拆之前的那一步：通用语言怎么建立、限界上下文怎么划、聚合的一致性边界怎么定、领域服务与领域事件怎么接、六边形与依赖倒置怎么落到代码，最后是上下文映射与模型演进。',
   },
   {
     key: 'ai-arch',
     name: 'AI 时代的架构设计',
-    no: '48',
+    no: '53',
     date: '2026-12-28',
     desc: '推理成为系统里的一等公民之后：架构的目标与度量多了哪几维、系统怎么分层、模型层与上下文层怎么放、工具层怎么划权限边界，以及高可用与安全各自换成了什么问题。',
   },
   {
     key: 'ai-dist',
     name: 'AI 时代的分布式系统',
-    no: '56',
+    no: '61',
     date: '2026-12-29',
     desc: '推理、向量索引与 Agent 状态把哪些分布式假设改掉了：GPU 调度与弹性、向量索引分片、会话与检查点、长任务与可恢复工作流、工具调用的幂等与副作用、三类缓存、链路追踪与评测信号，最后收在新八谬误上。',
   },
 ];
 
-/* [连续编号, 组, 组内号, 标题, slug] */
-const TABLE = [
-  [1, 'arch', 1, '架构是什么', 'what-is-architecture'],
-  [2, 'arch', 2, '架构的目标与度量', 'architecture-goals'],
-  [3, 'arch', 3, '架构的视角', 'perspectives'],
-  [4, 'arch', 4, '架构的分层', 'layering'],
-  [5, 'arch', 5, '服务化与容器化', 'service-architecture'],
-  [6, 'arch', 6, '架构的演进', 'evolution'],
-  [7, 'arch', 7, '架构模式全景', 'patterns'],
-  [8, 'arch', 8, '高并发三板斧', 'concurrency'],
-  [9, 'arch', 9, '高可用设计', 'availability'],
-  [10, 'arch', 10, '架构安全', 'security'],
-  [11, 'arch', 11, '架构学习资料', 'learning-resources'],
-  [12, 'case', 1, '案例导读', 'case-overview'],
-  [13, 'case', 2, '京东商品详情页设计', 'case-jd-detail'],
-  [14, 'case', 3, '闲鱼搜索的可靠性优化', 'case-xy-search'],
-  [15, 'case', 4, '美团配送架构演进', 'case-mt-delivery'],
-  [16, 'case', 5, '美团即时物流架构演进', 'case-mt-logistics'],
-  [17, 'case', 6, '闲鱼商品结构化选型', 'case-xy-goods'],
-  [18, 'case', 7, '闲鱼拉新投放系统设计', 'case-xy-promo'],
-  [19, 'case', 8, '闲鱼交易链路演进', 'case-xy-trade'],
-  [20, 'case', 9, '美团外卖客户端高可用', 'case-mt-waimai'],
-  [21, 'dist', 1, '分布式系统概览', 'distributed-overview'],
-  [22, 'dist', 2, '分布式理论基础', 'distributed-theory'],
-  [23, 'dist', 3, '全局唯一 ID', 'distributed-id'],
-  [24, 'dist', 4, '分布式存储系统', 'distributed-store'],
-  [25, 'dist', 5, '分布式文件系统', 'distributed-file'],
-  [26, 'dist', 6, '分布式缓存', 'distributed-cache'],
-  [27, 'dist', 7, '分布式锁', 'distributed-lock'],
-  [28, 'dist', 8, '分布式事务', 'distributed-transaction'],
-  [29, 'dist', 9, '分布式会话', 'distributed-session'],
-  [30, 'dist', 10, '分布式任务', 'distributed-job'],
-  [31, 'dist', 11, '分布式计算', 'distributed-compute'],
-  [32, 'dist', 12, '分布式链路追踪', 'distributed-trace'],
-  [33, 'dist', 13, '分布式八大谬误', 'distributed-fallacies'],
-  [34, 'ms', 1, '微服务系统设计', 'ms-system-design'],
-  [35, 'ms', 2, '服务间通信与接口契约', 'ms-service-contract'],
-  [36, 'ms', 3, 'API 网关设计原理', 'ms-gateway-principle'],
-  [37, 'ms', 4, '美团 API 网关设计', 'ms-meituan-gateway'],
-  [38, 'ms', 5, 'vivo API 网关实践', 'ms-vivo-gateway'],
-  [39, 'ms', 6, '消息网关设计原理', 'ms-message-gateway'],
-  [40, 'ms', 7, '唯品会高吞吐消息网关', 'ms-vipshop-msg-gateway'],
-  [41, 'ddd', 1, '领域驱动设计要解决什么', 'ddd-why'],
-  [42, 'ddd', 2, '通用语言与限界上下文', 'ddd-bounded-context'],
-  [43, 'ddd', 3, '实体、值对象与聚合', 'ddd-aggregate'],
-  [44, 'ddd', 4, '领域服务、领域事件与防腐层', 'ddd-domain-event'],
-  [45, 'ddd', 5, '分层、六边形与依赖倒置', 'ddd-architecture'],
-  [46, 'ddd', 6, '领域模型落到代码', 'ddd-model-in-code'],
-  [47, 'ddd', 7, '上下文映射与模型演进', 'ddd-context-map'],
-  [48, 'ai-arch', 1, 'AI 时代的架构：变量变了', 'ai-arch-shift'],
-  [49, 'ai-arch', 2, 'AI 系统的目标与度量', 'ai-arch-goals'],
-  [50, 'ai-arch', 3, 'AI 系统的分层', 'ai-arch-layers'],
-  [51, 'ai-arch', 4, '模型层：推理服务怎么放', 'ai-arch-model'],
-  [52, 'ai-arch', 5, '上下文层：Prompt、记忆与知识', 'ai-arch-context'],
-  [53, 'ai-arch', 6, '工具层：Agent 的手脚与权限边界', 'ai-arch-tools'],
-  [54, 'ai-arch', 7, 'AI 系统的高可用与降级', 'ai-arch-availability'],
-  [55, 'ai-arch', 8, 'AI 系统的安全架构', 'ai-arch-security'],
-  [56, 'ai-dist', 1, 'AI 时代的分布式系统概览', 'ai-dist-overview'],
-  [57, 'ai-dist', 2, '推理服务的分布式', 'ai-dist-inference'],
-  [58, 'ai-dist', 3, '向量索引的分布式', 'ai-dist-vector'],
-  [59, 'ai-dist', 4, 'Agent 的分布式状态', 'ai-dist-state'],
-  [60, 'ai-dist', 5, '长任务与可恢复的工作流', 'ai-dist-workflow'],
-  [61, 'ai-dist', 6, '工具调用的幂等与副作用', 'ai-dist-tools'],
-  [62, 'ai-dist', 7, '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache'],
-  [63, 'ai-dist', 8, '链路追踪与评测信号', 'ai-dist-trace'],
-  [64, 'ai-dist', 9, 'AI 时代的八谬误', 'ai-dist-fallacies'],
+/* [全站编号, 组 key, 标题, slug, 重排前的旧编号；'新' 表示新增篇目] */
+const RAW_TABLE = [
+  [1, 'arch', '架构是什么：本质、特点与边界', 'what-is-architecture', 1],
+  [2, 'arch', '架构的目标与度量', 'architecture-goals', 2],
+  [3, 'arch', '架构的视角与核心要素', 'perspectives', 3],
+  [4, 'arch', '架构的演进', 'evolution', 6],
+  [5, 'arch', '服务化与容器化', 'service-architecture', 5],
+  [6, 'arch', '架构师怎么学架构', 'learning-resources', 11],
+  [7, 'mode', '架构模式全景与选型', 'patterns', 7],
+  [8, 'mode', '分层与分隔', 'layering', 4],
+  [9, 'mode', '集群、冗余与单元化', 'cluster-redundancy-cell', '新'],
+  [10, 'mode', '自动化与自愈', 'automation-self-healing', '新'],
+  [11, 'hac', '缓存：多级缓存与一致性', 'cache-consistency', '新'],
+  [12, 'hac', '限流、降级与熔断', 'rate-limit-degrade-circuit', '新'],
+  [13, 'hac', '负载均衡与故障转移', 'load-balance-failover', '新'],
+  [14, 'hac', '容灾与备份', 'dr-backup', '新'],
+  [15, 'sec', '基础设施层与应用系统层', 'security-infra-app', '新'],
+  [16, 'sec', '数据保护层：加密、算法与密钥', 'security-data-crypto', '新'],
+  [17, 'case', '案例导读', 'case-overview', 12],
+  [18, 'case', '京东商品详情页设计', 'case-jd-detail', 13],
+  [19, 'case', '闲鱼搜索的可靠性优化', 'case-xy-search', 14],
+  [20, 'case', '美团配送架构演进', 'case-mt-delivery', 15],
+  [21, 'case', '美团即时物流架构演进', 'case-mt-logistics', 16],
+  [22, 'case', '闲鱼商品结构化选型', 'case-xy-goods', 17],
+  [23, 'case', '闲鱼拉新投放系统设计', 'case-xy-promo', 18],
+  [24, 'case', '闲鱼交易链路演进', 'case-xy-trade', 19],
+  [25, 'case', '美团外卖客户端高可用', 'case-mt-waimai', 20],
+  [26, 'dist', '分布式系统概览', 'distributed-overview', 21],
+  [27, 'dist', '分布式理论基础', 'distributed-theory', 22],
+  [28, 'dist', '全局唯一 ID', 'distributed-id', 23],
+  [29, 'dist', '分布式存储系统', 'distributed-store', 24],
+  [30, 'dist', '分布式文件系统', 'distributed-file', 25],
+  [31, 'dist', '分布式缓存', 'distributed-cache', 26],
+  [32, 'dist', '分布式锁', 'distributed-lock', 27],
+  [33, 'dist', '分布式事务', 'distributed-transaction', 28],
+  [34, 'dist', '分布式会话', 'distributed-session', 29],
+  [35, 'dist', '分布式任务', 'distributed-job', 30],
+  [36, 'dist', '分布式计算', 'distributed-compute', 31],
+  [37, 'dist', '分布式链路追踪', 'distributed-trace', 32],
+  [38, 'dist', '分布式八大谬误', 'distributed-fallacies', 33],
+  [39, 'ms', '微服务系统设计', 'ms-system-design', 34],
+  [40, 'ms', '服务间通信与接口契约', 'ms-service-contract', 35],
+  [41, 'ms', 'API 网关设计原理', 'ms-gateway-principle', 36],
+  [42, 'ms', '美团 API 网关设计', 'ms-meituan-gateway', 37],
+  [43, 'ms', 'vivo API 网关实践', 'ms-vivo-gateway', 38],
+  [44, 'ms', '消息网关设计原理', 'ms-message-gateway', 39],
+  [45, 'ms', '唯品会高吞吐消息网关', 'ms-vipshop-msg-gateway', 40],
+  [46, 'ddd', '领域驱动设计要解决什么', 'ddd-why', 41],
+  [47, 'ddd', '通用语言与限界上下文', 'ddd-bounded-context', 42],
+  [48, 'ddd', '实体、值对象与聚合', 'ddd-aggregate', 43],
+  [49, 'ddd', '领域服务、领域事件与防腐层', 'ddd-domain-event', 44],
+  [50, 'ddd', '分层、六边形与依赖倒置', 'ddd-architecture', 45],
+  [51, 'ddd', '领域模型落到代码', 'ddd-model-in-code', 46],
+  [52, 'ddd', '上下文映射与模型演进', 'ddd-context-map', 47],
+  [53, 'ai-arch', 'AI 时代的架构：变量变了', 'ai-arch-shift', 48],
+  [54, 'ai-arch', 'AI 系统的目标与度量', 'ai-arch-goals', 49],
+  [55, 'ai-arch', 'AI 系统的分层', 'ai-arch-layers', 50],
+  [56, 'ai-arch', '模型层：推理服务怎么放', 'ai-arch-model', 51],
+  [57, 'ai-arch', '上下文层：Prompt、记忆与知识', 'ai-arch-context', 52],
+  [58, 'ai-arch', '工具层：Agent 的手脚与权限边界', 'ai-arch-tools', 53],
+  [59, 'ai-arch', 'AI 系统的高可用与降级', 'ai-arch-availability', 54],
+  [60, 'ai-arch', 'AI 系统的安全架构', 'ai-arch-security', 55],
+  [61, 'ai-dist', 'AI 时代的分布式系统概览', 'ai-dist-overview', 56],
+  [62, 'ai-dist', '推理服务的分布式', 'ai-dist-inference', 57],
+  [63, 'ai-dist', '向量索引的分布式', 'ai-dist-vector', 58],
+  [64, 'ai-dist', 'Agent 的分布式状态', 'ai-dist-state', 59],
+  [65, 'ai-dist', '长任务与可恢复的工作流', 'ai-dist-workflow', 60],
+  [66, 'ai-dist', '工具调用的幂等与副作用', 'ai-dist-tools', 61],
+  [67, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache', 62],
+  [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
+  [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
 ];
 
 const groupByKey = {};
 GROUPS.forEach((g) => {
   groupByKey[g.key] = g;
+});
+
+/* [连续编号, 组, 组内号, 标题, slug] */
+const groupCounters = {};
+const TABLE = RAW_TABLE.map(([flat, group, title, slug]) => {
+  groupCounters[group] = (groupCounters[group] || 0) + 1;
+  return [flat, group, String(groupCounters[group]).padStart(2, '0'), title, slug];
 });
 
 const CHAPTERS = TABLE.map(([flat, group, groupNo, title, slug]) => ({
@@ -175,11 +212,66 @@ const groupOf = (no) => byNo[no].group;
 const listOf = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey);
 const groupOfNo = (no) => groupByKey[byNo[no].group];
 
+/* ---------- 重排前的旧 URL ----------
+ * 重排把 64 篇的编号整体挪位，slug 不变、日期目录也不变（每组的日期保持原样），
+ * 变的只有 URL 里的篇号。旧号与新号对照如下，_redirects 由此生成。
+ * 旧号 08、09、10 三篇（高并发三板斧、高可用设计、架构安全）在重排中拆解并入新篇，
+ * 内容进了 11–16，这里指向各自主题最接近的一篇。
+ */
+const LEGACY_DATES = [
+  { from: 1, to: 11, date: '2026-12-23' },
+  { from: 12, to: 20, date: '2026-12-24' },
+  { from: 21, to: 33, date: '2026-12-25' },
+  { from: 34, to: 40, date: '2026-12-26' },
+  { from: 41, to: 47, date: '2026-12-27' },
+  { from: 48, to: 55, date: '2026-12-28' },
+  { from: 56, to: 64, date: '2026-12-29' },
+];
+
+/* [旧号, 旧 slug, 新号] */
+const LEGACY_MAP = (() => {
+  const rows = RAW_TABLE.filter((r) => r[4] !== '新').map(([no, , , slug, from]) => [from, slug, no]);
+  rows.push([8, 'concurrency', 12], [9, 'availability', 13], [10, 'security', 15]);
+  return rows.sort((a, b) => a[0] - b[0]);
+})();
+
+/* 重排前的旧标题，只记原「架构设计基础」组这十一篇——改名与拆解都发生在这一组，
+ * 其余五十三篇标题一字未动，git 历史是权威依据。 */
+const LEGACY_TITLES = {
+  1: '架构是什么',
+  2: '架构的目标与度量',
+  3: '架构的视角',
+  4: '架构的分层',
+  5: '服务化与容器化',
+  6: '架构的演进',
+  7: '架构模式全景',
+  8: '高并发三板斧',
+  9: '高可用设计',
+  10: '架构安全',
+  11: '架构学习资料',
+};
+
+const legacyDateOf = (oldNo) => {
+  const hit = LEGACY_DATES.find((d) => oldNo >= d.from && oldNo <= d.to);
+  return hit ? hit.date : null;
+};
+
+const legacyUrlOf = (oldNo, slug) =>
+  '/' + legacyDateOf(oldNo).replace(/-/g, '/') + '/system-design-' + String(oldNo).padStart(2, '0') + '-' + slug + '/';
+
+/* 旧 URL → 新 URL，URL 不变的条目不进表 */
+const legacyRedirects = () =>
+  LEGACY_MAP.map(([oldNo, slug, newNo]) => ({
+    from: legacyUrlOf(oldNo, slug),
+    to: urlOf(String(newNo).padStart(2, '0')),
+  })).filter((r) => r.from !== r.to);
+
 module.exports = {
   SERIES,
   CAT,
   GROUPS,
   groupByKey,
+  TABLE,
   CHAPTERS,
   byNo,
   flatOf,
@@ -193,4 +285,8 @@ module.exports = {
   groupOf,
   groupOfNo,
   listOf,
+  LEGACY_MAP,
+  LEGACY_TITLES,
+  legacyUrlOf,
+  legacyRedirects,
 };

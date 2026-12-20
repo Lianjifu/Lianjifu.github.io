@@ -28,15 +28,18 @@ const HERO = {
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
   desc:
-    '六十四篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题。每篇写清方案的代价、适用边界与失效现象。',
+    '六十九篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题。每篇写清方案的代价、适用边界与失效现象。',
   intro:
-    '六十四篇，从「架构是什么」一路写到「AI 时代的八谬误」。先打概念与度量的底子，再复盘真实系统的架构演进，最后把同一套框架搬到推理与 Agent 主导的 AI 时代。七组并列，篇篇写清方案的代价、适用边界与失效现象。',
+    '六十九篇，从「架构是什么」一路写到「AI 时代的八谬误」。先打概念与度量的底子，再复盘真实系统的架构演进，最后把同一套框架搬到推理与 Agent 主导的 AI 时代。十组并列，篇篇写清方案的代价、适用边界与失效现象。',
   count: (n) => n,
 };
 
 /* 归档页分组卡上的英文副标题，按组 key 取 */
 const GROUP_EN = {
-  arch: 'Architecture Basics',
+  arch: 'Architecture Fundamentals',
+  mode: 'Architecture & Patterns',
+  hac: 'High Availability & Concurrency',
+  sec: 'Architecture Security',
   case: 'System Cases',
   dist: 'Distributed Systems',
   ms: 'Microservices',
@@ -198,7 +201,7 @@ ${header}
         </aside>
         <details class="code-picker">
           <summary>
-            选择分组 · <span id="current-chapter">架构设计基础</span
+            选择分组 · <span id="current-chapter">${series.GROUPS[0].name}</span
             ><span aria-hidden="true">⌄</span>
           </summary>
           <nav aria-label="移动分组导航">
@@ -334,7 +337,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
       'content="' + TOPIC_COUNT_CN + '大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
-      /<span>0?\d <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
+      /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
       '<span>' + String(TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
     );
     s = s.replace(
@@ -392,9 +395,11 @@ ${items}
 ${cards}
         </section>
 `;
-    const start = s.indexOf(
-      '        <section\n          class="archive-series-section archive-series-section--system-design"'
-    );
+    /* 门禁会给这一段加上 protected-archive-section 与 data-protected-archive，
+     * 定位时不能按整串类名匹配，否则找不到旧段就会把新段再追加一份。 */
+    const sectionRe = /        <section\n          class="archive-series-section archive-series-section--system-design[^"]*"/;
+    const hit = sectionRe.exec(s);
+    const start = hit ? hit.index : -1;
     if (start >= 0) {
       const end = s.indexOf('        </section>\n', start);
       if (end < 0) throw new Error('归档页找不到本专题段的结尾');
@@ -464,16 +469,20 @@ ${cards}
 /* ---------- 5. 搜索索引 ---------- */
 {
   let s = read('search.xml');
-  const anchor = '  <entry>\n    <title>OpenClaw 是什么——概览与心智模型</title>';
+  /* 插入点用 URL 定位：别的专题改标题就会让写死的标题锚点失效 */
+  const anchorUrl = '/2026/11/07/openclaw-01-overview/';
   let added = 0;
   /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则索引里留着死链 */
-  const liveUrls = new Set(built.map((c) => series.urlOf(c.no)));
+  const liveTitle = new Map(built.map((c) => [series.urlOf(c.no), c.title]));
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /  <entry>\n(?:(?!  <\/entry>)[\s\S])*?  <\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
     if (!block.includes('<category>软件系统设计手记</category>')) return block;
     const m = block.match(/<url>([^<]*)<\/url>/);
-    return m && !liveUrls.has(m[1]) ? '' : block;
+    if (!m || !liveTitle.has(m[1])) return '';
+    /* 同一个 URL 下改了标题的旧条目要删掉，否则索引里两条指向同一篇 */
+    const t = block.match(/<title>([^<]*)<\/title>/);
+    return t && t[1] !== liveTitle.get(m[1]) ? '' : block;
   });
   built.forEach((c) => {
     const desc = descOf(c);
@@ -493,8 +502,11 @@ ${cards}
     <tags><tag>system-design</tag></tags>
   </entry>
 `;
-      if (!s.includes(anchor)) throw new Error('search.xml 找不到锚点');
-      s = s.replace(anchor, entry + anchor);
+      const at = s.indexOf(anchorUrl);
+      if (at < 0) throw new Error('search.xml 找不到锚点');
+      const start = s.lastIndexOf('  <entry>', at);
+      if (start < 0) throw new Error('search.xml 锚点不是条目的开头');
+      s = s.slice(0, start) + entry + s.slice(start);
       added += 1;
     }
   });
@@ -505,16 +517,19 @@ ${cards}
 /* ---------- 6. 订阅文件 ---------- */
 {
   let s = read('atom.xml');
-  const anchor = '<entry><title>OpenClaw 是什么——概览与心智模型</title>';
+  const anchorUrl = '/2026/11/07/openclaw-01-overview/';
   let added = 0;
   /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则订阅里留着死链 */
-  const liveUrls = new Set(built.map((c) => series.urlOf(c.no)));
+  const liveTitle = new Map(built.map((c) => [series.urlOf(c.no), c.title]));
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /<entry>(?:(?!<\/entry>)[\s\S])*?<\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
     if (!block.includes('<category term="软件系统设计手记"/>')) return block;
     const m = block.match(/<link href="http:\/\/lianjifu\.cn([^"]*)"/);
-    return m && !liveUrls.has(m[1]) ? '' : block;
+    if (!m || !liveTitle.has(m[1])) return '';
+    /* 同一个 URL 下改了标题的旧条目要删掉，否则订阅里两条指向同一篇 */
+    const t = block.match(/<title>([^<]*)<\/title>/);
+    return t && t[1] !== liveTitle.get(m[1]) ? '' : block;
   });
   built.forEach((c) => {
     const desc = descOf(c);
@@ -531,8 +546,11 @@ ${cards}
       )}"/><id>http://lianjifu.cn${series.urlOf(c.no)}</id><published>${series.dateOf(c.no)}T10:00:00.000Z</published><updated>${series.dateOf(
         c.no
       )}T12:00:00.000Z</updated><summary type="html">${desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="system-design"/></entry>\n`;
-      if (!s.includes(anchor)) throw new Error('atom.xml 找不到锚点');
-      s = s.replace(anchor, entry + anchor);
+      const at = s.indexOf(anchorUrl);
+      if (at < 0) throw new Error('atom.xml 找不到锚点');
+      const start = s.lastIndexOf('<entry>', at);
+      if (start < 0) throw new Error('atom.xml 锚点不是条目的开头');
+      s = s.slice(0, start) + entry + s.slice(start);
       added += 1;
     }
   });
@@ -544,8 +562,17 @@ ${cards}
 {
   const manifestPath = path.join(ROOT, 'docs/article-manifest.json');
   const rows = JSON.parse(read('docs/article-manifest.json'));
-  const live = new Map(built.map((c) => [c.no, c]));
-  /* 本专题已不存在的篇目从基准里删掉，编号变了的按新 url/file/order 改写 */
+  /* 按文件路径认领，不按编号认领：编号在重排里变了，按编号认第二遍就会把行写到别的篇目上。
+   * 一行的 file 要么已经是新路径，要么是同一篇文章的旧路径（slug 没变，只是编号挪了位）。 */
+  const chapterByFile = new Map();
+  series.CHAPTERS.forEach((c) => chapterByFile.set(series.fileOf(c.no), c));
+  const legacyByFile = new Map();
+  series.LEGACY_MAP.forEach(([oldNo, slug, newNo]) => {
+    const c = series.byNo[String(newNo).padStart(2, '0')];
+    if (!c || c.slug !== slug) return; /* 退役的旧篇目不认领，它的内容在别的新篇目里 */
+    legacyByFile.set(series.legacyUrlOf(oldNo, slug).replace(/^\//, '') + 'index.html', c);
+  });
+
   const kept = [];
   let dropped = 0;
   let rewritten = 0;
@@ -554,16 +581,16 @@ ${cards}
       kept.push(r);
       return;
     }
-    const c = live.get(String(r.order).padStart(2, '0'));
+    const c = chapterByFile.get(r.file) || legacyByFile.get(r.file);
     if (!c) {
       dropped += 1;
       return;
     }
     const url = series.urlOf(c.no);
     const file = series.fileOf(c.no);
-    if (r.url !== url || r.file !== file || r.title !== c.title) {
+    if (r.url !== url || r.file !== file || r.title !== c.title || r.order !== c.flat) {
       rewritten += 1;
-      kept.push({ ...r, url, file, title: c.title });
+      kept.push({ ...r, url, file, title: c.title, order: c.flat });
       return;
     }
     kept.push(r);
@@ -572,8 +599,10 @@ ${cards}
     fs.writeFileSync(manifestPath, JSON.stringify(kept, null, 2) + '\n');
     console.log('  正文基准：删除 ' + dropped + ' 条，改写 ' + rewritten + ' 条');
   }
-  const wired = new Set(kept.filter((r) => r.series === series.CAT).map((r) => String(r.order).padStart(2, '0')));
-  const todo = built.filter((c) => !wired.has(c.no)).map((c) => c.no);
+  const wired = new Set(
+    kept.filter((r) => r.series === series.CAT).map((r) => series.fileOf(String(r.order).padStart(2, '0')))
+  );
+  const todo = built.filter((c) => !wired.has(series.fileOf(c.no))).map((c) => c.no);
   if (todo.length) {
     const newRows = todo.map((no) => ({
       url: series.urlOf(no),
@@ -588,6 +617,18 @@ ${cards}
     kept.push(...newRows);
     fs.writeFileSync(manifestPath, JSON.stringify(kept, null, 2) + '\n');
     console.log('  正文基准插入 ' + todo.length + ' 条（哈希待重算）');
+  }
+  /* 本专题的行要连成一块并按新编号排好：重排把行号挪了位，不收拾就会散在各处 */
+  {
+    const mine = kept.filter((r) => r.series === series.CAT).sort((a, b) => a.order - b.order);
+    const others = kept.filter((r) => r.series !== series.CAT);
+    const first = kept.findIndex((r) => r.series === series.CAT);
+    const at = first < 0 ? others.length : others.slice(0, first).length;
+    const sorted = others.slice(0, at).concat(mine, others.slice(at));
+    if (JSON.stringify(sorted) !== JSON.stringify(kept)) {
+      fs.writeFileSync(manifestPath, JSON.stringify(sorted, null, 2) + '\n');
+      console.log('  正文基准：本专题 ' + mine.length + ' 条已按新编号排好');
+    }
   }
 }
 

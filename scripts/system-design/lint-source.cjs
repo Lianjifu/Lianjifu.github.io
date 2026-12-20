@@ -33,26 +33,34 @@ series.GROUPS.forEach((g) => {
   const nos = series.listOf(g.key).map((c) => Number(c.groupNo));
   groupNoRange[g.name] = [Math.min(...nos), Math.max(...nos)];
 });
+const GROUP_NAMES = series.GROUPS.map((g) => g.name);
 const refRe = new RegExp(
-  '(' + series.GROUPS.map((g) => g.name).join('|') + ')\\s*第\\s*([\\d、,，–\\-—\\s]+?)\\s*篇',
+  '(' + GROUP_NAMES.join('|') + ')\\s*第\\s*([\\d、,，–\\-—\\s]+?)\\s*篇',
   'g'
 );
 
 const only = process.argv.slice(2);
+const live = series.CHAPTERS.map((c) => ({
+  no: c.no,
+  title: c.title,
+  slug: c.slug,
+  file: c.source,
+  groupName: series.groupByKey[c.group].name,
+}));
 const targets = only.length
-  ? series.CHAPTERS.filter((c) => only.includes(c.no) || only.includes(String(c.flat)))
-  : series.CHAPTERS;
+  ? live.filter((c) => only.includes(c.no) || only.includes(String(Number(c.no))))
+  : live;
 
 const rows = [];
 targets.forEach((c) => {
-  const file = path.join(SRC_DIR, c.source + '.md');
+  const file = path.join(SRC_DIR, c.file + '.md');
   const tag = c.no + ' ' + c.title;
   if (!fs.existsSync(file)) {
     fail(tag + '：缺源稿 ' + path.relative(ROOT, file));
     return;
   }
   const s = fs.readFileSync(file, 'utf8');
-  const group = series.groupByKey[c.group];
+  const group = { name: c.groupName };
 
   /* 1. front matter */
   const fm = s.match(/^---\n([\s\S]*?)\n---\n?/);

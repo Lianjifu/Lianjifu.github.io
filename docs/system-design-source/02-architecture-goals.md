@@ -2,7 +2,7 @@
 title: 架构的目标与度量
 desc: 架构目标由系统的客观特征逼出来，六个目标各有可验收口径、容量估算方法与冲突取舍，最后落到设计文档的五件事。
 date: 2026-12-04
-section: 架构设计基础
+section: 架构基础与方法论
 slug: architecture-goals
 ---
 
