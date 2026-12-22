@@ -14,8 +14,9 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const SKIP_DIRS = ['.git', 'node_modules', 'output', '.playwright-cli', 'live2dw', 'lib'];
+const SKIP_DIRS = ['.git', 'node_modules', 'output', '.playwright-cli', 'live2dw', 'lib', 'scripts'];
 
+/* scripts/ 里是生成器与页面模板（关于我页的外壳），不是站点页面，不参与链接体检 */
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     if (SKIP_DIRS.includes(e.name)) continue;

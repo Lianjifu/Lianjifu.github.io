@@ -48,6 +48,15 @@ function projectsOnAbout() {
   return out;
 }
 
+/* 关于我页的专题链接：五个关注方向里的 /categories/<cat>/ 链接 */
+function seriesOnAbout() {
+  const html = fs.readFileSync(path.join(ROOT, 'about/index.html'), 'utf8');
+  const out = [];
+  const re = /<a class="text-link" href="\/categories\/([^/]+)\/"\s*>\s*([^<]*?)\s*↗<\/a/g;
+  for (const m of html.matchAll(re)) out.push({ cat: m[1], name: plain(m[2]) });
+  return out;
+}
+
 const home = projectsOnHome();
 const about = projectsOnAbout();
 
@@ -65,7 +74,22 @@ home.forEach((h, i) => {
   if (h.href !== a.href) problems.push(h.title + '：仓库地址不一致（' + a.href + '）');
 });
 
-console.log('首页项目卡 ' + home.length + ' 个 · 关于我实践清单 ' + about.length + ' 个');
+/* 十二个专题必须都在关于我页出现，名称与篇数都要对得上 */
+const catalog = require('./series-catalog.cjs');
+const onAbout = seriesOnAbout();
+const linked = new Set(onAbout.map((x) => x.cat));
+if (linked.size !== catalog.SERIES.length)
+  problems.push('关于我页链接了 ' + linked.size + ' 个专题，应为 ' + catalog.SERIES.length + ' 个');
+catalog.SERIES.forEach((s) => {
+  const hit = onAbout.find((x) => x.cat === s.cat);
+  if (!hit) {
+    problems.push('关于我页缺少专题：' + s.name);
+    return;
+  }
+  if (hit.name !== s.name) problems.push('关于我页的专题名不一致：「' + hit.name + '」应为「' + s.name + '」');
+});
+
+console.log('首页项目卡 ' + home.length + ' 个 · 关于我实践清单 ' + about.length + ' 个 · 专题 ' + onAbout.length + ' 个');
 home.forEach((h) => console.log('  ' + h.title + ' → ' + h.href.replace('https://github.com/', '')));
 
 if (problems.length) {
@@ -73,4 +97,4 @@ if (problems.length) {
   problems.forEach((p) => console.error('  - ' + p));
   process.exit(1);
 }
-console.log('\n两处的项目名称、描述与仓库地址全部一致');
+console.log('\n两处的项目名称、描述与仓库地址全部一致；关于我页的十二个专题链接与名称也对得上');

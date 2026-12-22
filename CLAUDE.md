@@ -12,7 +12,7 @@
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`、`categories/hub-platform/`、`categories/system-design/`、`categories/system-design-practice/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/observable-security-series.css` 是「智能安全运营产品设计手记」专题正文专用样式，`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/hub-platform-series.css` 是「企智搭 · 管理中枢产品设计手记」专题正文专用样式，`css/hub-platform-index.css` 是它的专题入口页样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计手记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
-- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
+- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本；`scripts/about/` 是「关于我」页的生成器（`data.cjs` 存文案、`shell.html` 存页面外壳、`build.cjs` 组装、`figs/` 是插图清单），`scripts/lib/` 放各专题共用的图示渲染与几何体检。`scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
 - `search.xml`：334 条搜索索引；`atom.xml`：334 条 Atom 订阅；`CNAME`：自定义域名；`_redirects`：专题重排前的旧 URL 跳转表（GitHub Pages 不解析它，真正兜底的是各旧路径下的静态跳转页）。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
@@ -46,7 +46,9 @@ node scripts/sync-series-order.cjs         # 按专题清单重排全站四处�
 # 正文基准
 node scripts/verify-articles.cjs           # 334 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
-node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话
+node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话；关于我页的十二个专题链接与名称
+node scripts/about/build.cjs               # 生成「关于我」页面
+node scripts/about/make-figures.cjs        # 生成「关于我」页的插图
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
 node scripts/update-manifest.cjs --write    # 复核后重写基准
 
@@ -109,6 +111,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/hub-platform/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-figures.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/about/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
@@ -118,7 +121,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | --- | --- |
 | `verify-articles.cjs` | 输出 `334 exact article-body hashes and modern shells verified` |
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
-| `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致」：首页项目卡与「关于我」实践清单逐条对齐 |
+| `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致；关于我页的十二个专题链接与名称也对得上」：首页项目卡与「关于我」实践清单逐条对齐，关于我页覆盖十二个专题且名称与 `series-catalog.cjs` 一致 |
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与独立成篇全部通过」；正文不得出现跨章节引用或同系列篇目链接；front matter 里 slug / section 与篇目表不一致只提醒 |
 | `system-design/check.cjs` | 输出「软件系统设计手记：69 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
@@ -139,6 +142,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `observable-ops/check-svg.cjs` | 输出「插图体检：N 张，文本都在画布与方框之内，全部通过」 |
 | `observable-ops/verify-figures.js` | `figures` N、`failures` 为空：在真实浏览器里量每张 SVG 的文字边界，文本不出画布、不出方框 |
 | `observable-ops/verify-browser.js` | `pages` 27，`failures` 与 `errors` 均为空：27 页 Mermaid 全部绘出、插图全部加载、1440px 与 390px 无横向溢出 |
+| `about/verify-browser.js` | `failures` 与 `errors` 均为空：关于我页 7 个 section、5 张关注方向卡、5 条实践、3 个首屏数字、插图加载成功，1440px 与 390px 无横向溢出 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
