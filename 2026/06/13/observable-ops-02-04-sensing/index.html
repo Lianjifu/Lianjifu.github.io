@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 04 · 智能感知 | LianJiFu'blogs</title>
-  <meta name="description" content="智能感知模块的技术设计：职责边界与接口契约、异常评分与告警模型、四段流处理管道与检测、基线、关联算法、部署性能预算与选型取舍。">
+  <meta name="description" content="智能感知模块的技术设计：职责边界与接口契约、异常评分与告警模型、四段流处理管道与检测算法、基线学习与漂移触发、部署性能预算与降级取舍。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 04 · 智能感知">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/13/observable-ops-02-04-sensing/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="智能感知模块的技术设计：职责边界与接口契约、异常评分与告警模型、四段流处理管道与检测、基线、关联算法、部署性能预算与选型取舍。">
+  <meta property="og:description" content="智能感知模块的技术设计：职责边界与接口契约、异常评分与告警模型、四段流处理管道与检测算法、基线学习与漂移触发、部署性能预算与降级取舍。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-13T10:00:00.000Z">
@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/ops-series.css?v=2">
+  <link rel="stylesheet" href="/css/ops-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>
@@ -207,46 +207,73 @@
       <div class="post-body" itemprop="articleBody">
 <div class="oc-lead">
   <p><strong>引言</strong>：大促前三天，流量曲线每天提前两小时爬坡。按平日峰值加固定倍数配下的静态阈值连续几晚在业务正常时触发 CPU 告警，值班员把其中两条标成误报之后就不再逐条点开；等连接池真正耗尽的告警出现，它已经混在同一批噪音里，发现时过去了三分钟。检测准确率 75%、误报率 25%、MTTD 3 分钟、告警压缩率 40%，这四个基线数字叠在一起，说明问题不在阈值差几个点，而在检测、关联、抑制与路由缺少分层的工程结构。</p>
-  <p>智能感知模块属于能力层，消费数据融合的 <code>fused.events</code>，在流上完成检测、关联、抑制与路由，输出 <code>alert.events</code> 给故障研判与决策，输出异常事件给根因分析。它的输出不是一串分数，而是下游能直接拿去分类、定级、执行的对象；数据模型和接口契约怎么定，决定了 06 到 09 几个模块要不要各自再写一遍猜测逻辑。</p>
+  <p>智能感知模块属于能力层，消费数据融合的 <code>fused.events</code>，在流上完成检测、关联、抑制与路由，输出 <code>sensing.alert.filtered</code> 给故障研判与决策，输出异常事件给根因分析。它的输出不是一串分数，而是下游能直接拿去分类、定级、执行的对象；数据模型和接口契约怎么定，决定了下游几个模块要不要各自再写一遍猜测逻辑。</p>
 </div>
 
 <h2 id="seg-1">1. 职责边界与接口契约</h2>
 
 <h3 id="sec-1.1">1.1 模块定位与职责边界</h3>
 
-<p>智能感知位于数据层与业务分析层之间。上游只有数据融合的 <code>fused.events</code> 流以及 Elasticsearch、InfluxDB 里的基线查询；下游的故障研判订阅 <code>alert.events</code>，根因分析订阅 <code>sensing.anomaly.detected</code>，影响分析与智能决策通过 REST 查询当前告警态势，知识进化消费人工反馈事件。</p>
-<p>职责范围包括实时异常检测、基线模式学习、告警压缩与关联、噪声抑制和告警路由五项。它不做根因推断，不替智能决策判断某个动作是否安全，也不定义业务的 SLO；检测模型可以给出异常评分与严重度建议，告警级别最终由模板里的规则映射，动作能不能执行由下游按 <code>auto_recovery_available</code> 标识决定。把这几条边界说清楚，是为了让「检测错了」和「决策错了」这两类事故在复盘时能分开归因。</p>
+<h4 id="sec-1.1.1" data-toc-skip>上下游只认融合事件与告警对象</h4>
 
-<h3 id="sec-1.2">1.2 接口契约：REST、Kafka 与 Webhook</h3>
+<p>智能感知位于数据层与业务分析层之间。上游只有数据融合的 <code>fused.events</code> 流，以及 Elasticsearch、InfluxDB 里的基线查询；下游的故障研判订阅 <code>sensing.alert.filtered</code>，根因分析订阅 <code>sensing.anomaly.detected</code>，影响分析与智能决策通过 REST 查询当前告警态势，知识进化消费人工反馈事件。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m15-position-io.svg" alt="智能感知只消费融合事件与基线查询，输出异常事件、关联告警与最终告警，根因、决策与执行都不在它的职责里" loading="lazy"><figcaption>智能感知只消费融合事件与基线查询，输出异常事件、关联告警与最终告警，根因、决策与执行都不在它的职责里</figcaption></figure>
+
+<h4 id="sec-1.1.2" data-toc-skip>五项职责与三处不作为</h4>
+
+<p>职责范围是实时异常检测、基线模式学习、告警压缩与关联、噪声抑制、告警路由五项。它不做根因推断，不替智能决策判断某个动作是否安全，也不定义业务的 SLO。检测模型可以给出异常评分与严重度建议，告警级别最终由模板里的规则映射，动作能不能执行由下游按 <code>auto_recovery_available</code> 标识决定。</p>
+<aside class="oc-callout oc-callout--key"><p class="oc-callout-label">要点</p>
+<p>边界写清楚是为了让「检测错了」和「决策错了」在复盘里能分开归因：前者回退规则与模型，后者回退策略与剧本，两条线混在一起时没人说得清该改哪一处。</p>
+</aside>
+
+<h3 id="sec-1.2">1.2 接口清单与输出契约</h3>
+
+<h4 id="sec-1.2.1" data-toc-skip>REST 七个入口与两个 Webhook</h4>
 
 <p>对外接口分四类。REST 七个入口覆盖告警查询与规则管理：<code>GET /api/v1/sensing/alerts</code>（支持 <code>severity</code>、<code>entity</code>、<code>from</code>、<code>to</code>、<code>status</code> 过滤与分页）、<code>GET /api/v1/sensing/alerts/{id}</code>、<code>GET /api/v1/sensing/anomalies</code>、<code>GET /api/v1/sensing/rules</code>、<code>POST /api/v1/sensing/rules</code>、<code>PUT /api/v1/sensing/rules/{id}</code> 与 <code>PUT /api/v1/sensing/alerts/{id}/feedback</code>。两个 Webhook 接收外部事件：<code>/api/v1/sensing/webhook/alert</code> 摄入 Prometheus、Grafana 告警，<code>/api/v1/sensing/webhook/change</code> 接收变更事件用于调整基线。</p>
+
+<h4 id="sec-1.2.2" data-toc-skip>四个 Kafka Topic 的分工</h4>
+
 <p>Kafka 四个 Topic 串起模块内部与下游：<code>sensing.anomaly.detected</code> 是检测器的异常输出，同时被告警关联器与故障研判消费；<code>sensing.alert.correlated</code> 是关联压缩后的告警，送给路由与故障研判；<code>sensing.alert.filtered</code> 是最终告警，推给值班系统与通知渠道；<code>sensing.feedback.received</code> 是 API 层收到的人工反馈，由 Feedback Loop 与知识进化消费。</p>
 
-<h3 id="sec-1.3">1.3 输出告警契约与幂等</h3>
+<h4 id="sec-1.2.3" data-toc-skip>告警对象的字段与幂等语义</h4>
 
-<p>关联告警的输出是一份固定结构的对象，字段包括 <code>alert_id</code>、<code>alert_name</code>、<code>severity</code>、<code>status</code>、<code>entity_id</code>、<code>fired_at</code>、<code>correlated_anomalies</code> 数组、<code>correlated_alerts</code> 列表、<code>propagation_chain</code>、<code>suggested_action</code>、<code>auto_recovery_available</code> 与 <code>feedback_count</code>。<code>propagation_chain</code> 形如 <code>svc-payment → svc-order → db-001</code>；<code>auto_recovery_available</code> 决定一条 HIGH 告警能不能直接创建恢复任务；<code>feedback_count</code> 记录这条告警累计收到的人工确认条数。</p>
-<p>契约里有两处对下游影响最大。<code>alert_id</code> 是全局幂等键，Kafka 消费与路由下发都以它去重，消费者重启后的重放不会让同一条告警发两遍；<code>status</code> 与 <code>fired_at</code> 共同决定影响分析是否需要重新拉取告警态势。字段缺失时下游只能拿自然语言里的服务名去匹配实体，或者因为缺少 <code>auto_recovery_available</code> 而一刀切放弃自动化，所以字段的可选与必填必须在契约里写死。</p>
+<p>关联告警的输出是一份固定结构的对象，字段包括 <code>alert_id</code>、<code>alert_name</code>、<code>severity</code>、<code>status</code>、<code>entity_id</code>、<code>fired_at</code>、<code>correlated_anomalies</code> 数组、<code>correlated_alerts</code> 列表、<code>propagation_chain</code>、<code>suggested_action</code>、<code>auto_recovery_available</code> 与 <code>feedback_count</code>。<code>propagation_chain</code> 形如 <code>svc-payment → svc-order → db-001</code>。</p>
+<p><code>alert_id</code> 是全局幂等键，Kafka 消费与路由下发都以它去重，消费者重启后的重放不会让同一条告警发两遍。<code>status</code> 与 <code>fired_at</code> 共同决定影响分析是否需要重新拉取告警态势。</p>
+<aside class="oc-callout oc-callout--warn"><p class="oc-callout-label">注意</p>
+<p>字段缺失时，下游只能拿自然语言里的服务名去匹配实体，或者因为缺少 <code>auto_recovery_available</code> 而一刀切放弃自动化。可选与必填必须在契约里写死，不能留给消费方猜。</p>
+</aside>
 
 <h2 id="seg-2">2. 数据模型与存储设计</h2>
 
-<h3 id="sec-2.1">2.1 异常评分模型</h3>
+<h3 id="sec-2.1">2.1 异常评分与检测规则模型</h3>
+
+<h4 id="sec-2.1.1" data-toc-skip>评分对象的字段与五档枚举</h4>
 
 <p>检测器的直接输出是异常评分对象，字段有 <code>anomaly_id</code>、发生实体的 <code>node_id</code>（Canonical ID）、<code>timestamp</code>、<code>metric_name</code>、0 到 1 的 <code>score</code>、严重度 <code>severity</code>、基线值 <code>baseline</code>、偏离值 <code>deviation</code>、算法名 <code>algorithm</code>、检测窗口 <code>window_size</code> 与 <code>confidence</code>。严重度枚举固定为 <code>CRITICAL</code>、<code>HIGH</code>、<code>MEDIUM</code>、<code>LOW</code>、<code>INFO</code> 五档，下游各模块按同一枚举做映射，不再各自定义等级。</p>
-<p>评分与级别是两个层次。<code>score</code> 描述偏离程度，由所选算法给出，不同算法之间不直接可比，所以每条评分必须带上 <code>algorithm</code> 与 <code>window_size</code>，下游只看枚举级别，不看原始分数跨规则比较。<code>baseline</code> 与 <code>deviation</code> 保留下来是为了让值班员能一眼复核，也为了反馈回放时确认当时的基线是否已经漂移。</p>
+<p><code>score</code> 描述偏离程度，由所选算法给出，不同算法之间不直接可比，所以每条评分必须带上 <code>algorithm</code> 与 <code>window_size</code>；下游只看枚举级别，不拿原始分数跨规则比较。<code>baseline</code> 与 <code>deviation</code> 保留下来，是为了让值班员能一眼复核，也是为了反馈回放时确认当时的基线是否已经漂移。</p>
 
-<h3 id="sec-2.2">2.2 告警模板与检测规则模型</h3>
+<h4 id="sec-2.1.2" data-toc-skip>模板与规则的 owner 分工</h4>
 
 <p>告警模板和检测规则是两套模型，分属不同的 owner。模板定义「什么条件下把异常升级成告警」：<code>name</code> 与 <code>description</code> 供人读，<code>condition</code> 与 <code>threshold_expr</code> 是触发表达式，典型写法是 <code>score &gt; 0.8 AND duration &gt; 2min</code>，<code>severity_mapping</code> 给出条件满足时的级别映射，<code>labels</code> 附加上下文，<code>cooldown_minutes</code> 控制同一告警的最小重复发送间隔。规则定义「用哪个算法检测哪组指标」：<code>rule_id</code>、<code>name</code>、<code>metric_set</code>、<code>entity_filter</code>、<code>algorithm</code>、<code>params</code>、<code>active</code> 与 <code>owner_team</code>。</p>
-<p>两套模型分离的收益直接体现在变更流程上。值班团队调告警级别与冷却时间只改模板，算法团队调阈值参数只改规则，谁也不用动对方手里的配置。规则里的 <code>entity_filter</code> 不是可选项，典型取值是 <code>{"labels.cluster": "prod"}</code>；缺了它，规则会把测试集群一起扫进去，误报从测试环境漏到生产值班渠道；缺了 <code>owner_team</code>，规则出问题时找不到人改，最后只能整条关掉。</p>
+<p>两套模型分离的收益直接体现在变更流程上：值班团队调级别与冷却时间只改模板，算法团队调阈值参数只改规则。<code>entity_filter</code> 不是可选项，典型取值是 <code>{"labels.cluster": "prod"}</code>；缺了它，规则会把测试集群一起扫进去，误报从测试环境漏到生产值班渠道；缺了 <code>owner_team</code>，规则出问题时找不到人改，最后只能整条关掉。</p>
 
-<h3 id="sec-2.3">2.3 告警存储与基线缓存</h3>
+<h3 id="sec-2.2">2.2 告警存储、基线缓存与生命周期</h3>
 
-<p>告警与异常记录落在三节点的 Elasticsearch 告警存储，规划 500GB，节点规格 8 核 16GB 加 500GB SSD，支持按实体与时间窗回查；原始异常与关联前的告警都保留，最终告警只是视图，不是唯一记录。基线数据分两份存在 Redis 与 Flink 状态里：Pattern Learner 用 Python 侧批处理算完基线后写进 Redis 基线缓存（三节点，单节点 4 核 16GB），同时推送一份到 Flink 的作业状态，Redis 不可用时检测器读 Flink 内置状态里的上一版基线继续工作。</p>
-<p>TTL 与清理策略按数据用途区分。异常事件与告警按天滚动索引，历史归档迁到冷存储；基线缓存不设自动过期，而是由新一轮基线覆盖写，覆盖前的版本保留在 Flink 状态里作为回退；<code>sensing.feedback.received</code> 事件留存供重训与抽检，样本进入训练集前先做来源加权。</p>
+<h4 id="sec-2.2.1" data-toc-skip>告警存储与原始数据留存</h4>
+
+<p>告警与异常记录落在三节点的 Elasticsearch 告警存储，规划 500GB，节点规格 8 核 16GB 加 500GB SSD，支持按实体与时间窗回查。原始异常与关联前的告警都保留，最终告警只是视图，不是唯一记录。</p>
+
+<h4 id="sec-2.2.2" data-toc-skip>基线的双份存放与生命周期</h4>
+
+<p>基线数据分两份存在 Redis 与 Flink 状态里。Pattern Learner 用 Python 侧批处理算完基线后写进 Redis 基线缓存（三节点，单节点 4 核 16GB），同时推送一份到 Flink 的作业状态；Redis 不可用时检测器读 Flink 内置状态里的上一版基线继续工作。基线缓存不设自动过期，由新一轮基线覆盖写，覆盖前的版本留在 Flink 状态里作为回退。</p>
+<p>异常事件与告警按天滚动索引，历史归档迁到冷存储；<code>sensing.feedback.received</code> 事件留存供重训与抽检，样本进入训练集前先做来源加权。</p>
 
 <h2 id="seg-3">3. 处理链路与核心算法</h2>
 
-<h3 id="sec-3.1">3.1 四段流处理管道</h3>
+<h3 id="sec-3.1">3.1 四段流处理管道与子模块分工</h3>
+
+<h4 id="sec-3.1.1" data-toc-skip>分段、checkpoint 与独立重启</h4>
 
 <p>模块内部跑一条四段流处理管道。Streaming Detector 消费融合事件做异常检测，输出异常评分；Pattern Matcher 与 Correlator 按实体、时间和拓扑关系把异常聚成带传播链的关联告警；Noise Reducer 做重复合并、维护窗口静默与测试流量降级，产出最终告警；Router 按严重度与实体类型把告警送到值班系统、自动恢复流程、工单或 DBA 值班。四段之间通过 Kafka 内的独立 Topic 衔接，每段有独立的 Flink 作业与 checkpoint，任何一段重启不要求另外三段跟着重启。</p>
 <div class="mermaid">flowchart LR
@@ -255,20 +282,24 @@
   M --&gt; N["Noise Reducer"]
   N --&gt; R["Router"]
   R --&gt; T["值班 / 自动执行 / 工单 / DBA"]</div>
-<p>六个子模块支撑这条管道：Detector 跑在 Flink 上做流式检测并调用 TensorFlow Serving 给模型打分；Pattern Learner 用 Python 批处理维护基线与季节性模型，周期性写入 Redis 与 Flink 状态；Correlator 基于 Flink 状态与 Redis Graph 做症状聚类和因果关联；Noise Reducer 负责去重、维护窗口与测试流量降级；Rule Engine 管理与执行检测规则、告警模板；Feedback Loop 收集人工反馈并触发重训与参数调整。旧方案把阈值、去重、通知揉在一个规则脚本里，一次误报要改三处配置才能修掉；拆开之后每段可以单独灰度，单段失败也只影响自己那一段。</p>
-<p>Topic 分区与状态按实体收敛。<code>fused.events</code> 以 <code>canonical_entity_id</code> 为键进入 Detector，同一实体的连续事件落在同一个并行实例上，窗口状态不需要跨实例合并；异常事件以 <code>entity_id</code> 进入关联器，关联窗口内的告警按实体分片存入 Flink 状态；最终告警按 <code>alert_id</code> 做去重后写路由队列。Rule Engine 的配置变更经热加载下发，不重启作业；新规则先以影子模式跑一段时间，与现有规则并行打分只记录不发送，确认误报可控后再切到正式生效。</p>
 
-<h3 id="sec-3.2">3.2 检测算法族与升级路径</h3>
+<h4 id="sec-3.1.2" data-toc-skip>六个子模块各管一段</h4>
+
+<p>六个子模块支撑这条管道：Detector 跑在 Flink 上做流式检测并调用 TensorFlow Serving 给模型打分；Pattern Learner 用 Python 批处理维护基线与季节性模型，周期性写入 Redis 与 Flink 状态；Correlator 基于 Flink 状态与 Redis Graph 做症状聚类和因果关联；Noise Reducer 负责去重、维护窗口与测试流量降级；Rule Engine 管理与执行检测规则、告警模板；Feedback Loop 收集人工反馈并触发重训与参数调整。</p>
+<aside class="oc-callout oc-callout--note"><p class="oc-callout-label">说明</p>
+<p>旧方案把阈值、去重、通知揉在一个规则脚本里，一次误报要改三处配置才能修掉；拆开之后每段可以单独灰度，单段失败也只影响自己那一段。</p>
+</aside>
+
+<h4 id="sec-3.1.3" data-toc-skip>分区键与状态收敛</h4>
+
+<p>Topic 分区与状态按实体收敛。<code>fused.events</code> 以 <code>canonical_entity_id</code> 为键进入 Detector，同一实体的连续事件落在同一个并行实例上，窗口状态不需要跨实例合并；异常事件以 <code>entity_id</code> 进入关联器，关联窗口内的告警按实体分片存入 Flink 状态；最终告警按 <code>alert_id</code> 做去重后写路由队列。</p>
+<p>Rule Engine 的配置变更经热加载下发，不重启作业。新规则先以影子模式跑一段时间，与现有规则并行打分只记录不发送，确认误报可控后再切到正式生效。</p>
+
+<h3 id="sec-3.2">3.2 检测算法族、基线学习与漂移触发</h3>
+
+<h4 id="sec-3.2.1" data-toc-skip>五类算法的延迟与适用面</h4>
 
 <p>检测算法按延迟与适用面分五类。Z-score 用于近似高斯分布的 CPU、内存类指标，延迟小于 1 秒；IQR 基于四分位距，适合长尾与对极端值敏感的指标，延迟小于 1 秒；LSTM Autoencoder 做多指标联合检测与带季节性的时序，能捕获时序依赖，延迟小于 5 秒；Isolation Forest 处理多维特征空间里的离群点，无需标注，延迟小于 2 秒；拓扑感知的 Propagation Based 检测传播类故障，结合图结构定位传播源，延迟小于 3 秒。</p>
-<p>新指标注册时按分布类型选初始算法：高斯分布走 Z-score，非高斯走 IQR，多维特征走 Isolation Forest，有明显季节性的时序走 LSTM Autoencoder。升级路径写进规则里：Z-score 的误报率超过 15% 就升级到 LSTM，持续误报再退到 Isolation Forest 做多维联合判断。模型是统计规则的补充而不是替代：指标历史不足七天、基线还没建立时，统计规则仍能给出可解释的结果；代价是维护的算法路径变多，每条规则要记录算法版本与参数，方便回放。</p>
-<div class="mermaid">flowchart LR
-  N["新指标注册"] --&gt; G{"分布类型"}
-  G --&gt;|高斯| Z["Z-score"]
-  G --&gt;|非高斯| I["IQR"]
-  G --&gt;|多维| F["Isolation Forest"]
-  G --&gt;|季节性| L["LSTM Autoencoder"]
-  Z --&gt;|误报率超 15%| L</div>
 <table>
   <thead>
     <tr><th scope="col">算法</th><th scope="col">适用场景</th><th scope="col">延迟</th><th scope="col">备注</th></tr>
@@ -282,36 +313,66 @@
   </tbody>
 </table>
 
-<h3 id="sec-3.3">3.3 基线学习、季节性与概念漂移</h3>
+<h4 id="sec-3.2.2" data-toc-skip>从统计规则升级到模型的路径</h4>
+
+<p>新指标注册时按分布类型选初始算法：高斯分布走 Z-score，非高斯走 IQR，多维特征走 Isolation Forest，有明显季节性的时序走 LSTM Autoencoder。升级路径写进规则里：Z-score 的误报率超过 15% 就升级到 LSTM，持续误报再退到 Isolation Forest 做多维联合判断。</p>
+<div class="mermaid">flowchart LR
+  N["新指标注册"] --&gt; G{"分布类型"}
+  G --&gt;|高斯| Z["Z-score"]
+  G --&gt;|非高斯| I["IQR"]
+  G --&gt;|多维| F["Isolation Forest"]
+  G --&gt;|季节性| L["LSTM Autoencoder"]
+  Z --&gt;|误报率超 15%| L</div>
+<p>模型是统计规则的补充而不是替代：指标历史不足七天、基线还没建立时，统计规则仍能给出可解释的结果。代价是维护的算法路径变多，每条规则要记录算法版本与参数，方便回放。</p>
+
+<h4 id="sec-3.2.3" data-toc-skip>三级基线与季节性建模</h4>
 
 <p>基线按三级维护。冷启动阶段用七天历史数据按移动平均加标准差构建一次性基线；之后每天用七天滚动窗口以指数加权移动平均更新滚动基线；再叠一个一小时滑动窗口的在线学习做每小时微调。三级并存各有分工：冷启动基线给新指标一个可用起点，滚动基线跟随业务量的缓慢变化，在线基线捕捉短时漂移但不持久化。</p>
+<p>季节性按周期分别建模：小时级波动用傅里叶变换或 Prophet 拟合每小时独立基线；日级波动用 Prophet 或 SARIMA 按小时聚合同比；周级波动用 Prophet 为工作日与周末各建一套基线。</p>
 <div class="mermaid">flowchart LR
   C["冷启动基线&lt;br/&gt;七天历史移动平均"] --&gt; R["滚动基线&lt;br/&gt;七天滚动指数加权"]
   R --&gt; O["在线基线&lt;br/&gt;一小时滑动窗口"]
   O --&gt; D["概念漂移触发重训&lt;br/&gt;DDM / ADWIN / 变更事件"]</div>
-<p>季节性按周期分别建模：小时级波动用傅里叶变换或 Prophet 拟合每小时独立基线；日级波动用 Prophet 或 SARIMA 按小时聚合同比；周级波动用 Prophet 为工作日与周末各建一套基线。概念漂移由三种方式触发：DDM 监控错误率，超过阈值触发重训；ADWIN 用自适应滑动窗口检测分布变化；发布或配置变更后由变更事件触发一次人工确认的重训练。漂移识别失败时，旧基线会把新的正常行为判成异常，连续误报会把值班员推向麻木，所以变更事件与基线更新必须挂钩。</p>
 
-<h3 id="sec-3.4">3.4 告警关联：相似聚合、因果传播与多指标组合</h3>
+<h4 id="sec-3.2.4" data-toc-skip>概念漂移的三种触发方式</h4>
+
+<p>概念漂移由三种方式触发：DDM 监控错误率，超过阈值触发重训；ADWIN 用自适应滑动窗口检测分布变化；发布或配置变更后由变更事件触发一次人工确认的重训练。漂移识别失败时，旧基线会把新的正常行为判成异常，连续误报会把值班员推向麻木。</p>
+<aside class="oc-callout oc-callout--warn"><p class="oc-callout-label">注意</p>
+<p>变更事件与基线更新必须挂钩。流量提前爬坡那类场景，靠漂移检测发现得慢，靠变更事件先一步调整基线才来得及。</p>
+</aside>
+
+<h3 id="sec-3.3">3.3 告警关联、噪声抑制与路由</h3>
+
+<h4 id="sec-3.3.1" data-toc-skip>三种关联手段与四步流程</h4>
 
 <p>关联有三种手段。相似告警聚合按标签相似度加时间窗口，把同一实体、相似标签的多个告警合并成一条并保留最高 <code>severity</code>；因果传播关联沿拓扑路径加时序因果，输入是传播链上 A 到 B 再到 C 的告警序列，输出是根因告警 A 与派生告警 B、C 的标注，判定用 Granger 因果检验结合传播方向；多指标组合关联用主成分分析与关联规则挖掘，找出 CPU、内存、磁盘同时升高这类组合异常对应的共同根因。</p>
 <p>关联流程分四步：症状聚类把同一窗口内的告警按实体和标签归组；因果推断结合拓扑路径与时序检验判断谁因谁果；重复合并去掉同一原因的冗余条目；关联评分给整组告警定置信度。输入可能是 <code>svc-A</code> 的 CPU 告警、<code>svc-B</code> 的延迟告警与 <code>svc-C</code> 的错误率告警，输出是一条带 <code>propagation_chain</code> 标注的关联告警，<code>correlated_alerts</code> 记着被并入的告警 ID。</p>
-<p>关联有两条硬边界。拓扑路径依赖上游的边数据，边错了传播链就错，所以关联结果标注置信度而不是直接改写原始告警；Granger 检验需要足够长的时间序列窗口，故障发生的前几秒拿不到稳定结论，此时先按相似度聚合并把传播链标为「暂定」，等窗口数据齐了再更新。关联器超时或失败时不阻断告警，单条告警按原样发出。</p>
 
-<h3 id="sec-3.5">3.5 噪声抑制、路由与反馈</h3>
+<h4 id="sec-3.3.2" data-toc-skip>关联的两条硬边界</h4>
 
-<p>噪声抑制分四类处理。相同 <code>entity_id</code> 加 <code>metric_name</code> 在五分钟窗口内的重复告警合并成一条，保留最高级别；命中维护窗口且能关联到变更记录的告警静默，既不通知也不计入告警量；历史上被标记为误报的同类告警自动降级或静默；带 <code>test</code>、<code>probe</code>、<code>canary</code> 标签的实体降为 INFO，不进入研判。每条规则都有边界：维护窗口的静默只在能找到对应变更记录时生效，避免有人把窗口配成全天；已知无害波动设复核周期，防止把真实故障永久拉黑；被静默的告警留在存储里并带 <code>suppressed_reason</code>，事后可按时间窗回放。</p>
-<p>路由按条件分四路：<code>severity = CRITICAL</code> 且实体类型为 Service 的告警立即触发值班 On-Call；<code>severity = HIGH</code> 且 <code>has_auto_recovery = true</code> 的告警交给自动执行流程创建任务；<code>severity</code> 不高于 MEDIUM 且持续超过 30 分钟转工单系统；实体类型为 Database 且级别不低于 HIGH 的直接推送 DBA 值班。路由表是配置项，每条路由要带 <code>owner_team</code> 与升级路径，找不到责任人的告警进入默认兜底队列；对外推送走异步通道，失败进重试队列并记录原因，值班系统短暂不可用时告警留在待推送列表里，恢复后补发。</p>
+<p>拓扑路径依赖上游的边数据，边错了传播链就错，所以关联结果标注置信度而不是直接改写原始告警；Granger 检验需要足够长的时间序列窗口，故障发生的前几秒拿不到稳定结论，此时先按相似度聚合并把传播链标为「暂定」，等窗口数据齐了再更新。关联器超时或失败时不阻断告警，单条告警按原样发出。</p>
+
+<h4 id="sec-3.3.3" data-toc-skip>噪声抑制的四类处理</h4>
+
+<p>噪声抑制分四类处理。相同 <code>entity_id</code> 加 <code>metric_name</code> 在五分钟窗口内的重复告警合并成一条，保留最高级别；命中维护窗口且能关联到变更记录的告警静默，既不通知也不计入告警量；历史上被标记为误报的同类告警自动降级或静默；带 <code>test</code>、<code>probe</code>、<code>canary</code> 标签的实体降为 INFO，不进入研判。</p>
+<p>每条规则都有边界：维护窗口的静默只在能找到对应变更记录时生效，避免有人把窗口配成全天；已知无害波动设复核周期，防止把真实故障永久拉黑；被静默的告警留在存储里并带 <code>suppressed_reason</code>，事后可按时间窗回放。</p>
+
+<h4 id="sec-3.3.4" data-toc-skip>路由的四路条件</h4>
+
+<p>路由按条件分四路：<code>severity = CRITICAL</code> 且实体类型为 Service 的告警立即触发值班 On-Call；<code>severity = HIGH</code> 且 <code>has_auto_recovery = true</code> 的告警交给自动执行流程创建任务；<code>severity</code> 不高于 MEDIUM 且持续超过 30 分钟转工单系统；实体类型为 Database 且级别不低于 HIGH 的直接推送 DBA 值班。</p>
 <div class="mermaid">flowchart LR
   A["最终告警"] --&gt; R{"路由条件"}
   R --&gt;|CRITICAL 服务| O["值班 On-Call"]
   R --&gt;|HIGH 可自动恢复| E["自动执行"]
   R --&gt;|中低级超 30 分钟| T["工单系统"]
   R --&gt;|数据库 HIGH| D["DBA 值班"]</div>
-<p>反馈通过 <code>PUT /api/v1/sensing/alerts/{id}/feedback</code> 提交，内容分误报、正确、升级三类，写入 <code>sensing.feedback.received</code> 后由 Feedback Loop 消费，进入三个流程：调整规则参数，比如某条规则的误报集中在上线时段，就在该时段抬高 <code>threshold_expr</code> 的分数门槛；进入 LSTM Autoencoder 与 Isolation Forest 的下一轮训练样本；更新噪声抑制名单。反馈数据本身有偏，值班员只会给被推送的告警写反馈，被抑制掉的漏报没有样本，所以训练集要保留按比例采样的未反馈负样本，关键服务上的误报标记要抽检复核。</p>
+<p>路由表是配置项，每条路由要带 <code>owner_team</code> 与升级路径，找不到责任人的告警进入默认兜底队列；对外推送走异步通道，失败进重试队列并记录原因，值班系统短暂不可用时告警留在待推送列表里，恢复后补发。</p>
 
 <h2 id="seg-4">4. 部署架构与性能指标</h2>
 
-<h3 id="sec-4.1">4.1 部署拓扑与资源配置</h3>
+<h3 id="sec-4.1">4.1 部署拓扑与高可用机制</h3>
+
+<h4 id="sec-4.1.1" data-toc-skip>三类计算负载与存储配置</h4>
 
 <p>计算层在 K8s 上跑三类负载：Flink Detector 两个 TaskManager，单台 8 核 16GB；Flink Correlator 与 Flink Reducer 各两个 TaskManager，单台 4 核 8GB；Sensing API 两副本主备，单台 4 核 8GB，以 StatefulSet 运行并配置 PDB 允许一个副本故障。TensorFlow Serving 两个 GPU 节点，单节点 8 核加一张 GPU、32GB 内存，前面挂负载均衡。存储层是 Redis 基线缓存三节点（单节点 4 核 16GB）与 Elasticsearch 告警存储三节点（单节点 8 核 16GB 加 500GB SSD）。</p>
 <div class="mermaid">flowchart TD
@@ -320,11 +381,16 @@
   D --&gt; C["Flink Correlator 与 Reducer"]
   C --&gt; A["Sensing API&lt;br/&gt;2 副本"]
   C --&gt; R["Redis 基线缓存 与 ES 告警存储"]</div>
+
+<h4 id="sec-4.1.2" data-toc-skip>五条高可用机制</h4>
+
 <p>高可用靠几条固定机制：Flink 状态每 60 秒 checkpoint 到 HDFS，故障后自动恢复；TensorFlow Serving 两副本加负载均衡，单 GPU 节点故障自动切换；Redis Cluster 缓存失效不影响检测，降级为 Flink 内置状态；Kafka 消费以 <code>alert_id</code> 做幂等键，防止重复处理；告警写到本地队列兜底，路由不因存储抖动而停摆。</p>
 
-<h3 id="sec-4.2">4.2 延迟吞吐预算与十倍扩容</h3>
+<h3 id="sec-4.2">4.2 延迟预算、效果基线与降级预案</h3>
 
-<p>检测延迟 P99 的目标是从融合事件到异常输出小于 5 秒，超过 15 秒告警；告警生成速率大于每秒 1000 条，低于 500 条告警；规则管理 API 可用率 99.9%，低于 99% 告警。检测效果侧的基线到目标分别是：检测准确率 75% 提升到 85% 以上，误报率 25% 压到 15% 以下，MTTD 3 分钟压到 1 分钟以内，告警压缩率 40% 提升到 60% 以上，模型迭代周期 30 天压到 7 天以内。</p>
+<h4 id="sec-4.2.1" data-toc-skip>延迟与效果的两组指标</h4>
+
+<p>检测延迟 P99 的目标是从融合事件到异常输出小于 5 秒，超过 15 秒告警；告警生成速率大于每秒 1000 条，低于 500 条告警；规则管理 API 可用率 99.9%，低于 99% 告警。效果侧的基线到目标分别是：检测准确率 75% 提升到 85% 以上，误报率 25% 压到 15% 以下，MTTD 3 分钟压到 1 分钟以内，告警压缩率 40% 提升到 60% 以上，模型迭代周期 30 天压到 7 天以内。</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">当前基线</th><th scope="col">目标</th><th scope="col">告警阈值</th></tr>
@@ -339,32 +405,49 @@
       <tr><td>规则管理 API 可用率</td><td>—</td><td>99.9%</td><td>&lt; 99%</td></tr>
   </tbody>
 </table>
-<p>流量放大十倍时，最先见底的是 GPU 推理与告警存储写入。LSTM Autoencoder 对每个检测窗口都要跑一次前向计算，窗口数随指标数线性增长，两块 GPU 的吞吐很快跟不上；Elasticsearch 按告警条数建索引，告警风暴时写入峰值能把队列打满。扩容先给两处：统计类检测按指标数水平扩 Flink 分区，只有命中升级路径的指标才走 LSTM，避免所有指标都进 GPU；告警存储拆 Hot 与 Warm，近期查 Hot、历史走 Warm；关联窗口的状态按实体分片，防止单个 Flink 作业的 RocksDB 先于磁盘受限。</p>
-<p>成本不只在 GPU 上。Isolation Forest 的每轮抽样与主成分分析同样吃 CPU，Redis 基线缓存要按实体与指标数预留内存，模型迭代周期压到七天以内还意味着训练侧要常备算力。省钱的做法是让大部分指标留在统计规则里，只有误报率长期超标且数据量足够训练的指标升级到模型，模型版本与参数随规则一起管控。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m15-latency-timeline.svg" alt="五类检测算法按延迟排成阶梯，GPU 联合检测落在 P99 目标那一档，再慢就降级成统计规则" loading="lazy"><figcaption>五类检测算法按延迟排成阶梯，GPU 联合检测落在 P99 目标那一档，再慢就降级成统计规则</figcaption></figure>
 
-<h3 id="sec-4.3">4.3 降级预案与质量指标</h3>
+<h4 id="sec-4.2.2" data-toc-skip>十倍流量下最先见底的两处</h4>
 
-<p>降级按依赖顺序安排。TensorFlow Serving 两个 GPU 节点都不可用时，检测自动退回 Z-score、IQR 等统计规则，输出标记 <code>algorithm_fallback</code>，延迟与准确率都会下降但链路不断；Redis 基线缓存故障时改读 Flink 内置状态里的上一版基线，缓存重建前不更新冷启动基线；关联器积压时先按相似度做本地聚合，把 Granger 因果传播标为暂定；告警存储写入失败时先写本地队列，路由照常进行。每个降级点都有对应告警，降级期间产生的路由结果带标记，值班员据此决定是否人工复核。</p>
-<p>护栏放在三处。检测规则层：规则启用、停用与参数修改留审计记录，<code>owner_team</code> 必须明确，无人认领的规则不允许开启。噪声抑制层：维护窗口静默必须匹配变更记录，单条静默规则要有过期时间，探针与测试实例只降级到 INFO，不丢弃原始告警。路由层：自动恢复只接受 <code>has_auto_recovery = true</code> 且可由剧本回滚的告警，不可逆动作必须人工确认；找不到路由目标的告警进兜底队列并告警。降级与静默都要能按时间窗回放，确认当时压掉的到底是维护噪音还是真故障。</p>
-<p>模块自身的健康度也要有指标。除了检测延迟与告警生成速率，还要监控规则命中率、降级模式持续时间、关联器积压深度与静默规则占比；静默占比长期偏高说明抑制条件过于宽松，降级持续时间过长则意味着检测准确率已经打了折扣。这些指标与业务告警分开放置，避免平台自身异常时被误判成业务故障。</p>
+<p>流量放大十倍时，最先见底的是 GPU 推理与告警存储写入。LSTM Autoencoder 对每个检测窗口都要跑一次前向计算，窗口数随指标数线性增长，两块 GPU 的吞吐很快跟不上；Elasticsearch 按告警条数建索引，告警风暴时写入峰值能把队列打满。</p>
+<p>扩容先给两处：统计类检测按指标数水平扩 Flink 分区，只有命中升级路径的指标才走 LSTM，避免所有指标都进 GPU；告警存储拆 Hot 与 Warm，近期查 Hot、历史走 Warm；关联窗口的状态按实体分片，防止单个 Flink 作业的 RocksDB 先于磁盘受限。</p>
+<p>成本不只在 GPU 上。Isolation Forest 的每轮抽样与主成分分析同样吃 CPU，Redis 基线缓存要按实体与指标数预留内存，模型迭代周期压到七天以内还意味着训练侧要常备算力。</p>
+<aside class="oc-callout oc-callout--tip"><p class="oc-callout-label">提示</p>
+<p>一条能直接抄走的省法：让大部分指标留在统计规则里，只有误报率长期超标且数据量足够训练的指标才升级到模型，模型版本与参数随规则一起管控。</p>
+</aside>
+
+<h4 id="sec-4.2.3" data-toc-skip>三处降级点与护栏位置</h4>
+
+<p>降级按依赖顺序安排。TensorFlow Serving 两个 GPU 节点都不可用时，检测自动退回 Z-score、IQR 等统计规则，输出标记 <code>algorithm_fallback</code>，延迟与准确率都会下降但链路不断；Redis 基线缓存故障时改读 Flink 内置状态里的上一版基线，缓存重建前不更新冷启动基线；关联器积压时先按相似度做本地聚合，把 Granger 因果传播标为暂定；告警存储写入失败时先写本地队列，路由照常进行。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m15-degrade-matrix.svg" alt="三处降级点的共同前提是链路不断、结果带标记，丢掉的只有准确率而不是告警本身" loading="lazy"><figcaption>三处降级点的共同前提是链路不断、结果带标记，丢掉的只有准确率而不是告警本身</figcaption></figure>
+<p>护栏放在三处。检测规则层：规则启用、停用与参数修改留审计记录，<code>owner_team</code> 必须明确，无人认领的规则不允许开启。噪声抑制层：维护窗口静默必须匹配变更记录，单条静默规则要有过期时间，探针与测试实例只降级到 INFO，不丢弃原始告警。路由层：自动恢复只接受 <code>has_auto_recovery = true</code> 且可由剧本回滚的告警，不可逆动作必须人工确认；找不到路由目标的告警进兜底队列并告警。</p>
+<p>每个降级点都有对应告警，降级期间产生的路由结果带标记，值班员据此决定是否人工复核。模块自身的健康度也要有指标：除了检测延迟与告警生成速率，还要监控规则命中率、降级模式持续时间、关联器积压深度与静默规则占比；静默占比长期偏高说明抑制条件过于宽松，降级持续时间过长意味着检测准确率已经打了折扣。这些指标与业务告警分开放置，避免平台自身异常时被误判成业务故障。</p>
 
 <h2 id="seg-5">5. 技术选型与演进取舍</h2>
 
-<h3 id="sec-5.1">5.1 流处理与模型服务选型</h3>
+<h3 id="sec-5.1">5.1 不可逆契约、失败模式与演进路线</h3>
 
-<p>主干选 Flink 做流式处理，因为检测延迟 P99 要压到 5 秒以内，任何一段改成定时批处理都会把 MTTD 推回分钟级；四段管道各自独立 checkpoint，让检测、关联、抑制、路由能单独重启和扩缩容，代价是跨段的语义要靠幂等与回放保证。模型推理单独放 TensorFlow Serving 而不是嵌在 Flink 里，是为了让 LSTM Autoencoder 与 Isolation Forest 的模型版本能独立灰度：训练侧 Python 用 Prophet 等库算基线并写入 Redis，在线侧只做查询，两边的发布节奏互不绑死。</p>
-<p>基线与规则都尽量保持可解释。统计规则给出明确的基线、偏离值与分数，模型给出异常评分并带上算法名和窗口，下游与值班员能看到判断依据；升级路径把「什么时候从统计规则切到模型」写成规则条件，而不是让所有指标默认走最复杂的模型。这样做的代价是维护的算法路径变多，规则需要记录版本与参数，换来的是故障时能回放、能解释、能把误差归到具体一段。</p>
-
-<h3 id="sec-5.2">5.2 不可逆契约、失败模式与演进</h3>
+<h4 id="sec-5.1.1" data-toc-skip>三条不可逆的契约决定</h4>
 
 <p>异常评分与告警输出的字段契约、严重度五档枚举、<code>alert_id</code> 的幂等语义、<code>cooldown_minutes</code> 的冷却口径、每条规则的 <code>owner_team</code> 归属，这几样一旦下发到下游就很难改。严重度枚举改一档，故障研判、决策、执行三处的映射表都得跟着改；<code>alert_id</code> 的生成规则一变，幂等键失效，重放会产生重复告警；冷却口径按 <code>(alert_name, entity_id)</code> 组合还是按告警名全局计，两种口径下的重复告警率差出一截，中途换口径等于把历史告警统计基线重算一遍。相对可调的是分数阈值、持续时间门槛、五分钟去重窗口、冷却分钟数与算法参数字典，这些适合按反馈数据灰度调整。</p>
-<p>失败模式里最常见的是把噪声抑制做成「不发就是好了」。静默掉的告警必须保留在告警存储里并带原因字段，原始异常与关联前的告警都留存，最终告警只是视图；反馈提交也要留痕，谁在什么时候把哪条告警标成了误报都会写进反馈记录，抽检发现误用标记值规避打扰的，要回退对应样本并通知负责人。另一类失败是规则与模型归属不清：没有 <code>entity_filter</code> 的规则扫进测试环境，没有 owner 的规则没人敢关，早期为了省事混进一个「URGENT」级别，后面每个消费方都要多写一层兼容分支。</p>
-<p>演进集中在缩短模型迭代周期与提升对齐质量上。训练到部署的周期要从 30 天压到 7 天以内，新模型在两副本的 TensorFlow Serving 上与旧模型并行打分，灰度对比准确率与误报率后再切流；反馈数据回流后先校准阈值与静默名单，再考虑重训模型；后续再往按服务分场景的关联评分与跨集群传播链聚合推进。每一步演进都要先想清楚会不会破坏已经定下的输出契约，字段能加不能随意改语义，级别能细不能悄悄变档。</p>
-<p>数据留存上也有取舍。告警与异常记录按查询需求保留，历史归档后仍能按 <code>alert_id</code> 追溯当时的关联与反馈；模型训练样本与反馈记录分开存，训练集要能说明样本来源与采样比例，方便复现某次误报率上升是模型退化还是样本构成变化。反馈回流是感知能力长期校准的唯一来源，但样本偏差必须在进入训练前校正，否则迭代越快偏得越远。</p>
+
+<h4 id="sec-5.1.2" data-toc-skip>流处理与模型服务的选型理由</h4>
+
+<p>主干选 Flink 做流式处理，因为检测延迟 P99 要压到 5 秒以内，任何一段改成定时批处理都会把 MTTD 推回分钟级；四段管道各自独立 checkpoint，让检测、关联、抑制、路由能单独重启和扩缩容，代价是跨段的语义要靠幂等与回放保证。模型推理单独放 TensorFlow Serving 而不是嵌在 Flink 里，是为了让 LSTM Autoencoder 与 Isolation Forest 的模型版本能独立灰度：训练侧 Python 用 Prophet 等库算基线并写入 Redis，在线侧只做查询，两边的发布节奏互不绑死。</p>
+<p>基线与规则都尽量保持可解释：统计规则给出明确的基线、偏离值与分数，模型给出异常评分并带上算法名和窗口，下游与值班员能看到判断依据；升级路径把「什么时候从统计规则切到模型」写成规则条件，而不是让所有指标默认走最复杂的模型。代价是维护的算法路径变多，规则需要记录版本与参数，换来的是故障时能回放、能解释、能把误差归到具体一段。</p>
+
+<h4 id="sec-5.1.3" data-toc-skip>两类典型失败模式</h4>
+
+<p>失败模式里最常见的是把噪声抑制做成「不发就是好了」。静默掉的告警必须保留在告警存储里并带原因字段，原始异常与关联前的告警都留存，最终告警只是视图；反馈提交也要留痕，谁在什么时候把哪条告警标成了误报都会写进反馈记录，抽检发现有人用标记值规避打扰，要回退对应样本并通知负责人。另一类失败是规则与模型归属不清：没有 <code>entity_filter</code> 的规则扫进测试环境，没有 owner 的规则没人敢关，早期为了省事混进一个「URGENT」级别，后面每个消费方都要多写一层兼容分支。</p>
+
+<h4 id="sec-5.1.4" data-toc-skip>演进路线与数据留存取舍</h4>
+
+<p>演进集中在缩短模型迭代周期与提升关联质量上。训练到部署的周期要从 30 天压到 7 天以内，新模型在两副本的 TensorFlow Serving 上与旧模型并行打分，灰度对比准确率与误报率后再切流；反馈数据回流后先校准阈值与静默名单，再考虑重训模型；后续再往按服务分场景的关联评分与跨集群传播链聚合推进。每一步演进都要先想清楚会不会破坏已经定下的输出契约，字段能加不能随意改语义，级别能细不能悄悄变档。</p>
+<p>数据留存上也有取舍。告警与异常记录按查询需求保留，历史归档后仍能按 <code>alert_id</code> 追溯当时的关联与反馈；模型训练样本与反馈记录分开存，训练集要能说明样本来源与采样比例，方便复现某次误报率上升是模型退化还是样本构成变化。反馈回流是感知能力长期校准的唯一来源，样本偏差必须在进入训练前校正，否则迭代越快偏得越远。</p>
 <blockquote>
   <p>你们现在的告警规则里，有多少条是最近半年没人认领、也没人敢关的？如果检测模型因为 GPU 故障整体退回统计规则，你们的值班流程知道该怎么调整信任权重吗？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 模块定位与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 接口契约：REST、Kafka 与 Webhook</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 输出告警契约与幂等</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 异常评分模型</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 告警模板与检测规则模型</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 告警存储与基线缓存</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 四段流处理管道</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 检测算法族与升级路径</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 基线学习、季节性与概念漂移</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 告警关联：相似聚合、因果传播与多指标组合</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 噪声抑制、路由与反馈</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 部署拓扑与资源配置</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟吞吐预算与十倍扩容</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 降级预案与质量指标</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 流处理与模型服务选型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆契约、失败模式与演进</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 模块定位与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 接口清单与输出契约</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 异常评分与检测规则模型</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 告警存储、基线缓存与生命周期</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 四段流处理管道与子模块分工</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 检测算法族、基线学习与漂移触发</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 告警关联、噪声抑制与路由</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 部署拓扑与高可用机制</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟预算、效果基线与降级预案</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 不可逆契约、失败模式与演进路线</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-02-03-data-fusion/"><small>← 上一篇</small><span>模块 03 · 数据融合</span></a></div><div><a href="/2026/06/13/observable-ops-02-05-cognitive-network/"><small>下一篇 →</small><span>模块 05 · 认知网络</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>

@@ -39,6 +39,11 @@ const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 /* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期 */
 const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
 
+/* 源稿里的图写作 figs/<id>.svg，页面里指向 /images/observable-ops/<id>.svg */
+const CTX = {
+  imgHref: (src) => '/images/observable-ops/' + path.basename(src),
+};
+
 /* ---------- 读源稿 ---------- */
 function loadSource(file) {
   let text = fs.readFileSync(path.join(SRC_DIR, file + '.md'), 'utf8');
@@ -85,7 +90,7 @@ function buildBody(srcText) {
   out.push(
     '<div class="oc-lead">\n' +
       leadParas
-        .map((p, n) => '  <p>' + (n === 0 ? '<strong>引言</strong>：' : '') + inline(p) + '</p>')
+        .map((p, n) => '  <p>' + (n === 0 ? '<strong>引言</strong>：' : '') + inline(p, CTX) + '</p>')
         .join('\n') +
       '\n</div>'
   );
@@ -97,7 +102,7 @@ function buildBody(srcText) {
   let buf = [];
   const flush = () => {
     if (!buf.length) return;
-    const html = mdToHtml(buf);
+    const html = mdToHtml(buf, CTX);
     if (html.trim()) out.push(html);
     buf = [];
   };
@@ -208,7 +213,7 @@ function buildPage(chapter, desc, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/ops-series.css?v=2">
+  <link rel="stylesheet" href="/css/ops-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>

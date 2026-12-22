@@ -75,9 +75,11 @@
 ```
 
 - 每篇恰好五个 H2，标题不带编号，生成时自动补 `1.` 与 `1.1`；H4 不进目录。
+- 每篇 H3 6–10 个，每个 H3 下挂 1–4 个 H4 子小节；正文可见中文 5,000–6,600 字。
+- 每篇插图 3–5 张（声明式清单生成 SVG）、Mermaid 4–6 张、表格至多 5 张、提示块至多 6 个。
 - 旧的「痛点问题 / 业务目标 / 关键能力 / 核心技术 / 用户体验 / 系统质量 / 特性运营 / 本章小结」模板全部移除，`check.cjs` 会把它们当作错误报出来。
 - 结尾必须有一个带问号的引用块作为 CTA，引导交流 AIOps 落地经验或智能运维架构设计心得。
-- 写作规范（去 AI 味词汇表、格式、篇幅、必须写到的事）见 [observable-ops-writing-spec.md](observable-ops-writing-spec.md)。
+- 写作规范（去 AI 味词汇表、格式、篇幅、插图与提示块、必须写到的事）见 [observable-ops-writing-spec.md](observable-ops-writing-spec.md)。
 
 ## 源稿与生成
 
@@ -93,14 +95,20 @@
 | 文件 | 作用 |
 | --- | --- |
 | `docs/observable-ops-source/<source>.md` | 每篇正文源稿（front matter + 引言 + 五段正文） |
+| `scripts/observable-ops/figs/<source>.json` | 每篇插图的声明式清单：图题、图型、内容与图注 |
+| `images/observable-ops/<id>.svg` | 由清单生成的插图文件 |
 | `scripts/observable-ops/series.cjs` | 专题总表：博客篇号 ↔ 源稿文件 ↔ 标题 ↔ URL |
 | `scripts/observable-ops/md.cjs` | Markdown → HTML（表格、代码块、引用、列表、行内代码） |
 | `scripts/observable-ops/build.cjs` | 生成整页：补标题编号与锚点、拼目录、套文章页外壳 |
 | `scripts/observable-ops/check.cjs` | 结构自检：目录条数、五段结构、引言、CTA、列表、表格与字数 |
 | `scripts/observable-ops/audit-prose.cjs` | 正文体检：AI 味表达、同篇重复、跨篇重复、段首同构 |
 | `scripts/observable-ops/audit-links.cjs` | 锚点体检：正文里的 `#…` 链接是否都落到真实 id 上 |
+| `scripts/observable-ops/make-figures.cjs` | 按清单生成全部插图 |
+| `scripts/observable-ops/check-svg.cjs` | 插图几何体检：文字不出画布、不出方框，同一行不重叠 |
 
 ```bash
+node scripts/observable-ops/make-figures.cjs   # 生成插图
+node scripts/observable-ops/check-svg.cjs      # 插图体检
 node scripts/observable-ops/build.cjs 04       # 生成
 node scripts/observable-ops/check.cjs 04       # 结构自检
 node scripts/observable-ops/audit-prose.cjs 04 # 正文体检

@@ -56,9 +56,11 @@ node scripts/observable-security/check.cjs      # 结构体检：四段、引言
 node scripts/observable-security/audit-prose.cjs # 正文体检：AI 味、同篇重复、跨篇重复、段首同构
 node scripts/observable-security/audit-links.cjs # 正文锚点体检
 node scripts/observable-ops/build.cjs --all      # 「智能系统运维产品设计手记」全部重建
-node scripts/observable-ops/check.cjs --all      # 结构体检：五段、引言、CTA、目录与字数
+node scripts/observable-ops/check.cjs --all      # 结构体检：五段、引言、CTA、目录与字数、插图与清单对齐
 node scripts/observable-ops/audit-prose.cjs      # 正文体检：AI 味、同篇重复、跨篇重复、段首同构
 node scripts/observable-ops/audit-links.cjs      # 正文锚点体检
+node scripts/observable-ops/make-figures.cjs     # 按 scripts/observable-ops/figs/*.json 生成全部插图
+node scripts/observable-ops/check-svg.cjs        # 插图几何体检：文字不出画布、不出方框
 node scripts/partner/check.cjs
 node scripts/partner/audit-prose.cjs
 node scripts/partner/audit-links.cjs
@@ -86,7 +88,7 @@ node scripts/deepseek-harness/check-refs.cjs # 上游源码引用体检：路径
 node --check js/portal.js
 node --check js/article-reader.js
 node --check js/article-diagrams.js
-for f in scripts/*.cjs scripts/partner/*.cjs scripts/agent-platform/*.cjs scripts/hub-platform/*.cjs; do node --check "$f"; done
+for f in scripts/*.cjs scripts/lib/*.cjs scripts/partner/*.cjs scripts/agent-platform/*.cjs scripts/hub-platform/*.cjs scripts/observable-ops/*.cjs; do node --check "$f"; done
 
 # 索引与订阅
 xmllint --noout search.xml atom.xml
@@ -105,6 +107,8 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/agent-platform/verify-mermaid.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/partner/verify-mermaid.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/hub-platform/verify-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-figures.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
@@ -131,6 +135,10 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `verify-series-order.js` | `passed` 70 项：首页卡片、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处名称与顺序一致，另核对首页卡片与博客面板的副标题等于清单里的 `short`，以及「关于我」页的专题链接按清单排序并覆盖全部十二个专题 |
 | `verify-articles-browser.js` | `pages` 334，`failures` 与 `errors` 均为空 |
 | `hub-platform/verify-browser.js` | `pages` 22，`failures` 与 `errors` 均为空：管理中枢专题 22 页的 Mermaid 全部绘出，且 1440px 与 390px 都无横向溢出 |
+| `observable-ops/check.cjs` | 输出「✓ NN 业务 … · 目录 N 条 · 段落 5 · 小节 6–10 · 子小节 ≥6 · 中文 5000–6600 字 · 表格 ≤5 · Mermaid 4–6」；插图 3–5 张且与 `scripts/observable-ops/figs/<source>.json` 逐张对齐，图注逐字一致 |
+| `observable-ops/check-svg.cjs` | 输出「插图体检：N 张，文本都在画布与方框之内，全部通过」 |
+| `observable-ops/verify-figures.js` | `figures` N、`failures` 为空：在真实浏览器里量每张 SVG 的文字边界，文本不出画布、不出方框 |
+| `observable-ops/verify-browser.js` | `pages` 27，`failures` 与 `errors` 均为空：27 页 Mermaid 全部绘出、插图全部加载、1440px 与 390px 无横向溢出 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
@@ -165,4 +173,4 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。
 - `docs/hub-platform-source-notes/`：「企智搭 · 管理中枢产品设计手记」的事实底稿——架构事实、「文档与代码不一致」清单与四个业务域的细节；事实以代码为准。
 - `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」二十三篇的篇目结构、交互台组件与生成流水线；另有[路线图](docs/deepseek-harness-roadmap.md)与[术语表](docs/deepseek-harness-glossary.md)。
-- `docs/observable-ops-series.md`：「智能系统运维产品设计手记」二十七篇的篇目结构、术语口径与生成流水线；写作规范见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md)，源稿在 `docs/observable-ops-source/`。
+- `docs/observable-ops-series.md`：「智能系统运维产品设计手记」二十七篇的篇目结构、术语口径与生成流水线；写作规范见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md)，源稿在 `docs/observable-ops-source/`，插图清单在 `scripts/observable-ops/figs/`、生成的 SVG 在 `images/observable-ops/`，全系列插图一览见 [observable-ops-figures.md](docs/observable-ops-figures.md)。

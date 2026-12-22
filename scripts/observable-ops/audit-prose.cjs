@@ -74,6 +74,8 @@ function proseOnly(text) {
       if (inCode) return false;
       const t = l.trim();
       if (t.startsWith('|') || t.startsWith('![')) return false;
+      // 标题是小节标签，不是正文句子：跨篇近重复、同篇重复都不该拿标题比
+      if (/^#{1,6}\s+/.test(t)) return false;
       return true;
     })
     .join('\n');

@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
   <title>模块 02 · 拓扑建模 | LianJiFu'blogs</title>
-  <meta name="description" content="拓扑建模模块的技术设计：职责边界与接口契约、实体/关系/属性模型与 Neo4j、TimescaleDB、Kafka 存储分工、多源汇聚与双轨更新链路、部署与性能预算、选型与演进取舍。">
+  <meta name="description" content="拓扑建模模块的技术设计：职责边界与三类接口契约、四层图模型与实体关系定义、Neo4j 与 TimescaleDB、Kafka、Redis 的存储分工、多源汇聚与双轨更新链路、部署与性能预算、选型与演进取舍。">
   <meta property="og:type" content="article">
   <meta property="og:title" content="模块 02 · 拓扑建模">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/06/13/observable-ops-02-02-topology/">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="拓扑建模模块的技术设计：职责边界与接口契约、实体/关系/属性模型与 Neo4j、TimescaleDB、Kafka 存储分工、多源汇聚与双轨更新链路、部署与性能预算、选型与演进取舍。">
+  <meta property="og:description" content="拓扑建模模块的技术设计：职责边界与三类接口契约、四层图模型与实体关系定义、Neo4j 与 TimescaleDB、Kafka、Redis 的存储分工、多源汇聚与双轨更新链路、部署与性能预算、选型与演进取舍。">
   <meta property="og:locale" content="zh_CN">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
   <meta property="article:published_time" content="2026-06-13T10:00:00.000Z">
@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/ops-series.css?v=2">
+  <link rel="stylesheet" href="/css/ops-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>
@@ -207,20 +207,45 @@
       <div class="post-body" itemprop="articleBody">
 <div class="oc-lead">
   <p><strong>引言</strong>：同一台主机，CMDB 里叫 <code>host-042</code>，K8s 里是 <code>10.0.0.42</code>，APM 里挂的是 <code>pod-nginx-42</code>。调用方拿着 <code>api-gateway</code> 去问「它现在依赖谁」，CMDB 说三个服务，Service Mesh 的流量说四个，K8s 的 Endpoint 列表里还多出一个上周拆出来的聚合服务。三个答案都没法证伪，因为来源之间既没有统一的实体 ID，也没有同一套关系方向定义，刷新周期还分别是五分钟、实时和一小时。</p>
-  <p>拓扑建模模块要做的是把这些互相打架的结构事实收敛成一张可查询、可追溯的图：实体、关系、属性统一建模，图库保存当前结构，时序库存变更轨迹，消息队列把变更事件送往下游。难点不在画图，而在接口契约、冲突裁决和写入链路的一致性——下游的根因分析与影响分析都沿边推理，边错一条，后面的结论就会偏。</p>
+  <p>拓扑建模模块要做的是把这些互相打架的结构事实收敛成一张可查询、可追溯的图：实体、关系、属性统一建模，图库保存当前结构，时序库存变更轨迹，消息队列把变更事件送往下游。难点不在画图，而在接口契约、冲突裁决和写入链路的一致性。下游的根因分析与影响分析都沿边推理，边错一条，后面的结论就会偏。</p>
+  <p>这篇按模块实现的顺序拆开讲：模块做什么不做什么、对外三类接口的契约，图模型与四类存储怎么分工，采集到写入再到查询的处理链路，以及部署形态、延迟预算与十倍规模下的拐点。</p>
 </div>
 
 <h2 id="seg-1">1. 职责边界与接口契约</h2>
 
 <h3 id="sec-1.1">1.1 模块定位与职责边界</h3>
 
-<p>拓扑建模模块处在数据融合层与能力层之间，是平台所有分析模块共用的「结构事实源」。上游由数据融合模块通过 Kafka 推送标准化后的实体与关系事件，来源覆盖 K8s API Server、CMDB、Service Mesh、Prometheus 与 DNS；下游的智能感知、认知网络、故障研判、根因分析、影响分析通过 gRPC 或 REST 查询拓扑，部分模块同时订阅变更事件。数据融合反过来也要消费拓扑给出的实体锚点，把原始指标上的实体名映射到统一 ID，这条反向依赖经常被忽略。</p>
-<p>职责清单分得很细。它负责多源拓扑数据的汇聚与融合、实体与关系建模、图谱实时更新与增量同步、拓扑查询 API、拓扑分析算法以及拓扑变更事件发布。它不负责监控指标采集，不做异常检测判断，不做根因推理，也不做业务告警通知。这样切分有直接的工程理由：拓扑模块如果替根因分析顺手猜一条传播路径，结论错了之后没人能分清是图画错了还是推理错了；它只输出带时间戳、来源与置信信息的节点和边，推断由下游各自负责。</p>
+<h4 id="sec-1.1.1" data-toc-skip>在架构里的位置</h4>
+
+<p>拓扑建模模块处在数据融合层与能力层之间，是平台所有分析模块共用的「结构事实源」。上游由数据融合模块通过 Kafka 推送标准化后的实体与关系事件，来源覆盖 K8s API Server、CMDB、Service Mesh、Prometheus 与 DNS；下游的智能感知、认知网络、故障研判、根因分析、影响分析通过 gRPC 或 REST 查询拓扑，部分模块同时订阅变更事件。</p>
+<p>数据融合反过来也要消费拓扑给出的实体锚点，把原始指标上的实体名映射到统一 ID，这条反向依赖经常被忽略。指标上挂的是 <code>pod-nginx-42</code>，拓扑里只有 <code>pod-nginx-42</code> 这个规范 ID，两者对不齐时故障研判拿到的是残缺上下文。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m13-position-io.svg" alt="拓扑建模的位置：上游交多源事实，模块只产出带时间戳与来源的节点和边，结论交给下游分析模块" loading="lazy"><figcaption>拓扑建模的位置：上游交多源事实，模块只产出带时间戳与来源的节点和边，结论交给下游分析模块</figcaption></figure>
+
+<h4 id="sec-1.1.2" data-toc-skip>做什么，不做什么</h4>
+
+<p>职责清单分得很细。它负责多源拓扑数据的汇聚与融合、实体与关系建模、图谱实时更新与增量同步、拓扑查询 API、拓扑分析算法以及拓扑变更事件发布。它不负责监控指标采集，不做异常检测判断，不做根因推理，也不做业务告警通知。</p>
+<p>切分有直接的工程理由。拓扑模块如果替根因分析顺手猜一条传播路径，结论错了之后没人能分清是图画错了还是推理错了。它只输出带时间戳、来源与置信信息的节点和边，推断由下游各自负责。</p>
+<aside class="oc-callout oc-callout--key"><p class="oc-callout-label">要点</p>
+<p>拓扑模块的产出是事实，不是判断：节点、边、版本号和时间戳给全了，谁来解读由下游决定。边界一模糊，图的错和算法的错就再也分不开。</p>
+</aside>
 
 <h3 id="sec-1.2">1.2 三类接口与 SLA</h3>
 
-<p>对外接口按调用形态分三层。REST 九个接口覆盖管理面与调试场景：<code>GET /api/v1/topology/nodes</code>、<code>GET /api/v1/topology/nodes/{id}</code>、<code>GET /api/v1/topology/edges</code>、<code>POST /api/v1/topology/query/path</code>、<code>POST /api/v1/topology/query/neighbors</code>、<code>POST /api/v1/topology/query/subgraph</code>、<code>POST /api/v1/topology/analyze</code>、<code>GET /api/v1/topology/stats</code> 与 <code>POST /api/v1/topology/sync/trigger</code>。内部高频调用走 gRPC 的 <code>TopologyService</code>，六个方法分别是 <code>GetNode</code>、<code>FindPath</code>、<code>GetNeighbors</code>、<code>GetSubGraph</code>、<code>AnalyzeGraph</code> 与 <code>SyncTopology</code>。异步侧是六个 Kafka Topic：<code>topology.node.created</code>、<code>topology.node.updated</code>、<code>topology.node.deleted</code>、<code>topology.edge.created</code>、<code>topology.edge.updated</code> 与 <code>topology.sync.completed</code>。</p>
-<p>接口契约里最容易漏掉的是读接口的元信息。<code>GetNode</code>、<code>GetNeighbors</code> 的返回体必须带 <code>data_updated_at</code>、<code>source_health</code> 与 <code>degraded</code> 标记，调用方据此区分「图上确实没有这个实体」和「图库暂时查不到」——前者可以触发未知实体告警，后者只能退回缓存并等待恢复。读请求超时则直接返回失败让调用方重试，不能返回空集合，否则影响分析会把空结果当成实体孤立，漏掉整条影响面。</p>
+<h4 id="sec-1.2.1" data-toc-skip>REST 管理面、gRPC 内部面与 Kafka 事件面</h4>
+
+<p>对外接口按调用形态分三层。REST 九个接口覆盖管理面与调试场景：<code>GET /api/v1/topology/nodes</code>、<code>GET /api/v1/topology/nodes/{id}</code>、<code>GET /api/v1/topology/edges</code>、<code>POST /api/v1/topology/query/path</code>、<code>POST /api/v1/topology/query/neighbors</code>、<code>POST /api/v1/topology/query/subgraph</code>、<code>POST /api/v1/topology/analyze</code>、<code>GET /api/v1/topology/stats</code> 与 <code>POST /api/v1/topology/sync/trigger</code>。</p>
+<p>内部高频调用走 gRPC 的 <code>TopologyService</code>，六个方法分别是 <code>GetNode</code>、<code>FindPath</code>、<code>GetNeighbors</code>、<code>GetSubGraph</code>、<code>AnalyzeGraph</code> 与 <code>SyncTopology</code>。异步侧是六个 Kafka Topic：<code>topology.node.created</code>、<code>topology.node.updated</code>、<code>topology.node.deleted</code>、<code>topology.edge.created</code>、<code>topology.edge.updated</code> 与 <code>topology.sync.completed</code>。</p>
+
+<h4 id="sec-1.2.2" data-toc-skip>读接口的元信息契约</h4>
+
+<p>接口契约里最容易漏掉的是读接口的元信息。<code>GetNode</code>、<code>GetNeighbors</code> 的返回体必须带 <code>data_updated_at</code>、<code>source_health</code> 与 <code>degraded</code> 标记，调用方据此区分「图上确实没有这个实体」和「图库暂时查不到」。前者可以触发未知实体告警，后者只能退回缓存并等待恢复。</p>
+<aside class="oc-callout oc-callout--warn"><p class="oc-callout-label">注意</p>
+<p>读请求超时只能返回失败让调用方重试，不能返回空集合。空集合到了影响分析那里会被当成实体孤立，整条影响面就此漏掉。</p>
+</aside>
+
+<h4 id="sec-1.2.3" data-toc-skip>SLO 档位</h4>
+
+<p>接口 SLA 按查询形态分档，节点查询最快，路径与子图查询次之，图分析最慢：</p>
 <table>
   <thead>
     <tr><th scope="col">指标</th><th scope="col">SLO 目标</th><th scope="col">告警阈值</th></tr>
@@ -238,7 +263,9 @@
 
 <h2 id="seg-2">2. 数据模型与存储设计</h2>
 
-<h3 id="sec-2.1">2.1 四层图模型</h3>
+<h3 id="sec-2.1">2.1 图模型的分层与实体关系</h3>
+
+<h4 id="sec-2.1.1" data-toc-skip>四层各回答什么问题</h4>
 
 <p>拓扑被拆成元数据层、实例层、聚合层与时序层四层。元数据层定义实体类型和关系类型的 Schema，回答系统里允许出现哪些对象；实例层承载具体实体和具体关系，回答此刻这张图长什么样；聚合层按服务与集群做预计算视图，回答一个服务对外暴露了什么、被谁调用；时序层保存历史快照与变更轨迹，回答昨天下午发布前后图有什么不同。</p>
 <p>四层分开，收益在于查询路径能按需裁剪。告警上下文查询只需要实例层的两跳邻居，走索引和缓存能压在 50 毫秒以内；影响范围评估读聚合层，不用现场展开全部容器实例；只有故障复盘才会落到时序层做版本对比。把这些查询压在同一层图上，任何一次全图扫描都会把其他查询拖慢，这是很多早期拓扑服务上线半年后被迫重写的根因。</p>
@@ -248,24 +275,36 @@
   I --&gt; T["时序层&lt;br/&gt;快照与变更轨迹"]</div>
 <p>层与层之间还有写入顺序的约束。元数据层的 Schema 变更要先于实例写入生效，聚合层由实例层的事件异步物化，时序层则记录实例层每次写事务的前后快照。下游读聚合层拿到的可能是几百毫秒前的视图，所以响应里要标出物化时间；需要强一致时，调用方回到实例层按实体 ID 查询，再自行合并。这个约定避免了在查询时临时展开聚合视图，也让聚合层可以独立扩缩容。</p>
 
-<h3 id="sec-2.2">2.2 实体、关系与属性模型</h3>
+<h4 id="sec-2.1.2" data-toc-skip>实体类型与六类关系</h4>
 
 <p>实体覆盖基础设施、逻辑服务、应用实例与运行时四类，常用类型包括 <code>Host</code>、<code>NetworkDevice</code>、<code>Service</code>、<code>Cluster</code>、<code>Namespace</code>、<code>Container</code>、<code>Gateway</code> 与 <code>Endpoint</code>。每类实体都有一组稳定的关键属性：主机带 <code>hostname</code>、<code>ip</code>、<code>os</code>、<code>cpu_count</code>、<code>mem_gb</code>、<code>cloud_region</code>，服务带 <code>service_name</code>、<code>namespace</code>、<code>protocol</code>、<code>port</code>，容器带 <code>container_id</code>、<code>image</code>、<code>pod_name</code>、<code>node_name</code>、<code>status</code>，网关带 <code>gateway_name</code>、<code>upstream_services</code>、<code>rate_limit</code>。</p>
 <p>关系定义六类边：<code>contains</code> 表示集群、命名空间与服务之间的包含；<code>runs_on</code> 表示容器或 Pod 部署在哪台主机或节点上；<code>calls</code> 表示服务或容器之间的调用；<code>accesses</code> 表示网关或入口对服务的访问；<code>monitors</code> 表示监控系统对目标的抓取；<code>syncs</code> 表示 CMDB 与资产之间的同步关系。边属性只放协议、端口、调用 QPS、平均延迟、抓取间隔一类结构化字段。</p>
-<p>属性按变化频率拆开存储。操作系统、可用区这类静态属性直接写在节点上；容器状态、CPU 使用率、QPS 这类动态属性不进图库，落到 TimescaleDB，以实体 ID 关联；标签、注解以 JSON 形式存节点属性。把动态指标塞进节点属性的做法看着省事，代价是一次全图查询会把每个节点的时序值一起带出来，图库内存被撑爆，写入也变成高频事务。</p>
 
-<h3 id="sec-2.3">2.3 存储分工与索引设计</h3>
+<h4 id="sec-2.1.3" data-toc-skip>属性按变化频率拆分</h4>
+
+<p>操作系统、可用区这类静态属性直接写在节点上；容器状态、CPU 使用率、QPS 这类动态属性不进图库，落到 TimescaleDB，以实体 ID 关联；标签、注解以 JSON 形式存节点属性。把动态指标塞进节点属性的做法看着省事，代价是一次全图查询会把每个节点的时序值一起带出来，图库内存被撑爆，写入也变成高频事务。</p>
+
+<h3 id="sec-2.2">2.2 存储分工与索引设计</h3>
+
+<h4 id="sec-2.2.1" data-toc-skip>Neo4j 与 GDS</h4>
 
 <p>主存储是 Neo4j，存放实体、关系与属性，按属性图模型组织，容量规划在一百万节点、一千万条边。Neo4j 上用组合索引加范围索引支撑多字段查询，查询层使用 Cypher 和基于统计信息的代价优化器；PageRank、Louvain、连通分量这些图算法由 Neo4j Graph Data Science 提供。</p>
-<p>另外三块存储各有明确职责：TimescaleDB 存 <code>node_changes</code> 与 <code>edge_changes</code> 两张时序表，保留 90 天，服务变更轨迹与回滚对比；Kafka 承载变更事件流，六个 Topic 保留 7 天；Redis 承担查询缓存与变更缓冲，规划 10GB，节点缓存 TTL 五分钟、路径缓存一分钟、聚合缓存五分钟，统一走 LRU 淘汰并在变更事件到达时主动失效。三类存储的失败边界也写进了设计：Neo4j 写入是事务性的，单主写入在批量导入时会成为瓶颈；TimescaleDB 只做追加写，压缩与降采样交给连续查询；Kafka 的消费者必须按实体 ID 分区，否则同一实体的创建与删除事件会乱序。</p>
+
+<h4 id="sec-2.2.2" data-toc-skip>时序库、消息队列与缓存</h4>
+
+<p>另外三块存储各有明确职责。TimescaleDB 存 <code>node_changes</code> 与 <code>edge_changes</code> 两张时序表，保留 90 天，服务变更轨迹与回滚对比。Kafka 承载变更事件流，六个 Topic 保留 7 天。Redis 承担查询缓存与变更缓冲，规划 10GB，节点缓存 TTL 五分钟、路径缓存一分钟、聚合缓存五分钟，统一走 LRU 淘汰并在变更事件到达时主动失效。</p>
+
+<h4 id="sec-2.2.3" data-toc-skip>三类存储的失败边界</h4>
+
+<p>三类存储的失败边界也写进了设计。Neo4j 写入是事务性的，单主写入在批量导入时会成为瓶颈。TimescaleDB 只做追加写，压缩与降采样交给连续查询。Kafka 的消费者必须按实体 ID 分区，否则同一实体的创建与删除事件会乱序。</p>
 
 <h2 id="seg-3">3. 处理链路与核心算法</h2>
 
-<h3 id="sec-3.1">3.1 多源采集与入库流水线</h3>
+<h3 id="sec-3.1">3.1 采集、映射与冲突裁决</h3>
+
+<h4 id="sec-3.1.1" data-toc-skip>主动发现与实时通道</h4>
 
 <p>采集走两条路并行。主动发现按固定频率拉取：K8s API Server 对 Node、Pod、Service、Endpoint、Ingress 做 Watch 加每五分钟一次的 List；CMDB 通过 REST 接口每五分钟轮询主机、网络设备与存储设备；Prometheus 每 15 秒拉一次抓取目标和告警规则；DNS 每小时做一次 Zone Transfer 拿域名解析记录。实时通道消费 K8s Watch 事件以及 Service Mesh 的 Envoy ADS 与 CDS 推送，进 Kafka 后做增量解析。</p>
-<p>所有来源进入同一条处理链：格式解析、实体映射、关系抽取、冲突解决、图谱写入。实体映射把来源各自的 ID 统一成 Canonical ID，关系抽取结合来源上下文判断方向与类型，比如 Service Mesh 上报的调用流量直接产出 <code>calls</code> 边。映射表是整条链最需要防回归的一环：Pod 重启后换了 IP，K8s 产生的是一条新实例记录，如果映射规则只认 IP，旧 IP 对应的历史边就会挂到一个不存在的节点上，图上多出指向幽灵实例的调用关系。模块因此保留来源 ID 到规范 ID 的多对一映射与变更日志，让每次重新对齐都有据可查。</p>
-<p>异常分支按失败位置处理。数据源健康检查超时后切到缓存数据并标记该源离线，重试三次后指数退避并告警；Schema 校验失败的记录跳过并写入死信队列，不阻塞整批写入；实体 ID 唯一约束冲突按优先级链合并并记录冲突日志；Neo4j 事务异常时回滚并落到本地重试队列，恢复后回放。</p>
 <div class="mermaid">flowchart LR
   S["K8s / CMDB / Prometheus / DNS"] --&gt; P["格式解析"]
   P --&gt; E["实体映射"]
@@ -274,13 +313,27 @@
   C --&gt; W["图谱写入"]
   W --&gt; K["Kafka 变更事件"]</div>
 
-<h3 id="sec-3.2">3.2 冲突裁决与 Canonical ID 映射</h3>
+<h4 id="sec-3.1.2" data-toc-skip>规范 ID 映射与幽灵边</h4>
 
-<p>多源对同一实体给出不同值时，模块按一条可配置的优先级链裁决：默认 <code>CMDB &gt; K8s &gt; Prometheus &gt; Service Mesh</code>。属性还有更细的权威来源划分：资产属性以 CMDB 为准，实例属性以 K8s 为准，服务调用关系的方向以 Service Mesh 为准，因为只有它看过真实流量。</p>
-<p>删除冲突单独处理。一个来源删除了实体而另一个来源仍存在时，模块不自动删除，而是打上疑似删除标记交人工确认；同一 ID 在两个来源里被标成不同实体类型，比如一个是 Host 一个是 Service，直接报错并转人工，说明上游映射本身出了问题。优先级链的代价是单点错误会被放大：CMDB 如果把一批主机的 IP 填反，在优先级链下就是全局生效，K8s 里正确的信息反而被覆盖，所以裁决日志必须可查，也要支持按数据源调整优先级和手工修正实体映射。</p>
-<p>裁决的时间窗同样要统一。K8s 事件按秒到达、CMDB 五分钟一批，同一条属性在窗口两端可能先后被两个来源改写；模块以来源自身的业务时间戳参与排序，而不是以到达时间参与排序，避免后到的旧快照覆盖先到的新状态。每次属性冲突的裁决结果连同来源、版本与裁决时间写入冲突日志，定期抽样复核优先级链是否仍匹配当下环境。</p>
+<p>所有来源进入同一条处理链：格式解析、实体映射、关系抽取、冲突解决、图谱写入。实体映射把来源各自的 ID 统一成 Canonical ID，关系抽取结合来源上下文判断方向与类型，比如 Service Mesh 上报的调用流量直接产出 <code>calls</code> 边。</p>
+<p>映射表是整条链最需要防回归的一环。Pod 重启后换了 IP，K8s 产生的是一条新实例记录，如果映射规则只认 IP，旧 IP 对应的历史边就会挂到一个不存在的节点上，图上多出指向幽灵实例的调用关系。模块因此保留来源 ID 到规范 ID 的多对一映射与变更日志，让每次重新对齐都有据可查。</p>
 
-<h3 id="sec-3.3">3.3 双轨更新与写入事务</h3>
+<h4 id="sec-3.1.3" data-toc-skip>优先级链与时间戳裁决</h4>
+
+<p>多源对同一实体给出不同值时，模块按一条可配置的优先级链裁决，默认 <code>CMDB &gt; K8s &gt; Prometheus &gt; Service Mesh</code>。属性还有更细的权威来源划分：资产属性以 CMDB 为准，实例属性以 K8s 为准，服务调用关系的方向以 Service Mesh 为准，因为只有它看过真实流量。</p>
+<p>删除冲突单独处理。一个来源删除了实体而另一个来源仍存在时，模块不自动删除，而是打上疑似删除标记交人工确认；同一 ID 在两个来源里被标成不同实体类型，比如一个是 Host 一个是 Service，直接报错并转人工，说明上游映射本身出了问题。</p>
+<p>裁决的时间窗同样要统一。K8s 事件按秒到达、CMDB 五分钟一批，同一条属性在窗口两端可能先后被两个来源改写。模块以来源自身的业务时间戳参与排序，而不是以到达时间参与排序，避免后到的旧快照覆盖先到的新状态。</p>
+<aside class="oc-callout oc-callout--tip"><p class="oc-callout-label">提示</p>
+<p>优先级链要配两样东西：每次裁决的来源、版本与裁决时间写进冲突日志，以及按数据源调整优先级和手工修正实体映射的入口。少了这两样，一条错误配置会被放大到全局。</p>
+</aside>
+
+<h4 id="sec-3.1.4" data-toc-skip>异常分支</h4>
+
+<p>数据源健康检查超时后切到缓存数据并标记该源离线，重试三次后指数退避并告警；Schema 校验失败的记录跳过并写入死信队列，不阻塞整批写入；实体 ID 唯一约束冲突按优先级链合并并记录冲突日志；Neo4j 事务异常时回滚并落到本地重试队列，恢复后回放。</p>
+
+<h3 id="sec-3.2">3.2 写入、查询与图分析</h3>
+
+<h4 id="sec-3.2.1" data-toc-skip>四档更新与写入事务</h4>
 
 <p>更新分四档。实时增量由 Kafka 事件或 K8s Webhook 触发，只更新变更节点及其直接关联边，延迟要求小于 1 秒；定时增量每五分钟轮询一次，补上上次轮询以来的变更，延迟小于 5 分钟；全量同步在每日凌晨 02:00 或手动触发，覆盖全部实体与关系，要求 30 分钟内完成；数据源故障恢复后触发补偿同步，补故障时段的变更，延迟小于 5 分钟。</p>
 <div class="mermaid">flowchart LR
@@ -291,10 +344,10 @@
   C --&gt; E["发布拓扑变更事件"]</div>
 <p>单次更新的执行顺序固定为：Hash Diff 确认变更范围、评估影响范围、在 Neo4j 事务里原子写入、写成功后失效对应缓存、发布拓扑变更事件。全量同步必须支持断点续传，任务中断后从上次断点继续，不能推倒重来，否则 30 分钟窗口一过连增量数据的基准都丢了。全量快照与增量事件同时到达同一个实体时，以快照时间戳为准，避免旧事件覆盖新状态。Kafka 消费积压超过阈值时切到批处理模式，增大批量并缩短 checkpoint 间隔，积压消化完再恢复实时通道。</p>
 
-<h3 id="sec-3.4">3.4 查询引擎与缓存路径</h3>
+<h4 id="sec-3.2.2" data-toc-skip>查询形态与执行计划</h4>
 
 <p>对外查询按形态分成六类：按名称或类型找节点的 <code>MATCH (n:Service {name: $name})</code>；两点间路径查询 <code>MATCH path = (a)-[:calls*1..3]-(b)</code>；直接邻居查询；带集群或命名空间条件的子图查询；按属性聚合的统计查询；按 <code>updated_at</code> 过滤的时序查询。路径查询必须限制深度，产品里的示例是一到三跳，深度放开到五跳，在十万节点规模上就是指数级展开，再多缓存也撑不住。子图查询强制带集群或命名空间条件裁剪，先缩范围再取邻居。</p>
-<p>缓存层是延迟预算里最容易被低估的部分。节点与邻居查询命中 Redis 时直接返回，未命中才落到 Neo4j 只读副本；路径与子图查询不吃缓存过期风险，改为在事务里带最大深度与超时预算。图分析类请求读聚合层预计算结果，响应里带 <code>computed_at</code> 时间戳，下游据此决定是否采信。</p>
+<p>拓扑查询的执行计划同样决定延迟上限。节点与邻居查询先走索引定位起点，再展开一跳关系；路径查询从起点与终点两侧同时收敛，按深度限制裁剪候选集；子图查询先按集群标签过滤节点，再在过滤后的子集上取边。查询参数里带超时预算与最大返回规模，超时由调用方决定重试还是降级，服务端不静默截断结果。</p>
 <div class="mermaid">flowchart LR
   Q["查询请求"] --&gt; K{"查询类型"}
   K --&gt;|节点或邻居| C{"Redis 缓存命中"}
@@ -303,19 +356,26 @@
   K --&gt;|路径或子图| P["事务内限深查询&lt;br/&gt;带超时预算"]
   K --&gt;|图分析| A["聚合层预计算结果"]
   N --&gt; R</div>
-<p>拓扑查询的执行计划同样决定延迟上限。节点与邻居查询先走索引定位起点，再展开一跳关系；路径查询从起点与终点两侧同时收敛，按深度限制裁剪候选集；子图查询先按集群标签过滤节点，再在过滤后的子集上取边。查询参数里带超时预算与最大返回规模，超时由调用方决定重试还是降级，服务端不静默截断结果——截断后的子图看起来完整，实际少了几条关键依赖，比直接报错更危险。</p>
+<aside class="oc-callout oc-callout--note"><p class="oc-callout-label">说明</p>
+<p>被截断的子图看起来完整，实际少了几条关键依赖，比直接报错更危险。服务端宁可报错、超时或返回带「可能已过期」标记的旧结果，也不要交出一份看起来齐全的残缺子图。</p>
+</aside>
 
-<h3 id="sec-3.5">3.5 图分析与变更事件</h3>
+<h4 id="sec-3.2.3" data-toc-skip>缓存路径与降级读</h4>
+
+<p>缓存层是延迟预算里最容易被低估的部分。节点与邻居查询命中 Redis 时直接返回，未命中才落到 Neo4j 只读副本；路径与子图查询不吃缓存过期风险，改为在事务里带最大深度与超时预算。图分析类请求读聚合层预计算结果，响应里带 <code>computed_at</code> 时间戳，下游据此决定是否采信。</p>
+
+<h4 id="sec-3.2.4" data-toc-skip>图分析与变更事件</h4>
 
 <p>图算法库提供六类分析：连通分量算故障隔离范围，强连通分量找循环依赖，PageRank 识别核心服务，介数中心性找关键链路，Louvain 做服务分组，以及基于故障节点的传播路径 DAG。设计文档里给了几个典型样本：<code>payment-svc</code> 不可达时，连通分量显示三个服务加两个数据库会受影响；查 <code>frontend</code> 到 <code>recommend</code> 的调用链得到四条路径，最长五跳、最短两跳；查 <code>api-gateway</code> 新版本的上下游，上游依赖三个服务、下游被调用八个服务、间接影响十五个端点。</p>
 <p>这些算法不能放在在线路径上。全图 PageRank 和 Louvain 的计算量随边数增长，每次请求现算会把延迟从毫秒级拖到秒级以上，所以聚合层结果定时预计算并写入缓存，在线只做小范围子图分析；图分析超时降级为返回上一版结果并标注计算时间戳。变更事件侧，六个 Topic 分别承载节点创建、节点更新、节点删除、边创建、边更新与同步完成，事件携带实体 ID、版本号与变更时间戳，消费者按版本号做幂等。写库成功是发布事件的前提，事件发送失败时回滚事务并写入本地队列，恢复后回放；事件丢失率目标低于 0.01%。</p>
 
 <h2 id="seg-4">4. 部署架构与性能指标</h2>
 
-<h3 id="sec-4.1">4.1 部署拓扑与资源配置</h3>
+<h3 id="sec-4.1">4.1 部署拓扑与资源编排</h3>
+
+<h4 id="sec-4.1.1" data-toc-skip>三层部署与规格</h4>
 
 <p>模块整体跑在 Kubernetes 上，分三层部署。数据层用 StatefulSet：Neo4j 三节点构成一主两从因果集群，单节点 4 核 16Gi 内存加 500Gi SSD；Redis Cluster 三节点，单节点 2 核 8Gi 内存加 10Gi 存储；Kafka Broker 三个，单节点 2 核 4Gi 内存加 100Gi SSD。服务层用 Deployment：Topology Service 三个副本，单副本 2 核 4Gi；Topology API 两个副本，单副本 1 核 2Gi。采集层用 DaemonSet 部署 Topology Collector，每个节点 0.5 核 512Mi，负责本节点上的数据源拉取与事件转发。</p>
-<p>服务层通过就绪探针与存活探针接入 K8s 流量，配合 HPA 按 CPU 与请求延迟扩容；数据层不交给 HPA，靠 StatefulSet 的固定副本和集群仲裁保证一致性。Collector 挂掉只影响本节点的采集，由节点重启后重新拉取全量状态补齐。</p>
 <div class="mermaid">flowchart TD
   DS["Topology Collector&lt;br/&gt;DaemonSet 每节点"] --&gt; API["Topology API&lt;br/&gt;2 副本"]
   API --&gt; SVC["Topology Service&lt;br/&gt;3 副本"]
@@ -323,15 +383,25 @@
   SVC --&gt; RED["Redis Cluster&lt;br/&gt;3 节点"]
   SVC --&gt; KAF["Kafka Broker&lt;br/&gt;3 节点"]</div>
 
-<h3 id="sec-4.2">4.2 延迟预算与十倍扩容</h3>
+<h4 id="sec-4.1.2" data-toc-skip>探针与扩缩容</h4>
 
-<p>性能预算按查询形态分档：节点查询 P99 小于 50 毫秒，路径查询小于 200 毫秒，子图查询小于 1 秒，图分析小于 5 秒，实时更新延迟小于 1 秒，全量同步 30 分钟内完成，API 吞吐大于 5000 QPS。对应的告警阈值分别是 100 毫秒、500 毫秒、2 秒、10 秒、5 秒与 2000 QPS，任何一档持续越线都说明查询计划或数据规模变了，先查慢查询日志再考虑扩容。</p>
-<p>把当前规划放大十倍，也就是一千万节点、亿级边时，最先到拐点的是全图分析类查询和每日全量同步。PageRank 与 Louvain 的耗时随边数线性上涨，30 分钟的同步窗口会直接撑破，接着是 Neo4j 单主写入在发布高峰时排队；节点查询和两跳邻居查询因为走索引加缓存，反而是最后才感到压力的部分。架构上为这一天留了余地：聚合层与实例层分离让分析请求走预计算，路径查询限制深度，按集群或业务域分片并让全量同步分批并行、按分片重试。代价是查询接口必须暴露「数据截至何时」与「是否只覆盖本集群」这类元信息，调用方要多写几行判断。</p>
+<p>服务层通过就绪探针与存活探针接入 K8s 流量，配合 HPA 按 CPU 与请求延迟扩容；数据层不交给 HPA，靠 StatefulSet 的固定副本和集群仲裁保证一致性。Collector 挂掉只影响本节点的采集，由节点重启后重新拉取全量状态补齐。</p>
 
-<h3 id="sec-4.3">4.3 高可用、降级与模块可观测</h3>
+<h3 id="sec-4.2">4.2 延迟预算、高可用与可观测</h3>
+
+<h4 id="sec-4.2.1" data-toc-skip>延迟预算与告警档位</h4>
+
+<p>性能预算按查询形态分档：节点查询 P99 小于 50 毫秒，路径查询小于 200 毫秒，子图查询小于 1 秒，图分析小于 5 秒，实时更新延迟小于 1 秒，全量同步 30 分钟内完成，API 吞吐大于 5000 QPS。对应的告警阈值分别是 100 毫秒、500 毫秒、2 秒、10 秒、5 秒与 2000 QPS。任何一档持续越线都说明查询计划或数据规模变了，先查慢查询日志再考虑扩容。</p>
+<p>十倍规模下先到拐点的是全图分析类查询和每日全量同步。PageRank 与 Louvain 的耗时随边数线性上涨，30 分钟的同步窗口会直接撑破，接着是 Neo4j 单主写入在发布高峰时排队；节点查询和两跳邻居查询因为走索引加缓存，反而是最后才感到压力的部分。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m13-scale-matrix.svg" alt="十倍规模下先坏的不是查询，是全图分析、每日全量同步和 Neo4j 单主写入" loading="lazy"><figcaption>十倍规模下先坏的不是查询，是全图分析、每日全量同步和 Neo4j 单主写入</figcaption></figure>
+
+<h4 id="sec-4.2.2" data-toc-skip>降级与高可用</h4>
 
 <p>高可用指标按组件拆开：Neo4j 因果集群切换在 30 秒以内；Redis Cluster 自动故障转移 10 秒以内；Kafka 三副本加 ISR 切换 30 秒以内；服务层靠 HPA 与探针在 60 秒内恢复；数据每天凌晨 03:00 做快照并异地备份。切换期间读请求从只读副本或缓存兜底，写入请求在客户端重试三次。切换必须由集群仲裁主导，应用侧不自己选主，否则主从切换后旧主仍接受写入会造成脑裂。</p>
 <p>降级策略按查询类型写死。节点与邻居查询命中缓存直接返回，未命中落到只读副本；路径与子图查询带最大深度和超时预算；图分析繁忙时返回上一轮预计算结果并标注时间戳；数据源健康检查超时切缓存并标记离线；Schema 校验失败的记录进死信队列；Kafka 积压切批处理；全量同步中断从断点续传。缓存失效失败时，宁可返回带「可能已过期」标记的旧数据，也不返回空结果。</p>
+
+<h4 id="sec-4.2.3" data-toc-skip>模块自身的准确性与可用性</h4>
+
 <p>模块自身也要有可观测数据。准确性方面，实体覆盖率目标从 90% 提到 98% 以上，关系准确率从 92% 提到 97% 以上，多源数据一致性从 95% 提到 99.5%，重复实体率从 3% 压到 0.5% 以下，孤立节点率从 5% 压到 2% 以下。可用性方面，系统可用性从 99.5% 提到 99.95%，数据完整性从 99% 提到 99.99%，事件丢失率从 0.1% 压到 0.01% 以下，Neo4j 可用性从 99.9% 提到 99.99%，同步成功率从 95% 提到 99% 以上。</p>
 <table>
   <thead>
@@ -352,23 +422,37 @@
 
 <h3 id="sec-5.1">5.1 存储与查询选型</h3>
 
+<h4 id="sec-5.1.1" data-toc-skip>为什么是属性图而不是边表</h4>
+
 <p>早期方案用关系型数据库的一张边表硬扛路径查询，三跳查询写成自连接，五跳直接把慢查询拖垮整库。属性图模型的优势在于边是一等公民，Cypher 的变长路径匹配把多跳展开交给查询引擎，GDS 又直接在图上跑 PageRank 与社区发现，这是选 Neo4j 的核心理由。把动态属性留在 TimescaleDB、只让图库存结构，是为了避免两类数据互相拖累：图库的写入是事务性低频的，时序数据是追加写高频的，混在一起没有一种存储的索引结构能同时做好这两件事。</p>
+<figure class="oc-figure"><img src="/images/observable-ops/m13-storage-tree.svg" alt="存储选型判据：查询形态决定存储位置，图库存结构，时序库存轨迹，缓存兜重复查询" loading="lazy"><figcaption>存储选型判据：查询形态决定存储位置，图库存结构，时序库存轨迹，缓存兜重复查询</figcaption></figure>
+
+<h4 id="sec-5.1.2" data-toc-skip>事件总线与缓存的定位</h4>
+
 <p>事件总线选 Kafka，是因为拓扑变更要同时喂给感知、认知、根因和影响分析，同步调用会把所有下游的可用性绑在一起；Kafka 的分区顺序和消费位点又能把「同一实体的变更按版本有序」落成机制。Redis 只承担缓存与变更缓冲，不放进主链路，缓存挂了最坏情况是延迟升高，不是查不到拓扑。</p>
 
-<h3 id="sec-5.2">5.2 不可逆的建模决定与失败模式</h3>
+<h3 id="sec-5.2">5.2 不可逆决定、失败模式与演进</h3>
+
+<h4 id="sec-5.2.1" data-toc-skip>四项不可逆的建模决定</h4>
 
 <p>实体 ID 规范与 Canonical ID 映射、关系方向定义、主数据源优先级链、变更时序保留 90 天，这四项改一次都意味着全量迁移加历史回填。下游所有数据都挂在 Canonical ID 上，改规范等于把感知、根因、影响分析的关联键全部重算；优先级链最初按「谁先接进来谁说了算」跑顺之后再引入主数据源概念，需要把历史冲突逐条重判。相比之下，缓存 TTL、轮询频率、路径深度上限、图算法预计算周期属于可调参数，可以按线上表现灰度调整。</p>
-<p>已知的失败模式集中在几处。Pod 重启换 IP 会在图上留下幽灵边；CMDB 批量填错属性时优先级链会把错误放大到全局；循环依赖（Service A → B → C → A）靠强连通分量检测出来并报给上层，模块不自动断路，因为随手上断路等于替业务做变更；主从切换后应用自己选主会脑裂；把查询超时当成空结果会让下游误判实体孤立。反模式清单里排第一的是每次故障都查全图，第二是只存 ID 不存属性导致每次回查数据源，第三是只靠每日全量同步造成分钟级滞后，第四是每个数据源都视为权威让写入顺序决定结果。</p>
 
-<h3 id="sec-5.3">5.3 演进路线与改造成本</h3>
+<h4 id="sec-5.2.2" data-toc-skip>已知失败模式与四条反模式</h4>
 
-<p>后续演进围绕规模与语义两条线。规模线上做跨集群联邦查询、按业务域分片后的查询合并，以及增量图分析——把全图重算改成基于变更集的局部更新，才能让一千万节点规模下的分析延迟继续可控。语义线上做 Schema 注册中心与版本协商，让新增实体类型或关系类型时下游能按版本兼容消费；再往外是拓扑 Diff API，把两次快照之间的差异直接暴露给变更评审和发布校验。</p>
+<p>已知的失败模式集中在几处。Pod 重启换 IP 会在图上留下幽灵边；CMDB 批量填错属性时优先级链会把错误放大到全局；循环依赖（Service A → B → C → A）靠强连通分量检测出来并报给上层，模块不自动断路，因为随手上断路等于替业务做变更；主从切换后应用自己选主会脑裂；把查询超时当成空结果会让下游误判实体孤立。</p>
+<aside class="oc-callout oc-callout--warn"><p class="oc-callout-label">注意</p>
+<p>反模式清单里排第一的是每次故障都查全图，第二是只存 ID 不存属性导致每次回查数据源，第三是只靠每日全量同步造成分钟级滞后，第四是每个数据源都视为权威让写入顺序决定结果。</p>
+</aside>
+
+<h4 id="sec-5.2.3" data-toc-skip>演进路线与迁移节奏</h4>
+
+<p>后续演进围绕规模与语义两条线。规模线上做跨集群联邦查询、按业务域分片后的查询合并，以及增量图分析，把全图重算改成基于变更集的局部更新，才能让一千万节点规模下的分析延迟继续可控。语义线上做 Schema 注册中心与版本协商，让新增实体类型或关系类型时下游能按版本兼容消费；再往外是拓扑 Diff API，把两次快照之间的差异直接暴露给变更评审和发布校验。</p>
 <p>这些演进都受限于早先的建模决定。Canonical ID 一旦迁就旧系统显得宽松，后面做联邦查询时就要处理跨集群同名实体；关系方向如果定义得含糊，增量图分析会把反向边算进传播路径。选型时省下的一周评审，往往会在第一次扩容或第一次跨集群合并时以数周的迁移还回来。</p>
 <p>迁移节奏同样要提前排。Schema 注册中心上线时，新旧两版字段要在双写期共存，下游按版本号兼容消费，等所有消费方切完再下线旧字段；按业务域分片时先做读路径的双读比对，确认两边结果一致再切写路径。拓扑这份底图一旦开始承接自动决策，任何字段语义的变更都不再是纯内部改动，而是会直接改写根因与影响分析的结论。</p>
 <blockquote>
   <p>你们生产环境的拓扑是靠 K8s 和 Service Mesh 自动生成的，还是仍有一部分靠 CMDB 手工维护？当 CMDB 与 K8s 对同一台主机的属性给出相反答案时，系统里有没有一条写进评审的裁决规则？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 模块定位与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 三类接口与 SLA</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 四层图模型</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 实体、关系与属性模型</a><a class="reading-toc-link level-3" href="#sec-2.3">2.3 存储分工与索引设计</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 多源采集与入库流水线</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 冲突裁决与 Canonical ID 映射</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 双轨更新与写入事务</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 查询引擎与缓存路径</a><a class="reading-toc-link level-3" href="#sec-3.5">3.5 图分析与变更事件</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 部署拓扑与资源配置</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟预算与十倍扩容</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 高可用、降级与模块可观测</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 存储与查询选型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆的建模决定与失败模式</a><a class="reading-toc-link level-3" href="#sec-5.3">5.3 演进路线与改造成本</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 职责边界与接口契约</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 模块定位与职责边界</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 三类接口与 SLA</a><a class="reading-toc-link level-2" href="#seg-2">2. 数据模型与存储设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 图模型的分层与实体关系</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 存储分工与索引设计</a><a class="reading-toc-link level-2" href="#seg-3">3. 处理链路与核心算法</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 采集、映射与冲突裁决</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 写入、查询与图分析</a><a class="reading-toc-link level-2" href="#seg-4">4. 部署架构与性能指标</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 部署拓扑与资源编排</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 延迟预算、高可用与可观测</a><a class="reading-toc-link level-2" href="#seg-5">5. 技术选型与演进取舍</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 存储与查询选型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 不可逆决定、失败模式与演进</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-02-01-module-architecture/"><small>← 上一篇</small><span>模块 01 · 模块架构</span></a></div><div><a href="/2026/06/13/observable-ops-02-03-data-fusion/"><small>下一篇 →</small><span>模块 03 · 数据融合</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>
