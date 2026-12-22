@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=18">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/ops-series.css?v=3">
+  <link rel="stylesheet" href="/css/ops-series.css?v=4">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>
@@ -248,7 +248,7 @@
 
 <h2 id="seg-2">2. 核心架构设计</h2>
 
-<h3 id="sec-2.1">2.1 四段流水线：从输入到研判结果</h3>
+<h3 id="sec-2.1">2.1 四段流水线、结果模型与模块边界</h3>
 
 <h4 id="sec-2.1.1" data-toc-skip>输入与预处理：把单点告警补成上下文</h4>
 
@@ -273,17 +273,15 @@
   REC --&gt; OUT</div>
 <figure class="oc-figure"><img src="/images/observable-ops/b06-position-layers.svg" alt="故障研判在智能运维链路里的位置：上游交来告警与变更，下游接走分类、严重度与证据链" loading="lazy"><figcaption>故障研判在智能运维链路里的位置：上游交来告警与变更，下游接走分类、严重度与证据链</figcaption></figure>
 
-<h3 id="sec-2.2">2.2 研判结果的数据模型与模块边界</h3>
-
-<h4 id="sec-2.2.1" data-toc-skip>六个字段与三档建议时效</h4>
+<h4 id="sec-2.1.3" data-toc-skip>六个字段与三档建议时效</h4>
 
 <p>研判的输出是一份结构化对象，而不是一段自然语言描述。方案里的字段包括 <code>fault_id</code>、<code>timestamp</code>、<code>classification</code>、<code>severity</code>、<code>evidence</code> 和 <code>recommendations</code>。分类分三级：一级大类、二级子类、三级具体故障，例如「软件故障 / 中间件故障 / 数据库连接池耗尽」，并附置信度。</p>
 <p>严重度包含级别、分数、用户影响、业务影响与收入影响，其中受影响用户数、用户占比、SLA 违约程度、预计小时损失都是可回放的字段。<code>evidence</code> 是一组带时间戳的证据条目，每条标明类型是 metric、log、topology 还是 change，写明描述与发生时间。<code>recommendations</code> 按时效分三档：立即止损、短期跟进、长期改造。这份模型的价值在于，事后复盘可以逐字段对照当时的数据版本，确认当时错在哪一步。</p>
 
-<h4 id="sec-2.2.2" data-toc-skip>上游给什么，下游接什么</h4>
+<h4 id="sec-2.1.4" data-toc-skip>上游给什么，下游接什么</h4>
 
 <p>故障研判处在感知与根因之间，输入来自感知层的异常事件与告警，以及认知网络的实体关系与历史案例；输出给根因定位的是故障类型、证据链与时间线，输出给影响分析的是分类与严重度，输出给智能决策的是处置建议与约束条件。它负责判断「发生了什么、有多严重、先做什么」，不负责追出最终根因，也不直接执行任何动作。</p>
-<p>这条边界让下游能接得住。根因定位拿到分类结果，就能按类型选择对应的推理路径，不必对所有故障用同一套算法；智能决策拿到建议与建议背后的理由，才能评估某个动作的风险再决定是否执行。研判如果把建议写成命令，下游就失去了审核空间；如果把分类留给下游自己判，各模块的判断口径就会分叉。</p>
+<p>这条边界让下游能接得住。根因定位拿到分类结果，就能按类型选择对应的推理路径，不必对所有故障用同一套算法；智能决策拿到建议与理由，才能评估某个动作的风险再决定是否执行。研判如果把建议写成命令，下游就失去了审核空间；如果把分类留给下游自己判，各模块的判断口径就会分叉。</p>
 
 <h2 id="seg-3">3. 关键机制拆解</h2>
 
@@ -396,12 +394,12 @@
 
 <p>研判延迟的验收线是从收到告警到输出结果 P99 小于 30 秒，100 并发研判任务的 99 分位小于 60 秒，单次模型推理 P99 小于 2 秒，热点结果缓存命中率高于 80%。这 30 秒要做拆分：预处理与拓扑丰富占去几秒，分类与严重度推理各在两秒以内，证据抓取与时间线组装占大头，剩下是排队与回写。</p>
 <figure class="oc-figure"><img src="/images/observable-ops/b06-latency-timeline.svg" alt="一次研判的三十秒预算：预处理与拓扑丰富在数秒内完成，两次推理各不超过 2 秒，证据抓取与时间线组装占大头" loading="lazy"><figcaption>一次研判的三十秒预算：预处理与拓扑丰富在数秒内完成，两次推理各不超过 2 秒，证据抓取与时间线组装占大头</figcaption></figure>
-<p>证据抓取最容易超时，因为要跨日志、链路、指标多个数据源，必须设独立超时并在超时后带「证据不全」标记输出。降级按数据源逐个设计：拓扑服务超时不影响分类，用指标、日志与变更特征继续，受影响范围标记为「估计值」；知识图谱不可用时历史案例特征缺失，分类退回规则与模型双跑，置信度相应下调；日志存储不可用时不阻塞整体研判，只把日志类证据标记缺失；模型服务不可用彻底退回规则分类，并把结果标为降级模式，提示值班员人工复核。任何降级都要在研判卡片上可见，不能悄悄发生。</p>
+<p>证据抓取最容易超时，因为要跨日志、链路、指标多个数据源，必须设独立超时并带「证据不全」标记输出。降级按数据源逐个设计：拓扑服务超时不影响分类，用指标、日志与变更特征继续，受影响范围标记为「估计值」；知识图谱不可用时历史案例特征缺失，分类退回规则与模型双跑，置信度相应下调；日志存储不可用时不阻塞整体研判，只把日志类证据标记缺失；模型服务不可用彻底退回规则分类，并把结果标为降级模式，提示值班员人工复核。任何降级都要在研判卡片上可见，不能悄悄发生。</p>
 
 <h4 id="sec-4.1.3" data-toc-skip>负载来源与扩容先坏什么</h4>
 
 <p>研判的负载与告警量直接相关。感知层把告警压缩到十分之一之后，一个中等规模的平台每天仍有数百到上千次需要研判的事件，高峰时每秒数条。单次研判要拉取多个数据源的证据、跑分类与严重度模型、写证据快照，成本主要花在特征查询与模型推理上。缓存键按服务与故障窗口组合，不能拿旧的结论冒充新的。</p>
-<p>扩容 10 倍，先坏的是特征查询而不是推理引擎。拓扑查询、日志检索与链路回溯是重 IO 操作，并发一高就会把日志存储与图查询压垮；其次是证据快照的存储，每次研判都要留存原始证据供复盘，规模线性增长，需要冷热分层与保留期策略；模型推理反而最容易水平扩展，加副本、走队列削峰即可。容量规划应把「突发故障期间同时研判数」与「证据快照写入量」当成两个独立指标压测。</p>
+<p>扩容 10 倍，先坏的是特征查询而不是推理引擎。拓扑查询、日志检索与链路回溯是重 IO 操作，并发一高就会把日志存储与图查询压垮；再往后是证据快照的存储，每次研判都要留存原始证据供复盘，规模线性增长，需要冷热分层与保留期策略；模型推理反而最容易水平扩展，加副本、走队列削峰即可。容量规划应把「突发故障期间同时研判数」与「证据快照写入量」当成两个独立指标压测。</p>
 
 <h4 id="sec-4.1.4" data-toc-skip>不可逆决定与宁可停下的四类情况</h4>
 
@@ -409,6 +407,10 @@
 <p>有几类情况宁可停下也不猜：证据不足以确认故障发生时输出「疑似」而不是直接当故障；分类置信度不足时给 <code>unknown</code> 并列出候选类别；变更与告警的时间相关性只能作为「疑似变更引入」，最终是否由变更引起交给根因定位验证；严重度升级缺少用户影响数据时不自动升到 P0，改为提示人工确认。研判结论是后续动作的起点，错一次可能让整条链路跑偏，慢半拍好过错一路。</p>
 
 <h2 id="seg-5">5. 总结：研判要给出能被人接住的结论</h2>
+
+<h3 id="sec-5.1">5.1 结论与三道闸口</h3>
+
+<h4 id="sec-5.1.1" data-toc-skip>五样部件各管一段</h4>
 
 <p>故障研判的价值，不在把上千条告警变成一条摘要，而在用一份带证据的结构化结论回答「是不是真故障、是什么类、有多严重、该先做什么」。五级分类把处置方向定下来，动态严重度把响应顺序排出来，证据链把每一步判断留住，处置建议把下一步动作落到可执行可审核的位置。这几样分工清楚，值班员才敢照着结论往下排查，根因定位与影响分析才有干净的输入。</p>
 <p>规则与模型的分工同样要守住：规则提供稳定、可解释、可审计的基础判断，模型补足规则没有覆盖到的特征组合与长尾类型，证据链确保模型说的每一句话都能被核对。</p>
@@ -418,7 +420,7 @@
 <blockquote>
   <p>你们值班时最常误判的是故障类型还是严重度？如果系统给出一条「P1、置信度 82%、证据有两条缺口」的研判结论，你会直接按它响应，还是先补一条证据再说？</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 痛点与现场</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 一千条告警里哪一条才算故障</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 同类症状，五种不同的处置方向</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 研判要回答的四个问题</a><a class="reading-toc-link level-2" href="#seg-2">2. 核心架构设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 四段流水线：从输入到研判结果</a><a class="reading-toc-link level-3" href="#sec-2.2">2.2 研判结果的数据模型与模块边界</a><a class="reading-toc-link level-2" href="#seg-3">3. 关键机制拆解</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 多级分类：先分大类，再分处置方向</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 证据链：每个结论都要有出处</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 严重度与影响面：跟着影响变，不跟着告警级别</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 处置建议与反馈复盘</a><a class="reading-toc-link level-2" href="#seg-4">4. 工程落地与反思</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 护栏、延迟、容量与不可逆决定</a><a class="reading-toc-link level-2" href="#seg-5">5. 总结：研判要给出能被人接住的结论</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">1. 痛点与现场</a><a class="reading-toc-link level-3" href="#sec-1.1">1.1 一千条告警里哪一条才算故障</a><a class="reading-toc-link level-3" href="#sec-1.2">1.2 同类症状，五种不同的处置方向</a><a class="reading-toc-link level-3" href="#sec-1.3">1.3 研判要回答的四个问题</a><a class="reading-toc-link level-2" href="#seg-2">2. 核心架构设计</a><a class="reading-toc-link level-3" href="#sec-2.1">2.1 四段流水线、结果模型与模块边界</a><a class="reading-toc-link level-2" href="#seg-3">3. 关键机制拆解</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 多级分类：先分大类，再分处置方向</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 证据链：每个结论都要有出处</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 严重度与影响面：跟着影响变，不跟着告警级别</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 处置建议与反馈复盘</a><a class="reading-toc-link level-2" href="#seg-4">4. 工程落地与反思</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 护栏、延迟、容量与不可逆决定</a><a class="reading-toc-link level-2" href="#seg-5">5. 总结：研判要给出能被人接住的结论</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 结论与三道闸口</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/06/13/observable-ops-01-05-cognitive-network/"><small>← 上一篇</small><span>业务 05 · 认知网络</span></a></div><div><a href="/2026/06/13/observable-ops-01-07-root-cause/"><small>下一篇 →</small><span>业务 07 · 根因定位</span></a></div><a class="article-series-return" href="/categories/observable-ops/">返回智能系统运维产品设计手记 ↗</a></nav>
   </article>

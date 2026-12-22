@@ -213,7 +213,7 @@ function buildPage(chapter, desc, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/ops-series.css?v=3">
+  <link rel="stylesheet" href="/css/ops-series.css?v=4">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
 </head>

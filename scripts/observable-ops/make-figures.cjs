@@ -133,7 +133,7 @@ function text(x, y, str, opts = {}) {
  * 文字基线按 check-svg 的规则排：首行基线 >= 框顶 + 2 + 0.85×字号，
  * 末行基线 <= 框底 - 2 - 0.2×字号。 */
 function box(x, y, w, h, lines, opts = {}) {
-  const s = Object.assign({ size: 13, weight: 600, fill: C.ink, color: C.ink, pad: 12 }, opts);
+  const s = Object.assign({ size: 13, weight: 600, fill: C.ink, color: C.ink, pad: 12, stroke: C.line, sw: 1.2 }, opts);
   const out = [rect(x, y, w, h, { fill: s.fill, stroke: s.stroke, sw: s.sw })];
   const lh = 18;
   let baseline = y + s.pad * 0.8 + s.size * 0.8;
@@ -187,27 +187,45 @@ function renderLayers(f) {
   const pad = 24;
   const labelW = 132;
   const gap = 16;
+  const itemGap = 12;
   const rowGap = 14;
-  const rowH = 66;
   const top = 68;
+  const minItemW = 116;
 
-  const layers = f.layers || [];
-  const rows = layers.map((layer) => {
-    const items = (layer.items || []).map((it) =>
-      wrap(it, 150, 13)
-    );
+  /* 一层里的模块按可用宽度排，排不下就折成两行；每行等宽 */
+  const avail = W - pad - (pad + labelW + gap);
+  const planItems = (items) => {
+    const n = items.length;
+    if (!n) return { perRow: 0, width: 0, rows: [] };
+    let perRow = Math.max(1, Math.floor((avail + itemGap) / (minItemW + itemGap)));
+    perRow = Math.min(perRow, n);
+    let width = Math.floor((avail - (perRow - 1) * itemGap) / perRow);
+    while (width < minItemW && perRow > 1) {
+      perRow--;
+      width = Math.floor((avail - (perRow - 1) * itemGap) / perRow);
+    }
+    const rows = [];
+    for (let i = 0; i < n; i += perRow) rows.push(items.slice(i, i + perRow));
+    return { perRow, width, rows };
+  };
+
+  const layers = (f.layers || []).map((layer) => {
+    const plan = planItems(layer.items || []);
+    const wrapped = plan.rows.map((r) => r.map((it) => wrap(it, plan.width - 24, 13)));
     const itemH = Math.max(
       44,
-      Math.max(...items.map((ls) => ls.length), 1) * 18 + 20
+      Math.max(...wrapped.flat().map((ls) => ls.length), 1) * 18 + 20
     );
-    return { name: layer.name, items, itemH, note: layer.note };
+    const contentH = plan.rows.length * itemH + Math.max(0, plan.rows.length - 1) * itemGap;
+    return { name: layer.name, plan, wrapped, itemH, contentH };
   });
 
-  const H = top + rows.length * rowH + (rows.length - 1) * rowGap + 24;
+  const rowH = Math.max(66, ...layers.map((l) => l.contentH));
+  const H = top + layers.length * rowH + (layers.length - 1) * rowGap + 24;
 
   const out = [BACKGROUND(W, H), DEFS, header(f.title, f.subtitle, W)];
   let y = top;
-  rows.forEach((row) => {
+  layers.forEach((row) => {
     out.push(
       box(pad, y, labelW, rowH, wrap(row.name, labelW - 24, 14), {
         size: 14,
@@ -217,19 +235,20 @@ function renderLayers(f) {
         color: C.accentDeep,
       })
     );
-    const itemY = y + (rowH - row.itemH) / 2;
-    let x = pad + labelW + gap;
-    row.items.forEach((lines) => {
-      const w = 170;
-      out.push(
-        box(x, itemY, w, row.itemH, lines, {
-          size: 13,
-          fill: C.paper,
-          stroke: C.accentLine,
-          color: C.body,
-        })
-      );
-      x += w + 12;
+    const blockY = y + (rowH - row.contentH) / 2;
+    row.wrapped.forEach((items, ri) => {
+      const itemY = blockY + ri * (row.itemH + itemGap);
+      items.forEach((lines, ci) => {
+        const x = pad + labelW + gap + ci * (row.plan.width + itemGap);
+        out.push(
+          box(x, itemY, row.plan.width, row.itemH, lines, {
+            size: 13,
+            fill: C.paper,
+            stroke: C.accentLine,
+            color: C.body,
+          })
+        );
+      });
     });
     y += rowH + rowGap;
   });
