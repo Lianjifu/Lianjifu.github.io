@@ -83,10 +83,13 @@ node scripts/agent-design/audit-links.cjs 03 # 锚点体检
 node scripts/agent-design/check.cjs 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18
 node scripts/agent-design/audit-prose.cjs
 node scripts/agent-design/audit-links.cjs
+node scripts/agent-design/check-svg.cjs
 node scripts/update-manifest.cjs --write
 node scripts/verify-articles.cjs
 node scripts/verify-links.cjs
 ```
+
+浏览器检查（第 01 篇问数 Agent）：起预览服务后跑 `scripts/agent-design/verify-article-01.js`，`failures` 与 `errors` 均为空即通过——15 张插图全部加载、2 张 Mermaid 全部绘出、目录条数与正文标题一致、1440px 与 390px 无横向溢出。
 
 ## 术语与语言口径
 
