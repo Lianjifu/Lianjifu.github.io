@@ -8,12 +8,7 @@ async(page)=>{
  const focusRows=await page.locator('.focus-row').count();
  const practice=await page.locator('.practice-list > a').count();
  const stats=await page.locator('.profile-stats > div').count();
- const figs=await page.locator('.about-figure img').count();
- if(figs){
-  await page.locator('.about-figure img').nth(0).scrollIntoViewIfNeeded();
-  await page.waitForTimeout(500);
- }
- const broken=await page.evaluate(()=>[...document.querySelectorAll('.about-figure img')].filter(i=>!(i.complete&&i.naturalWidth>0)).map(i=>i.getAttribute('src')));
+ 
  const overflow1440=await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth+1);
  await page.setViewportSize({width:390,height:844});
  await page.waitForTimeout(300);
@@ -22,8 +17,8 @@ async(page)=>{
  if(focusRows!==5)failures.push({issue:'focus rows',focusRows});
  if(practice!==5)failures.push({issue:'practice items',practice});
  if(stats!==3)failures.push({issue:'hero stats',stats});
- if(broken.length)failures.push({issue:'figure not loaded',files:broken});
+
  if(overflow1440)failures.push({issue:'horizontal overflow at 1440px'});
  if(overflow390)failures.push({issue:'horizontal overflow at 390px'});
- return {sections,focusRows,practice,stats,figs,failures,errors};
+ return {sections,focusRows,practice,stats,failures,errors};
 }

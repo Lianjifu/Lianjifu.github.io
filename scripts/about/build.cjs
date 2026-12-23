@@ -24,7 +24,6 @@ const catalog = require('../series-catalog.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const SHELL = path.join(ROOT, 'scripts/about/shell.html');
 const MANIFEST = path.join(ROOT, 'docs/article-manifest.json');
-const FIGS = path.join(ROOT, 'scripts/about/figs/about.json');
 const OUT = path.join(ROOT, 'about/index.html');
 
 const esc = (s) =>
@@ -52,11 +51,6 @@ catalog.SERIES.forEach((s) => {
   seriesByCat[s.cat] = s;
 });
 
-const figCaptions = {};
-JSON.parse(fs.readFileSync(FIGS, 'utf8')).figures.forEach((f) => {
-  figCaptions[f.id] = f.caption;
-});
-
 /* ---------- 片段 ---------- */
 
 const rail = (index) =>
@@ -73,17 +67,6 @@ const heading = (title, lead, extra) =>
   '            </div>\n' +
   (extra || '') +
   '          </div>';
-
-const figure = (id) => {
-  const caption = figCaptions[id];
-  if (!caption) throw new Error('插图清单里没有 ' + id);
-  return (
-    '<figure class="about-figure">\n' +
-    '          <img src="/images/about/' + esc(id) + '.svg" alt="' + esc(caption) + '" loading="lazy" />\n' +
-    '          <figcaption>' + esc(caption) + '</figcaption>\n' +
-    '        </figure>'
-  );
-};
 
 const arrowIcon = '<svg class="icon" aria-hidden="true"><use href="#i-arrow" /></svg>';
 
@@ -171,7 +154,6 @@ function journeyBlock() {
     '            ></a>\n' +
     '          </div>\n' +
     '        </div>\n' +
-    '        ' + figure('about-evolution-chain') + '\n' +
     '      </section>'
   );
 }
