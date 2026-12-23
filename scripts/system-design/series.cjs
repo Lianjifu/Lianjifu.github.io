@@ -98,7 +98,7 @@ const GROUPS = [
     name: 'AI 时代的 Agent OS 设计',
     no: '70',
     date: '2026-12-30',
-    desc: '把 Agent 当成一套要长期运行的系统来设计：记忆怎么分类、怎么存、怎么流动与怎么自我进化，知识怎么离线构建与在线检索。先从记忆与知识这一层开始——它决定一个 Agent 是越用越顺手，还是越用越拧巴。',
+    desc: '把 Agent 当成一套要长期运行的系统来设计：基础推理能力怎么把目标变成动作，记忆与知识怎么分类、存储、流动与自我进化。先从推理与记忆这两层底座开始——它们决定一个 Agent 是越用越顺手，还是越用越拧巴。',
   },
 ];
 
@@ -174,6 +174,7 @@ const RAW_TABLE = [
   [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
   [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
   [70, 'agent-os', 'Agent 的记忆与知识管理', 'agent-memory-knowledge', '新'],
+  [71, 'agent-os', 'Agent 的基础推理能力', 'agent-reasoning', '新'],
 ];
 
 const groupByKey = {};
