@@ -275,6 +275,7 @@ function practiceBlock() {
         '            <div>\n' +
         '              <h3>' + esc(item.title) + '</h3>\n' +
         '              <p>' + esc(item.desc) + '</p>\n' +
+        (item.solves ? '              <p class="practice-solves">' + esc(item.solves) + '</p>\n' : '') +
         '            </div>\n' +
         '            <span class="practice-tag">' + esc(item.tag) + '</span\n' +
         '            ><span aria-hidden="true">↗</span></a\n' +
