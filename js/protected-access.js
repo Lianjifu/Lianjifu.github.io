@@ -9,7 +9,15 @@
   const categoryKey = categoryMatch && configurations[categoryMatch[1]] ? categoryMatch[1] : null;
   const isArchives = normalizedPath === "/archives";
 
-  if (!categoryKey && !isArchives) return;
+  /* 站外页面（如关于我）：等 DOM 就绪后再找受保护专题的链接 */
+  if (!categoryKey && !isArchives) {
+    document.addEventListener("DOMContentLoaded", () => {
+      const guardedLinks = Array.from(document.querySelectorAll("[data-protected-series-link]"));
+      if (!guardedLinks.length) return;
+      setupGuardedLinks(guardedLinks);
+    });
+    return;
+  }
 
   function storageKey(seriesKey) {
     return "protected-series-unlocked:" + seriesKey;
@@ -71,6 +79,35 @@
       256
     );
     return bytesToHex(bits);
+  }
+
+  /* 站外页面的解锁对话框 */
+  function buildDialog() {
+    const existing = document.getElementById("protected-dialog");
+    if (existing) return existing;
+    const dialog = document.createElement("div");
+    dialog.className = "protected-dialog";
+    dialog.id = "protected-dialog";
+    dialog.hidden = true;
+    dialog.innerHTML =
+      '<div class="protected-dialog-card" role="dialog" aria-modal="true" aria-labelledby="protected-dialog-title">' +
+      '<p class="eyebrow">PROTECTED SERIES</p>' +
+      '<p class="protected-dialog-series" data-dialog-series-name></p>' +
+      '<h2 id="protected-dialog-title">该专题受密码保护</h2>' +
+      '<p class="protected-dialog-lead">输入访问密码后进入专题介绍与文章目录。</p>' +
+      '<form autocomplete="off">' +
+      '<label for="protected-dialog-password">访问密码</label>' +
+      '<div class="protected-dialog-row">' +
+      '<input id="protected-dialog-password" name="password" type="password" autocomplete="current-password" required />' +
+      '<button type="submit" class="protected-gate-submit">解锁并进入</button>' +
+      '</div>' +
+      '<p class="protected-gate-error" role="alert" hidden></p>' +
+      '</form>' +
+      '<p class="protected-dialog-note">解锁状态仅在当前浏览器标签页内有效，关闭标签页后自动重新锁定。</p>' +
+      '<button type="button" class="protected-dialog-close">取消</button>' +
+      '</div>';
+    document.body.appendChild(dialog);
+    return dialog;
   }
 
   /* ---------- 专题页：整页隐藏门禁 ---------- */
@@ -178,6 +215,100 @@
       }
     });
     return;
+  }
+
+  /* ---------- 站外页面的受保护专题链接：点击先解锁 ---------- */
+  function setupGuardedLinks(guardedLinks) {
+    const dialog = buildDialog();
+    const seriesName = dialog.querySelector("[data-dialog-series-name]");
+    const form = dialog.querySelector("form");
+    const input = dialog.querySelector("input");
+    const submit = dialog.querySelector("button[type='submit']");
+    const error = dialog.querySelector(".protected-gate-error");
+    let pending = null;
+    let busy = false;
+
+    function showError(message) {
+      if (!error) return;
+      error.textContent = message;
+      error.hidden = false;
+    }
+
+    function clearError() {
+      if (error) error.hidden = true;
+    }
+
+    function close() {
+      dialog.hidden = true;
+      pending = null;
+      input.value = "";
+      clearError();
+    }
+
+    function open(link) {
+      const key = link.getAttribute("data-protected-series-link");
+      const configuration = configurations[key];
+      if (!configuration) return;
+      pending = { key, href: link.getAttribute("href") };
+      if (seriesName) seriesName.textContent = configuration.name;
+      dialog.hidden = false;
+      clearError();
+      input.focus({ preventScroll: true });
+    }
+
+    guardedLinks.forEach((link) => {
+      link.addEventListener("click", (event) => {
+        const key = link.getAttribute("data-protected-series-link");
+        if (readUnlocked(key)) return; // 已解锁，直接进入
+        event.preventDefault();
+        open(link);
+      });
+    });
+
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog || event.target.classList.contains("protected-dialog-close")) close();
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !dialog.hidden) close();
+    });
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (busy || !pending) return;
+      const configuration = configurations[pending.key];
+      if (!configuration) return;
+      clearError();
+
+      const password = input.value;
+      if (!password) {
+        showError("请输入访问密码。");
+        input.focus();
+        return;
+      }
+      if (!window.crypto || !window.crypto.subtle) {
+        showError("当前浏览器不支持本地密码校验，请更换现代浏览器后重试。");
+        return;
+      }
+
+      busy = true;
+      submit.disabled = true;
+      try {
+        const derived = await derivePasswordHash(configuration, password);
+        if (derived === configuration.hash) {
+          storeUnlocked(pending.key, derived);
+          input.value = "";
+          window.location.href = pending.href;
+        } else {
+          showError("密码不正确，请重试。");
+          input.select();
+        }
+      } catch (error) {
+        showError("密码校验失败，请稍后重试。");
+      } finally {
+        busy = false;
+        submit.disabled = false;
+      }
+    });
   }
 
   /* ---------- 归档页阅读目录：按专题分区隐藏门禁 ---------- */

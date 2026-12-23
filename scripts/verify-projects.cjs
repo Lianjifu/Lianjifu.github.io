@@ -52,7 +52,7 @@ function projectsOnAbout() {
 function seriesOnAbout() {
   const html = fs.readFileSync(path.join(ROOT, 'about/index.html'), 'utf8');
   const out = [];
-  const re = /<a class="text-link" href="\/categories\/([^/]+)\/"\s*>\s*([^<]*?)\s*↗<\/a/g;
+  const re = /<a class="text-link" href="\/categories\/([^/]+)\/"[^>]*>\s*<span class="series-link-name">([^<]*)<\/span>/g;
   for (const m of html.matchAll(re)) out.push({ cat: m[1], name: plain(m[2]) });
   return out;
 }

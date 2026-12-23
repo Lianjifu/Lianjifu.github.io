@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const ASSET_VERSION = '4';
+const ASSET_VERSION = '5';
 const PROTECTED = ['ai-agent', 'agent-design', 'system-design', 'system-design-practice'];
 const ARCHIVE_SERIES = {
   'series-engineering': 'ai-agent',

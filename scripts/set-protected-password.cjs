@@ -31,4 +31,16 @@ const hash = crypto.pbkdf2Sync(password, Buffer.from(salt, 'hex'), iterations, 3
 
 configuration[category] = { ...configuration[category], salt, iterations, hash };
 fs.writeFileSync(file, 'window.PROTECTED_SERIES = ' + JSON.stringify(configuration, null, 2) + ';\n');
+
+/* 资源版本号 +1 并重刷门禁页：浏览器会重新拉取密码配置，旧密码随即失效 */
+const gatePath = require.resolve('./protected-gate.cjs');
+const gateSource = fs.readFileSync(gatePath, 'utf8');
+const current = Number((gateSource.match(/const ASSET_VERSION = '(\d+)'/) || [])[1] || 4);
+fs.writeFileSync(
+  gatePath,
+  gateSource.replace(/const ASSET_VERSION = '\d+';/, "const ASSET_VERSION = '" + (current + 1) + "';")
+);
+delete require.cache[gatePath];
+require('./protected-gate.cjs').applyProtectedGates();
+
 console.log('已更新「' + configuration[category].name + '」的访问密码。');

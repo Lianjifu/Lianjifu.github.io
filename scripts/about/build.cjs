@@ -46,6 +46,10 @@ const totalArticles = manifest.length;
 const totalSeries = catalog.SERIES.length;
 const totalProjects = data.practice.list.length;
 
+/* 受保护专题：来自 protected-gate.cjs 的唯一清单 */
+const { PROTECTED, ASSET_VERSION } = require('../protected-gate.cjs');
+const isProtected = (cat) => PROTECTED.includes(cat);
+
 const seriesByCat = {};
 catalog.SERIES.forEach((s) => {
   seriesByCat[s.cat] = s;
@@ -69,6 +73,8 @@ const heading = (title, lead, extra) =>
   '          </div>';
 
 const arrowIcon = '<svg class="icon" aria-hidden="true"><use href="#i-arrow" /></svg>';
+const lockIcon = () =>
+  '<svg class="icon series-link-lock" aria-hidden="true"><use href="#i-lock" /></svg>';
 
 /* ---------- 各段 ---------- */
 
@@ -165,9 +171,13 @@ function interestsBlock() {
       const links = g.series
         .map((cat) => {
           const s = seriesByCat[cat];
+          const guarded = isProtected(cat);
           return (
             '<a class="text-link" href="/categories/' + esc(cat) + '/"\n' +
-            '                    >' + esc(s.name) + ' ↗</a\n' +
+            (guarded ? '                    data-protected-series-link="' + esc(cat) + '"\n' : '') +
+            '                    ><span class="series-link-name">' + esc(s.name) + '</span>' +
+            (guarded ? lockIcon() : '') +
+            ' ↗</a\n' +
             '                  >'
           );
         })
@@ -346,7 +356,15 @@ const main = [
 
 const shell = fs.readFileSync(SHELL, 'utf8');
 if (!shell.includes('<!--MAIN-->')) throw new Error('外壳里没有 <!--MAIN--> 标记');
-const page = shell.replace('<!--MAIN-->', '<main id="main">\n      ' + main + '\n    </main>');
+
+/* 受保护专题的链接需要门禁脚本与密码配置 */
+const gateAssets =
+  '  <link rel="stylesheet" href="/css/protected-access.css?v=' + ASSET_VERSION + '">\n' +
+  '  <script src="/js/protected-access-config.js?v=' + ASSET_VERSION + '"></script>\n' +
+  '  <script src="/js/protected-access.js?v=' + ASSET_VERSION + '"></script>\n';
+
+let page = shell.replace('<!--MAIN-->', '<main id="main">\n      ' + main + '\n    </main>');
+page = page.replace('</head>', gateAssets + '</head>');
 
 fs.writeFileSync(OUT, page);
 console.log(
