@@ -255,6 +255,7 @@
       <tr><td>路由</td><td>推理模式与模型</td><td>复杂度判据</td></tr>
       <tr><td>决策</td><td>结构化决策对象</td><td>Schema 与权限</td></tr>
       <tr><td>执行</td><td>动作与观察</td><td>执行时的真实身份</td></tr>
+      <tr><td>观察</td><td>工具返回与执行结果</td><td>返回结构与内容是否可信</td></tr>
       <tr><td>评估</td><td>结论与证据</td><td>规则与判定标准</td></tr>
       <tr><td>终止</td><td>终止原因</td><td>完成条件与闸门</td></tr>
   </tbody>
@@ -302,12 +303,13 @@
 
 <h3 id="sd-71-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</h3>
 
-<p>明确任务边界，避免模型跑偏；为终止条件提供依据，为结果评估提供标准；支持任务状态持久化，支持中断后恢复与重新执行。</p>
+<p>明确任务边界，避免模型跑偏；为终止条件提供依据；为结果评估提供标准；把输出契约固定下来，前后不再各说各话；支持任务状态持久化，支持中断后恢复与重新执行。</p>
 <p>第五件尤其重要。任务模型是状态机的初值，也是恢复时的依据——恢复不是把上下文倒回去，是按任务模型重新校验当前该做什么。</p>
 
 <h2 id="sd-71-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</h2>
 
 <p>同一套 Agent 在不同任务上要用不同算法。这一节把五种常用模式各说一遍，重点在它们各自怎么坏。</p>
+<p>五种里有一个跟别人不同：动态重规划不是独立算法，而是所有模式共用的补救机制——ReAct 撞了墙、规划执行发现前提不成立，都会走它。图上列的五种是策略路由可选的那五种：直接回答、ReAct、规划执行、反思、树状推理；动态重规划不进这张表，因为它是挂在任意模式上的。</p>
 <figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-modes.svg" alt="五种推理模式的适用条件与代价：直接回答、ReAct、规划执行、反思、树状推理" loading="lazy"><figcaption>五种推理模式的适用条件与代价：直接回答、ReAct、规划执行、反思、树状推理</figcaption></figure>
 
 <h3 id="sd-71-3-1-react-边想边做">3.1 ReAct：边想边做</h3>
@@ -437,10 +439,14 @@
         if assessment.requires_planning:
             return ReasoningStrategy.PLAN_EXECUTE
 
+        if assessment.requires_verification:
+            return ReasoningStrategy.REFLECTION
+
         if assessment.requires_tools:
             return ReasoningStrategy.REACT
 
         return ReasoningStrategy.DIRECT</code></pre>
+<p>五套模式里，树状推理不进这个路由器——它成本太高，只能由人显式指定。复杂综合任务走混合：以 Plan-and-Execute 为主干定步骤，在关键节点插一次 Reflection 做质量校验。混合模式不新增一套闸门，两段共用同一组预算。</p>
 <p>工程上建议规则与模型分类结合。规则先过一遍——「没有工具调用」「没有多步依赖」这类判据用规则判更准、更快、更省钱；规则判不出来时再调模型做分类。纯模型分类要多一次调用，还要承担分类本身出错的风险。</p>
 
 <h2 id="sd-71-5-五-结构化决策输出">五、结构化决策输出</h2>
@@ -531,7 +537,7 @@
     token_used: int = 0
     retry_count: int = 0
     status: str = "running"</code></pre>
-<p>状态流转是：待处理 → 规划中 → 推理中 → 执行中 → 评估中 → 已完成，或者进入重规划、失败。终态有三个：完成、失败、转人工。中间的流转都要可中断——用户关掉页面时，任务要停在能恢复的位置上，而不是从头再来。</p>
+<p>状态流转是：待处理 → 规划中 → 推理中 → 执行中 → 评估中 → 已完成，或者进入重规划、失败、转人工。终态有三个：完成、失败、转人工。中间的流转都要可中断——用户关掉页面时，任务要停在能恢复的位置上，而不是从头再来。</p>
 <p>存储按访问特征分：运行时状态与短期缓存进 Redis；任务计划、执行状态与检查点进 PostgreSQL；大规模执行结果与报告进对象存储；链路追踪用 OpenTelemetry；推理统计与分析进列式存储。</p>
 <p>检查点落多细是一个取舍。落太粗，恢复时要重跑多步；落太细，写检查点的开销超过执行本身。经验值是「一个不可逆动作之前」和「每个决策之后」各落一次。</p>
 
@@ -592,7 +598,7 @@
       <tr><td>循环异常率</td><td>触发循环保护的比例</td></tr>
   </tbody>
 </table>
-<p>前五个测质量，中间三个测成本，最后一个测稳定性。<strong>循环异常率是最该盯的</strong>：它突然升高，说明模型的行为分布变了——可能提示词改了，也可能模型升级了，而这两件事都不该让线上突然多出一堆循环。</p>
+<p>前五个测质量，中间四个测成本，最后一个测稳定性。<strong>循环异常率是最该盯的</strong>：它突然升高，说明模型的行为分布变了——可能提示词改了，也可能模型升级了，而这两件事都不该让线上突然多出一堆循环。</p>
 
 <h3 id="sd-71-10-2-评估体系">10.2 评估体系</h3>
 
@@ -621,7 +627,7 @@
 <p>要挑一条先改，就去看循环异常率与平均步数这两项：平均步数在涨而完成率没涨，说明策略路由选错了模式；循环异常率突然升高，说明行为分布变了而没人知道为什么。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-71-1-一-推理引擎的全景-agent-os-的大脑">一、推理引擎的全景：Agent OS 的大脑</a><a class="reading-toc-link level-3" href="#sd-71-1-1-谁决定下一步-谁执行">1.1 谁决定下一步，谁执行</a><a class="reading-toc-link level-3" href="#sd-71-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-71-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</a><a class="reading-toc-link level-3" href="#sd-71-1-4-从概率推理到稳定执行">1.4 从概率推理到稳定执行</a><a class="reading-toc-link level-2" href="#sd-71-2-二-任务理解与目标建模">二、任务理解与目标建模</a><a class="reading-toc-link level-3" href="#sd-71-2-1-任务模型">2.1 任务模型</a><a class="reading-toc-link level-3" href="#sd-71-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</a><a class="reading-toc-link level-2" href="#sd-71-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</a><a class="reading-toc-link level-3" href="#sd-71-3-1-react-边想边做">3.1 ReAct：边想边做</a><a class="reading-toc-link level-3" href="#sd-71-3-2-plan-and-execute-先拆后做">3.2 Plan-and-Execute：先拆后做</a><a class="reading-toc-link level-3" href="#sd-71-3-3-reflection-再判一次">3.3 Reflection：再判一次</a><a class="reading-toc-link level-3" href="#sd-71-3-4-动态重规划-计划还能不能继续">3.4 动态重规划：计划还能不能继续</a><a class="reading-toc-link level-3" href="#sd-71-3-5-tree-of-thoughts-多想几条路">3.5 Tree of Thoughts：多想几条路</a><a class="reading-toc-link level-2" href="#sd-71-4-四-策略路由-不同任务不该用同一种模式">四、策略路由：不同任务不该用同一种模式</a><a class="reading-toc-link level-2" href="#sd-71-5-五-结构化决策输出">五、结构化决策输出</a><a class="reading-toc-link level-3" href="#sd-71-5-1-动作类型与决策结构">5.1 动作类型与决策结构</a><a class="reading-toc-link level-3" href="#sd-71-5-2-模型提议-运行时验证">5.2 模型提议，运行时验证</a><a class="reading-toc-link level-2" href="#sd-71-6-六-循环控制-步数-预算与终止">六、循环控制：步数、预算与终止</a><a class="reading-toc-link level-3" href="#sd-71-6-1-六种失控形态">6.1 六种失控形态</a><a class="reading-toc-link level-3" href="#sd-71-6-2-预算与重复动作检测">6.2 预算与重复动作检测</a><a class="reading-toc-link level-3" href="#sd-71-6-3-终止条件">6.3 终止条件</a><a class="reading-toc-link level-2" href="#sd-71-7-七-推理状态-引擎内部的任务状态机">七、推理状态：引擎内部的任务状态机</a><a class="reading-toc-link level-2" href="#sd-71-8-八-推理上下文-每轮装什么">八、推理上下文：每轮装什么</a><a class="reading-toc-link level-3" href="#sd-71-8-1-十段上下文与裁剪">8.1 十段上下文与裁剪</a><a class="reading-toc-link level-3" href="#sd-71-8-2-预算分配">8.2 预算分配</a><a class="reading-toc-link level-2" href="#sd-71-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</a><a class="reading-toc-link level-2" href="#sd-71-10-十-评估与可观测">十、评估与可观测</a><a class="reading-toc-link level-3" href="#sd-71-10-1-指标">10.1 指标</a><a class="reading-toc-link level-3" href="#sd-71-10-2-评估体系">10.2 评估体系</a><a class="reading-toc-link level-3" href="#sd-71-10-3-追踪与遥测">10.3 追踪与遥测</a><a class="reading-toc-link level-2" href="#sd-71-11-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-70-agent-memory-knowledge/"><small>← 上一篇</small><span>Agent 的记忆与知识管理</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-70-agent-memory-knowledge/"><small>← 上一篇</small><span>Agent 的记忆与知识管理</span></a></div><div><a href="/2026/12/30/system-design-72-agent-tools/"><small>下一篇 →</small><span>Agent 的工具扩展能力</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

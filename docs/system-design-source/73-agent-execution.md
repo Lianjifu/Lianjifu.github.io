@@ -43,7 +43,7 @@ Agent OS 里的四个部件分工要划干净。划不干净的典型症状是�
 
 ### 1.3 一次任务执行的完整链路
 
-![任务从接入到收口的十步链路，以及失败重试与取消信号两条旁路](figs/agent-os-execution-pipeline.svg)
+![任务从接入到收口的九步链路，以及失败重试与取消信号两条旁路](figs/agent-os-execution-pipeline.svg)
 
 链路是九步：接入鉴权、创建任务、入队、调度分配、装载执行计划、节点执行、状态与检查点落库、回传结果、汇总收口。
 
@@ -153,6 +153,8 @@ async def transition(task_id: str, target: str, expected_version: int):
 
 并发控制靠版本号。Worker 领任务时读到版本号，落状态时带上这个版本号，数据库用 `WHERE version = ?` 做条件更新，影响行数为零就说明有人改过了，这次更新直接作废。
 
+这张表只约束任务级状态。节点级的状态记在执行记录表里，一个任务可以同时有正在跑的节点和已经失败的节点，两者的终态互不干扰——任务整体成功与否，取决于工作流里所有节点的结果。取消则不受这张表限制：任意非终态都能被取消，图上只画了从执行态分出的那一条。
+
 ## 三、调度：谁先跑，跑多少
 
 ### 3.1 队列与调度策略
@@ -191,7 +193,7 @@ Worker 从队列领到任务，不是直接开跑，而是先拿一个租约。
 
 ```python
 async def run(self, task):
-    lease = await lease_manager.acquire(task.id, ttl=60)
+    lease = await lease_manager.acquire(task.id, ttl=180)
     try:
         await self.state.mark_running(task.id, lease.token)
         result = await self.executor.execute(task.payload, lease.token)
@@ -204,7 +206,7 @@ async def run(self, task):
 
 租约有三个作用：Worker 崩溃后任务不会永久卡在运行中，调度器能通过租约过期发现它；同一个任务不会被两个 Worker 同时执行；Worker 每隔一段时间续约，续约失败说明自己已经失去这个任务，该停手了。
 
-租约过期时间要大于一个正常节点的执行时间，否则任务会被反复判定为失联、反复重启，永远跑不完。常见做法是租约取节点超时的两到三倍，并让 Worker 在超时到期前主动续约。
+租约过期时间要大于一个正常节点的执行时间，否则任务会被反复判定为失联、反复重启，永远跑不完。常见做法是租约取节点超时的两到三倍，并让 Worker 在超时到期前主动续约。代码里租约是 180 秒、节点超时是 60 秒，取的三倍。
 
 ## 四、工作流引擎：把复杂任务拆成依赖图
 
