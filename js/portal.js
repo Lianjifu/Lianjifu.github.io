@@ -29,6 +29,29 @@
 
   document.documentElement.classList.add("portal-enhanced");
 
+  /* 受保护专题的门禁资源：博客面板里的受保护链接点击时先出密码框。
+     版本号与 scripts/protected-gate.cjs 的 ASSET_VERSION 一致，
+     由 scripts/verify-protected-gates.cjs 核对。 */
+  var PROTECTED_ASSET_VERSION = 9;
+
+  function ensureProtectedAccess() {
+    if (document.querySelector('script[src*="protected-access.js"]')) return;
+    var css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/css/protected-access.css?v=" + PROTECTED_ASSET_VERSION;
+    document.head.appendChild(css);
+    var config = document.createElement("script");
+    config.src = "/js/protected-access-config.js?v=" + PROTECTED_ASSET_VERSION;
+    config.onload = function () {
+      var access = document.createElement("script");
+      access.src = "/js/protected-access.js?v=" + PROTECTED_ASSET_VERSION;
+      (document.body || document.documentElement).appendChild(access);
+    };
+    document.head.appendChild(config);
+  }
+
+  ensureProtectedAccess();
+
   function syncMotion() {
     if (!motionButton) return;
     const running =

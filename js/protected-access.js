@@ -7,16 +7,18 @@
   const normalizedPath = location.pathname.replace(/\/+$/, "");
   const categoryMatch = normalizedPath.match(/^\/categories\/([^/]+)$/);
   const categoryKey = categoryMatch && configurations[categoryMatch[1]] ? categoryMatch[1] : null;
-  const isArchives = normalizedPath === "/archives";
 
-  /* 站外页面（如关于我）：等 DOM 就绪后再找受保护专题的链接 */
-  if (!categoryKey && !isArchives) {
-    document.addEventListener("DOMContentLoaded", () => {
+  /* 任何页面里带 data-protected-series-link 的入口，点击都先解锁：
+   * 首页专题卡、博客面板、专题页的「探索其他专题」、关于我页的专题链接。 */
+  function setupGuardedLinksOnPage() {
+    const setup = () => {
       const guardedLinks = Array.from(document.querySelectorAll("[data-protected-series-link]"));
       if (!guardedLinks.length) return;
       setupGuardedLinks(guardedLinks);
-    });
-    return;
+    };
+    /* 脚本可能被延后注入，DOM 已经就绪时要直接装配 */
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", setup);
+    else setup();
   }
 
   function storageKey(seriesKey) {
@@ -214,17 +216,19 @@
         input.focus({ preventScroll: true });
       }
     });
+    setupGuardedLinksOnPage();
     return;
   }
 
   /* ---------- 站外页面的受保护专题链接：点击先解锁 ---------- */
   function setupGuardedLinks(guardedLinks) {
-    const dialog = buildDialog();
-    const seriesName = dialog.querySelector("[data-dialog-series-name]");
-    const form = dialog.querySelector("form");
-    const input = dialog.querySelector("input");
-    const submit = dialog.querySelector("button[type='submit']");
-    const error = dialog.querySelector(".protected-gate-error");
+    /* 对话框等第一次点击再建，页面本身不留下多余的对话框 */
+    let dialog = null;
+    let seriesName = null;
+    let form = null;
+    let input = null;
+    let submit = null;
+    let error = null;
     let pending = null;
     let busy = false;
 
@@ -239,40 +243,14 @@
     }
 
     function close() {
+      if (!dialog) return;
       dialog.hidden = true;
       pending = null;
       input.value = "";
       clearError();
     }
 
-    function open(link) {
-      const key = link.getAttribute("data-protected-series-link");
-      const configuration = configurations[key];
-      if (!configuration) return;
-      pending = { key, href: link.getAttribute("href") };
-      if (seriesName) seriesName.textContent = configuration.name;
-      dialog.hidden = false;
-      clearError();
-      input.focus({ preventScroll: true });
-    }
-
-    guardedLinks.forEach((link) => {
-      link.addEventListener("click", (event) => {
-        const key = link.getAttribute("data-protected-series-link");
-        if (readUnlocked(key)) return; // 已解锁，直接进入
-        event.preventDefault();
-        open(link);
-      });
-    });
-
-    dialog.addEventListener("click", (event) => {
-      if (event.target === dialog || event.target.classList.contains("protected-dialog-close")) close();
-    });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && !dialog.hidden) close();
-    });
-
-    form.addEventListener("submit", async (event) => {
+    async function onSubmit(event) {
       event.preventDefault();
       if (busy || !pending) return;
       const configuration = configurations[pending.key];
@@ -302,12 +280,51 @@
           showError("密码不正确，请重试。");
           input.select();
         }
-      } catch (error) {
+      } catch (submitError) {
         showError("密码校验失败，请稍后重试。");
       } finally {
         busy = false;
         submit.disabled = false;
       }
+    }
+
+    function ensureDialog() {
+      if (dialog) return dialog;
+      dialog = buildDialog();
+      seriesName = dialog.querySelector("[data-dialog-series-name]");
+      form = dialog.querySelector("form");
+      input = dialog.querySelector("input");
+      submit = dialog.querySelector("button[type='submit']");
+      error = dialog.querySelector(".protected-gate-error");
+      dialog.addEventListener("click", (event) => {
+        if (event.target === dialog || event.target.classList.contains("protected-dialog-close")) close();
+      });
+      form.addEventListener("submit", onSubmit);
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && !dialog.hidden) close();
+      });
+      return dialog;
+    }
+
+    function open(link) {
+      const key = link.getAttribute("data-protected-series-link");
+      const configuration = configurations[key];
+      if (!configuration) return;
+      ensureDialog();
+      pending = { key, href: link.getAttribute("href") };
+      if (seriesName) seriesName.textContent = configuration.name;
+      dialog.hidden = false;
+      clearError();
+      input.focus({ preventScroll: true });
+    }
+
+    guardedLinks.forEach((link) => {
+      link.addEventListener("click", (event) => {
+        const key = link.getAttribute("data-protected-series-link");
+        if (readUnlocked(key)) return; // 已解锁，直接进入
+        event.preventDefault();
+        open(link);
+      });
     });
   }
 
@@ -399,4 +416,6 @@
       });
     });
   });
+
+  setupGuardedLinksOnPage();
 })();

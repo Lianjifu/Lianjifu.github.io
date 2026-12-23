@@ -3,7 +3,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { PROTECTED, ARCHIVE_SERIES, injectGate, injectArchivesGate } = require('./protected-gate.cjs');
+const { PROTECTED, ARCHIVE_SERIES, ASSET_VERSION, injectGate, injectArchivesGate } = require('./protected-gate.cjs');
+const catalog = require('./series-catalog.cjs');
 
 const ROOT = path.resolve(__dirname, '..');
 const problems = [];
@@ -61,6 +62,61 @@ if (!fs.existsSync(archivesFile)) {
     if (!html.includes(`data-protected-gate="${category}"`)) problems.push(`archives: ${category} 缺少分区门禁表单`);
   }
   if (injectArchivesGate(html) !== html) problems.push('archives: 门禁注入不幂等');
+}
+
+/* 非门禁页（首页、博客面板、专题入口页）也必须先出密码框：
+ * js/portal.js 注入的门禁资源版本要与门禁脚本一致，且每个受保护专题的入口都要带拦截标记与锁图标。 */
+const portalSource = fs.readFileSync(path.join(ROOT, 'js', 'portal.js'), 'utf8');
+const portalVersion = Number((portalSource.match(/var PROTECTED_ASSET_VERSION = (\d+);/) || [])[1]);
+if (portalVersion !== Number(ASSET_VERSION)) {
+  problems.push(`js/portal.js 的 PROTECTED_ASSET_VERSION（${portalVersion}）与门禁资源版本（${ASSET_VERSION}）不一致`);
+}
+if (!/ensureProtectedAccess\(\)/.test(portalSource)) problems.push('js/portal.js: 缺少 ensureProtectedAccess 注入');
+
+const htmlFiles = [];
+const walkHtml = (dir) => {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === '.git' || e.name === 'node_modules') continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) walkHtml(p);
+    else if (e.name.endsWith('.html')) htmlFiles.push(p);
+  }
+};
+['categories', '2026'].forEach((d) => walkHtml(path.join(ROOT, d)));
+['index.html', 'about/index.html', 'archives/index.html'].forEach((rel) => {
+  const p = path.join(ROOT, rel);
+  if (fs.existsSync(p)) htmlFiles.push(p);
+});
+
+for (const file of htmlFiles) {
+  const html = fs.readFileSync(file, 'utf8');
+  const rel = path.relative(ROOT, file);
+  for (const asset of ['protected-access.css', 'protected-access-config.js', 'protected-access.js']) {
+    const m = html.match(new RegExp(asset.replace('.', '\\.') + '\\?v=(\\d+)'));
+    if (m && Number(m[1]) !== Number(ASSET_VERSION)) {
+      problems.push(`${rel}: ${asset} 的版本是 ${m[1]}，门禁资源版本是 ${ASSET_VERSION}`);
+    }
+  }
+  /* 博客面板里的受保护专题入口 */
+  const panelAt = html.indexOf('<div class="blog-panel-grid">');
+  if (panelAt >= 0) {
+    const panel = html.slice(panelAt, html.indexOf('</div>', panelAt));
+    for (const category of PROTECTED) {
+      if (!panel.includes(`data-protected-series-link="${category}"`)) {
+        problems.push(`${rel}: 博客面板缺少受保护入口标记 ${category}`);
+      }
+    }
+  }
+  /* 首页专题卡与专题页的「探索其他专题」 */
+  const cardAt = html.indexOf('<div class="series-grid">');
+  if (cardAt >= 0) {
+    const cards = html.slice(cardAt, cardAt + 16000);
+    for (const category of PROTECTED) {
+      if (!cards.includes(`data-protected-series-link="${category}"`)) {
+        problems.push(`${rel}: 专题卡缺少受保护入口标记 ${category}`);
+      }
+    }
+  }
 }
 
 if (problems.length) {

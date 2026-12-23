@@ -20,7 +20,8 @@ async (page) => {
     if (!condition) throw new Error(message);
     out.push(message);
   };
-  const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+  /* 名称后面可能跟着锁图标，文本比对时忽略首尾空白 */
+  const same = (a, b) => a.length === b.length && a.every((v, i) => v.trim() === b[i].trim());
 
   /* 1. 首页「十二条路径」专题卡 */
   await page.goto(base + '/', { waitUntil: 'load' });

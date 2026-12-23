@@ -10,11 +10,11 @@ async(page)=>{
  const stats=await page.locator('.profile-stats > div').count();
  
  /* 受保护专题：链接带锁标记，点击先出密码框而不是直接进入 */
- const guarded=await page.locator('[data-protected-series-link]').count();
+ const guarded=await page.locator('.focus-links [data-protected-series-link]').count();
  const locks=await page.locator('.series-link-lock').count();
  let dialogShown=false, dialogError='', stayed=false;
  if(guarded){
-  await page.locator('[data-protected-series-link]').first().click();
+  await page.locator('.focus-links [data-protected-series-link]').first().click();
   await page.waitForTimeout(400);
   dialogShown=await page.evaluate(()=>{const d=document.getElementById('protected-dialog');return !!d&&!d.hidden;});
   stayed=await page.evaluate(()=>location.pathname==='/about/');

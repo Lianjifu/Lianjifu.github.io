@@ -36,10 +36,20 @@ fs.writeFileSync(file, 'window.PROTECTED_SERIES = ' + JSON.stringify(configurati
 const gatePath = require.resolve('./protected-gate.cjs');
 const gateSource = fs.readFileSync(gatePath, 'utf8');
 const current = Number((gateSource.match(/const ASSET_VERSION = '(\d+)'/) || [])[1] || 4);
+const next = current + 1;
 fs.writeFileSync(
   gatePath,
-  gateSource.replace(/const ASSET_VERSION = '\d+';/, "const ASSET_VERSION = '" + (current + 1) + "';")
+  gateSource.replace(/const ASSET_VERSION = '\d+';/, "const ASSET_VERSION = '" + next + "';")
 );
+
+/* js/portal.js 在非门禁页注入同一套资源，版本号要跟着走 */
+const portalPath = path.join(__dirname, '..', 'js', 'portal.js');
+const portalSource = fs.readFileSync(portalPath, 'utf8');
+fs.writeFileSync(
+  portalPath,
+  portalSource.replace(/var PROTECTED_ASSET_VERSION = \d+;/, 'var PROTECTED_ASSET_VERSION = ' + next + ';')
+);
+
 delete require.cache[gatePath];
 require('./protected-gate.cjs').applyProtectedGates();
 

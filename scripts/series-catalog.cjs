@@ -26,19 +26,31 @@ const SERIES = [
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
 ];
 
+/* 受保护专题：门禁清单的唯一来源是 protected-gate.cjs */
+const { PROTECTED } = require('./protected-gate.cjs');
+const isProtected = (cat) => PROTECTED.includes(cat);
+
+/* 受保护专题的锁形标记：内联 SVG，不依赖页面雪碧图 */
+const LOCK_ICON =
+  '<svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" ' +
+  'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  '<rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect>' +
+  '<path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg>';
+
 const byCat = {};
 SERIES.forEach((s) => {
   byCat[s.cat] = s;
 });
 
-/* 博客面板的十二个入口，顺序与上面一致 */
+/* 博客面板的十二个入口，顺序与上面一致。
+ * 受保护的四个带 data-protected-series-link，点击时先出密码框而不是直接进入。 */
 const panelGrid = () =>
   SERIES.map(
     (s) =>
-      `                <a href="/categories/${s.cat}/"
+      `                <a href="/categories/${s.cat}/"${isProtected(s.cat) ? ` data-protected-series-link="${s.cat}"` : ''}
                   ><span class="series-dot ${s.dot}"></span
                   ><span
-                    ><strong>${s.name}</strong
+                    ><strong>${s.name}${isProtected(s.cat) ? ' ' + LOCK_ICON : ''}</strong
                     ><small>${s.short}</small></span
                   ></a
                 >`
@@ -65,6 +77,8 @@ module.exports = {
   SERIES,
   byCat,
   panelGrid,
+  isProtected,
+  LOCK_ICON,
   namesInOrder,
   TOPIC_COUNT,
   TOPIC_COUNT_CN,

@@ -12,7 +12,7 @@
 - `categories/ai-agent/`、`categories/claude-code/`、`categories/openclaw/`、`categories/observable-security/`、`categories/observable-ops/`、`categories/agent-design/`、`categories/digital-partner/`、`categories/agent-platform/`、`categories/hub-platform/`、`categories/system-design/`、`categories/system-design-practice/`：专题页。`categories/index.html` 当前不存在。
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/observable-security-series.css` 是「智能安全运营产品设计手记」专题正文专用样式，`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/hub-platform-series.css` 是「企智搭 · 管理中枢产品设计手记」专题正文专用样式，`css/hub-platform-index.css` 是它的专题入口页样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 是「软件系统设计手记」专题正文专用样式，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
-- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本；`scripts/about/` 是「关于我」页的生成器（`data.cjs` 存文案、`shell.html` 存页面外壳、`build.cjs` 组装），`scripts/lib/` 放各专题共用的图示渲染与几何体检。四个受保护专题（`ai-agent`、`agent-design`、`system-design`、`system-design-practice`）的门禁由 `scripts/protected-gate.cjs` 统一注入：专题页整页隐藏、归档页按分区隐藏，站内其它页面（如「关于我」）里的受保护链接点击时先弹密码框，解锁状态只存在当前标签页。改了密码用 `node scripts/set-protected-password.cjs <专题目录名> <新密码>`，它会自动升资源版本号并重刷门禁页，浏览器不会继续用旧配置。
+- `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本；`scripts/about/` 是「关于我」页的生成器（`data.cjs` 存文案、`shell.html` 存页面外壳、`build.cjs` 组装），`scripts/lib/` 放各专题共用的图示渲染与几何体检。四个受保护专题（`ai-agent`、`agent-design`、`system-design`、`system-design-practice`）的门禁由 `scripts/protected-gate.cjs` 统一注入：专题页整页隐藏、归档页按分区隐藏；站内其它地方的受保护入口——首页专题卡、每页右上角的博客面板、专题页的「探索其他专题」、「关于我」页的专题链接——点击都先弹密码框而不是直接进入，解锁状态只存在当前标签页。改了密码用 `node scripts/set-protected-password.cjs <专题目录名> <新密码>`，它会自动升资源版本号并重刷门禁页，浏览器不会继续用旧配置。
 
 `scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
 - `search.xml`：334 条搜索索引；`atom.xml`：334 条 Atom 订阅；`CNAME`：自定义域名；`_redirects`：专题重排前的旧 URL 跳转表（GitHub Pages 不解析它，真正兜底的是各旧路径下的静态跳转页）。
@@ -51,7 +51,8 @@ node scripts/verify-links.cjs              # 全站站内链接与锚点是否�
 node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话；关于我页的十二个专题链接与名称
 node scripts/about/build.cjs               # 生成「关于我」页面
 node scripts/protected-gate.cjs           # 给四个受保护专题页与归档页注入密码门禁
-node scripts/verify-protected-gates.cjs   # 门禁与密码配置体检
+node scripts/verify-protected-gates.cjs   # 门禁与密码配置体检（顺带核对 portal.js 的门禁资源版本与各页面的受保护入口标记）
+node scripts/bump-assets.cjs portal.css   # 改了 CSS/JS 之后升全站 ?v= 版本号（不带参数就升到当前最大值 +1）
 node scripts/update-manifest.cjs            # 试跑，打印哪些正文变了
 node scripts/update-manifest.cjs --write    # 复核后重写基准
 
@@ -115,6 +116,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-figures.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/about/verify-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-portal-gate.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
 
@@ -146,11 +148,12 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `observable-ops/verify-figures.js` | `figures` N、`failures` 为空：在真实浏览器里量每张 SVG 的文字边界，文本不出画布、不出方框 |
 | `observable-ops/verify-browser.js` | `pages` 27，`failures` 与 `errors` 均为空：27 页 Mermaid 全部绘出、插图全部加载、1440px 与 390px 无横向溢出 |
 | `about/verify-browser.js` | `failures` 与 `errors` 均为空：关于我页 7 个 section、5 张关注方向卡、5 条实践、3 个首屏数字，1440px 与 390px 无横向溢出；四个受保护专题的链接带锁标记，点击先弹密码框而不是直接进入，错误密码被拒绝 |
+| `verify-portal-gate.js` | `failures` 与 `errors` 均为空：首页四张受保护专题卡与博客面板里的四个受保护入口都带拦截标记，点击先弹密码框、错误密码被拒、解锁前不跳转；八个未受保护专题照旧直接进入 |
 | `agent-platform/verify-mermaid.js`、`partner/verify-mermaid.js` | `failures` 与 `errors` 均为空，图示全部绘制；它会等图示画完（最长 90 秒），需要能访问 cdn.jsdelivr.net |
 
 布局通过不代表所有 Mermaid 源图均无解析错误——图示要单独跑 `verify-mermaid.js`，它靠真实滚轮滚动逼出 IntersectionObserver 的绘制。
 
-四个受保护专题（`ai-agent`、`agent-design`、`system-design`、`system-design-practice`）的门禁由 `scripts/protected-gate.cjs` 统一注入：专题页整页隐藏、归档页按分区隐藏，站内其它页面（如「关于我」）里的受保护链接点击时先弹密码框，解锁状态只存在当前标签页。改了密码用 `node scripts/set-protected-password.cjs <专题目录名> <新密码>`，它会自动升资源版本号并重刷门禁页，浏览器不会继续用旧配置。
+四个受保护专题（`ai-agent`、`agent-design`、`system-design`、`system-design-practice`）的门禁由 `scripts/protected-gate.cjs` 统一注入：专题页整页隐藏、归档页按分区隐藏；站内其它地方的受保护入口——首页专题卡、每页右上角的博客面板、专题页的「探索其他专题」、「关于我」页的专题链接——点击都先弹密码框而不是直接进入，解锁状态只存在当前标签页。改了密码用 `node scripts/set-protected-password.cjs <专题目录名> <新密码>`，它会自动升资源版本号并重刷门禁页，浏览器不会继续用旧配置。
 
 `scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。改专题名或顺序后，先跑 `node scripts/sync-series-order.cjs` 把全站四处界面按清单重排，再用 `verify-series-order.js` 核对四处是否已经一致；新增专题时先跑该专题的 integrate 脚本，再跑同步脚本。
 

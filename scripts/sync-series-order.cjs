@@ -53,9 +53,9 @@ function rebuildRelatedGrid(file, ownCat) {
   const items = catalog.SERIES.filter((o) => o.cat !== ownCat)
     .map(
       (o) =>
-        `${indent}<a href="/categories/${o.cat}/"
+        `${indent}<a href="/categories/${o.cat}/"${catalog.isProtected(o.cat) ? ` data-protected-series-link="${o.cat}"` : ''}
 ${indent}  ><small>${o.short}</small>
-${indent}  <h3>${o.name} <span aria-hidden="true">↗</span></h3></a
+${indent}  <h3>${o.name}${catalog.isProtected(o.cat) ? ' ' + catalog.LOCK_ICON : ''} <span aria-hidden="true">↗</span></h3></a
 ${indent}>`
     )
     .join('\n');
