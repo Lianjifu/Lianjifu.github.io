@@ -173,7 +173,7 @@ const RAW_TABLE = [
   [67, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache', 62],
   [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
   [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
-  [70, 'agent-os', 'Agent 的记忆系统', 'agent-memory', '新'],
+  [70, 'agent-os', 'Agent 的记忆与知识管理', 'agent-memory-knowledge', '新'],
 ];
 
 const groupByKey = {};
