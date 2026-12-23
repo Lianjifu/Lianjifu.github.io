@@ -28,9 +28,9 @@ const HERO = {
   title1: '架构不是画图，',
   title2: '是在约束下做取舍。',
   desc:
-    '六十九篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题。每篇写清方案的代价、适用边界与失效现象。',
+    '七十篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题，最后是 Agent OS 这一层的运行时设计。每篇写清方案的代价、适用边界与失效现象。',
   intro:
-    '六十九篇，从「架构是什么」一路写到「AI 时代的八谬误」。先打概念与度量的底子，再复盘真实系统的架构演进，最后把同一套框架搬到推理与 Agent 主导的 AI 时代。十组并列，篇篇写清方案的代价、适用边界与失效现象。',
+    '七十篇，从「架构是什么」一路写到「Agent 的记忆系统」。先打概念与度量的底子，再复盘真实系统的架构演进，然后把同一套框架搬到推理与 Agent 主导的 AI 时代。十一组并列，篇篇写清方案的代价、适用边界与失效现象。',
   count: (n) => n,
 };
 
@@ -46,6 +46,7 @@ const GROUP_EN = {
   ddd: 'Domain-Driven Design',
   'ai-arch': 'Architecture for AI',
   'ai-dist': 'Distributed AI Systems',
+  'agent-os': 'Agent OS Design',
 };
 
 /* ---------- 工具 ---------- */
@@ -284,10 +285,12 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
 /* ---------- 3. 首页 ---------- */
 {
   let s = read('index.html');
-  const card = `<a class="series-card" href="/categories/${series.CAT}/"
+  /* 本专题受密码保护：卡片要带拦截标记与锁图标，点击先弹密码框 */
+  const guarded = catalog.isProtected(series.CAT);
+  const card = `<a class="series-card" href="/categories/${series.CAT}/"${guarded ? ` data-protected-series-link="${series.CAT}"` : ''}
             ><span class="series-symbol indigo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="4.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="10.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="16.2" width="16.8" height="3.6" rx="1.2"/></svg></span>
             <div class="series-body">
-              <h4>${series.SERIES}</h4>
+              <h4>${series.SERIES}${guarded ? ' ' + catalog.LOCK_ICON : ''}</h4>
               <p>${catalog.byCat[series.CAT].short}</p>
             </div>
             <span class="series-count"
@@ -428,9 +431,9 @@ ${cards}
     if (to < 0) throw new Error('专题页的「探索其他专题」没有闭合：' + d);
     const others = catalog.SERIES.filter((o) => o.cat !== d)
       .map(
-        (o) => `          <a href="/categories/${o.cat}/"
+        (o) => `          <a href="/categories/${o.cat}/"${catalog.isProtected(o.cat) ? ` data-protected-series-link="${o.cat}"` : ''}
             ><small>${o.short}</small>
-            <h3>${o.name} <span aria-hidden="true">↗</span></h3></a
+            <h3>${o.name}${catalog.isProtected(o.cat) ? ' ' + catalog.LOCK_ICON : ''} <span aria-hidden="true">↗</span></h3></a
           >`
       )
       .join('\n');
