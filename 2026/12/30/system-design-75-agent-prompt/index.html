@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的 Agent OS 设计 75 · Agent 的提示词工程 | 软件系统设计手记</title>
+  <meta name="description" content="提示词与上下文平台怎么搭：注册与模板、上下文组装流水线、Token 预算与压缩、路由与多模型适配、结构化输出、版本灰度、评估与失败归因、缓存，每一节给出数据结构、阈值与验收口径。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的 Agent OS 设计 75 · Agent 的提示词工程">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-75-agent-prompt/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="提示词与上下文平台怎么搭：注册与模板、上下文组装流水线、Token 预算与压缩、路由与多模型适配、结构化输出、版本灰度、评估与失败归因、缓存，每一节给出数据结构、阈值与验收口径。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-75-agent-prompt/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">AI 时代的 Agent OS 设计 75 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent 的提示词工程</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>设想一个维护了半年的运维 Agent。它的系统提示词有四十多行，规则从最初的十条涨到三十多条，改一次要动六个代码文件，发布要等一次构建，回滚靠翻 git。有一天线上发现它开始漏掉「不要自动重启生产实例」这条约束，谁也说不清是哪次发布加进去的、又被哪次发布冲掉了。</p>
+  <p>更麻烦的是没人能回答「这次改动到底有没有变好」。改了提示词，任务成功率好像高了一点，但同期还换了模型、调了检索策略，三件事搅在一起，效果无法归因。</p>
+  <p>这一篇讲提示词怎么从散落在代码里的字符串，变成一个可注册、可组装、可评估、可灰度、可回滚的平台。核心是三件事分开管：<strong>提示词本身怎么写</strong>、<strong>上下文怎么装</strong>、<strong>效果怎么量</strong>。</p>
+</blockquote>
+<hr>
+
+<h2 id="sd-75-1-一-提示词工程的全景-把提示词从代码里搬出来">一、提示词工程的全景：把提示词从代码里搬出来</h2>
+
+<h3 id="sd-75-1-1-三个概念先分清">1.1 三个概念先分清</h3>
+
+<p>混着说「提示词工程」，是最容易做不出效果的原因之一。</p>
+<table>
+  <thead>
+    <tr><th scope="col">概念</th><th scope="col">是什么</th><th scope="col">谁来管</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>提示词</td><td>一次模型调用里给模型的指令文本</td><td>人写，平台托管</td></tr>
+      <tr><td>模板</td><td>带变量的提示词骨架</td><td>人写，平台渲染</td></tr>
+      <tr><td>上下文</td><td>这一次调用带上的全部内容</td><td>平台组装</td></tr>
+  </tbody>
+</table>
+<p>提示词是内容，模板是内容的结构，上下文是内容加数据加状态的合集。写提示词是人的工作，装上下文是系统的工作，量效果是评估的工作。三件事混在一起做，就变成「改一版提示词，靠感觉判断有没有变好」。</p>
+<p>这一篇要建的平台，管的是后两件，加上提示词本身的版本。</p>
+
+<h3 id="sd-75-1-2-分层结构">1.2 分层结构</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-prompt-layers.svg" alt="提示词工程的分层：调用层、提示词工程层、上下文来源层与模型层四段主结构，以及横切每层的评估与可观测" loading="lazy"><figcaption>提示词工程的分层：调用层、提示词工程层、上下文来源层与模型层四段主结构，以及横切每层的评估与可观测</figcaption></figure>
+<p>自上而下四段。</p>
+<p>调用层是发起模型调用的一方：推理引擎、Agent Runtime、批处理任务。它只说「这次要调模型，目标是 X」，不关心提示词长什么样。</p>
+<p>提示词工程层是本篇的主体，内部十个模块各管一段：注册中心管提示词与元数据，路由器按任务与模型选版本，模板引擎渲染并注入变量，组装器把上下文拼成消息序列，压缩器做裁剪与摘要，预算管理器算 token 分配，输出校验器验结构化结果，版本管理器管发布与回滚，评估引擎量效果，缓存层管模板与前缀缓存。</p>
+<p>上下文来源层是往上下文里放东西的地方：记忆系统、检索系统、工具定义、会话历史、任务状态。它们各自产出内容，装配权在提示词工程层。</p>
+<p>模型层是最下面的模型网关与具体模型。</p>
+<p>右边那条竖带是评估与可观测，横切每层：离线评估、在线指标、调用追踪、回归对比。</p>
+
+<h3 id="sd-75-1-3-一次调用的完整链路">1.3 一次调用的完整链路</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-prompt-pipeline.svg" alt="提示词组装的十步链路：从任务识别到模型调用，再到校验与留痕" loading="lazy"><figcaption>提示词组装的十步链路：从任务识别到模型调用，再到校验与留痕</figcaption></figure>
+<p>十步：任务类型识别、模板选择、上下文收集、相关性排序、预算分配、压缩裁剪、消息组装、模型调用、结构校验、留痕。</p>
+<p>链路里最容易出问题的是第七步到第八步之间：上下文拼好了，但模型拿到的东西未必是它需要的。组装质量要能单独看，不能等到答案不好才回头猜。</p>
+
+<h3 id="sd-75-1-4-这套平台要解决的七个问题">1.4 这套平台要解决的七个问题</h3>
+
+<p><strong>提示词硬编码在业务代码里。</strong> 改一句要发一次版，回滚靠翻版本历史，线上问题无法先改提示词再观察。</p>
+<p><strong>同一段指令在十个 Agent 里各写一遍。</strong> 十份副本意味着十处不一致，改一处忘九处。</p>
+<p><strong>上下文组装靠调用顺序。</strong> 谁后调用谁后拼，顺序变了内容就变了，没有可复现的装配规则。</p>
+<p><strong>上下文无限膨胀。</strong> 工具返回几千 token、日志片段几万 token，塞满窗口以后模型既看不全任务目标，也看不全工具结果。</p>
+<p><strong>模型输出不稳定。</strong> 同一条指令，今天返回 JSON，明天返回一段带解释的自然语言，下游解析直接崩。</p>
+<p><strong>改完不知道有没有变好。</strong> 没有评测集，没有对照，改动只能靠感觉。</p>
+<p><strong>版本不可追溯。</strong> 一个任务跑了两小时，中间换了提示词版本，事后无法复现当时的行为。</p>
+
+<h2 id="sd-75-2-二-提示词注册与模板">二、提示词注册与模板</h2>
+
+<h3 id="sd-75-2-1-九类提示词">2.1 九类提示词</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类型</th><th scope="col">作用</th><th scope="col">谁调用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>System Prompt</td><td>定义角色、行为与约束</td><td>每次调用都在</td></tr>
+      <tr><td>Planning Prompt</td><td>任务规划与分解</td><td>规划阶段</td></tr>
+      <tr><td>Reasoning Prompt</td><td>分析与决策</td><td>推理阶段</td></tr>
+      <tr><td>Tool Prompt</td><td>工具选择与调用规范</td><td>有工具时</td></tr>
+      <tr><td>Reflection Prompt</td><td>结果校验与反思</td><td>评估阶段</td></tr>
+      <tr><td>RAG Prompt</td><td>基于检索知识生成答案</td><td>检索型任务</td></tr>
+      <tr><td>Memory Prompt</td><td>记忆提取与总结</td><td>记忆写入时</td></tr>
+      <tr><td>Evaluation Prompt</td><td>执行结果质量评估</td><td>评估阶段</td></tr>
+      <tr><td>Multi-Agent Prompt</td><td>协作与任务交接</td><td>多 Agent 场景</td></tr>
+  </tbody>
+</table>
+<p>分类不是为了好看，是为了路由。路由器按任务类型挑提示词，前提是提示词事先分好类；没分类就只能全塞进一个大模板，靠模型自己在里面分辨。</p>
+
+<h3 id="sd-75-2-2-注册数据模型">2.2 注册数据模型</h3>
+
+<pre><code class="language-json">{
+  "prompt_id": "ops_analysis",
+  "name": "运维分析提示词",
+  "agent_id": "ops_agent",
+  "version": "v1.2.0",
+  "type": "system",
+  "template": "你是一名{{ role }}，负责分析{{ task }}。",
+  "variables": ["role", "task"],
+  "model": "default",
+  "status": "published",
+  "tenant_id": "tenant_001"
+}</code></pre>
+<p>注册表是这一层的唯一事实源。它要能回答三个问题：现在线上用的是哪一版；这一版属于哪个 Agent、哪个租户；改了之后怎么回退。</p>
+<p><code>version</code> 用不可变版本号，历史版本只读不改。提示词一旦发布就不能原地修改——原地修改会让「昨天那次调用用的到底是什么」永远查不清。</p>
+
+<h3 id="sd-75-2-3-模板设计">2.3 模板设计</h3>
+
+<pre><code># Role
+你是一名{{ role }}。
+
+# Objective
+{{ task }}
+
+# Available Tools
+{{ tools }}
+
+# Knowledge
+{{ knowledge }}
+
+# Constraints
+{{ constraints }}
+
+# Output Format
+{{ output_schema }}</code></pre>
+<p>分区是模板设计的第一原则。角色、目标、工具、知识、约束、输出格式各占一段，不混在一段自然语言里。分区的直接好处是每一段可以被独立替换、独立度量——测「约束段有没有进上下文」比测「整段提示词对不对」容易得多。</p>
+<p>渲染用 Jinja2，但要关掉不该有的能力：模板是配置，不是代码。禁用任意函数调用、限制递归深度、在沙箱里渲染。不做这一步，一段被污染的模板就能读到环境变量甚至发起请求。</p>
+<p>租户级覆盖走单独的层：平台默认模板 → 租户覆盖 → Agent 覆盖，优先级从低到高。覆盖只能收窄，不能放宽——租户能改「加一句本租户专属的口径」，不能通过覆盖删掉平台级的安全约束。</p>
+
+<h2 id="sd-75-3-三-上下文工程与组装流水线">三、上下文工程与组装流水线</h2>
+
+<h3 id="sd-75-3-1-七类来源">3.1 七类来源</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">来源</th><th scope="col">内容</th><th scope="col">谁产出</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>系统指令</td><td>角色、行为与约束</td><td>提示词工程层</td></tr>
+      <tr><td>任务指令</td><td>当前目标与完成标准</td><td>推理引擎</td></tr>
+      <tr><td>工具定义</td><td>工具描述与参数 Schema</td><td>工具框架</td></tr>
+      <tr><td>检索知识</td><td>RAG 召回的片段</td><td>检索系统</td></tr>
+      <tr><td>记忆</td><td>长期记忆与历史经验</td><td>记忆系统</td></tr>
+      <tr><td>会话历史</td><td>当前会话的消息</td><td>会话存储</td></tr>
+      <tr><td>执行状态</td><td>已完成的步骤与工具结果</td><td>执行运行时</td></tr>
+  </tbody>
+</table>
+<p>七类来源里，工具定义、检索知识、记忆、会话历史、执行状态都属于<strong>数据</strong>，不是指令。它们进上下文时必须与系统指令分区，来源不同、信任等级不同，混在一段文本里模型就分不清哪句该听。</p>
+<p>提示词工程层只负责给记忆留预算位和分区，记忆内容本身由记忆系统决定；同理，工具 Schema 由工具框架产出，这里只做选择与裁剪。</p>
+
+<h3 id="sd-75-3-2-组装流水线">3.2 组装流水线</h3>
+
+<p>十步可以分成三段看：前两步决定「用哪套提示词」，中间四步决定「装什么、装多少」，最后四步决定「结果怎么验、怎么留痕」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">步</th><th scope="col">做什么</th><th scope="col">输入</th><th scope="col">输出</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>1 任务类型识别</td><td>判定这次是问答、规划还是执行</td><td>目标、用户输入</td><td>任务类型标签</td></tr>
+      <tr><td>2 模板选择</td><td>按类型与租户选提示词版本</td><td>任务类型、租户配置</td><td>模板与版本号</td></tr>
+      <tr><td>3 上下文收集</td><td>向各来源取内容</td><td>模板声明的槽位</td><td>候选上下文</td></tr>
+      <tr><td>4 相关性排序</td><td>给候选打分</td><td>任务类型、内容特征</td><td>排序后的候选</td></tr>
+      <tr><td>5 预算分配</td><td>切分窗口</td><td>窗口大小、输出预留</td><td>各部分配额</td></tr>
+      <tr><td>6 压缩裁剪</td><td>按优先级降级与丢弃</td><td>排序候选、配额</td><td>压缩后的内容</td></tr>
+      <tr><td>7 消息组装</td><td>拼成消息序列</td><td>模板、压缩内容</td><td>消息数组</td></tr>
+      <tr><td>8 模型调用</td><td>发出去</td><td>消息数组</td><td>原始响应</td></tr>
+      <tr><td>9 结构校验</td><td>形状校验与业务校验</td><td>原始响应</td><td>通过或失败</td></tr>
+      <tr><td>10 留痕</td><td>记录版本、用量与结果</td><td>全过程</td><td>执行记录</td></tr>
+  </tbody>
+</table>
+<p>第 2 步定下来的版本号要一路带到第 10 步，中间任何一步换版本，这次调用的记录就说不清了。</p>
+
+<h3 id="sd-75-3-3-六个模块">3.3 六个模块</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">模块</th><th scope="col">负责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Context Collector</td><td>收集历史消息、知识、记忆、工具结果</td></tr>
+      <tr><td>Context Ranker</td><td>按相关性、时效性、重要性排序</td></tr>
+      <tr><td>Context Compressor</td><td>摘要、去重、裁剪</td></tr>
+      <tr><td>Context Selector</td><td>按任务挑必要信息</td></tr>
+      <tr><td>Context Assembler</td><td>按消息角色与优先级组装</td></tr>
+      <tr><td>Token Counter</td><td>统计各部分 token 消耗</td></tr>
+  </tbody>
+</table>
+<p>排序和选择是两个模块，不是同一个。排序是给已经收进来的候选打分，选择是决定哪些候选根本不进来。只做排序不做选择，候选集一大，压缩环节就得替选择擦屁股，裁掉的东西是压缩器凭感觉挑的，不是按任务需要挑的。</p>
+<p>Token Counter 单独立一个模块，是因为它是预算的执行者。其他五个模块都在往上下文里加东西，只有它能回答「现在装了多少、还剩多少」。</p>
+
+<h3 id="sd-75-3-4-优先级与裁剪">3.4 优先级与裁剪</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-prompt-priority.svg" alt="上下文的七个优先级，以及先降级再丢弃的裁剪顺序" loading="lazy"><figcaption>上下文的七个优先级，以及先降级再丢弃的裁剪顺序</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">优先级</th><th scope="col">内容</th><th scope="col">裁剪策略</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>P0</td><td>系统指令、必要约束</td><td>保留，永不压缩</td></tr>
+      <tr><td>P1</td><td>当前任务、用户输入</td><td>优先保留</td></tr>
+      <tr><td>P2</td><td>当前任务执行状态</td><td>按需压缩</td></tr>
+      <tr><td>P3</td><td>工具调用结果</td><td>提取关键字段</td></tr>
+      <tr><td>P4</td><td>检索知识</td><td>按相关性裁剪</td></tr>
+      <tr><td>P5</td><td>历史会话</td><td>滑动窗口与摘要</td></tr>
+      <tr><td>P6</td><td>历史经验记忆</td><td>按相关性选择</td></tr>
+  </tbody>
+</table>
+<p>优先级不是固定的，按任务类型动态调整。问数量类的任务把 P4 提到前面，问历史类的任务把 P6 提到前面。但 P0 和 P1 永远在最上面——它们被挤掉，任务就跑偏了。</p>
+<p>裁剪顺序也有讲究：先降级再丢弃。P2 先压成结构化状态，P3 先提关键字段，P4 先留最相关的几条，都压不动了才轮到 P5、P6 被丢。丢的时候要有记录，被丢了什么、为什么丢，是后续归因的原料。</p>
+
+<h2 id="sd-75-4-四-token-预算与压缩">四、Token 预算与压缩</h2>
+
+<h3 id="sd-75-4-1-预算公式与一份-32k-的分配">4.1 预算公式与一份 32K 的分配</h3>
+
+<pre><code>可用输入 = 模型窗口 - 输出预留 - 安全冗余</code></pre>
+<p>32K 窗口的一份分配：</p>
+<table>
+  <thead>
+    <tr><th scope="col">部分</th><th scope="col">token</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>System Prompt</td><td>2000</td></tr>
+      <tr><td>Tool Schema</td><td>3000</td></tr>
+      <tr><td>RAG Knowledge</td><td>8000</td></tr>
+      <tr><td>Conversation History</td><td>6000</td></tr>
+      <tr><td>Memory / State</td><td>5000</td></tr>
+      <tr><td>User Input</td><td>2000</td></tr>
+      <tr><td>Output Reserve</td><td>6000</td></tr>
+      <tr><td>合计</td><td>32000</td></tr>
+  </tbody>
+</table>
+<p>输出预留不能省。压得太紧，模型写到一半被截断，产出半截 JSON——这种失败比多花一点 token 糟糕得多。</p>
+<p>安全冗余也不是形式。它给模型留出「读得懂但写得慢」的余量，也给中间件的意外膨胀留余地。</p>
+
+<h3 id="sd-75-4-2-按-agent-类型动态分配">4.2 按 Agent 类型动态分配</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">Agent 类型</th><th scope="col">预算主要投向</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>问答型</td><td>检索知识</td></tr>
+      <tr><td>问数型</td><td>数据库 Schema 与业务指标定义</td></tr>
+      <tr><td>代码型</td><td>代码上下文与项目结构</td></tr>
+      <tr><td>运维型</td><td>日志、指标与任务状态</td></tr>
+      <tr><td>客服型</td><td>会话历史、用户信息、知识库</td></tr>
+  </tbody>
+</table>
+<p>同一套预算比例套到所有 Agent 上，等于给每个场景都发了一份平均的钱。问数任务缺的是 Schema 说明，不是会话历史；把会话历史从 6000 挪到 Schema 上，效果差别比换模型大。</p>
+<p>分配比例要能从数据反推：先看每类 Agent 的实际 token 分布，再定预算，不要拍脑袋。</p>
+
+<h3 id="sd-75-4-3-八种压缩策略">4.3 八种压缩策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">怎么做</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Sliding Window</td><td>保留最近 N 轮消息</td></tr>
+      <tr><td>Summary</td><td>历史对话压成摘要</td></tr>
+      <tr><td>Semantic Compression</td><td>只留语义相关内容</td></tr>
+      <tr><td>Tool Result Truncation</td><td>裁剪工具返回结果</td></tr>
+      <tr><td>Deduplication</td><td>去重</td></tr>
+      <tr><td>Top-K Selection</td><td>只留最相关的知识</td></tr>
+      <tr><td>Hierarchical Summary</td><td>分层摘要</td></tr>
+      <tr><td>On-demand Retrieval</td><td>按需检索，不全量注入</td></tr>
+  </tbody>
+</table>
+<p>八种策略里，On-demand Retrieval 的收益最大而用得最少。它的思路是反过来：不预先塞满上下文，而是让模型在需要时自己去取。工具描述里放一个「检索更多背景」的入口，模型判断需要时再调用。</p>
+<p>这样做的代价是模型可能不取。所以要配一个兜底：前几轮把最可能需要的一小块先放进去，模型再决定要不要扩。</p>
+<p>压缩的边界有一条硬规则：<strong>压缩不能改变事实。</strong> 摘要把「端口从 8080 改成 9090」压成「端口有调整」，看起来省了 token，实际上把关键事实丢了。数值、实体名、标识符要原样保留。</p>
+
+<h2 id="sd-75-5-五-prompt-路由与多模型适配">五、Prompt 路由与多模型适配</h2>
+
+<h3 id="sd-75-5-1-路由判据与顺序">5.1 路由判据与顺序</h3>
+
+<p>判据有六个：Agent 类型、任务类型、模型能力、租户配置、版本与灰度、任务复杂度。</p>
+<p>顺序是：先看 Agent 与任务类型（确定性，最便宜），再看租户配置（确定），然后是模型能力，最后才是灰度比例与复杂度。越靠后的判据越贵、越不确定。</p>
+<p>复杂度这一条要慎用。让模型判断「这个任务复杂不复杂」，要多调一次模型，而且判错的代价是选错提示词。多数场景用步数预估、检索命中数这类已有信号就够了。</p>
+
+<h3 id="sd-75-5-2-多模型适配">5.2 多模型适配</h3>
+
+<p>不同模型的差异集中在六个地方：消息格式、工具调用协议、结构化输出支持、上下文窗口大小、指令遵循能力、分词器。</p>
+<p>这六项差异意味着同一套提示词换模型可能直接坏掉。工具调用协议不同，模型输出的调用格式就不同；上下文窗口不同，同一份上下文在一个模型里塞得下、在另一个里塞不下。</p>
+<p>解决办法是 Model Adapter：把差异收在一个适配层，业务层只写一套提示词与一套工具定义。适配层做四件事——消息格式转换、工具协议转换、结构化输出兜底、按模型改写窗口相关参数。</p>
+<p>适配层要薄。它一旦开始长业务逻辑，就变成了第二个业务层，每加一个模型就要改两处。</p>
+
+<h2 id="sd-75-6-六-结构化输出">六、结构化输出</h2>
+
+<h3 id="sd-75-6-1-四步流水线">6.1 四步流水线</h3>
+
+<pre><code>模型生成 → 结构化输出 → JSON Schema 校验 → 业务模型校验
+                                  ├── 通过 → 下游执行
+                                  └── 失败 → 修复重试（有限次）→ 明确异常</code></pre>
+<p>第一层是形状校验：字段有没有、类型对不对。这一层用 JSON Schema 表达，最便宜。</p>
+<p>第二层是业务校验：取值范围、字段之间的约束、枚举合法。用 Pydantic 这类工具表达，比手写判断可靠。</p>
+<p>修正是有限次的。格式错了让模型自己改一次通常能救回来，连着错三次说明任务本身有问题，继续重试只是烧钱。</p>
+
+<h3 id="sd-75-6-2-输出模型">6.2 输出模型</h3>
+
+<pre><code class="language-python">class AnalysisResult(BaseModel):
+    conclusion: str
+    evidence: list[str]
+    confidence: float = Field(ge=0, le=1)
+    recommendations: list[str]</code></pre>
+
+<h3 id="sd-75-6-3-格式正确不等于内容正确">6.3 格式正确不等于内容正确</h3>
+
+<p>这一条要单独说，因为它是最容易被忽略的。</p>
+<p>Schema 校验通过，只说明模型返回的东西形状对。<code>conclusion</code> 字段里写的是错的原因，<code>evidence</code> 字段里列的是编造的日志行，校验一样通过。</p>
+<p>所以结构化输出之后必须有独立的业务质量评估，评估的是内容不是形状。把两件事混在一个校验里，结果就是「格式全对但结论全错」的任务被判定为成功。</p>
+
+<h2 id="sd-75-7-七-版本管理与灰度">七、版本管理与灰度</h2>
+
+<h3 id="sd-75-7-1-版本生命周期">7.1 版本生命周期</h3>
+
+<pre><code>草稿 → 离线评估 → 评审 → 灰度 → 正式 → 监控
+                              └── 回归 → 回滚</code></pre>
+<p>草稿阶段可以随便改；进入离线评估之后，版本内容就冻结了，改动要开新版本。</p>
+
+<h3 id="sd-75-7-2-不可变版本与执行期固定">7.2 不可变版本与执行期固定</h3>
+
+<p>三条规则：提示词版本一旦发布不可变；开发、测试、生产环境的版本互相隔离；<strong>任务执行期间固定版本</strong>。</p>
+<p>最后一条最容易漏。一个任务跑两小时，中间提示词版本切换了，这次任务前后两段用的不是同一套指令，出了问题没人说得清是哪一段的行为。做法是任务开始时把版本号写进任务上下文，整条链路都用这一个版本号。</p>
+
+<h3 id="sd-75-7-3-灰度">7.3 灰度</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-prompt-version.svg" alt="提示词版本的生命周期、灰度对照与三条硬规则" loading="lazy"><figcaption>提示词版本的生命周期、灰度对照与三条硬规则</figcaption></figure>
+<pre><code>              Prompt Router
+                    │
+          ┌─────────┴─────────┐
+          ↓                   ↓
+      Version A           Version B
+        90%                 10%
+          ↓                   ↓
+          └─────────┬─────────┘
+                    ↓
+               Evaluation</code></pre>
+<p>灰度不是「放 10% 流量看看」，是「新旧版本在同一批请求上对照」。两版要拿到可比的任务，成功率、准确率、成本、延迟四项一起看。</p>
+<p>只看准确率会漏掉成本问题：新版准确率高了 2%，token 涨了 40%，整体是亏的。</p>
+<p>灰度期要预设回滚条件。事先说好「成功率低于旧版 1 个百分点就回滚」，比事后争论要不要回滚高效。</p>
+
+<h2 id="sd-75-8-八-评估体系">八、评估体系</h2>
+
+<h3 id="sd-75-8-1-十个指标">8.1 十个指标</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Accuracy</td><td>任务结果准确率</td></tr>
+      <tr><td>Task Success Rate</td><td>任务完成率</td></tr>
+      <tr><td>Instruction Following</td><td>指令遵循率</td></tr>
+      <tr><td>Format Compliance</td><td>输出格式合规率</td></tr>
+      <tr><td>Faithfulness</td><td>回答与证据的一致性</td></tr>
+      <tr><td>Tool Selection Accuracy</td><td>工具选择准确率</td></tr>
+      <tr><td>Token Usage</td><td>token 消耗</td></tr>
+      <tr><td>Latency</td><td>模型响应延迟</td></tr>
+      <tr><td>Cost</td><td>单任务调用成本</td></tr>
+      <tr><td>Regression Rate</td><td>版本回退比例</td></tr>
+  </tbody>
+</table>
+<p>前六个测质量，后三个测成本，最后一个测稳定性。Format Compliance 单独列出来，因为它最容易达标也最容易骗人——它只说明格式对。</p>
+
+<h3 id="sd-75-8-2-四种评估方式">8.2 四种评估方式</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>规则校验</td><td>格式、字段、规则</td></tr>
+      <tr><td>标准答案比对</td><td>有标准答案的任务</td></tr>
+      <tr><td>模型评判</td><td>开放式回答质量</td></tr>
+      <tr><td>人工评估</td><td>专业性与复杂业务判断</td></tr>
+  </tbody>
+</table>
+<p>模型评判的结果需要用人工标注的样本校准。没有校准的模型评判，分数只能当相对趋势看，不能当绝对质量。</p>
+<p>顺序上从便宜的往贵的走：规则能判的先判，剩下的才交给模型判，模型还判不准的才给人看。评估集要跟真实任务分布一致，评估集偏了，后面所有结论都偏。</p>
+
+<h3 id="sd-75-8-3-评估数据集怎么建">8.3 评估数据集怎么建</h3>
+
+<p>三类来源：线上真实任务采样（占比最高，但要脱敏与过滤）、人工构造的边界用例（覆盖已知失败模式）、回归用例（历史 bug 固化下来，防止再犯）。</p>
+<p>每条用例要有：输入、期望目标、判定标准、允许的路径范围。</p>
+<p><strong>不要要求每次走完全相同的步骤。</strong> 推理路径本来就可以变，评估要盯目标达成与过程合理性，而不是步骤序列逐字匹配。唯一该逐字匹配的是格式与关键约束。</p>
+
+<h2 id="sd-75-9-九-失败归因与持续优化">九、失败归因与持续优化</h2>
+
+<h3 id="sd-75-9-1-五类失败原因">9.1 五类失败原因</h3>
+
+<pre><code>线上任务 → 追踪与反馈 → 失败样本 → 失败原因分类
+    ├── 提示词问题：指令缺失、约束冲突、表述歧义
+    ├── 上下文问题：该给的信息没给、给多了挤掉重点
+    ├── 检索问题：召回不到、召回了但不相关
+    ├── 工具问题：工具选错、参数错、返回值不可用
+    └── 模型问题：能力不足、能力波动</code></pre>
+<p><strong>不能把所有失败都归因于提示词。</strong> 线上失败里有多少是提示词的问题，取决于其他四类各修到什么程度。检索召回率只有 40% 的时候，改提示词再怎么改都是在噪声里找信号。</p>
+<p>归因要靠证据而不是印象：同一个失败样本，看上下文里有没有该给的信息，看召回结果里有没有正确片段，看工具调用参数对不对。五个都查一遍，才知道该改哪一层。</p>
+
+<h3 id="sd-75-9-2-优化闭环">9.2 优化闭环</h3>
+
+<pre><code>候选提示词 → 离线回归评估 → 人工审核 → 灰度发布 → 线上验证</code></pre>
+<p>候选提示词从失败样本里生成，但生成不等于采纳。离线回归要跑全集：新版本在解决旧问题的同时，不能在原来正确的任务上退步。</p>
+<p>人工审核看两件事：改动的意图是不是对，以及有没有引入与现有约束冲突的表述。</p>
+
+<h2 id="sd-75-10-十-缓存设计">十、缓存设计</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">缓存</th><th scope="col">缓存什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Template Cache</td><td>编译后的模板</td></tr>
+      <tr><td>Configuration Cache</td><td>提示词配置与版本</td></tr>
+      <tr><td>Context Cache</td><td>可复用的上下文片段</td></tr>
+      <tr><td>Prefix Cache</td><td>模型支持的稳定提示词前缀</td></tr>
+      <tr><td>Response Cache</td><td>满足条件的重复请求结果</td></tr>
+  </tbody>
+</table>
+<p>五种缓存的失效条件各不相同。模板缓存跟模板内容绑定，配置缓存跟版本绑定，上下文缓存跟检索结果绑定，前缀缓存跟模型和前缀内容绑定。</p>
+<p><strong>缓存键必须包含租户、提示词版本、模型版本和上下文标识。</strong> 少一个维度就是串味：少了租户，A 租户可能拿到 B 租户的上下文；少了版本，改了提示词还在用旧缓存；少了模型，换了模型还在按旧模型的缓存命中。</p>
+<p>Prefix Cache 有个前提：前缀要稳定。系统提示放在最前面且逐轮不变，缓存才命中得上。如果每轮都在系统提示里插一个时间戳，前缀缓存直接失效。</p>
+<p>Response Cache 只适合无副作用的重复请求，而且要给一个短有效期。缓存时间一长，同一个问题用户拿到的是几分钟前的旧答案。</p>
+
+<h2 id="sd-75-11-十一-数据模型与工程化">十一、数据模型与工程化</h2>
+
+<h3 id="sd-75-11-1-六张表">11.1 六张表</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">关键字段</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>prompt_registry</td><td>id、name、agent_id、tenant_id</td></tr>
+      <tr><td>prompt_version</td><td>version、template、status、created_at</td></tr>
+      <tr><td>prompt_variable</td><td>name、type、required、default</td></tr>
+      <tr><td>prompt_release</td><td>version_id、environment、traffic_ratio</td></tr>
+      <tr><td>prompt_evaluation</td><td>version_id、dataset_id、score</td></tr>
+      <tr><td>prompt_execution</td><td>trace_id、version_id、tokens、latency</td></tr>
+  </tbody>
+</table>
+<p>六张表分成三组：registry 与 variable 是元数据，version 与 release 是发布，evaluation 与 execution 是度量。发布表与版本表分开，是因为同一个版本可以在不同环境有不同发布比例。</p>
+
+<h3 id="sd-75-11-2-工程化清单">11.2 工程化清单</h3>
+
+<ul>
+<li>提示词模板标准化与组件化</li>
+<li>提示词动态加载与版本固定</li>
+<li>多模型适配与路由</li>
+<li>上下文动态组装与压缩</li>
+<li>token 预算与调用成本控制</li>
+<li>结构化输出与结果校验</li>
+<li>版本灰度与快速回滚</li>
+<li>评估数据集与自动化回归</li>
+<li>外部上下文与系统指令隔离</li>
+<li>全链路调用追踪</li>
+</ul>
+
+<h2 id="sd-75-12-十二-边界-案例与技术选型">十二、边界、案例与技术选型</h2>
+
+<h3 id="sd-75-12-1-四处边界">12.1 四处边界</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">部件</th><th scope="col">负责</th><th scope="col">不负责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>提示词工程</td><td>上下文构建与装配、预算、模板、版本</td><td>记忆的存取与召回</td></tr>
+      <tr><td>记忆系统</td><td>记忆的抽取、存储、检索、遗忘</td><td>决定装多少进上下文</td></tr>
+      <tr><td>执行运行时</td><td>任务调度、状态、恢复</td><td>提示词长什么样</td></tr>
+      <tr><td>模型网关</td><td>模型路由、调用治理</td><td>提示词的业务语义</td></tr>
+  </tbody>
+</table>
+<p>这四条边界是这一层能不能独立演进的关键。提示词工程层越界去实现检索，检索那边的优化就绕不开它；记忆系统越界去决定预算，装配的可复现性就没了。</p>
+
+<h3 id="sd-75-12-2-一个运维-agent-的上下文组装">12.2 一个运维 Agent 的上下文组装</h3>
+
+<p>用户输入：「分析最近 30 分钟订单服务响应延迟升高的原因。」</p>
+<table>
+  <thead>
+    <tr><th scope="col">分区</th><th scope="col">装了什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>系统指令</td><td>角色为运维分析专家、目标定位异常原因、约束只依据观测证据</td></tr>
+      <tr><td>任务上下文</td><td>服务名 order-service、时间范围三十分钟、分析目标响应延迟升高</td></tr>
+      <tr><td>知识上下文</td><td>服务架构文档、历史故障案例、服务依赖关系</td></tr>
+      <tr><td>工具上下文</td><td>查日志、查指标、查拓扑三个工具的定义</td></tr>
+      <tr><td>执行上下文</td><td>已查到的指标、日志聚类结果、当前进度</td></tr>
+      <tr><td>输出结构</td><td>异常现象、证据、可能原因、建议措施</td></tr>
+  </tbody>
+</table>
+<p>六段各管一件事，装配器按优先级填进预算。日志原文不进上下文，只进执行上下文里的聚类结果与引用。</p>
+
+<h3 id="sd-75-12-3-技术选型">12.3 技术选型</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">模块</th><th scope="col">方案</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>服务框架</td><td>Python / FastAPI</td></tr>
+      <tr><td>模板引擎</td><td>Jinja2，禁用任意执行</td></tr>
+      <tr><td>结构校验</td><td>JSON Schema 加 Pydantic</td></tr>
+      <tr><td>编排</td><td>自研或 LangChain</td></tr>
+      <tr><td>存储</td><td>PostgreSQL</td></tr>
+      <tr><td>缓存</td><td>Redis</td></tr>
+      <tr><td>token 统计</td><td>tiktoken 或模型自带分词器</td></tr>
+      <tr><td>评估</td><td>自研评估引擎或 Ragas</td></tr>
+      <tr><td>可观测</td><td>OpenTelemetry、Langfuse</td></tr>
+      <tr><td>分析</td><td>列式存储</td></tr>
+  </tbody>
+</table>
+<p>编排层框架能省的是胶水代码，省不了的是预算怎么分、模板怎么版本化、评估怎么做——这三件事只能自己定。用框架做管道，用自己的服务做策略。</p>
+
+<h2 id="sd-75-13-小结">小结</h2>
+
+<p>提示词工程的完整链路是：任务识别 → 模板选择 → 上下文收集 → 排序 → 预算分配 → 压缩裁剪 → 消息组装 → 模型调用 → 结构校验 → 留痕。十个环节各管一段，任何一环被绕过，装配结果就没法复现。</p>
+<p>九条原则压住这一层：提示词、模板、上下文三件事分开管，模板分区且不可变，渲染放在沙箱里，租户覆盖只能收窄，上下文按优先级先降级再丢弃，压缩不能改事实，版本在任务执行期固定，评估集跟真实分布一致，失败归因要查五类而不是只查提示词。</p>
+<p>最后一条最容易省事，也最容易误判。把所有失败都归给提示词，改到第三十版还在原地打转——因为真正的问题在召回率、在工具返回值、在模型能力上。归因这一步做扎实，前面的每一版改动才算数。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-75-1-一-提示词工程的全景-把提示词从代码里搬出来">一、提示词工程的全景：把提示词从代码里搬出来</a><a class="reading-toc-link level-3" href="#sd-75-1-1-三个概念先分清">1.1 三个概念先分清</a><a class="reading-toc-link level-3" href="#sd-75-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-75-1-3-一次调用的完整链路">1.3 一次调用的完整链路</a><a class="reading-toc-link level-3" href="#sd-75-1-4-这套平台要解决的七个问题">1.4 这套平台要解决的七个问题</a><a class="reading-toc-link level-2" href="#sd-75-2-二-提示词注册与模板">二、提示词注册与模板</a><a class="reading-toc-link level-3" href="#sd-75-2-1-九类提示词">2.1 九类提示词</a><a class="reading-toc-link level-3" href="#sd-75-2-2-注册数据模型">2.2 注册数据模型</a><a class="reading-toc-link level-3" href="#sd-75-2-3-模板设计">2.3 模板设计</a><a class="reading-toc-link level-2" href="#sd-75-3-三-上下文工程与组装流水线">三、上下文工程与组装流水线</a><a class="reading-toc-link level-3" href="#sd-75-3-1-七类来源">3.1 七类来源</a><a class="reading-toc-link level-3" href="#sd-75-3-2-组装流水线">3.2 组装流水线</a><a class="reading-toc-link level-3" href="#sd-75-3-3-六个模块">3.3 六个模块</a><a class="reading-toc-link level-3" href="#sd-75-3-4-优先级与裁剪">3.4 优先级与裁剪</a><a class="reading-toc-link level-2" href="#sd-75-4-四-token-预算与压缩">四、Token 预算与压缩</a><a class="reading-toc-link level-3" href="#sd-75-4-1-预算公式与一份-32k-的分配">4.1 预算公式与一份 32K 的分配</a><a class="reading-toc-link level-3" href="#sd-75-4-2-按-agent-类型动态分配">4.2 按 Agent 类型动态分配</a><a class="reading-toc-link level-3" href="#sd-75-4-3-八种压缩策略">4.3 八种压缩策略</a><a class="reading-toc-link level-2" href="#sd-75-5-五-prompt-路由与多模型适配">五、Prompt 路由与多模型适配</a><a class="reading-toc-link level-3" href="#sd-75-5-1-路由判据与顺序">5.1 路由判据与顺序</a><a class="reading-toc-link level-3" href="#sd-75-5-2-多模型适配">5.2 多模型适配</a><a class="reading-toc-link level-2" href="#sd-75-6-六-结构化输出">六、结构化输出</a><a class="reading-toc-link level-3" href="#sd-75-6-1-四步流水线">6.1 四步流水线</a><a class="reading-toc-link level-3" href="#sd-75-6-2-输出模型">6.2 输出模型</a><a class="reading-toc-link level-3" href="#sd-75-6-3-格式正确不等于内容正确">6.3 格式正确不等于内容正确</a><a class="reading-toc-link level-2" href="#sd-75-7-七-版本管理与灰度">七、版本管理与灰度</a><a class="reading-toc-link level-3" href="#sd-75-7-1-版本生命周期">7.1 版本生命周期</a><a class="reading-toc-link level-3" href="#sd-75-7-2-不可变版本与执行期固定">7.2 不可变版本与执行期固定</a><a class="reading-toc-link level-3" href="#sd-75-7-3-灰度">7.3 灰度</a><a class="reading-toc-link level-2" href="#sd-75-8-八-评估体系">八、评估体系</a><a class="reading-toc-link level-3" href="#sd-75-8-1-十个指标">8.1 十个指标</a><a class="reading-toc-link level-3" href="#sd-75-8-2-四种评估方式">8.2 四种评估方式</a><a class="reading-toc-link level-3" href="#sd-75-8-3-评估数据集怎么建">8.3 评估数据集怎么建</a><a class="reading-toc-link level-2" href="#sd-75-9-九-失败归因与持续优化">九、失败归因与持续优化</a><a class="reading-toc-link level-3" href="#sd-75-9-1-五类失败原因">9.1 五类失败原因</a><a class="reading-toc-link level-3" href="#sd-75-9-2-优化闭环">9.2 优化闭环</a><a class="reading-toc-link level-2" href="#sd-75-10-十-缓存设计">十、缓存设计</a><a class="reading-toc-link level-2" href="#sd-75-11-十一-数据模型与工程化">十一、数据模型与工程化</a><a class="reading-toc-link level-3" href="#sd-75-11-1-六张表">11.1 六张表</a><a class="reading-toc-link level-3" href="#sd-75-11-2-工程化清单">11.2 工程化清单</a><a class="reading-toc-link level-2" href="#sd-75-12-十二-边界-案例与技术选型">十二、边界、案例与技术选型</a><a class="reading-toc-link level-3" href="#sd-75-12-1-四处边界">12.1 四处边界</a><a class="reading-toc-link level-3" href="#sd-75-12-2-一个运维-agent-的上下文组装">12.2 一个运维 Agent 的上下文组装</a><a class="reading-toc-link level-3" href="#sd-75-12-3-技术选型">12.3 技术选型</a><a class="reading-toc-link level-2" href="#sd-75-13-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-74-agent-gateway/"><small>← 上一篇</small><span>Agent 的网关服务</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
