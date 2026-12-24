@@ -89,7 +89,7 @@ node scripts/verify-articles.cjs
 node scripts/verify-links.cjs
 ```
 
-浏览器检查（第 01 篇问数 Agent）：起预览服务后跑 `scripts/agent-design/verify-article-01.js`，`failures` 与 `errors` 均为空即通过——16 张插图全部加载、2 张 Mermaid 全部绘出、目录条数与正文标题一致、1440px 与 390px 无横向溢出。
+浏览器检查（第 01、02 篇）：起预览服务后跑 `scripts/agent-design/verify-articles-browser.js`，`failures` 与 `errors` 均为空即通过——第 01 篇 16 张插图、第 02 篇 11 张插图全部加载，Mermaid 全部绘出，目录条数与正文标题一致，1440px 与 390px 无横向溢出。
 
 ## 术语与语言口径
 
