@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 344 篇文章、12 个专题：智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、DeepSeek Harness 源码手记（23）、企智搭 · 管理中枢产品设计手记（22）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、软件系统设计手记（79）、系统设计实战手记（25）。
+这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 345 篇文章、12 个专题：智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、DeepSeek Harness 源码手记（23）、企智搭 · 管理中枢产品设计手记（22）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、软件系统设计手记（80）、系统设计实战手记（25）。
 
 本仓库不包含 Hexo 源文和构建配置，不要在这里运行生成命令或引入应用依赖。Markdown、模板和 `_config.yml` 位于独立的 Hexo 源仓库；这里的 HTML、CSS、JavaScript 与资源是可部署产物，并包含已同步的页面定制。
 
@@ -15,7 +15,7 @@
 - `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）；「智能系统运维产品设计手记」的源稿在 `docs/observable-ops-source/`，写作规范与生成流水线见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md) 与 [observable-ops-series.md](docs/observable-ops-series.md)。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本；`scripts/about/` 是「关于我」页的生成器（`data.cjs` 存文案、`shell.html` 存页面外壳、`build.cjs` 组装），`scripts/lib/` 放各专题共用的图示渲染与几何体检。四个受保护专题（`ai-agent`、`agent-design`、`system-design`、`system-design-practice`）的门禁由 `scripts/protected-gate.cjs` 统一注入：专题页整页隐藏、归档页按分区隐藏；站内其它地方的受保护入口——首页专题卡、每页右上角的博客面板、专题页的「探索其他专题」、「关于我」页的专题链接——点击都先弹密码框而不是直接进入，解锁状态只存在当前标签页。改了密码用 `node scripts/set-protected-password.cjs <专题目录名> <新密码>`，它会自动升资源版本号并重刷门禁页，浏览器不会继续用旧配置。
 
 `scripts/series-catalog.cjs` 是十二个专题名称与顺序的唯一事实源。
-- `search.xml`：344 条搜索索引；`atom.xml`：344 条 Atom 订阅；`CNAME`：自定义域名；`_redirects`：专题重排前的旧 URL 跳转表（GitHub Pages 不解析它，真正兜底的是各旧路径下的静态跳转页）。
+- `search.xml`：345 条搜索索引；`atom.xml`：345 条 Atom 订阅；`CNAME`：自定义域名；`_redirects`：专题重排前的旧 URL 跳转表（GitHub Pages 不解析它，真正兜底的是各旧路径下的静态跳转页）。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
 
@@ -46,7 +46,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 node scripts/sync-series-order.cjs         # 按专题清单重排全站四处界面（博客面板、探索其他专题、首页专题卡、归档页）
 
 # 正文基准
-node scripts/verify-articles.cjs           # 344 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 345 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
 node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话；关于我页的十二个专题链接与名称
 node scripts/about/build.cjs               # 生成「关于我」页面
@@ -124,11 +124,11 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 
 | 脚本 | 通过标准 |
 | --- | --- |
-| `verify-articles.cjs` | 输出 `344 exact article-body hashes and modern shells verified` |
+| `verify-articles.cjs` | 输出 `345 exact article-body hashes and modern shells verified` |
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
 | `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致；关于我页的十二个专题链接与名称也对得上」：首页项目卡与「关于我」实践清单逐条对齐，关于我页覆盖十二个专题且名称与 `series-catalog.cjs` 一致 |
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与独立成篇全部通过」；正文不得出现跨章节引用或同系列篇目链接；front matter 里 slug / section 与篇目表不一致只提醒 |
-| `system-design/check.cjs` | 输出「软件系统设计手记：79 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
+| `system-design/check.cjs` | 输出「软件系统设计手记：80 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
 | `system-design-practice/check.cjs` | 输出「25 篇，两类文体与独立成篇检查全部通过」：方法论与独立系统设计各守六段结构，图示、篇幅、锚点、目录与页面外壳完整，不允许跨篇引用或同系列篇目链接；图示不设固定数量 |
 | `system-design-practice/audit-prose.cjs` | AI 味、同篇重复、跨篇重复、段首同构全为 0 |
@@ -179,7 +179,7 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/observable-security-series.md`：智能安全运营产品设计手记三十一篇的篇目结构、四段推演链、生成流水线与去 AI 味规范。
 - `docs/agent-design-series.md`：AI 智能体系统设计手记十八篇系列的五组分篇与四段推演链、生成流水线与术语口径；去 AI 味词汇表与格式规范见 `docs/agent-design-writing-spec.md`。
 - `docs/digital-partner-series.md`：「企智搭 · 数字伙伴产品设计手记」三十三篇系列的定位、篇目结构、生成流水线与术语口径。
-- `docs/system-design-series.md`：「软件系统设计手记」七十九篇十一组的分组结构、编号换算与生成流水线；另有 [总纲](docs/system-design-outline.md) 与 [传统轴/AI 轴对照表](docs/system-design-ai-parallel.md)。
+- `docs/system-design-series.md`：「软件系统设计手记」八十篇十一组的分组结构、编号换算与生成流水线；另有 [总纲](docs/system-design-outline.md) 与 [传统轴/AI 轴对照表](docs/system-design-ai-parallel.md)。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的两类文体（三篇方法论 + 二十二篇独立系统设计）、五个主题分组与生成流水线；写作规范见 `docs/system-design-practice-writing-spec.md`。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。
