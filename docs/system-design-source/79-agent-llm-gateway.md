@@ -53,7 +53,7 @@ slug: agent-llm-gateway
 
 ### 1.3 一次调用的链路
 
-![模型网关的一次调用链路：认证、限流、预算、路由、适配、执行、结算七段](figs/agent-os-llm-gateway-pipeline.svg)
+![模型网关的一次调用链路：十步与各自的失败语义](figs/agent-os-llm-gateway-pipeline.svg)
 
 链路十步：解析请求 → 认证调用方 → 匹配租户与策略 → 限流与配额检查 → Token 预算预检 → 路由选模型 → 适配与执行 → 响应归一 → 用量与成本结算 → 返回并记账。
 
@@ -92,7 +92,7 @@ class LLMRequest(BaseModel):
     timeout: int = 60
 ```
 
-九个字段里只有 messages 是必填的。`model` 省略时表示「你来选」，这是网关最有价值的用法：上层写 `model: "auto"`，底下换了模型、换了厂商，上层一行代码不用动。
+十个字段里只有 messages 是必填的。`model` 省略时表示「你来选」，这是网关最有价值的用法：上层写 `model: "auto"`，底下换了模型、换了厂商，上层一行代码不用动。
 
 `routing_policy` 是策略名而不是参数值。上层传 `"balanced"`，具体「质量权重 0.4、成本权重 0.2」这些是平台侧的配置。**把权重暴露给调用方，等于把成本失控的风险散出去了。**
 
