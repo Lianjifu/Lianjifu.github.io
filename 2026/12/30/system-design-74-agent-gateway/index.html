@@ -239,7 +239,7 @@
 <figure class="sd-figure"><img src="/images/system-design/agent-os-gateway-layers.svg" alt="Agent 网关的分层：接入层、网关层、运行时层与能力层四段主结构，以及横切每层的治理与可观测" loading="lazy"><figcaption>Agent 网关的分层：接入层、网关层、运行时层与能力层四段主结构，以及横切每层的治理与可观测</figcaption></figure>
 <p>自上而下四段。</p>
 <p>接入层是各种客户端：Web、App、开放 API、IM 机器人、SDK。它只管协议和形态，不参与治理。</p>
-<p>网关层是本篇的主体，内部八个模块各管一段：协议适配把 HTTP、WebSocket、SSE、Webhook 统一成内部请求；身份认证认出调用方与租户；访问控制判定这个主体能不能调这个 Agent；限流与配额管流量和预算；Agent 路由挑执行者；会话管理管会话标识与生命周期；请求治理管校验、幂等、熔断与灰度；任务与流式接入管同步、流式与异步三种交付方式。</p>
+<p>网关层是本篇的主体，内部八个模块各管一段：协议适配把 HTTP、WebSocket、SSE、Webhook 统一成内部请求；身份认证认出调用方与租户；访问控制判定这个主体能不能调这个 Agent；限流与配额管流量和预算；Agent 路由挑执行者；会话管理管会话标识与生命周期；请求治理管校验、幂等与熔断；任务与流式接入管同步、流式与异步三种交付方式。</p>
 <p>运行时层往下是 Agent Runtime 与 LLM Gateway。能力层是真正干活的东西：推理引擎、工具框架、记忆与知识、多智能体协作。</p>
 <p>右边那条竖带是治理与可观测，横切每层：审计、指标、追踪、成本归因。</p>
 
@@ -285,7 +285,7 @@
   "target_agent": "ops_agent",
   "session_id": "s-2026-12-30-8",
   "scopes": ["log:read", "metric:read"],
-  "quota": { "rpm": 600, "tpm": 200000, "max_concurrency": 20 },
+  "quota": { "rpm": 600, "tpm": 200000, "max_inflight": 20, "max_task_seconds": 300 },
   "budget": { "daily_cost_limit": 50.0, "spent_today": 12.4 },
   "trace_id": "trace_9c21"
 }</code></pre>
@@ -307,7 +307,7 @@
 <p>有效权限是四个范围的交集：</p>
 <pre><code>有效权限 = 用户授权范围 ∩ 租户策略范围 ∩ Agent 能力范围 ∩ 本次任务授权范围</code></pre>
 <p>取交集而不是取并集，理由很直接：任何一个维度不允许，操作就不允许。取并集意味着一处放宽就全部放开，这正是权限失控的常见起点。</p>
-<p>网关算的是前两项与 Agent 能力范围——这些在请求进来时就是确定的。第四项「本次任务授权范围」要等运行时才知道具体动作，所以运行时必须再判一次。网关的判定是必要的过滤，不是充分的授权。</p>
+<p>网关算的是前两项与 Agent 能力范围——这些在请求进来时就是确定的。第四项「本次任务授权范围」要等运行时才知道具体动作，由治理控制面的策略引擎给出，执行入口再复验一次。网关的判定是必要的过滤，不是充分的授权。</p>
 
 <h2 id="sd-74-3-三-限流与配额">三、限流与配额</h2>
 
@@ -321,7 +321,7 @@
       <tr><td>QPS</td><td>每秒请求数</td><td>瞬时压垮后端</td></tr>
       <tr><td>RPM</td><td>每分钟请求数</td><td>单租户刷量</td></tr>
       <tr><td>TPM</td><td>每分钟 token 消耗</td><td>成本失控</td></tr>
-      <tr><td>并发数</td><td>同时运行的任务数</td><td>排队变长、超时变多</td></tr>
+      <tr><td>在途请求数</td><td>同时在网关里、尚未提交完成的请求数</td><td>后端被压垮、排队变长</td></tr>
       <tr><td>日预算</td><td>每日费用上限</td><td>账单超支</td></tr>
       <tr><td>任务超时</td><td>单任务最长执行时间</td><td>资源被长任务占住</td></tr>
   </tbody>
@@ -330,7 +330,7 @@
 
 <h3 id="sd-74-3-2-分层限流的顺序">3.2 分层限流的顺序</h3>
 
-<pre><code>全局限流 → 租户限流 → 用户限流 → Agent 并发 → Token 预算 → 放行</code></pre>
+<pre><code>全局限流 → 租户限流 → 用户限流 → Agent 在途请求数 → Token 预算 → 放行</code></pre>
 <p>顺序不能换。全局限流在最外层，它保护的是整个平台；租户、用户逐层收窄；Agent 并发限流保护的是单个执行者；Token 预算在最里面，因为它需要等请求内容确定后才能算。</p>
 <p>反过来的后果很具体：先查 Token 预算再查全局限流，意味着一次压测会让每个请求都去算一遍 token，成本最高的时候恰好是系统最忙的时候。</p>
 
@@ -338,7 +338,7 @@
 
 <p>Token 用量在请求进来时是未知的，只能预估。</p>
 <pre><code class="language-python">async def reserve_budget(ctx, request):
-    estimate = estimate_tokens(request)          # 按提示长度与工具描述估算
+    estimate = estimate_tokens(request)          # 首轮提示 + 预估工具轮次 × 平均工具描述 + 输出预留
     reserved = await quota.reserve(              # 原子预占
         tenant=ctx.tenant_id,
         agent=ctx.target_agent,
@@ -348,14 +348,15 @@
     if not reserved:
         raise BudgetExceeded(tenant=ctx.tenant_id, limit=ctx.quota.tpm)
     return reserved.token</code></pre>
-<p>预占和结算要成对出现。请求结束时按实际用量结算，多占的退回去，少占的不退给当前请求——退回去会让并发请求同时拿到超额额度。</p>
+<p>预占和结算要成对出现。请求结束时按实际用量结算：预占多了，把差额退回租户额度池；预占少了，超出部分照实计入本请求，不因为先前额度紧张就豁免。退回的差额可以被同租户的其他并发请求拿到，这是正常的额度复用，不是超发——超发的风险来自结算没完成，而不是退款本身。</p>
+<p>上面这段只管了每分钟的 token 速率，日预算这一层要单独判：预占金额按「预估 token × 单价」折算，与 <code>budget.spent_today</code> 相加后不得超过 <code>daily_cost_limit</code>。只限速率不限总额，一个持续跑满速率的租户当天照样会超支——速率是护栏，日预算才是账单的那道闸。</p>
 <p>结算要有兜底。请求超时、中间件崩溃、连接被掐，都会让结算这一步不执行，所以预占记录要有过期时间，由后台任务清理过期未结算的额度。这一条漏掉，额度会被慢慢吃光，最后谁也发不出请求。</p>
 
 <h3 id="sd-74-3-4-限流算法与实现">3.4 限流算法与实现</h3>
 
 <p>四种算法的差别在窗口的平滑程度：固定窗口实现最简单，但窗口边界会出现双倍突发；滑动窗口精度高，存储成本高；漏桶输出恒定，适合保护下游；令牌桶允许一定突发，更贴近 Agent 场景——问答流量本来就一阵一阵。</p>
 <p>分布式实现用 Redis 加 Lua，把「读计数、判断、扣减」放进一个脚本原子执行。用多条命令分开做，在高并发下会超发。</p>
-<p>网关侧的限流和运行时侧的并发限流是两件事：网关限的是「同时进来的请求数」，运行时限的是「同时在跑的任务数」。一个请求进来后可能排队几百毫秒才开跑，两者不能互相替代。</p>
+<p>网关侧的限流和运行时侧的并发限流是两件事：网关限的是「同时在途的请求数」，运行时限的是「同时在跑的任务数」。一个请求进来后可能排队几百毫秒才开跑，两者不能互相替代。所以网关这一层的第六个维度是「在途请求数」而不是「同时运行的任务数」——后者是运行时的事。</p>
 
 <h2 id="sd-74-4-四-agent-路由">四、Agent 路由</h2>
 
@@ -372,11 +373,12 @@
       <tr><td>语义路由</td><td>向量相似度匹配 Agent</td><td>中，要维护描述与索引</td></tr>
       <tr><td>能力路由</td><td>Agent 声明的能力</td><td>低，前提是注册规范</td></tr>
       <tr><td>负载路由</td><td>实例负载与健康状态</td><td>低，需要指标接入</td></tr>
-      <tr><td>灰度路由</td><td>用户、租户、流量比例</td><td>低，需要版本管理</td></tr>
+      <tr><td>灰度路由</td><td>用户、租户、流量比例</td><td>低，需要版本管理；横切在其它方式之上</td></tr>
       <tr><td>成本路由</td><td>任务复杂度与预算</td><td>中，要能估成本</td></tr>
   </tbody>
 </table>
-<p>优先级是：先静态与规则，再能力与负载，最后才是意图与语义。越靠后的方式越贵、越不确定，能用前面的判据解决就不要往后走。</p>
+<p>优先级是：先静态与规则，再能力与负载，然后是成本，灰度横切在所有方式之上；意图与语义放到最后兜底。越靠后的方式越贵、越不确定，能用前面的判据解决就不要往后走。</p>
+<p>灰度不是链路里的一环，是一层流量分配——在路由确定了目标之后，决定这次是打老版本还是新版本。所以它不进这个优先级序列。</p>
 <p><strong>能用确定性规则判定的，不要用模型判。</strong> 意图识别要多调一次模型、多几十毫秒，判错还得回退到规则重来。</p>
 
 <h3 id="sd-74-4-2-agent-注册模型">4.2 Agent 注册模型</h3>
@@ -389,18 +391,19 @@
   "description": "负责日志分析、指标解读及故障溯源",
   "endpoint": "http://ops-agent-service",
   "status": "active",
-  "max_concurrency": 100,
+  "max_inflight": 100,
   "timeout": 300,
   "cost_per_task": 0.35,
   "health": { "status": "healthy", "inflight": 12 }
 }</code></pre>
-<p>注册信息要能支撑路由决策，缺一项就会有一种路由做不了：缺 capabilities 就没法做能力路由，缺 max_concurrency 就没法做并发过滤，缺 cost_per_task 就没法做成本路由，缺 health 就没法避开不健康的实例。</p>
+<p>注册信息要能支撑路由决策，缺一项就会有一种路由做不了：缺 capabilities 就没法做能力路由，缺 max_inflight 就没法做在途请求数的实例级过滤，缺 cost_per_task 就没法做成本路由，缺 health 就没法避开不健康的实例。</p>
 <p>注册模型是网关与 Agent 之间的契约。Agent 侧改了能力，网关侧的路由候选集就跟着变，所以注册信息要有版本与生效时间，不能直接覆盖。</p>
 
 <h3 id="sd-74-4-3-路由流程">4.3 路由流程</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-gateway-routing.svg" alt="Agent 路由的八步流程：从认证到最终选出执行者，以及四类候选被淘汰的原因" loading="lazy"><figcaption>Agent 路由的八步流程：从认证到最终选出执行者，以及四类候选被淘汰的原因</figcaption></figure>
-<p>八步：认证与租户识别、意图识别、能力匹配、候选筛选、权限与预算过滤、版本与负载选择、建立会话、下发执行。</p>
+<p>八步：认证与租户识别、规则与静态路由判定、能力匹配、候选筛选、权限与预算过滤、版本与负载选择、建立会话、下发执行。</p>
+<p>第二步先走确定性的规则与静态判定，命中就直接往下走；没命中才进入意图与语义识别。规则判据的优先级更高，所以意图识别是按需的成本，不是每次请求的固定开销。</p>
 <p>四类候选在这里被淘汰，各有各的理由：能力不匹配说明注册信息过时；权限不足说明这个 Agent 不该对当前主体开放；预算不够说明任务本身超出了租户承受能力；负载与健康不合格说明要换一个实例。淘汰原因要分别计数，否则「路由不到合适 Agent」和「Agent 全挂了」看起来是同一个数。</p>
 
 <h3 id="sd-74-4-4-路由准确率怎么评">4.4 路由准确率怎么评</h3>
@@ -496,7 +499,7 @@
       <tr><td>异步</td><td>分钟级批量任务</td><td>任务标识，之后查事件</td></tr>
   </tbody>
 </table>
-<p>选择的判据是<strong>预计执行时长</strong>，不是客户端偏好。预计二十秒内返回的走同步或流式，更长的走异步：连接会断，网关超时阈值通常在六十秒上下，等不到结果的任务再走同步就是在浪费连接。</p>
+<p>选择的判据是<strong>预计执行时长</strong>，不是客户端偏好。预计二十秒内返回的走同步或流式，二十到六十秒的走流式（由网关的六十秒超时阈值兜底），超过六十秒的一律走异步：连接会断，等不到结果的任务再走同步就是在浪费连接。</p>
 <p>异步模式的关键是返回任务标识后，请求与任务的生命周期就解耦了。客户端断开不影响任务执行，除非业务明确要求。</p>
 
 <h3 id="sd-74-7-2-接口设计">7.2 接口设计</h3>
@@ -508,7 +511,7 @@
   <tbody>
       <tr><td>POST</td><td>/v1/agents/{agent_id}/invoke</td><td>同步调用</td></tr>
       <tr><td>POST</td><td>/v1/agents/{agent_id}/stream</td><td>流式调用</td></tr>
-      <tr><td>POST</td><td>/v1/tasks</td><td>提交异步任务</td></tr>
+      <tr><td>POST</td><td>/v1/tasks?agent_id={agent_id}</td><td>提交异步任务（可显式指定执行者）</td></tr>
       <tr><td>GET</td><td>/v1/tasks/{task_id}</td><td>查询任务</td></tr>
       <tr><td>POST</td><td>/v1/tasks/{task_id}/cancel</td><td>取消任务</td></tr>
       <tr><td>GET</td><td>/v1/tasks/{task_id}/events</td><td>拉取任务事件</td></tr>
@@ -516,7 +519,7 @@
       <tr><td>GET</td><td>/v1/sessions/{session_id}</td><td>查询会话</td></tr>
   </tbody>
 </table>
-<p>路径里带 agent_id 的是显式指定，走静态路由；<code>POST /v1/tasks</code> 不带 agent_id 的是隐式选择，由路由模块按意图挑。两种入口都要有：调试和运维需要能指定执行者，普通调用者不该被要求知道有哪几个 Agent。</p>
+<p>路径里带 agent_id 的是显式指定，走静态路由；<code>POST /v1/tasks</code> 不带 agent_id 的是隐式选择，由路由模块按规则与意图挑。两种入口都要有：调试和运维需要能指定执行者，普通调用者不该被要求知道有哪几个 Agent。</p>
 
 <h3 id="sd-74-7-3-幂等">7.3 幂等</h3>
 
@@ -532,14 +535,8 @@
 <pre><code>event: task.started
 data: {"task_id":"task_001"}
 
-event: agent.planning
-data: {"status":"planning"}
-
-event: tool.started
-data: {"tool":"log_query"}
-
-event: tool.completed
-data: {"duration_ms":1250}
+event: task.progress
+data: {"stage":"analyzing","percent":40}
 
 event: message.delta
 data: {"content":"分析结果如下"}
@@ -547,6 +544,7 @@ data: {"content":"分析结果如下"}
 event: task.completed
 data: {"status":"success"}</code></pre>
 <p>每个事件带事件类型和序号。事件类型让客户端能只订阅自己关心的事件，序号让客户端能判断有没有漏收。</p>
+<p>这里列的都是用户可见事件。<code>agent.planning</code>、<code>tool.started</code> 这类执行事件只进审计与追踪日志，不下发给客户端——原因见下一节。</p>
 
 <h3 id="sd-74-8-2-断线重连与事件游标">8.2 断线重连与事件游标</h3>
 
@@ -582,7 +580,8 @@ data: {"status":"success"}</code></pre>
       <tr><td>配置错误放大故障</td><td>版本化与快速回滚</td></tr>
   </tbody>
 </table>
-<p>前六条是网关自己范围内的，后四条要下游配合。网关能做的是把信号传下去：把截止时间传下去、把取消信号传下去、把幂等键传下去。信号不传，网关的超时设置就只是一个本地计数器。</p>
+<p>这十条里，Agent 实例故障要靠下游的健康检查与摘除，任务执行中断要靠执行运行时的检查点与恢复，重试导致重复副作用要靠业务侧的幂等与对账——这三条要下游配合。其余七条都在网关自己范围内：SSE 断线重连靠的是网关侧的事件持久化，配置热更新靠的是网关侧的配置中心推送与本地缓存。</p>
+<p>网关能做的是把信号传下去：把截止时间传下去、把取消信号传下去、把幂等键传下去。信号不传，网关的超时设置就只是一个本地计数器。</p>
 
 <h3 id="sd-74-9-2-无状态与配置热更新">9.2 无状态与配置热更新</h3>
 
@@ -633,7 +632,8 @@ data: {"status":"success"}</code></pre>
       ├── Tool Calling
       ├── Memory Retrieval
       └── Result Generation</code></pre>
-<p>追踪标识在入口生成，往下逐层透传。用 OpenTelemetry 统一传递追踪标识、跨度标识、任务标识与会话标识这四个。</p>
+<p>追踪标识在入口生成，往下逐层透传。统一传递六个标识：追踪标识、跨度标识、任务标识、会话标识、租户标识与调用主体标识；Agent 标识作为任务属性在路由阶段补上。</p>
+<p>网关只保证追踪上下文在入口生成并向下透传。Agent Execution 这棵子树由执行运行时与工具框架各自埋点，网关不采信也不补齐——网关管的是准入侧的执行入口，不是任务内部的每一步。</p>
 <p>入口生成追踪标识而不是下游生成，是因为网关是唯一知道「这次请求从哪来」的地方。</p>
 
 <h3 id="sd-74-10-3-成本归因">10.3 成本归因</h3>
@@ -651,15 +651,16 @@ data: {"status":"success"}</code></pre>
   <tbody>
       <tr><td>管理对象</td><td>Agent</td><td>大模型</td></tr>
       <tr><td>路由目标</td><td>Agent 实例</td><td>模型供应商与实例</td></tr>
-      <tr><td>核心能力</td><td>任务接入与调度</td><td>模型调用治理</td></tr>
+      <tr><td>核心能力</td><td>任务接入与准入路由</td><td>模型调用治理</td></tr>
       <tr><td>会话管理</td><td>会话与任务</td><td>通常不管业务会话</td></tr>
-      <tr><td>限流维度</td><td>请求数、任务数、并发数</td><td>RPM、TPM</td></tr>
+      <tr><td>限流维度</td><td>请求数、任务数、在途请求数、QPS/RPM/TPM（预算口径）、日预算</td><td>RPM、TPM（容量口径）</td></tr>
       <tr><td>成本管理</td><td>任务级成本</td><td>模型调用级成本</td></tr>
       <tr><td>流式响应</td><td>任务事件与执行进度</td><td>token 流</td></tr>
-      <tr><td>容错</td><td>任务恢复、重试、降级</td><td>模型切换、调用重试</td></tr>
+      <tr><td>容错</td><td>准入侧熔断降级、请求级幂等、流式续传</td><td>模型切换、调用重试</td></tr>
   </tbody>
 </table>
 <p>两者通常同时存在，管的是不同层级。Agent 网关管「这次请求该交给谁、谁有资格接、能花多少钱」，LLM 网关管「这次模型调用该发给哪家、用哪个模型、失败换谁」。</p>
+<p>任务的状态机、检查点与恢复不在 Agent 网关这一侧，那属于执行运行时。Agent 网关管的是准入与路由，执行运行时管的是把任务做完。</p>
 <p>它们最容易混的地方是限流与成本。Agent 网关的 TPM 是预算口径，用来挡住超支的租户；LLM 网关的 TPM 是容量口径，用来保护模型服务不被打崩。同一时间两个网关都在限流，调参时要分清在调哪一个。</p>
 
 <h3 id="sd-74-11-1-技术选型">技术选型</h3>
@@ -697,7 +698,7 @@ data: {"status":"success"}</code></pre>
 <p>最后一条最容易被忽略：网关的计量口径决定了成本能不能管住。量请求数，管不住 token；量 token，看不出排队与并发。把请求数、任务数、并发数、token 四件事分别记下来，账单、限流、路由策略才有依据。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-74-1-一-网关层的全景-agent-os-的入口">一、网关层的全景：Agent OS 的入口</a><a class="reading-toc-link level-3" href="#sd-74-1-1-网关管什么-不管什么">1.1 网关管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-74-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-74-1-3-一次请求的完整链路">1.3 一次请求的完整链路</a><a class="reading-toc-link level-3" href="#sd-74-1-4-agent-特有的五个麻烦">1.4 Agent 特有的五个麻烦</a><a class="reading-toc-link level-2" href="#sd-74-2-二-身份-租户与权限">二、身份、租户与权限</a><a class="reading-toc-link level-3" href="#sd-74-2-1-三种认证方式与一个关键区分">2.1 三种认证方式与一个关键区分</a><a class="reading-toc-link level-3" href="#sd-74-2-2-租户上下文的构成">2.2 租户上下文的构成</a><a class="reading-toc-link level-3" href="#sd-74-2-3-访问控制-三种模型与有效权限">2.3 访问控制：三种模型与有效权限</a><a class="reading-toc-link level-2" href="#sd-74-3-三-限流与配额">三、限流与配额</a><a class="reading-toc-link level-3" href="#sd-74-3-1-六个计量维度">3.1 六个计量维度</a><a class="reading-toc-link level-3" href="#sd-74-3-2-分层限流的顺序">3.2 分层限流的顺序</a><a class="reading-toc-link level-3" href="#sd-74-3-3-token-预算-预估预占与实际结算">3.3 Token 预算：预估预占与实际结算</a><a class="reading-toc-link level-3" href="#sd-74-3-4-限流算法与实现">3.4 限流算法与实现</a><a class="reading-toc-link level-2" href="#sd-74-4-四-agent-路由">四、Agent 路由</a><a class="reading-toc-link level-3" href="#sd-74-4-1-八种路由方式与它们的代价">4.1 八种路由方式与它们的代价</a><a class="reading-toc-link level-3" href="#sd-74-4-2-agent-注册模型">4.2 Agent 注册模型</a><a class="reading-toc-link level-3" href="#sd-74-4-3-路由流程">4.3 路由流程</a><a class="reading-toc-link level-3" href="#sd-74-4-4-路由准确率怎么评">4.4 路由准确率怎么评</a><a class="reading-toc-link level-2" href="#sd-74-5-五-多租户隔离">五、多租户隔离</a><a class="reading-toc-link level-3" href="#sd-74-5-1-六个隔离维度">5.1 六个隔离维度</a><a class="reading-toc-link level-3" href="#sd-74-5-2-三种隔离强度">5.2 三种隔离强度</a><a class="reading-toc-link level-2" href="#sd-74-6-六-会话管理">六、会话管理</a><a class="reading-toc-link level-3" href="#sd-74-6-1-会话是什么">6.1 会话是什么</a><a class="reading-toc-link level-3" href="#sd-74-6-2-存储分层">6.2 存储分层</a><a class="reading-toc-link level-2" href="#sd-74-7-七-同步与异步接入">七、同步与异步接入</a><a class="reading-toc-link level-3" href="#sd-74-7-1-三种交付方式">7.1 三种交付方式</a><a class="reading-toc-link level-3" href="#sd-74-7-2-接口设计">7.2 接口设计</a><a class="reading-toc-link level-3" href="#sd-74-7-3-幂等">7.3 幂等</a><a class="reading-toc-link level-2" href="#sd-74-8-八-流式响应">八、流式响应</a><a class="reading-toc-link level-3" href="#sd-74-8-1-事件模型">8.1 事件模型</a><a class="reading-toc-link level-3" href="#sd-74-8-2-断线重连与事件游标">8.2 断线重连与事件游标</a><a class="reading-toc-link level-3" href="#sd-74-8-3-背压与两类事件的分离">8.3 背压与两类事件的分离</a><a class="reading-toc-link level-2" href="#sd-74-9-九-高可用与容错">九、高可用与容错</a><a class="reading-toc-link level-3" href="#sd-74-9-1-十个故障与对策">9.1 十个故障与对策</a><a class="reading-toc-link level-3" href="#sd-74-9-2-无状态与配置热更新">9.2 无状态与配置热更新</a><a class="reading-toc-link level-2" href="#sd-74-10-十-可观测与成本">十、可观测与成本</a><a class="reading-toc-link level-3" href="#sd-74-10-1-两组指标">10.1 两组指标</a><a class="reading-toc-link level-3" href="#sd-74-10-2-追踪链">10.2 追踪链</a><a class="reading-toc-link level-3" href="#sd-74-10-3-成本归因">10.3 成本归因</a><a class="reading-toc-link level-2" href="#sd-74-11-十一-agent-gateway-与-llm-gateway-的分工">十一、Agent Gateway 与 LLM Gateway 的分工</a><a class="reading-toc-link level-3" href="#sd-74-11-1-技术选型">技术选型</a><a class="reading-toc-link level-3" href="#sd-74-11-2-与相邻层的边界">与相邻层的边界</a><a class="reading-toc-link level-2" href="#sd-74-12-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-73-agent-execution/"><small>← 上一篇</small><span>Agent 的任务执行架构</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-73-agent-execution/"><small>← 上一篇</small><span>Agent 的任务执行架构</span></a></div><div><a href="/2026/12/30/system-design-75-agent-prompt/"><small>下一篇 →</small><span>Agent 的提示词工程</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

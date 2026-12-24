@@ -237,7 +237,7 @@
 <figure class="sd-figure"><img src="/images/system-design/agent-os-observability-layers.svg" alt="Agent 观测与评估的分层：采集、处理、存储、分析、评估、反馈六层主结构，以及数据平台底座" loading="lazy"><figcaption>Agent 观测与评估的分层：采集、处理、存储、分析、评估、反馈六层主结构，以及数据平台底座</figcaption></figure>
 <p>自上而下六层。</p>
 <p>采集层是各处的埋点：Agent 运行时、网关、工具框架、检索、模型调用。统一的追踪上下文在入口生成，往下透传。</p>
-<p>处理层做清洗、关联、脱敏与聚合：批量处理器、过滤处理器、属性处理器、脱敏处理器、内存限制器。</p>
+<p>处理层做批量处理、过滤、属性处理、脱敏与内存限制：批量处理器、过滤处理器、属性处理器、脱敏处理器、内存限制器。</p>
 <p>存储层按数据形态分开：链路与事件进列式明细库，时序指标进指标库，大对象与数据集进对象存储。</p>
 <p>分析层是给人用的：链路浏览器、指标看板、错误分析、成本分析、告警。</p>
 <p>评估层是给机器用的：数据集管理、评估引擎、实验管理、回归测试。</p>
@@ -247,7 +247,7 @@
 <h3 id="sd-77-1-3-一次-agent-请求的链路">1.3 一次 Agent 请求的链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-observability-trace.svg" alt="一次 Agent 请求展开成的 Span 树：模型调用、检索、工具、子 Agent 与最终答案" loading="lazy"><figcaption>一次 Agent 请求展开成的 Span 树：模型调用、检索、工具、子 Agent 与最终答案</figcaption></figure>
-<p>一个用户请求进来，展开成一棵调用树：网关、推理、模型生成、计划生成、检索（嵌入、向量检索、重排）、工具调用、子 Agent、最终答案。</p>
+<p>一个用户请求进来，展开成一棵调用树：网关（认证、租户校验、路由与会话装载）、推理、模型生成、计划生成、检索（嵌入、向量检索、重排）、工具调用、子 Agent、最终答案。</p>
 <p>这棵树是这一层的核心资产。有了它，「模型为什么调用了三次」「哪个工具失败」「检索为什么没召回正确文档」「哪个子 Agent 吃掉了最多的 token」这些问题才有答案。</p>
 <p>只记 HTTP 耗时，这些问题一个都答不上来。</p>
 
@@ -296,7 +296,7 @@
       <tr><td>evaluation.id</td><td>评估关联</td></tr>
   </tbody>
 </table>
-<p>九个属性覆盖了绝大多数分析维度。加新维度前先想想能不能用已有属性组合出来——属性加得越快，存储与索引成本涨得越快。</p>
+<p>九个属性覆盖了 Agent 侧的绝大多数分析维度。模型调用侧的供应商、路由策略与切换次数由模型网关记录并透传下来，不在这一张表里重复定义。加新维度前先想想能不能用已有属性组合出来——属性加得越快，存储与索引成本涨得越快。</p>
 <p>一条硬规矩：<strong>用户输入、完整提示词、密钥这类内容不要直接放进属性。</strong> 要放就放摘要、指纹或脱敏后的片段。</p>
 
 <h3 id="sd-77-2-3-事件模型">2.3 事件模型</h3>
@@ -311,7 +311,9 @@
   "agent_id": "sre_agent",
   "timestamp": "2026-12-30T12:00:00Z",
   "attributes": {
-    "tool_name": "logs.query",
+    "tenant.id": "tenant_001",
+    "agent.version": "1.2.0",
+    "tool.name": "logs.query",
     "status": "success",
     "duration_ms": 320,
     "retry_count": 0
@@ -339,13 +341,14 @@
   <tbody>
       <tr><td>Agent</td><td>请求总数、任务成功数与失败数、任务耗时、完成率、步骤数</td></tr>
       <tr><td>模型</td><td>请求次数、响应耗时、输入输出 token、首 token 延迟、错误数、重试数</td></tr>
-      <tr><td>工具</td><td>调用总数、成功率、失败数、耗时、超时数、重试数</td></tr>
+      <tr><td>工具</td><td>调用总数、成功率、失败数、参数校验失败率、耗时、超时数、重试数</td></tr>
       <tr><td>检索</td><td>检索耗时、召回条数、注入 token 数、空召回率、重排耗时</td></tr>
-      <tr><td>成本</td><td>模型总成本、单任务成本、单会话成本、单次成功任务成本</td></tr>
+      <tr><td>成本</td><td>模型总成本、单任务成本、单会话成本、单次成功任务成本、租户成本、Agent 成本</td></tr>
   </tbody>
 </table>
+<p>单任务成本按总任务数摊，单次成功任务成本只按成功任务数摊，两个数不能混用。</p>
 <p>五类里最有诊断价值的是三个：工具成功率告诉你工具稳不稳，参数校验失败率告诉你描述写得清不清楚，空召回率告诉你检索有没有掉链子。</p>
-<p>单次成功任务成本是五个里最该盯的成本指标。平均成本会骗人——失败的任务也在花钱，把失败成本摊掉之后，总成本看着没涨，实际是同样的产出花了更多的钱。</p>
+<p>单次成功任务成本是成本类里最该盯的一个指标。平均成本会骗人——失败的任务也在花钱，把失败成本摊掉之后，总成本看着没涨，实际是同样的产出花了更多的钱。</p>
 
 <h3 id="sd-77-3-2-高基数-指标与明细分开">3.2 高基数：指标与明细分开</h3>
 
@@ -383,8 +386,8 @@
 
 <h3 id="sd-77-4-1-延迟分解的坑">4.1 延迟分解的坑</h3>
 
-<p>一次任务耗时 12 秒，拆开看：模型调用 6 秒、检索与重排 2.5 秒、工具调用 2 秒、运行时与其他 1.5 秒。</p>
-<p><strong>这四个数不能相加当总耗时。</strong> 并行的分支会重叠，重试会把同一个节点算多次。分解的正确用法是看哪个环节占比高、哪个环节没有重叠地铺满时间线——串行等待才是延迟的主因。</p>
+<p>一次任务耗时 12 秒，拆开看：模型调用 6 秒、检索与重排 2.5 秒、工具调用 2 秒、运行时与其他 1 秒。</p>
+<p><strong>这四个数不能相加当总耗时。</strong> 四项相加是 11.5 秒，比墙钟时间还短，因为并行分支会重叠，重试会把同一个节点算多次。分解的正确用法是看哪个环节占比高、哪个环节没有重叠地铺满时间线——串行等待才是延迟的主因。</p>
 <p>Span 的时间戳要保留到毫秒级，还要保留开始与结束两个时刻，只有耗时就看不出重叠。</p>
 
 <h3 id="sd-77-4-2-错误分类">4.2 错误分类</h3>
@@ -401,7 +404,7 @@
 <h3 id="sd-77-4-3-成本口径">4.3 成本口径</h3>
 
 <p>成本至少要支持四个维度：租户、Agent、会话、任务。任务这一层再往下拆成模型调用、检索调用、工具调用、子 Agent。</p>
-<pre><code>任务成本 = Σ 模型调用成本 + Σ 工具成本 + Σ 其他调用成本</code></pre>
+<pre><code>任务成本 = Σ 模型调用成本 + Σ 工具成本 + Σ 沙箱成本 + Σ 其他调用成本</code></pre>
 <p>工具调用本身不收费时，对应成本记零，但执行时间与资源占用仍然要统计——不收费的工具往往是延迟的大头。</p>
 <p>还要把四种口径分开：模型供应商的实际账单、内部成本分摊、缓存命中带来的节省、失败任务消耗的成本。</p>
 <p>这四个数混在一起看，会得出「成本没涨」的结论，而实际情况可能是账单没涨、内部资源消耗涨了，或者失败任务涨了但被成功任务的增长掩盖了。</p>
@@ -539,10 +542,10 @@
       <tr><td>召回率</td><td>85%</td><td>92%</td></tr>
       <tr><td>工具准确率</td><td>90%</td><td>95%</td></tr>
       <tr><td>P95 延迟</td><td>4.2 秒</td><td>4.8 秒</td></tr>
-      <tr><td>单任务成本</td><td>0.020</td><td>0.026</td></tr>
+      <tr><td>单次成功任务成本</td><td>0.020</td><td>0.026</td></tr>
   </tbody>
 </table>
-<p>质量涨了，成本和延迟也涨了。所以发布门禁要同时卡质量与效率，比如正确性不低于 90%、忠实度不低于 90%、工具准确率不低于 95%、P95 延迟不高于 5 秒、单任务成本不高于 0.03、严重安全违规为零。</p>
+<p>质量涨了，成本和延迟也涨了。所以发布门禁要同时卡质量与效率，比如正确性不低于 90%、忠实度不低于 90%、工具准确率不低于 95%、P95 延迟不高于 5 秒、单次成功任务成本不高于 0.03、严重安全违规为零。</p>
 <p>严重安全违规为零这一条不该设成比例，是绝对值。</p>
 <p>重要发布要跑多次。模型的非确定性、采样偏差、临时波动都会影响单次结果，一次跑出来的差异可能全是噪声。</p>
 
@@ -601,7 +604,7 @@
       <tr><td>格式失败</td><td>输出不符合约定</td><td>结构化输出、校验与修复</td></tr>
   </tbody>
 </table>
-<p>前六类对应提示词工程里的五类归因再加一类，这里多出的是排序与记忆两类——它们在别的体系里常被并进「上下文问题」，结果优化方向定错，改了提示词没用。</p>
+<p>八类里有六类对应提示词工程里的五类归因再加一类，多出来的两类是排序与记忆——它们在别的体系里常被并进「上下文问题」，结果优化方向定错，改了提示词没用。</p>
 
 <h3 id="sd-77-9-2-样本池与人工审核">9.2 样本池与人工审核</h3>
 
@@ -660,7 +663,7 @@
 
 <h3 id="sd-77-10-3-明细表与统计口径">10.3 明细表与统计口径</h3>
 
-<p>链路明细表按日期分区、按追踪标识散列，字段包含标识类、状态类、耗时类、用量类。</p>
+<p>链路明细表按日期分区、按租户或会话标识散列，追踪标识做索引键与关联键、不做散列键——追踪标识的基数等于请求数，拿它当分片键会让分片数量随流量线性涨、单片数据极小。字段包含标识类、状态类、耗时类、用量类。</p>
 <p>三张表的统计口径要分开：任务状态、跨度状态、业务事件是三种东西，不能混在一张表里用同一个条件统计。混用之后，「任务成功率」会变成一个谁也说不清含义的数字。</p>
 
 <h2 id="sd-77-11-十一-接口与工程化">十一、接口与工程化</h2>
@@ -716,10 +719,10 @@
 <h3 id="sd-77-12-1-一个-sre-agent-的质量闭环">12.1 一个 SRE Agent 的质量闭环</h3>
 
 <p>场景：分析 payment-service 最近异常并给出原因与建议。</p>
-<p>采集内容分六处：主 Agent 记任务规划与子 Agent 调度；日志子 Agent 记查询耗时与聚类结果；指标子 Agent 记指标查询与异常检测；链路子 Agent 记调用链查询；模型调用记 token、耗时与成本；工具调用记状态与参数错误。</p>
+<p>采集内容分七处：网关记准入结果与路由决策；主 Agent 记任务规划与子 Agent 调度；日志子 Agent 记查询耗时与聚类结果；指标子 Agent 记指标查询与异常检测；链路子 Agent 记调用链查询；模型调用记 token、耗时与成本；工具调用记状态与参数错误。</p>
 <p>评估拆成七个维度：根因准确性、证据覆盖度、证据一致性、工具准确率、分析完整性、建议可执行性、安全合规。</p>
 <p><strong>根因准确性不能只靠模型评判。</strong> 最好把结论跟经过专家确认的故障工单、事件复盘结果、已验证的根因标签做比对。有真值的部分用真值，没真值的部分才用评判。</p>
-<p>闭环是六步：故障任务执行 → 链路记录完整执行过程 → 评估产出质量分数 → 发现问题（日志查询范围不合理、指标选择不准、证据关联不足、根因推断错误）→ 优化工具、提示词、检索与规划 → 离线回归 → 灰度发布 → 在线监控。</p>
+<p>闭环是八步：故障任务执行 → 链路记录完整执行过程 → 评估产出质量分数 → 发现问题（日志查询范围不合理、指标选择不准、证据关联不足、根因推断错误）→ 优化工具、提示词、检索与规划 → 离线回归 → 灰度发布 → 在线监控。</p>
 
 <h3 id="sd-77-12-2-五条结论">12.2 五条结论</h3>
 
@@ -733,11 +736,11 @@
 <h2 id="sd-77-13-小结">小结</h2>
 
 <p>观测与评估的完整链路是：埋点采集 → 清洗脱敏 → 分层存储 → 链路与指标分析 → 分层评估 → 失败归因 → 优化 → 回归 → 发布。每一步都有独立的口径，跨步骤的口径不一致，结论就是假的。</p>
-<p>十二条原则压住这一层：运行成功不等于任务成功，跨度与业务事件分开，属性统一命名且不放敏感内容，指标与明细分开且追踪标识不进指标标签，采样优先尾部且采集端必须留全链，成本按账单、分摊与单次成功三套口径分开算，评估分层且分母统一，模型评判要校准且低置信转人工，评估任务异步执行，六类版本绑定齐全，用户反馈不等于正确性，任何影响生产行为的改动都要过回归与门禁。</p>
+<p>十二条原则压住这一层：运行成功不等于任务成功，跨度与业务事件分开，属性统一命名且不放敏感内容，指标与明细分开且追踪标识不进指标标签，采样优先尾部且采集端必须留全链，成本按账单、分摊、缓存节省与失败消耗四套口径分开算，评估分层且分母统一，模型评判要校准且低置信转人工，评估任务异步执行，六类版本绑定齐全，用户反馈不等于正确性，任何影响生产行为的改动都要过数据验证、离线回归与发布门禁。</p>
 <p>最后一条最容易省。评估只出分数不驱动改动，这套系统就是一台自动生成报表的机器。分数要能落到具体失败样本，样本要能落到具体优化任务，优化要由回归测试签字——这条链闭上，观测与评估才真的在替系统工作，而不是在替系统写周报。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-77-1-一-观测与评估的全景">一、观测与评估的全景</a><a class="reading-toc-link level-3" href="#sd-77-1-1-两个问题">1.1 两个问题</a><a class="reading-toc-link level-3" href="#sd-77-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-77-1-3-一次-agent-请求的链路">1.3 一次 Agent 请求的链路</a><a class="reading-toc-link level-3" href="#sd-77-1-4-agent-与传统应用在可观测上的差别">1.4 Agent 与传统应用在可观测上的差别</a><a class="reading-toc-link level-2" href="#sd-77-2-二-追踪-把执行还原成链路">二、追踪：把执行还原成链路</a><a class="reading-toc-link level-3" href="#sd-77-2-1-三样东西的分工">2.1 三样东西的分工</a><a class="reading-toc-link level-3" href="#sd-77-2-2-统一属性规范">2.2 统一属性规范</a><a class="reading-toc-link level-3" href="#sd-77-2-3-事件模型">2.3 事件模型</a><a class="reading-toc-link level-3" href="#sd-77-2-4-埋点-三处最该埋的地方">2.4 埋点：三处最该埋的地方</a><a class="reading-toc-link level-2" href="#sd-77-3-三-指标体系">三、指标体系</a><a class="reading-toc-link level-3" href="#sd-77-3-1-五类指标">3.1 五类指标</a><a class="reading-toc-link level-3" href="#sd-77-3-2-高基数-指标与明细分开">3.2 高基数：指标与明细分开</a><a class="reading-toc-link level-3" href="#sd-77-3-3-采样">3.3 采样</a><a class="reading-toc-link level-2" href="#sd-77-4-四-运行分析">四、运行分析</a><a class="reading-toc-link level-3" href="#sd-77-4-1-延迟分解的坑">4.1 延迟分解的坑</a><a class="reading-toc-link level-3" href="#sd-77-4-2-错误分类">4.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-77-4-3-成本口径">4.3 成本口径</a><a class="reading-toc-link level-2" href="#sd-77-5-五-评估体系">五、评估体系</a><a class="reading-toc-link level-3" href="#sd-77-5-1-六个评估层级">5.1 六个评估层级</a><a class="reading-toc-link level-3" href="#sd-77-5-2-核心指标与统一分母">5.2 核心指标与统一分母</a><a class="reading-toc-link level-3" href="#sd-77-5-3-运行成功不等于任务成功">5.3 运行成功不等于任务成功</a><a class="reading-toc-link level-2" href="#sd-77-6-六-评估引擎">六、评估引擎</a><a class="reading-toc-link level-3" href="#sd-77-6-1-规则评估">6.1 规则评估</a><a class="reading-toc-link level-3" href="#sd-77-6-2-模型评判">6.2 模型评判</a><a class="reading-toc-link level-3" href="#sd-77-6-3-人工评估与混合策略">6.3 人工评估与混合策略</a><a class="reading-toc-link level-3" href="#sd-77-6-4-模型评判的偏差与校准">6.4 模型评判的偏差与校准</a><a class="reading-toc-link level-2" href="#sd-77-7-七-数据集与实验">七、数据集与实验</a><a class="reading-toc-link level-3" href="#sd-77-7-1-四类数据集">7.1 四类数据集</a><a class="reading-toc-link level-3" href="#sd-77-7-2-版本绑定">7.2 版本绑定</a><a class="reading-toc-link level-3" href="#sd-77-7-3-实验对比与发布门禁">7.3 实验对比与发布门禁</a><a class="reading-toc-link level-2" href="#sd-77-8-八-在线评估">八、在线评估</a><a class="reading-toc-link level-3" href="#sd-77-8-1-三条通道">8.1 三条通道</a><a class="reading-toc-link level-3" href="#sd-77-8-2-抽样策略">8.2 抽样策略</a><a class="reading-toc-link level-2" href="#sd-77-9-九-失败归因与改进闭环">九、失败归因与改进闭环</a><a class="reading-toc-link level-3" href="#sd-77-9-1-八类失败样本">9.1 八类失败样本</a><a class="reading-toc-link level-3" href="#sd-77-9-2-样本池与人工审核">9.2 样本池与人工审核</a><a class="reading-toc-link level-3" href="#sd-77-9-3-一条边界">9.3 一条边界</a><a class="reading-toc-link level-2" href="#sd-77-10-十-数据模型与存储">十、数据模型与存储</a><a class="reading-toc-link level-3" href="#sd-77-10-1-十张表">10.1 十张表</a><a class="reading-toc-link level-3" href="#sd-77-10-2-trace-与-evaluation-的关联">10.2 Trace 与 Evaluation 的关联</a><a class="reading-toc-link level-3" href="#sd-77-10-3-明细表与统计口径">10.3 明细表与统计口径</a><a class="reading-toc-link level-2" href="#sd-77-11-十一-接口与工程化">十一、接口与工程化</a><a class="reading-toc-link level-3" href="#sd-77-11-1-接口">11.1 接口</a><a class="reading-toc-link level-3" href="#sd-77-11-2-评估成本控制">11.2 评估成本控制</a><a class="reading-toc-link level-3" href="#sd-77-11-3-敏感数据分级">11.3 敏感数据分级</a><a class="reading-toc-link level-2" href="#sd-77-12-十二-案例与结论">十二、案例与结论</a><a class="reading-toc-link level-3" href="#sd-77-12-1-一个-sre-agent-的质量闭环">12.1 一个 SRE Agent 的质量闭环</a><a class="reading-toc-link level-3" href="#sd-77-12-2-五条结论">12.2 五条结论</a><a class="reading-toc-link level-2" href="#sd-77-13-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-76-agent-security/"><small>← 上一篇</small><span>Agent 的安全治理</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-76-agent-security/"><small>← 上一篇</small><span>Agent 的安全治理</span></a></div><div><a href="/2026/12/30/system-design-78-agent-collaboration/"><small>下一篇 →</small><span>Agent 的协作与进化</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

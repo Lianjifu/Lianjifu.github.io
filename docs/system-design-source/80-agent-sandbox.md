@@ -35,17 +35,17 @@ slug: agent-sandbox
 
 ### 1.2 分层结构
 
-![沙箱执行服务的分层：调用方、沙箱网关与控制器、资源与策略、隔离运行环境、产物与日志存储五段结构](figs/agent-os-sandbox-layers.svg)
+![沙箱执行服务的分层：调用方、沙箱网关与控制器、隔离运行环境、产物与日志存储四段结构](figs/agent-os-sandbox-layers.svg)
 
-自上而下五段。
+自上而下四段。
 
 最上面是调用方：Code Agent、Data Agent、Report Agent，以及工具框架。它们提出「跑这段代码、给它这几个文件、产出这几个文件」，不碰底层。
 
-第二段是沙箱网关与控制器。网关做统一接入、身份识别与请求校验；控制器管沙箱实例的完整生命周期，展开成五个模块：生命周期管理管创建与销毁，调度器管把实例分配到哪个节点，资源管理管配额与用量，会话管理管多轮复用，策略管理管权限与资源边界。
+第二段是沙箱网关与控制器。网关做统一接入、身份识别与请求校验；控制器管沙箱实例的完整生命周期，展开成五个模块：生命周期管理管创建与销毁，调度器管把实例分配到哪个节点，资源管理管配额的分配与用量统计，会话管理管多轮复用，策略管理管权限与策略边界——配额额度由资源管理分下来，具体上限由策略给定。
 
-第三段往下是隔离运行环境。Runtime 之下是各类语言环境，每种环境有自己的工作区，再往下是产物与日志存储。
+第三段是隔离运行环境。Runtime 之下是各类语言环境，每种语言有自己的工作区。再往下是产物与日志存储这一层底座。
 
-右边那条竖带是横切所有模块的观测：执行日志、指标与链路追踪。
+横切每一段的是观测：执行日志、指标与链路追踪。
 
 ### 1.3 一次执行的链路
 
@@ -53,7 +53,7 @@ slug: agent-sandbox
 
 链路八步：请求校验 → 策略检查 → 资源配额检查 → 环境准备 → 任务执行 → 结果收集 → 产物留存 → 实例回收或归还会话。
 
-每一步的失败语义不同。策略检查失败是「这个操作不被允许」，配额检查失败是「这个租户用超了」，环境准备失败是「平台暂时没有可用节点」，执行失败是「这段代码自己报错了」。前三种是平台拒绝，第四种要原样回给上层——因为代码出错是 Agent 该修的事，不是平台该重试的事。
+每一步的失败语义不同。策略检查失败是「这个操作不被允许」，配额检查失败是「这个租户用超了」，环境准备失败是「平台暂时没有可用节点」，执行失败是「这段代码自己报错了」。前两种是平台拒绝，第三种是平台故障、由沙箱自己重试或换节点，第四种要原样回给上层——因为代码出错是 Agent 该修的事，不是平台该重试的事。
 
 ### 1.4 八条原则
 
@@ -92,24 +92,27 @@ slug: agent-sandbox
            │
       PROVISIONING
            │
-         READY ◄────────┐
-           │           │ 会话复用
-        RUNNING         │
-           │           │
-    ┌──────┴──────┐    │
-    │             │    │
- COMPLETED    FAILED   │
-    │             │    │
-    └──────┬──────┘    │
-           │           │
-      TERMINATING ──────┘
+         READY ◄─────────────┐
+           │                 │ 会话复用
+        RUNNING               │
+           │                 │
+    ┌──────┴──────┐          │
+    │             │          │
+ COMPLETED    FAILED ────────┘
+    │             │
+    │             │
+    └──────┬──────┘
+           │
+      TERMINATING
            │
       TERMINATED
 ```
 
-七个状态：CREATED 是记录已建、PROVISIONING 是环境准备中、READY 是待执行、RUNNING 是执行中、COMPLETED 与 FAILED 是终态、TERMINATING 是清理中、TERMINATED 是已销毁。
+八个状态：CREATED 是记录已建、PROVISIONING 是环境准备中、READY 是待执行、RUNNING 是执行中、COMPLETED 与 FAILED 是单次执行的终态、TERMINATING 是清理中、TERMINATED 是已销毁。
 
-**会话沙箱在一次执行结束后回到 READY 而不是 TERMINATING**，这是会话与临时沙箱唯一的分岔点。
+**会话沙箱在一次执行结束后回到 READY 而不是 TERMINATING**，这是会话沙箱与临时沙箱的分岔点；常驻沙箱在这一点上与会话沙箱一致，差别只在它不设空闲超时、工作区长期保留。
+
+COMPLETED 与 FAILED 是单次执行的终态，不是整个沙箱的终态。会话沙箱到这里回到 READY 等下一轮，临时沙箱到这里才进入 TERMINATING。
 
 FAILED 与 TERMINATED 要分开看。FAILED 是一次执行失败，环境本身可能还是好的——会话沙箱这时回到 READY 等下一轮；TERMINATED 是环境不可用了，要重新分配。
 
@@ -136,10 +139,10 @@ FAILED 与 TERMINATED 要分开看。FAILED 是一次执行失败，环境本身
 
 ```yaml
 environment:
-  id: python-data-analysis
+  id: python-data
   version: "1.0"
   runtime: python
-  image: python-data-analysis:1.0
+  image: python-data:1.0
   resources:
     cpu: 2
     memory_mb: 2048
@@ -158,14 +161,14 @@ environment:
 
 ### 3.2 环境类型
 
-| 环境 | 预置依赖 | 用在哪 |
-| --- | --- | --- |
-| Python 基础 | 仅标准库 | 通用脚本 |
-| Python 数据 | Pandas、NumPy | 数据分析 |
-| Python 报表 | Matplotlib、OpenPyXL | 报表生成 |
-| Node.js | Node.js、npm | JavaScript 执行 |
-| Go | Go 工具链 | 编译测试 |
-| 文档 | PDF 与 Office 处理库 | 文档处理 |
+| 环境 | 环境标识 | 预置依赖 | 用在哪 |
+| --- | --- | --- | --- |
+| Python 基础 | python-basic | 仅标准库 | 通用脚本 |
+| Python 数据 | python-data | Pandas、NumPy | 数据分析 |
+| Python 报表 | python-report | Matplotlib、OpenPyXL | 报表生成 |
+| Node.js | nodejs | Node.js、npm | JavaScript 执行 |
+| Go | go | Go 工具链 | 编译测试 |
+| 文档 | document | PDF 与 Office 处理库 | 文档处理 |
 
 类型不在多，关键是**每个任务挑的那个环境刚好够用**。给一个只打印字符串的任务分配带 Pandas 的镜像，是把启动延迟和内存成本都付了一遍，拿到的却用不上。
 
@@ -192,7 +195,7 @@ class SandboxExecuteRequest(BaseModel):
     agent_id: Optional[str] = None
 ```
 
-超时的上下界要写死在契约里。上界是防止上层传一个「跑一小时」的请求把资源占死；下界是防止零和负值这种明显错误的请求进来。
+超时的上下界要写死在契约里。上界是防止上层传一个「跑一小时」的请求把资源占死；下界是防止零和负值这种明显错误的请求进来。300 秒是单次执行的默认上限，需要更长的任务要走后台作业型沙箱，那属于另一类资源，不受这条契约约束。
 
 ### 4.2 统一执行结果
 
@@ -240,7 +243,7 @@ class SandboxExecuteResult(BaseModel):
 | MicroVM | 虚拟机级 | 中 | 高隔离要求 |
 | 完整虚拟机 | 虚拟机级 | 高 | 长期独立环境 |
 
-常见实现：Docker 与 Kubernetes 走容器，gVisor 与 Kata Containers 走增强隔离，Firecracker 走 MicroVM。
+常见实现：Docker 与 Kubernetes 走容器，gVisor 走用户态内核沙箱，Firecracker 与 Kata Containers 走 MicroVM——Kata 默认基于 QEMU/KVM 的轻量虚拟机，隔离机制与 gVisor 不是一类。
 
 ### 5.2 按代码来源分档
 
@@ -280,7 +283,7 @@ class SandboxExecuteResult(BaseModel):
 
 平台最多一千个沙箱、租户最多一百个、单个 Agent 最多十个、单任务最多用四 G 内存。
 
-**各级配额是取最紧的那个，不是各算各的。** 租户配额说可用内存八 G，单任务配额说两 G，那这次执行就是两 G。实现上如果按「租户八 G 减掉已用」算，就会给一个任务分到八 G，撞上单任务上界。
+**各级配额是取最紧的那个，不是各算各的。** 租户配额说可用内存八 G，单任务配额说四 G，那这次执行就是四 G。实现上如果按「租户八 G 减掉已用」算，就会给一个任务分到八 G，撞上单任务上界。
 
 任务级配额尤其重要：租户级配额防的是「这个租户把平台占满」，任务级配额防的是「这个租户里某一个失控任务把同租户其他任务挤掉」。
 
@@ -302,7 +305,7 @@ class SandboxExecuteResult(BaseModel):
 
 冷启动要初始化运行环境，这段时间对用户是实打实的等待。预热池提前备好空闲实例，请求到了直接取。
 
-按环境类型分池：Python 池备十个、Node 池备五个、Go 池备三个。池容量不足时动态创建。
+按环境模板分池：基础与数据各备十个，报表备四个，Node 池备五个，Go 池备三个。池容量不足时动态创建。三档 Python 的预置依赖不同，混在一个池里，池内实例的「干净初始状态」并不等价。
 
 **预热实例分配给不同任务之前必须恢复成干净的初始状态。** 上一个任务在工作区里写的文件、装的包、改的环境变量，不能带进下一个任务。这条不守住，预热池就变成了交叉污染源——A 任务写的临时脚本出现在 B 任务的工作区里，排查起来极其痛苦。
 
@@ -314,7 +317,7 @@ class SandboxExecuteResult(BaseModel):
 环境类型筛选 → 资源过滤 → 优先已有环境缓存的节点 → 按负载选节点
 ```
 
-第四步排在第三步后面但优先级更高——**节点上已有对应环境的缓存，省下的初始化时间往往比负载差那一点更值钱**。一个已经预热好 Python 环境的节点，即使当前负载高一些，也比冷节点快。
+第四步排在第三步后面，但**第三步的权重更高**——节点上已有对应环境的缓存，省下的初始化时间往往比负载差那一点更值钱。一个已经预热好 Python 环境的节点，即使当前负载高一些，也比冷节点快。
 
 ## 七、会话与工作区
 
@@ -330,9 +333,9 @@ class SandboxExecuteResult(BaseModel):
   "agent_id": "code_agent",
   "task_id": "task_001",
   "environment": "python-basic:1.0",
-  "status": "active",
+  "status": "READY",
   "execution_count": 4,
-  "idle_timeout": 600
+  "idle_timeout_seconds": 600
 }
 ```
 
@@ -372,7 +375,7 @@ class SandboxExecuteResult(BaseModel):
   "sandbox_id": "sandbox_001",
   "execution_id": "exec_001",
   "file_name": "report.xlsx",
-  "content_type": "application/vnd.ms-excel",
+  "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "size_bytes": 102400,
   "storage_key": "tenant_001/task_001/report.xlsx"
 }
@@ -405,10 +408,10 @@ class SandboxExecuteResult(BaseModel):
 | 资源策略 | 资源与执行时间上限 |
 | 文件策略 | 可访问的输入与输出范围 |
 | 网络策略 | 是否允许访问外部服务 |
-| 执行策略 | 允许执行的任务类型 |
+| 执行策略 | 允许执行的任务类型与执行能力 |
 | 审计策略 | 执行记录与数据保留 |
 
-执行策略值得单独说。**「能跑哪些语言、能不能访问文件、能不能装包」这些不是环境属性，是策略属性。** 同一个 Python 环境，允许装包和不允许装包是两种完全不同的执行能力，后者更适合跑外部上传的代码。
+执行策略值得单独说。**「能不能装包、能不能写文件」这些不是环境属性，是策略属性。** 同一个 Python 环境，允许装包和不允许装包是两种完全不同的执行能力，后者更适合跑外部上传的代码。
 
 ### 9.2 默认策略
 
@@ -435,6 +438,8 @@ sandbox_policy:
 
 默认策略是收紧的：网络关、审计开、隔离开。放开某一项要显式配置，不能靠缺省。
 
+上面这份是策略的下发格式。策略本身存在策略表里，资源额度存在资源策略表里——前者管「允不允许」，后者管「给多少」，两者分开存，改一个不会牵动另一个。
+
 ### 9.3 权限边界
 
 - 默认不授予宿主机资源访问
@@ -444,7 +449,7 @@ sandbox_policy:
 - 高风险操作由上层治理流程审批
 - 全部执行操作保留审计记录
 
-第三条最容易被误解。**工作区隔离是路径级的隔离，不是权限级的。** 同一个节点上跑两个沙箱，如果它们的挂载路径不同但宿主机上的权限是一样的，一个沙箱里的进程仍然可能通过路径穿越读到另一个的目录。所以工作区隔离要靠挂载与命名空间，不能只靠目录名不同。
+第三条最容易被误解。**工作区隔离靠的是挂载与命名空间，不是目录名不同。** 同一个节点上跑两个沙箱，如果它们只是目录路径不同却在同一命名空间里，一个沙箱里的进程仍然可能通过路径穿越读到另一个的目录。权限是第二层：input 只读、output 可写，那是挂载权限。
 
 平台级凭证不下发这条同样关键。沙箱里的代码是模型写的，**它可能把环境变量打出来，也可能把环境变量写进产物**。凭据一旦进去，就跟着产物流出去了。
 
@@ -519,7 +524,7 @@ Agent Task
 | 资源 | CPU、内存、磁盘使用率 |
 | 可靠性 | 创建成功率、执行失败率、超时率 |
 | 成本 | CPU 时间、内存使用时长、存储用量 |
-| 业务 | 任务成功率、代码测试通过率 |
+| 业务 | 任务成功率、代码测试通过率（由上层评估服务算，沙箱只提供执行明细） |
 | 回收 | 空闲回收数、异常残留实例数 |
 
 「异常残留实例数」是最该盯的一个。它涨了说明回收机制漏了——Agent 异常退出、控制器重启、节点驱逐，各种路径都可能留下没人管的实例。这些实例在持续吃内存和磁盘，用户却一点感知都没有。
@@ -554,7 +559,7 @@ Agent Task
 
 ## 十二、数据模型、接口与建设路线
 
-### 12.1 十张表
+### 12.1 十一张表
 
 | 表 | 职责 |
 | --- | --- |
@@ -564,7 +569,8 @@ Agent Task
 | sandbox_sessions | 会话 |
 | sandbox_executions | 执行记录 |
 | sandbox_artifacts | 文件与产物 |
-| sandbox_resource_policies | 资源策略 |
+| sandbox_policies | 执行策略（环境、资源、文件、网络、执行、审计） |
+| sandbox_resource_policies | 资源策略（配额额度与用量上限） |
 | sandbox_nodes | 执行节点 |
 | sandbox_usage_records | 资源使用记录 |
 | sandbox_audit_logs | 审计记录 |
@@ -575,7 +581,7 @@ Agent Task
 
 ```sql
 CREATE TABLE sandbox_executions (
-    id UUID PRIMARY KEY,
+    execution_id UUID PRIMARY KEY,
     sandbox_id UUID NOT NULL REFERENCES sandbox_instances(id),
     task_id VARCHAR(64),
     trace_id VARCHAR(64),
@@ -590,7 +596,7 @@ CREATE TABLE sandbox_executions (
 );
 ```
 
-一个沙箱可以有多次执行记录，每次执行单独一行。合成一张表就分不清「这个沙箱跑了四轮」和「这个沙箱被并发跑了四轮」——后者是状态冲突，前者是正常的多轮会话。
+一个沙箱可以有多次执行记录，每次执行单独一行。合成一张表，「这个沙箱跑了四轮」和「这四轮有重叠」就分不清了——后者是并发写同一个工作区，属于状态冲突；前者是正常的多轮会话。
 
 ### 12.3 接口
 
@@ -615,11 +621,11 @@ CREATE TABLE sandbox_executions (
 | /admin/environments/{id} | PATCH | 更新环境配置 |
 | /admin/resource-policies | POST | 创建资源策略 |
 
-执行接口要带幂等键。同一个请求重发两次，是重试还是重复执行，靠幂等键区分。
+执行接口要带幂等键。幂等键标识的是**上层的一次调用**，同一个键重发时沙箱直接返回原 execution_id、不再执行；沙箱内部的执行失败重试由沙箱自己发起，用新的 execution_id 建新记录。两者不是一回事。
 
 ### 12.4 与 Agent 的集成
 
-沙箱通过工具框架向 Agent 暴露能力，工具分六个：创建沙箱、写文件、执行代码、读文件、导出产物、销毁沙箱。
+沙箱通过工具框架向 Agent 暴露能力，工具分八个：创建沙箱、写文件、执行代码、读文件、查询执行结果、取消执行、导出产物、销毁沙箱。会话续期由沙箱侧按空闲超时自动处理，不暴露给 Agent。
 
 Agent 不直接管理执行节点，只通过这六个工具操作沙箱。**Agent 不该拿到「选哪个节点」「申请多少配额」这类能力**——那不是 Agent 该操心的事，而且模型拿到这些参数后大概率会乱填。
 

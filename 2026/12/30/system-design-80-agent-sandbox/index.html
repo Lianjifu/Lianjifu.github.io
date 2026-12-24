@@ -235,18 +235,18 @@
 
 <h3 id="sd-80-1-2-分层结构">1.2 分层结构</h3>
 
-<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-layers.svg" alt="沙箱执行服务的分层：调用方、沙箱网关与控制器、资源与策略、隔离运行环境、产物与日志存储五段结构" loading="lazy"><figcaption>沙箱执行服务的分层：调用方、沙箱网关与控制器、资源与策略、隔离运行环境、产物与日志存储五段结构</figcaption></figure>
-<p>自上而下五段。</p>
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-layers.svg" alt="沙箱执行服务的分层：调用方、沙箱网关与控制器、隔离运行环境、产物与日志存储四段结构" loading="lazy"><figcaption>沙箱执行服务的分层：调用方、沙箱网关与控制器、隔离运行环境、产物与日志存储四段结构</figcaption></figure>
+<p>自上而下四段。</p>
 <p>最上面是调用方：Code Agent、Data Agent、Report Agent，以及工具框架。它们提出「跑这段代码、给它这几个文件、产出这几个文件」，不碰底层。</p>
-<p>第二段是沙箱网关与控制器。网关做统一接入、身份识别与请求校验；控制器管沙箱实例的完整生命周期，展开成五个模块：生命周期管理管创建与销毁，调度器管把实例分配到哪个节点，资源管理管配额与用量，会话管理管多轮复用，策略管理管权限与资源边界。</p>
-<p>第三段往下是隔离运行环境。Runtime 之下是各类语言环境，每种环境有自己的工作区，再往下是产物与日志存储。</p>
-<p>右边那条竖带是横切所有模块的观测：执行日志、指标与链路追踪。</p>
+<p>第二段是沙箱网关与控制器。网关做统一接入、身份识别与请求校验；控制器管沙箱实例的完整生命周期，展开成五个模块：生命周期管理管创建与销毁，调度器管把实例分配到哪个节点，资源管理管配额的分配与用量统计，会话管理管多轮复用，策略管理管权限与策略边界——配额额度由资源管理分下来，具体上限由策略给定。</p>
+<p>第三段是隔离运行环境。Runtime 之下是各类语言环境，每种语言有自己的工作区。再往下是产物与日志存储这一层底座。</p>
+<p>横切每一段的是观测：执行日志、指标与链路追踪。</p>
 
 <h3 id="sd-80-1-3-一次执行的链路">1.3 一次执行的链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-execution.svg" alt="沙箱的一次执行链路：校验、策略、配额、准备、执行、收集、留存、回收八步" loading="lazy"><figcaption>沙箱的一次执行链路：校验、策略、配额、准备、执行、收集、留存、回收八步</figcaption></figure>
 <p>链路八步：请求校验 → 策略检查 → 资源配额检查 → 环境准备 → 任务执行 → 结果收集 → 产物留存 → 实例回收或归还会话。</p>
-<p>每一步的失败语义不同。策略检查失败是「这个操作不被允许」，配额检查失败是「这个租户用超了」，环境准备失败是「平台暂时没有可用节点」，执行失败是「这段代码自己报错了」。前三种是平台拒绝，第四种要原样回给上层——因为代码出错是 Agent 该修的事，不是平台该重试的事。</p>
+<p>每一步的失败语义不同。策略检查失败是「这个操作不被允许」，配额检查失败是「这个租户用超了」，环境准备失败是「平台暂时没有可用节点」，执行失败是「这段代码自己报错了」。前两种是平台拒绝，第三种是平台故障、由沙箱自己重试或换节点，第四种要原样回给上层——因为代码出错是 Agent 该修的事，不是平台该重试的事。</p>
 
 <h3 id="sd-80-1-4-八条原则">1.4 八条原则</h3>
 
@@ -291,21 +291,23 @@
            │
       PROVISIONING
            │
-         READY ◄────────┐
-           │           │ 会话复用
-        RUNNING         │
-           │           │
-    ┌──────┴──────┐    │
-    │             │    │
- COMPLETED    FAILED   │
-    │             │    │
-    └──────┬──────┘    │
-           │           │
-      TERMINATING ──────┘
+         READY ◄─────────────┐
+           │                 │ 会话复用
+        RUNNING               │
+           │                 │
+    ┌──────┴──────┐          │
+    │             │          │
+ COMPLETED    FAILED ────────┘
+    │             │
+    │             │
+    └──────┬──────┘
+           │
+      TERMINATING
            │
       TERMINATED</code></pre>
-<p>七个状态：CREATED 是记录已建、PROVISIONING 是环境准备中、READY 是待执行、RUNNING 是执行中、COMPLETED 与 FAILED 是终态、TERMINATING 是清理中、TERMINATED 是已销毁。</p>
-<p><strong>会话沙箱在一次执行结束后回到 READY 而不是 TERMINATING</strong>，这是会话与临时沙箱唯一的分岔点。</p>
+<p>八个状态：CREATED 是记录已建、PROVISIONING 是环境准备中、READY 是待执行、RUNNING 是执行中、COMPLETED 与 FAILED 是单次执行的终态、TERMINATING 是清理中、TERMINATED 是已销毁。</p>
+<p><strong>会话沙箱在一次执行结束后回到 READY 而不是 TERMINATING</strong>，这是会话沙箱与临时沙箱的分岔点；常驻沙箱在这一点上与会话沙箱一致，差别只在它不设空闲超时、工作区长期保留。</p>
+<p>COMPLETED 与 FAILED 是单次执行的终态，不是整个沙箱的终态。会话沙箱到这里回到 READY 等下一轮，临时沙箱到这里才进入 TERMINATING。</p>
 <p>FAILED 与 TERMINATED 要分开看。FAILED 是一次执行失败，环境本身可能还是好的——会话沙箱这时回到 READY 等下一轮；TERMINATED 是环境不可用了，要重新分配。</p>
 
 <h3 id="sd-80-2-3-两道回收期限">2.3 两道回收期限</h3>
@@ -332,10 +334,10 @@
 <h3 id="sd-80-3-1-环境模板">3.1 环境模板</h3>
 
 <pre><code class="language-yaml">environment:
-  id: python-data-analysis
+  id: python-data
   version: "1.0"
   runtime: python
-  image: python-data-analysis:1.0
+  image: python-data:1.0
   resources:
     cpu: 2
     memory_mb: 2048
@@ -353,15 +355,15 @@
 
 <table>
   <thead>
-    <tr><th scope="col">环境</th><th scope="col">预置依赖</th><th scope="col">用在哪</th></tr>
+    <tr><th scope="col">环境</th><th scope="col">环境标识</th><th scope="col">预置依赖</th><th scope="col">用在哪</th></tr>
   </thead>
   <tbody>
-      <tr><td>Python 基础</td><td>仅标准库</td><td>通用脚本</td></tr>
-      <tr><td>Python 数据</td><td>Pandas、NumPy</td><td>数据分析</td></tr>
-      <tr><td>Python 报表</td><td>Matplotlib、OpenPyXL</td><td>报表生成</td></tr>
-      <tr><td>Node.js</td><td>Node.js、npm</td><td>JavaScript 执行</td></tr>
-      <tr><td>Go</td><td>Go 工具链</td><td>编译测试</td></tr>
-      <tr><td>文档</td><td>PDF 与 Office 处理库</td><td>文档处理</td></tr>
+      <tr><td>Python 基础</td><td>python-basic</td><td>仅标准库</td><td>通用脚本</td></tr>
+      <tr><td>Python 数据</td><td>python-data</td><td>Pandas、NumPy</td><td>数据分析</td></tr>
+      <tr><td>Python 报表</td><td>python-report</td><td>Matplotlib、OpenPyXL</td><td>报表生成</td></tr>
+      <tr><td>Node.js</td><td>nodejs</td><td>Node.js、npm</td><td>JavaScript 执行</td></tr>
+      <tr><td>Go</td><td>go</td><td>Go 工具链</td><td>编译测试</td></tr>
+      <tr><td>文档</td><td>document</td><td>PDF 与 Office 处理库</td><td>文档处理</td></tr>
   </tbody>
 </table>
 <p>类型不在多，关键是<strong>每个任务挑的那个环境刚好够用</strong>。给一个只打印字符串的任务分配带 Pandas 的镜像，是把启动延迟和内存成本都付了一遍，拿到的却用不上。</p>
@@ -384,7 +386,7 @@
     input_files: list[str] = Field(default_factory=list)
     task_id: Optional[str] = None
     agent_id: Optional[str] = None</code></pre>
-<p>超时的上下界要写死在契约里。上界是防止上层传一个「跑一小时」的请求把资源占死；下界是防止零和负值这种明显错误的请求进来。</p>
+<p>超时的上下界要写死在契约里。上界是防止上层传一个「跑一小时」的请求把资源占死；下界是防止零和负值这种明显错误的请求进来。300 秒是单次执行的默认上限，需要更长的任务要走后台作业型沙箱，那属于另一类资源，不受这条契约约束。</p>
 
 <h3 id="sd-80-4-2-统一执行结果">4.2 统一执行结果</h3>
 
@@ -435,7 +437,7 @@
       <tr><td>完整虚拟机</td><td>虚拟机级</td><td>高</td><td>长期独立环境</td></tr>
   </tbody>
 </table>
-<p>常见实现：Docker 与 Kubernetes 走容器，gVisor 与 Kata Containers 走增强隔离，Firecracker 走 MicroVM。</p>
+<p>常见实现：Docker 与 Kubernetes 走容器，gVisor 走用户态内核沙箱，Firecracker 与 Kata Containers 走 MicroVM——Kata 默认基于 QEMU/KVM 的轻量虚拟机，隔离机制与 gVisor 不是一类。</p>
 
 <h3 id="sd-80-5-2-按代码来源分档">5.2 按代码来源分档</h3>
 
@@ -472,7 +474,7 @@
 
 <pre><code>平台总量 → 租户 → 应用 → Agent → 任务 → 沙箱</code></pre>
 <p>平台最多一千个沙箱、租户最多一百个、单个 Agent 最多十个、单任务最多用四 G 内存。</p>
-<p><strong>各级配额是取最紧的那个，不是各算各的。</strong> 租户配额说可用内存八 G，单任务配额说两 G，那这次执行就是两 G。实现上如果按「租户八 G 减掉已用」算，就会给一个任务分到八 G，撞上单任务上界。</p>
+<p><strong>各级配额是取最紧的那个，不是各算各的。</strong> 租户配额说可用内存八 G，单任务配额说四 G，那这次执行就是四 G。实现上如果按「租户八 G 减掉已用」算，就会给一个任务分到八 G，撞上单任务上界。</p>
 <p>任务级配额尤其重要：租户级配额防的是「这个租户把平台占满」，任务级配额防的是「这个租户里某一个失控任务把同租户其他任务挤掉」。</p>
 
 <h3 id="sd-80-6-3-调度策略">6.3 调度策略</h3>
@@ -495,14 +497,14 @@
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-quota.svg" alt="多级资源配额与预热池：配额逐级收窄，预热池按环境类型分池取用" loading="lazy"><figcaption>多级资源配额与预热池：配额逐级收窄，预热池按环境类型分池取用</figcaption></figure>
 <p>冷启动要初始化运行环境，这段时间对用户是实打实的等待。预热池提前备好空闲实例，请求到了直接取。</p>
-<p>按环境类型分池：Python 池备十个、Node 池备五个、Go 池备三个。池容量不足时动态创建。</p>
+<p>按环境模板分池：基础与数据各备十个，报表备四个，Node 池备五个，Go 池备三个。池容量不足时动态创建。三档 Python 的预置依赖不同，混在一个池里，池内实例的「干净初始状态」并不等价。</p>
 <p><strong>预热实例分配给不同任务之前必须恢复成干净的初始状态。</strong> 上一个任务在工作区里写的文件、装的包、改的环境变量，不能带进下一个任务。这条不守住，预热池就变成了交叉污染源——A 任务写的临时脚本出现在 B 任务的工作区里，排查起来极其痛苦。</p>
 <p>还原不只是删文件。装过的包、设过的环境变量、跑过之后残留的进程、内存里缓存的东西，都要清。实现上最稳的做法是每个任务用独立的根文件系统或独立的工作区挂载，复位靠销毁重建而不是靠清理逻辑。</p>
 
 <h3 id="sd-80-6-5-节点选择顺序">6.5 节点选择顺序</h3>
 
 <pre><code>环境类型筛选 → 资源过滤 → 优先已有环境缓存的节点 → 按负载选节点</code></pre>
-<p>第四步排在第三步后面但优先级更高——<strong>节点上已有对应环境的缓存，省下的初始化时间往往比负载差那一点更值钱</strong>。一个已经预热好 Python 环境的节点，即使当前负载高一些，也比冷节点快。</p>
+<p>第四步排在第三步后面，但<strong>第三步的权重更高</strong>——节点上已有对应环境的缓存，省下的初始化时间往往比负载差那一点更值钱。一个已经预热好 Python 环境的节点，即使当前负载高一些，也比冷节点快。</p>
 
 <h2 id="sd-80-7-七-会话与工作区">七、会话与工作区</h2>
 
@@ -517,9 +519,9 @@
   "agent_id": "code_agent",
   "task_id": "task_001",
   "environment": "python-basic:1.0",
-  "status": "active",
+  "status": "READY",
   "execution_count": 4,
-  "idle_timeout": 600
+  "idle_timeout_seconds": 600
 }</code></pre>
 <p>会话把沙箱、Agent 与任务绑在一起。多轮改代码、跑测试、导出产物都在同一个会话里，同一个工作区。</p>
 
@@ -551,7 +553,7 @@
   "sandbox_id": "sandbox_001",
   "execution_id": "exec_001",
   "file_name": "report.xlsx",
-  "content_type": "application/vnd.ms-excel",
+  "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "size_bytes": 102400,
   "storage_key": "tenant_001/task_001/report.xlsx"
 }</code></pre>
@@ -582,11 +584,11 @@
       <tr><td>资源策略</td><td>资源与执行时间上限</td></tr>
       <tr><td>文件策略</td><td>可访问的输入与输出范围</td></tr>
       <tr><td>网络策略</td><td>是否允许访问外部服务</td></tr>
-      <tr><td>执行策略</td><td>允许执行的任务类型</td></tr>
+      <tr><td>执行策略</td><td>允许执行的任务类型与执行能力</td></tr>
       <tr><td>审计策略</td><td>执行记录与数据保留</td></tr>
   </tbody>
 </table>
-<p>执行策略值得单独说。<strong>「能跑哪些语言、能不能访问文件、能不能装包」这些不是环境属性，是策略属性。</strong> 同一个 Python 环境，允许装包和不允许装包是两种完全不同的执行能力，后者更适合跑外部上传的代码。</p>
+<p>执行策略值得单独说。<strong>「能不能装包、能不能写文件」这些不是环境属性，是策略属性。</strong> 同一个 Python 环境，允许装包和不允许装包是两种完全不同的执行能力，后者更适合跑外部上传的代码。</p>
 
 <h3 id="sd-80-9-2-默认策略">9.2 默认策略</h3>
 
@@ -609,6 +611,7 @@
   audit:
     enabled: true</code></pre>
 <p>默认策略是收紧的：网络关、审计开、隔离开。放开某一项要显式配置，不能靠缺省。</p>
+<p>上面这份是策略的下发格式。策略本身存在策略表里，资源额度存在资源策略表里——前者管「允不允许」，后者管「给多少」，两者分开存，改一个不会牵动另一个。</p>
 
 <h3 id="sd-80-9-3-权限边界">9.3 权限边界</h3>
 
@@ -620,7 +623,7 @@
 <li>高风险操作由上层治理流程审批</li>
 <li>全部执行操作保留审计记录</li>
 </ul>
-<p>第三条最容易被误解。<strong>工作区隔离是路径级的隔离，不是权限级的。</strong> 同一个节点上跑两个沙箱，如果它们的挂载路径不同但宿主机上的权限是一样的，一个沙箱里的进程仍然可能通过路径穿越读到另一个的目录。所以工作区隔离要靠挂载与命名空间，不能只靠目录名不同。</p>
+<p>第三条最容易被误解。<strong>工作区隔离靠的是挂载与命名空间，不是目录名不同。</strong> 同一个节点上跑两个沙箱，如果它们只是目录路径不同却在同一命名空间里，一个沙箱里的进程仍然可能通过路径穿越读到另一个的目录。权限是第二层：input 只读、output 可写，那是挂载权限。</p>
 <p>平台级凭证不下发这条同样关键。沙箱里的代码是模型写的，<strong>它可能把环境变量打出来，也可能把环境变量写进产物</strong>。凭据一旦进去，就跟着产物流出去了。</p>
 
 <h2 id="sd-80-10-十-异常处理与恢复">十、异常处理与恢复</h2>
@@ -699,7 +702,7 @@
       <tr><td>资源</td><td>CPU、内存、磁盘使用率</td></tr>
       <tr><td>可靠性</td><td>创建成功率、执行失败率、超时率</td></tr>
       <tr><td>成本</td><td>CPU 时间、内存使用时长、存储用量</td></tr>
-      <tr><td>业务</td><td>任务成功率、代码测试通过率</td></tr>
+      <tr><td>业务</td><td>任务成功率、代码测试通过率（由上层评估服务算，沙箱只提供执行明细）</td></tr>
       <tr><td>回收</td><td>空闲回收数、异常残留实例数</td></tr>
   </tbody>
 </table>
@@ -730,7 +733,7 @@
 
 <h2 id="sd-80-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</h2>
 
-<h3 id="sd-80-12-1-十张表">12.1 十张表</h3>
+<h3 id="sd-80-12-1-十一张表">12.1 十一张表</h3>
 
 <table>
   <thead>
@@ -743,7 +746,8 @@
       <tr><td>sandbox_sessions</td><td>会话</td></tr>
       <tr><td>sandbox_executions</td><td>执行记录</td></tr>
       <tr><td>sandbox_artifacts</td><td>文件与产物</td></tr>
-      <tr><td>sandbox_resource_policies</td><td>资源策略</td></tr>
+      <tr><td>sandbox_policies</td><td>执行策略（环境、资源、文件、网络、执行、审计）</td></tr>
+      <tr><td>sandbox_resource_policies</td><td>资源策略（配额额度与用量上限）</td></tr>
       <tr><td>sandbox_nodes</td><td>执行节点</td></tr>
       <tr><td>sandbox_usage_records</td><td>资源使用记录</td></tr>
       <tr><td>sandbox_audit_logs</td><td>审计记录</td></tr>
@@ -754,7 +758,7 @@
 <h3 id="sd-80-12-2-实例表与执行表要分开">12.2 实例表与执行表要分开</h3>
 
 <pre><code class="language-sql">CREATE TABLE sandbox_executions (
-    id UUID PRIMARY KEY,
+    execution_id UUID PRIMARY KEY,
     sandbox_id UUID NOT NULL REFERENCES sandbox_instances(id),
     task_id VARCHAR(64),
     trace_id VARCHAR(64),
@@ -767,7 +771,7 @@
     started_at TIMESTAMPTZ,
     finished_at TIMESTAMPTZ
 );</code></pre>
-<p>一个沙箱可以有多次执行记录，每次执行单独一行。合成一张表就分不清「这个沙箱跑了四轮」和「这个沙箱被并发跑了四轮」——后者是状态冲突，前者是正常的多轮会话。</p>
+<p>一个沙箱可以有多次执行记录，每次执行单独一行。合成一张表，「这个沙箱跑了四轮」和「这四轮有重叠」就分不清了——后者是并发写同一个工作区，属于状态冲突；前者是正常的多轮会话。</p>
 
 <h3 id="sd-80-12-3-接口">12.3 接口</h3>
 
@@ -796,11 +800,11 @@
       <tr><td>/admin/resource-policies</td><td>POST</td><td>创建资源策略</td></tr>
   </tbody>
 </table>
-<p>执行接口要带幂等键。同一个请求重发两次，是重试还是重复执行，靠幂等键区分。</p>
+<p>执行接口要带幂等键。幂等键标识的是<strong>上层的一次调用</strong>，同一个键重发时沙箱直接返回原 execution_id、不再执行；沙箱内部的执行失败重试由沙箱自己发起，用新的 execution_id 建新记录。两者不是一回事。</p>
 
 <h3 id="sd-80-12-4-与-agent-的集成">12.4 与 Agent 的集成</h3>
 
-<p>沙箱通过工具框架向 Agent 暴露能力，工具分六个：创建沙箱、写文件、执行代码、读文件、导出产物、销毁沙箱。</p>
+<p>沙箱通过工具框架向 Agent 暴露能力，工具分八个：创建沙箱、写文件、执行代码、读文件、查询执行结果、取消执行、导出产物、销毁沙箱。会话续期由沙箱侧按空闲超时自动处理，不暴露给 Agent。</p>
 <p>Agent 不直接管理执行节点，只通过这六个工具操作沙箱。<strong>Agent 不该拿到「选哪个节点」「申请多少配额」这类能力</strong>——那不是 Agent 该操心的事，而且模型拿到这些参数后大概率会乱填。</p>
 
 <h3 id="sd-80-12-5-三个阶段的建设路线">12.5 三个阶段的建设路线</h3>
@@ -822,7 +826,7 @@
 <p>沙箱执行服务的完整链路是：请求校验 → 策略检查 → 配额检查 → 环境准备 → 执行 → 结果收集 → 产物留存 → 实例回收。八个环节各有各的失败语义，代码执行错误要原样回给上层，平台错误才走重试。</p>
 <p>二十一条原则压住这一层：执行环境按需分配不常驻，隔离等级按代码来源分档而不是一律最重，沙箱只报执行事实不管业务重试，工作区状态唯一在元数据库，产物先留存校验再回收，网络默认关闭走受控出口，空闲超时与最大生命周期两道期限各管一件事，多级配额取最紧的那一级而非各算各的，环境版本要固定六样绑定才能复现，异步执行的结果必须持久化，执行天然不幂等所以每次尝试单独一条记录，输出大小单独限不能被 print 循环打爆日志，预热实例复用前必须还原成干净初始状态，节点选择优先已有环境缓存的，同一会话默认串行避免文件状态互踩，工作区里 input 目录只读，产物存储键要带租户与任务以免互相覆盖，销毁必须在上传校验完成之后，代码错误与平台错误分开处理，有外部副作用的任务不自动重试，内存使用时长要计入成本不能只算 CPU 时间。</p>
 <p>最后一条最容易被漏。沙箱的成本大头常常不是 CPU 而是内存占用时长——一个跑两分钟、占一百二十八 M 的实例，内存和 CPU 的费用量级相当。只按 CPU 时间算账，这层成本会被低估一半。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-80-1-一-沙箱执行服务的全景">一、沙箱执行服务的全景</a><a class="reading-toc-link level-3" href="#sd-80-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-80-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-80-1-3-一次执行的链路">1.3 一次执行的链路</a><a class="reading-toc-link level-3" href="#sd-80-1-4-八条原则">1.4 八条原则</a><a class="reading-toc-link level-2" href="#sd-80-2-二-运行形态与生命周期">二、运行形态与生命周期</a><a class="reading-toc-link level-3" href="#sd-80-2-1-四种运行形态">2.1 四种运行形态</a><a class="reading-toc-link level-3" href="#sd-80-2-2-生命周期状态机">2.2 生命周期状态机</a><a class="reading-toc-link level-3" href="#sd-80-2-3-两道回收期限">2.3 两道回收期限</a><a class="reading-toc-link level-3" href="#sd-80-2-4-重启后的状态恢复">2.4 重启后的状态恢复</a><a class="reading-toc-link level-2" href="#sd-80-3-三-环境注册中心">三、环境注册中心</a><a class="reading-toc-link level-3" href="#sd-80-3-1-环境模板">3.1 环境模板</a><a class="reading-toc-link level-3" href="#sd-80-3-2-环境类型">3.2 环境类型</a><a class="reading-toc-link level-3" href="#sd-80-3-3-版本绑定">3.3 版本绑定</a><a class="reading-toc-link level-2" href="#sd-80-4-四-执行引擎">四、执行引擎</a><a class="reading-toc-link level-3" href="#sd-80-4-1-统一执行请求">4.1 统一执行请求</a><a class="reading-toc-link level-3" href="#sd-80-4-2-统一执行结果">4.2 统一执行结果</a><a class="reading-toc-link level-3" href="#sd-80-4-3-三种交付方式">4.3 三种交付方式</a><a class="reading-toc-link level-3" href="#sd-80-4-4-执行是天然不幂等的">4.4 执行是天然不幂等的</a><a class="reading-toc-link level-2" href="#sd-80-5-五-隔离技术选型">五、隔离技术选型</a><a class="reading-toc-link level-3" href="#sd-80-5-1-五档隔离">5.1 五档隔离</a><a class="reading-toc-link level-3" href="#sd-80-5-2-按代码来源分档">5.2 按代码来源分档</a><a class="reading-toc-link level-3" href="#sd-80-5-3-网络默认关闭">5.3 网络默认关闭</a><a class="reading-toc-link level-2" href="#sd-80-6-六-资源配额与调度">六、资源配额与调度</a><a class="reading-toc-link level-3" href="#sd-80-6-1-七个限制维度">6.1 七个限制维度</a><a class="reading-toc-link level-3" href="#sd-80-6-2-多级配额取交集">6.2 多级配额取交集</a><a class="reading-toc-link level-3" href="#sd-80-6-3-调度策略">6.3 调度策略</a><a class="reading-toc-link level-3" href="#sd-80-6-4-预热池">6.4 预热池</a><a class="reading-toc-link level-3" href="#sd-80-6-5-节点选择顺序">6.5 节点选择顺序</a><a class="reading-toc-link level-2" href="#sd-80-7-七-会话与工作区">七、会话与工作区</a><a class="reading-toc-link level-3" href="#sd-80-7-1-会话数据模型">7.1 会话数据模型</a><a class="reading-toc-link level-3" href="#sd-80-7-2-同一会话默认串行">7.2 同一会话默认串行</a><a class="reading-toc-link level-3" href="#sd-80-7-3-工作区目录约定">7.3 工作区目录约定</a><a class="reading-toc-link level-3" href="#sd-80-7-4-会话结束">7.4 会话结束</a><a class="reading-toc-link level-2" href="#sd-80-8-八-文件与产物">八、文件与产物</a><a class="reading-toc-link level-3" href="#sd-80-8-1-产物元数据">8.1 产物元数据</a><a class="reading-toc-link level-3" href="#sd-80-8-2-产物大小与数量都要限">8.2 产物大小与数量都要限</a><a class="reading-toc-link level-3" href="#sd-80-8-3-销毁前完成上传">8.3 销毁前完成上传</a><a class="reading-toc-link level-2" href="#sd-80-9-九-执行治理与权限边界">九、执行治理与权限边界</a><a class="reading-toc-link level-3" href="#sd-80-9-1-七类策略">9.1 七类策略</a><a class="reading-toc-link level-3" href="#sd-80-9-2-默认策略">9.2 默认策略</a><a class="reading-toc-link level-3" href="#sd-80-9-3-权限边界">9.3 权限边界</a><a class="reading-toc-link level-2" href="#sd-80-10-十-异常处理与恢复">十、异常处理与恢复</a><a class="reading-toc-link level-3" href="#sd-80-10-1-九类异常">10.1 九类异常</a><a class="reading-toc-link level-3" href="#sd-80-10-2-错误响应">10.2 错误响应</a><a class="reading-toc-link level-3" href="#sd-80-10-3-两类恢复">10.3 两类恢复</a><a class="reading-toc-link level-2" href="#sd-80-11-十一-可观测性与成本">十一、可观测性与成本</a><a class="reading-toc-link level-3" href="#sd-80-11-1-链路结构">11.1 链路结构</a><a class="reading-toc-link level-3" href="#sd-80-11-2-七类指标">11.2 七类指标</a><a class="reading-toc-link level-3" href="#sd-80-11-3-日志模型">11.3 日志模型</a><a class="reading-toc-link level-3" href="#sd-80-11-4-成本归因">11.4 成本归因</a><a class="reading-toc-link level-2" href="#sd-80-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</a><a class="reading-toc-link level-3" href="#sd-80-12-1-十张表">12.1 十张表</a><a class="reading-toc-link level-3" href="#sd-80-12-2-实例表与执行表要分开">12.2 实例表与执行表要分开</a><a class="reading-toc-link level-3" href="#sd-80-12-3-接口">12.3 接口</a><a class="reading-toc-link level-3" href="#sd-80-12-4-与-agent-的集成">12.4 与 Agent 的集成</a><a class="reading-toc-link level-3" href="#sd-80-12-5-三个阶段的建设路线">12.5 三个阶段的建设路线</a><a class="reading-toc-link level-2" href="#sd-80-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-80-1-一-沙箱执行服务的全景">一、沙箱执行服务的全景</a><a class="reading-toc-link level-3" href="#sd-80-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-80-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-80-1-3-一次执行的链路">1.3 一次执行的链路</a><a class="reading-toc-link level-3" href="#sd-80-1-4-八条原则">1.4 八条原则</a><a class="reading-toc-link level-2" href="#sd-80-2-二-运行形态与生命周期">二、运行形态与生命周期</a><a class="reading-toc-link level-3" href="#sd-80-2-1-四种运行形态">2.1 四种运行形态</a><a class="reading-toc-link level-3" href="#sd-80-2-2-生命周期状态机">2.2 生命周期状态机</a><a class="reading-toc-link level-3" href="#sd-80-2-3-两道回收期限">2.3 两道回收期限</a><a class="reading-toc-link level-3" href="#sd-80-2-4-重启后的状态恢复">2.4 重启后的状态恢复</a><a class="reading-toc-link level-2" href="#sd-80-3-三-环境注册中心">三、环境注册中心</a><a class="reading-toc-link level-3" href="#sd-80-3-1-环境模板">3.1 环境模板</a><a class="reading-toc-link level-3" href="#sd-80-3-2-环境类型">3.2 环境类型</a><a class="reading-toc-link level-3" href="#sd-80-3-3-版本绑定">3.3 版本绑定</a><a class="reading-toc-link level-2" href="#sd-80-4-四-执行引擎">四、执行引擎</a><a class="reading-toc-link level-3" href="#sd-80-4-1-统一执行请求">4.1 统一执行请求</a><a class="reading-toc-link level-3" href="#sd-80-4-2-统一执行结果">4.2 统一执行结果</a><a class="reading-toc-link level-3" href="#sd-80-4-3-三种交付方式">4.3 三种交付方式</a><a class="reading-toc-link level-3" href="#sd-80-4-4-执行是天然不幂等的">4.4 执行是天然不幂等的</a><a class="reading-toc-link level-2" href="#sd-80-5-五-隔离技术选型">五、隔离技术选型</a><a class="reading-toc-link level-3" href="#sd-80-5-1-五档隔离">5.1 五档隔离</a><a class="reading-toc-link level-3" href="#sd-80-5-2-按代码来源分档">5.2 按代码来源分档</a><a class="reading-toc-link level-3" href="#sd-80-5-3-网络默认关闭">5.3 网络默认关闭</a><a class="reading-toc-link level-2" href="#sd-80-6-六-资源配额与调度">六、资源配额与调度</a><a class="reading-toc-link level-3" href="#sd-80-6-1-七个限制维度">6.1 七个限制维度</a><a class="reading-toc-link level-3" href="#sd-80-6-2-多级配额取交集">6.2 多级配额取交集</a><a class="reading-toc-link level-3" href="#sd-80-6-3-调度策略">6.3 调度策略</a><a class="reading-toc-link level-3" href="#sd-80-6-4-预热池">6.4 预热池</a><a class="reading-toc-link level-3" href="#sd-80-6-5-节点选择顺序">6.5 节点选择顺序</a><a class="reading-toc-link level-2" href="#sd-80-7-七-会话与工作区">七、会话与工作区</a><a class="reading-toc-link level-3" href="#sd-80-7-1-会话数据模型">7.1 会话数据模型</a><a class="reading-toc-link level-3" href="#sd-80-7-2-同一会话默认串行">7.2 同一会话默认串行</a><a class="reading-toc-link level-3" href="#sd-80-7-3-工作区目录约定">7.3 工作区目录约定</a><a class="reading-toc-link level-3" href="#sd-80-7-4-会话结束">7.4 会话结束</a><a class="reading-toc-link level-2" href="#sd-80-8-八-文件与产物">八、文件与产物</a><a class="reading-toc-link level-3" href="#sd-80-8-1-产物元数据">8.1 产物元数据</a><a class="reading-toc-link level-3" href="#sd-80-8-2-产物大小与数量都要限">8.2 产物大小与数量都要限</a><a class="reading-toc-link level-3" href="#sd-80-8-3-销毁前完成上传">8.3 销毁前完成上传</a><a class="reading-toc-link level-2" href="#sd-80-9-九-执行治理与权限边界">九、执行治理与权限边界</a><a class="reading-toc-link level-3" href="#sd-80-9-1-七类策略">9.1 七类策略</a><a class="reading-toc-link level-3" href="#sd-80-9-2-默认策略">9.2 默认策略</a><a class="reading-toc-link level-3" href="#sd-80-9-3-权限边界">9.3 权限边界</a><a class="reading-toc-link level-2" href="#sd-80-10-十-异常处理与恢复">十、异常处理与恢复</a><a class="reading-toc-link level-3" href="#sd-80-10-1-九类异常">10.1 九类异常</a><a class="reading-toc-link level-3" href="#sd-80-10-2-错误响应">10.2 错误响应</a><a class="reading-toc-link level-3" href="#sd-80-10-3-两类恢复">10.3 两类恢复</a><a class="reading-toc-link level-2" href="#sd-80-11-十一-可观测性与成本">十一、可观测性与成本</a><a class="reading-toc-link level-3" href="#sd-80-11-1-链路结构">11.1 链路结构</a><a class="reading-toc-link level-3" href="#sd-80-11-2-七类指标">11.2 七类指标</a><a class="reading-toc-link level-3" href="#sd-80-11-3-日志模型">11.3 日志模型</a><a class="reading-toc-link level-3" href="#sd-80-11-4-成本归因">11.4 成本归因</a><a class="reading-toc-link level-2" href="#sd-80-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</a><a class="reading-toc-link level-3" href="#sd-80-12-1-十一张表">12.1 十一张表</a><a class="reading-toc-link level-3" href="#sd-80-12-2-实例表与执行表要分开">12.2 实例表与执行表要分开</a><a class="reading-toc-link level-3" href="#sd-80-12-3-接口">12.3 接口</a><a class="reading-toc-link level-3" href="#sd-80-12-4-与-agent-的集成">12.4 与 Agent 的集成</a><a class="reading-toc-link level-3" href="#sd-80-12-5-三个阶段的建设路线">12.5 三个阶段的建设路线</a><a class="reading-toc-link level-2" href="#sd-80-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-79-agent-llm-gateway/"><small>← 上一篇</small><span>Agent 的模型网关</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>
