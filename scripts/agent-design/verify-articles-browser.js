@@ -4,6 +4,7 @@ async(page)=>{
    {no:'01', slug:'agent-design-01-text2sql'},
    {no:'02', slug:'agent-design-02-rag'},
    {no:'03', slug:'agent-design-03-customer-service'},
+   {no:'04', slug:'agent-design-04-marketing'},
  ];
  const failures=[],errors=[];
  page.on('pageerror',e=>errors.push({url:page.url(),message:e.message}));
