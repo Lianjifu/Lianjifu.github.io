@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的 Agent OS 设计 77 · Agent 的观测与评估 | 软件系统设计手记</title>
+  <meta name="description" content="质量与运行分析体系怎么搭：Trace 与事件采集、五类指标、高基数与采样、延迟与成本分析、分层评估、评估引擎、数据集与实验、在线评估闭环，每一节给出验收口径。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的 Agent OS 设计 77 · Agent 的观测与评估">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-77-agent-observability/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="质量与运行分析体系怎么搭：Trace 与事件采集、五类指标、高基数与采样、延迟与成本分析、分层评估、评估引擎、数据集与实验、在线评估闭环，每一节给出验收口径。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-77-agent-observability/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">AI 时代的 Agent OS 设计 77 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent 的观测与评估</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>设想一个问答 Agent。上线三个月，成功率一直维持在 92% 以上，没有告警，没有超时，监控大盘一片绿色。</p>
+  <p>某天产品经理拿着一批用户投诉过来：用户问「怎么重启 Pod」，Agent 答了一段 Deployment 的介绍，答得流畅自信，用户完全没得到答案。翻看板，任务成功率是 95%，比上个月还高了两个点。</p>
+  <p>问题不在采集，在口径。系统记的是「这次请求有没有正常返回」，而用户关心的是「答案对不对」。前者是执行事实，后者是质量，两件事之间隔着模型能力、检索质量、上下文管理好几层。执行层一路绿灯，只说明管道是通的。</p>
+  <p>这一篇讲 Agent OS 的观测与评估怎么搭：执行事实怎么采集与还原，质量怎么量出来，量出来的结果怎么变成改进动作。</p>
+</blockquote>
+<hr>
+
+<h2 id="sd-77-1-一-观测与评估的全景">一、观测与评估的全景</h2>
+
+<h3 id="sd-77-1-1-两个问题">1.1 两个问题</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">体系</th><th scope="col">回答什么</th><th scope="col">产出</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Observability</td><td>运行时发生了什么</td><td>链路、指标、事件、告警</td></tr>
+      <tr><td>Evaluation</td><td>结果好不好</td><td>分数、对比、报告</td></tr>
+      <tr><td>Analytics</td><td>哪些环节表现更好</td><td>聚合与趋势</td></tr>
+      <tr><td>Feedback Loop</td><td>怎么把问题变成改动</td><td>样本、优化任务、回归</td></tr>
+  </tbody>
+</table>
+<p>四者不是并列的四个模块，是一条链：采集到事实，事实对上标准得到分数，分数指向问题，问题变成改动，改动用回归验证。</p>
+<p>最要紧的一条口径贯穿全文：<strong>运行成功不等于任务成功。</strong> 一个 Agent 可以没有报错地走完所有步骤，答案仍然是错的。把「没报错」当「做对了」，是这一层最容易犯、也最贵的错。</p>
+
+<h3 id="sd-77-1-2-分层结构">1.2 分层结构</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-observability-layers.svg" alt="Agent 观测与评估的分层：采集、处理、存储、分析、评估、反馈六层主结构，以及数据平台底座" loading="lazy"><figcaption>Agent 观测与评估的分层：采集、处理、存储、分析、评估、反馈六层主结构，以及数据平台底座</figcaption></figure>
+<p>自上而下六层。</p>
+<p>采集层是各处的埋点：Agent 运行时、网关、工具框架、检索、模型调用。统一的追踪上下文在入口生成，往下透传。</p>
+<p>处理层做清洗、关联、脱敏与聚合：批量处理器、过滤处理器、属性处理器、脱敏处理器、内存限制器。</p>
+<p>存储层按数据形态分开：链路与事件进列式明细库，时序指标进指标库，大对象与数据集进对象存储。</p>
+<p>分析层是给人用的：链路浏览器、指标看板、错误分析、成本分析、告警。</p>
+<p>评估层是给机器用的：数据集管理、评估引擎、实验管理、回归测试。</p>
+<p>反馈层把评估结果变成动作：失败样本分类、问题样本池、优化任务、发布门禁。</p>
+<p>底下那条是数据平台底座：采集接收器、消息队列、流处理、三个存储。</p>
+
+<h3 id="sd-77-1-3-一次-agent-请求的链路">1.3 一次 Agent 请求的链路</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-observability-trace.svg" alt="一次 Agent 请求展开成的 Span 树：模型调用、检索、工具、子 Agent 与最终答案" loading="lazy"><figcaption>一次 Agent 请求展开成的 Span 树：模型调用、检索、工具、子 Agent 与最终答案</figcaption></figure>
+<p>一个用户请求进来，展开成一棵调用树：网关、推理、模型生成、计划生成、检索（嵌入、向量检索、重排）、工具调用、子 Agent、最终答案。</p>
+<p>这棵树是这一层的核心资产。有了它，「模型为什么调用了三次」「哪个工具失败」「检索为什么没召回正确文档」「哪个子 Agent 吃掉了最多的 token」这些问题才有答案。</p>
+<p>只记 HTTP 耗时，这些问题一个都答不上来。</p>
+
+<h3 id="sd-77-1-4-agent-与传统应用在可观测上的差别">1.4 Agent 与传统应用在可观测上的差别</h3>
+
+<p>传统应用的链路是三段：请求、服务、数据库。Agent 的一次请求可能包含几十次模型调用、规划、工具调用、检索、子 Agent 协作和多次重试。</p>
+<p>差别有五处：</p>
+<p><strong>链路是树不是线。</strong> 并行的分支、重试产生的重复节点，让「总耗时」不能靠相加算出来。</p>
+<p><strong>业务状态比性能更重要。</strong> 一个 Span 成功不代表这一步有意义，需要单独的业务事件。</p>
+<p><strong>质量不体现在时序数据里。</strong> 答案对不对，只能靠评估算。</p>
+<p><strong>成本是主要产出之一。</strong> 不是每个请求都收费，但每个请求都在花钱。</p>
+<p><strong>高基数是常态。</strong> 会话、追踪、任务、用户四个标识的组合数量极大，直接当指标标签会把指标系统撑爆。</p>
+
+<h2 id="sd-77-2-二-追踪-把执行还原成链路">二、追踪：把执行还原成链路</h2>
+
+<h3 id="sd-77-2-1-三样东西的分工">2.1 三样东西的分工</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">概念</th><th scope="col">是什么</th><th scope="col">用来回答</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Trace</td><td>一次完整任务执行链路</td><td>这次任务整体怎么走的</td></tr>
+      <tr><td>Span</td><td>链路里的一个操作</td><td>这一步花了多久、成没成</td></tr>
+      <tr><td>Event</td><td>Span 内部的关键状态变化</td><td>业务上发生了什么</td></tr>
+  </tbody>
+</table>
+<p>Span 用来做性能与调用关系分析，Event 用来做业务状态与任务结果分析。两者不是替代关系：Span 说「这次工具调用花了 320 毫秒」，Event 说「这次工具调用的是日志查询，返回 200 行」。</p>
+
+<h3 id="sd-77-2-2-统一属性规范">2.2 统一属性规范</h3>
+
+<p>追踪链路的标准用 OpenTelemetry，自定义属性要统一命名。</p>
+<table>
+  <thead>
+    <tr><th scope="col">属性</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>tenant.id</td><td>租户隔离</td></tr>
+      <tr><td>session.id</td><td>会话关联</td></tr>
+      <tr><td>task.id</td><td>任务关联</td></tr>
+      <tr><td>agent.id</td><td>按 Agent 分析</td></tr>
+      <tr><td>agent.version</td><td>版本对比</td></tr>
+      <tr><td>llm.model</td><td>模型分析</td></tr>
+      <tr><td>tool.name</td><td>工具分析</td></tr>
+      <tr><td>rag.index</td><td>知识库分析</td></tr>
+      <tr><td>evaluation.id</td><td>评估关联</td></tr>
+  </tbody>
+</table>
+<p>九个属性覆盖了绝大多数分析维度。加新维度前先想想能不能用已有属性组合出来——属性加得越快，存储与索引成本涨得越快。</p>
+<p>一条硬规矩：<strong>用户输入、完整提示词、密钥这类内容不要直接放进属性。</strong> 要放就放摘要、指纹或脱敏后的片段。</p>
+
+<h3 id="sd-77-2-3-事件模型">2.3 事件模型</h3>
+
+<pre><code class="language-json">{
+  "event_id": "evt_001",
+  "event_type": "agent.tool_call.completed",
+  "trace_id": "trace_001",
+  "span_id": "span_003",
+  "session_id": "session_001",
+  "task_id": "task_001",
+  "agent_id": "sre_agent",
+  "timestamp": "2026-12-30T12:00:00Z",
+  "attributes": {
+    "tool_name": "logs.query",
+    "status": "success",
+    "duration_ms": 320,
+    "retry_count": 0
+  }
+}</code></pre>
+<p>事件类型统一成 <code>agent.&lt;对象&gt;.&lt;动作&gt;</code> 的三段式：会话与任务的开始与结束、推理的开始与结束、模型的请求与响应、工具调用的开始、完成与失败、检索与记忆的读写、审批的请求与完成、安全拒绝。</p>
+<p>统一命名的收益是查询能按前缀聚合：想看所有工具相关的事件，过滤 <code>agent.tool_call.</code> 就行，不用为每个工具建一套面板。</p>
+
+<h3 id="sd-77-2-4-埋点-三处最该埋的地方">2.4 埋点：三处最该埋的地方</h3>
+
+<p>模型调用要记模型名、输入输出 token、首 token 延迟、总耗时、重试次数、是否流式与被取消。</p>
+<p>工具调用要记工具名与版本、参数摘要、参数大小、目标资源、耗时、状态、错误类型。<strong>不要把完整参数和完整返回写进链路。</strong></p>
+<p>检索要记召回条数、命中的文档标识、重排前后顺序变化、注入上下文的 token 数、空召回标记。</p>
+<p>三处埋点的共同点是：记「发生了什么」和「花了多少」，不记「说了什么」。内容属于数据面，不属于观测面。</p>
+
+<h2 id="sd-77-3-三-指标体系">三、指标体系</h2>
+
+<h3 id="sd-77-3-1-五类指标">3.1 五类指标</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-observability-metrics.svg" alt="五类指标，以及高基数下指标与明细的分工" loading="lazy"><figcaption>五类指标，以及高基数下指标与明细的分工</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">代表指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Agent</td><td>请求总数、任务成功数与失败数、任务耗时、完成率、步骤数</td></tr>
+      <tr><td>模型</td><td>请求次数、响应耗时、输入输出 token、首 token 延迟、错误数、重试数</td></tr>
+      <tr><td>工具</td><td>调用总数、成功率、失败数、耗时、超时数、重试数</td></tr>
+      <tr><td>检索</td><td>检索耗时、召回条数、注入 token 数、空召回率、重排耗时</td></tr>
+      <tr><td>成本</td><td>模型总成本、单任务成本、单会话成本、单次成功任务成本</td></tr>
+  </tbody>
+</table>
+<p>五类里最有诊断价值的是三个：工具成功率告诉你工具稳不稳，参数校验失败率告诉你描述写得清不清楚，空召回率告诉你检索有没有掉链子。</p>
+<p>单次成功任务成本是五个里最该盯的成本指标。平均成本会骗人——失败的任务也在花钱，把失败成本摊掉之后，总成本看着没涨，实际是同样的产出花了更多的钱。</p>
+
+<h3 id="sd-77-3-2-高基数-指标与明细分开">3.2 高基数：指标与明细分开</h3>
+
+<p>会话、追踪、任务、用户四个标识的组合数量极大。直接作为指标标签，指标系统的时间序列数量会爆炸，查询变慢、内存吃满。</p>
+<p>分工是硬的：</p>
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">放哪</th><th scope="col">原因</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>聚合指标</td><td>指标库</td><td>时间序列数量可控</td></tr>
+      <tr><td>链路与事件明细</td><td>列式明细库</td><td>按追踪、会话查明细</td></tr>
+      <tr><td>大型输入输出与数据集</td><td>对象存储</td><td>明细库放不下也不该放</td></tr>
+  </tbody>
+</table>
+<p>追踪标识只作为关联键出现在明细里，绝不作为指标标签。</p>
+
+<h3 id="sd-77-3-3-采样">3.3 采样</h3>
+
+<p>一次 Agent 请求可能产生几十甚至几百个 Span，全量存储成本很高。</p>
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">做法</th><th scope="col">适用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>入口采样</td><td>进链路时按比例决定留不留</td><td>简单，链路不完整</td></tr>
+      <tr><td>尾部采样</td><td>跑完之后按结果决定留不留</td><td>质量高，异常全留</td></tr>
+      <tr><td>异常优先</td><td>出错的、高风险的必留</td><td>配合尾部采样</td></tr>
+      <tr><td>高风险全量</td><td>涉及权限与变更的链路全留</td><td>合规要求</td></tr>
+  </tbody>
+</table>
+<p>尾部采样有个硬前提：做决策的收集器必须能拿到整条链路的全部 Span。如果请求分散到多台机器、每台只看到一部分，任何一台提前丢弃都会让这条链路残缺——而残缺的链路比没有链路更误导人。</p>
+
+<h2 id="sd-77-4-四-运行分析">四、运行分析</h2>
+
+<h3 id="sd-77-4-1-延迟分解的坑">4.1 延迟分解的坑</h3>
+
+<p>一次任务耗时 12 秒，拆开看：模型调用 6 秒、检索与重排 2.5 秒、工具调用 2 秒、运行时与其他 1.5 秒。</p>
+<p><strong>这四个数不能相加当总耗时。</strong> 并行的分支会重叠，重试会把同一个节点算多次。分解的正确用法是看哪个环节占比高、哪个环节没有重叠地铺满时间线——串行等待才是延迟的主因。</p>
+<p>Span 的时间戳要保留到毫秒级，还要保留开始与结束两个时刻，只有耗时就看不出重叠。</p>
+
+<h3 id="sd-77-4-2-错误分类">4.2 错误分类</h3>
+
+<pre><code>AgentError
+ ├── ModelError      超时、限流、上下文超长
+ ├── ToolError       工具不存在、参数非法、权限不足、外部服务错误
+ ├── RetrievalError  嵌入失败、召回失败
+ ├── RuntimeError    任务超时、状态恢复失败
+ └── EvaluationError 评估器失败、数据集非法</code></pre>
+<p>分类的价值在于能按类聚合。参数非法这一类的占比升高，是工具描述或参数 Schema 有问题；权限不足这一类升高，是策略或权限配置变了；外部服务错误升高，是下游的问题，不是 Agent 的问题。</p>
+<p>每条错误事件要带：追踪标识、跨度标识、错误类型、错误码、失败组件、重试次数、是否可恢复、最终处理结果。少了「最终处理结果」，就无法区分「最终失败」和「重试后成功」。</p>
+
+<h3 id="sd-77-4-3-成本口径">4.3 成本口径</h3>
+
+<p>成本至少要支持四个维度：租户、Agent、会话、任务。任务这一层再往下拆成模型调用、检索调用、工具调用、子 Agent。</p>
+<pre><code>任务成本 = Σ 模型调用成本 + Σ 工具成本 + Σ 其他调用成本</code></pre>
+<p>工具调用本身不收费时，对应成本记零，但执行时间与资源占用仍然要统计——不收费的工具往往是延迟的大头。</p>
+<p>还要把四种口径分开：模型供应商的实际账单、内部成本分摊、缓存命中带来的节省、失败任务消耗的成本。</p>
+<p>这四个数混在一起看，会得出「成本没涨」的结论，而实际情况可能是账单没涨、内部资源消耗涨了，或者失败任务涨了但被成功任务的增长掩盖了。</p>
+
+<h2 id="sd-77-5-五-评估体系">五、评估体系</h2>
+
+<h3 id="sd-77-5-1-六个评估层级">5.1 六个评估层级</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-observability-eval.svg" alt="六个评估层级，以及规则、模型评判与人工的混合策略" loading="lazy"><figcaption>六个评估层级，以及规则、模型评判与人工的混合策略</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">评估对象</th><th scope="col">关键问题</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>模型评估</td><td>模型</td><td>模型能力是否满足任务要求</td></tr>
+      <tr><td>提示评估</td><td>提示词</td><td>指令是否稳定清晰</td></tr>
+      <tr><td>检索评估</td><td>检索链路</td><td>是否召回正确知识</td></tr>
+      <tr><td>工具评估</td><td>工具调用</td><td>工具选择与参数是否正确</td></tr>
+      <tr><td>Agent 评估</td><td>整体</td><td>是否完成目标任务</td></tr>
+      <tr><td>系统评估</td><td>完整系统</td><td>正确性、稳定性、成本是否达标</td></tr>
+  </tbody>
+</table>
+<p>分层是必需的。答案错了，如果不分层，就不知道该换模型、改提示词、修检索，还是调工具。把所有失败都算到「模型不行」头上，改到最后也不知道该改哪儿。</p>
+
+<h3 id="sd-77-5-2-核心指标与统一分母">5.2 核心指标与统一分母</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">指标</th><th scope="col">算法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>任务质量</td><td>任务完成率</td><td>成功任务数 ÷ 总任务数</td></tr>
+      <tr><td>答案质量</td><td>正确性、相关性</td><td>按维度判定</td></tr>
+      <tr><td>证据</td><td>忠实度</td><td>结论是否被证据支持</td></tr>
+      <tr><td>工具</td><td>选择准确率</td><td>选对次数 ÷ 总决策次数</td></tr>
+      <tr><td>工具</td><td>参数准确率</td><td>参数正确次数 ÷ 总调用次数</td></tr>
+      <tr><td>检索</td><td>Recall@K</td><td>命中相关文档数 ÷ 相关文档总数</td></tr>
+      <tr><td>检索</td><td>排序质量</td><td>首个相关文档排名的倒数均值</td></tr>
+      <tr><td>效率</td><td>单次成功任务成本</td><td>总成本 ÷ 成功任务数</td></tr>
+  </tbody>
+</table>
+<p><strong>指标必须统一分母口径</strong>，这是评估体系里最容易出事的地方。工具选择准确率的分母是什么——所有工具决策、实际执行的调用，还是经过人工确认的选择？三种口径算出来的数完全不可比。</p>
+<p>同一个名字在不同版本里换了分母，比两个版本之间的差异更严重：它让人以为有回归，其实只是算法变了。</p>
+
+<h3 id="sd-77-5-3-运行成功不等于任务成功">5.3 运行成功不等于任务成功</h3>
+
+<p>这一条单独拎出来。</p>
+<p>问数 Agent 成功执行了 SQL，任务状态是成功，但统计口径错了——把去重订单数算成了总订单数。用户拿到的数字是错的，系统显示一切正常。</p>
+<p>所以评估至少要同时覆盖三类：执行指标（跑没跑完）、行为指标（选对没有、调对没有）、业务指标（对不对、有没有用）。</p>
+<p>前两类用遥测数据算，第三类只能用评估算。三者缺一不可。</p>
+
+<h2 id="sd-77-6-六-评估引擎">六、评估引擎</h2>
+
+<h3 id="sd-77-6-1-规则评估">6.1 规则评估</h3>
+
+<p>结果明确、可自动验证的场景用规则。</p>
+<pre><code class="language-python">def evaluate_sql_result(result: dict) -&gt; dict:
+    checks = {
+        "sql_executed": result.get("execution_success") is True,
+        "has_rows": result.get("row_count", 0) &gt; 0,
+        "has_columns": bool(result.get("columns")),
+        "within_limit": result.get("row_count", 0) &lt;= 1000
+    }
+    passed = all(checks.values())
+    return {"score": 1.0 if passed else 0.0, "passed": passed, "details": checks}</code></pre>
+<p>可用的规则有六类：工具是否成功执行、SQL 是否通过安全校验、必需字段是否齐全、输出是否包含禁止泄露的数据、是否引用了检索到的文档、JSON 结构是否合规。</p>
+<p>规则评估结果确定、成本低、可重复，应该优先用。</p>
+
+<h3 id="sd-77-6-2-模型评判">6.2 模型评判</h3>
+
+<p>答案相关性、表达质量、忠实度这类没法用固定规则判的，用模型评判。</p>
+<p>让评判模型输出结构化结果而不是一句话：</p>
+<pre><code class="language-json">{
+  "correctness": { "score": 0.95, "reason": "技术描述正确" },
+  "faithfulness": { "score": 0.90, "reason": "核心结论可以从上下文得到支持" },
+  "relevance": { "score": 1.0, "reason": "直接回答用户问题" },
+  "overall_score": 0.95,
+  "passed": true
+}</code></pre>
+<p>评判提示里要写清五件事：评价维度、评分标准、输入证据、输出格式、不确定时怎么处理。不确定时怎么处理这一条最容易被漏——不给兜底，评判模型就会给一个看起来很确定的分数，而这种分数没法用。</p>
+
+<h3 id="sd-77-6-3-人工评估与混合策略">6.3 人工评估与混合策略</h3>
+
+<p>人工评估用在四个地方：高风险 Agent、主观性强的任务、模型评判判不准的样本、评估模型本身的校准。</p>
+<pre><code class="language-json">{
+  "evaluation_id": "eval_001",
+  "reviewer_id": "reviewer_001",
+  "task_id": "task_001",
+  "dimension": "correctness",
+  "label": "incorrect",
+  "reason": "缺少关键故障原因"
+}</code></pre>
+<p>混合策略的顺序：先跑规则，能判的直接判；判不了的交给模型评判；模型评判置信度低的转人工。</p>
+<p><strong>三种评估的结果不能简单平均。</strong> 应该按维度定判定优先级：SQL 是否越过权限边界必须由规则判死，答案的表达质量才适合交给模型评判。把三者的分数取平均，会让一个致命的权限违规被另外两个维度的满分稀释掉。</p>
+
+<h3 id="sd-77-6-4-模型评判的偏差与校准">6.4 模型评判的偏差与校准</h3>
+
+<p>模型评判有四种已知偏差：位置偏差（同样两个答案换个顺序，分数变了）、自我偏好（偏爱与自己风格相似的输出）、长度偏好（偏爱更长的答案）、评分漂移（同一份输出隔一段时间分数不一样）。</p>
+<p>应对办法：结构化评分标准、用标准答案与证据做约束、用人工标注数据定期校准、关键样本做多模型交叉验证、低置信样本转人工。</p>
+<p>校准本身要定期做，测的是评判模型与人工评价的一致率。一致率掉下来的时候，先怀疑评判模型，再怀疑被评的东西。</p>
+
+<h2 id="sd-77-7-七-数据集与实验">七、数据集与实验</h2>
+
+<h3 id="sd-77-7-1-四类数据集">7.1 四类数据集</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类型</th><th scope="col">作用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>标准集</td><td>高质量基准，衡量当前能力上限</td></tr>
+      <tr><td>回归集</td><td>专门盯版本变更导致的质量退化</td></tr>
+      <tr><td>对抗集</td><td>边界条件与恶意输入</td></tr>
+      <tr><td>生产抽样集</td><td>从真实请求抽样，反映真实分布</td></tr>
+  </tbody>
+</table>
+<p>四类的配比通常是标准集与回归集小而精，生产抽样集大但要有抽样策略。生产数据进评估集前要脱敏、权限校验、必要时人工审核。</p>
+
+<h3 id="sd-77-7-2-版本绑定">7.2 版本绑定</h3>
+
+<p>每次评估都要绑六个版本：数据集版本、Agent 版本、提示词版本、模型版本、工具版本、评估器版本。</p>
+<p>少绑一个，指标变化就无法归因。换了模型分数涨了，到底是模型变好、评估器变松、还是评估集变简单了？六个版本齐了才有答案。</p>
+<p>数据集也要版本化。标准集从 v1.0 到 v1.2 扩容了三百条，那前后的分数就不能直接比——题都变了。</p>
+
+<h3 id="sd-77-7-3-实验对比与发布门禁">7.3 实验对比与发布门禁</h3>
+
+<p>对比两个版本时，指标要一起看：</p>
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">版本一</th><th scope="col">版本二</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>正确性</td><td>82%</td><td>91%</td></tr>
+      <tr><td>忠实度</td><td>88%</td><td>94%</td></tr>
+      <tr><td>召回率</td><td>85%</td><td>92%</td></tr>
+      <tr><td>工具准确率</td><td>90%</td><td>95%</td></tr>
+      <tr><td>P95 延迟</td><td>4.2 秒</td><td>4.8 秒</td></tr>
+      <tr><td>单任务成本</td><td>0.020</td><td>0.026</td></tr>
+  </tbody>
+</table>
+<p>质量涨了，成本和延迟也涨了。所以发布门禁要同时卡质量与效率，比如正确性不低于 90%、忠实度不低于 90%、工具准确率不低于 95%、P95 延迟不高于 5 秒、单任务成本不高于 0.03、严重安全违规为零。</p>
+<p>严重安全违规为零这一条不该设成比例，是绝对值。</p>
+<p>重要发布要跑多次。模型的非确定性、采样偏差、临时波动都会影响单次结果，一次跑出来的差异可能全是噪声。</p>
+
+<h2 id="sd-77-8-八-在线评估">八、在线评估</h2>
+
+<h3 id="sd-77-8-1-三条通道">8.1 三条通道</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">通道</th><th scope="col">覆盖</th><th scope="col">评估什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>实时规则</td><td>全量请求</td><td>工具是否成功、SQL 是否合规、字段是否齐全、是否泄露数据</td></tr>
+      <tr><td>异步模型评判</td><td>抽样请求</td><td>正确性、忠实度、意图满足程度、任务完成质量</td></tr>
+      <tr><td>用户反馈</td><td>用户触发</td><td>有帮助或没帮助、问题是否解决、引用准不准</td></tr>
+  </tbody>
+</table>
+<p>规则通道成本低，能覆盖所有请求，是发现硬伤的主力。模型评判通道成本高，只抽样跑，而且<strong>不能阻塞用户主请求</strong>——评估是异步任务，评估结果回挂到原始追踪上。</p>
+<p>用户反馈是重要信号，但不能直接等同于客观正确性。用户点「没帮助」可能是答案错了，也可能是他本来就不该指望 Agent 做这件事。这一条不做区分，反馈数据会带偏整个优化方向。</p>
+
+<h3 id="sd-77-8-2-抽样策略">8.2 抽样策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">场景</th><th scope="col">抽样比例</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>普通低风险请求</td><td>百分之一到百分之五</td></tr>
+      <tr><td>新 Agent 版本</td><td>提高</td></tr>
+      <tr><td>高风险操作</td><td>规则全量、模型评判重点</td></tr>
+      <tr><td>用户投诉请求</td><td>优先转人工</td></tr>
+      <tr><td>异常追踪</td><td>提高优先级</td></tr>
+      <tr><td>新模型上线</td><td>分阶段扩大</td></tr>
+  </tbody>
+</table>
+<p>比例是流量预算参数，不是通用标准。</p>
+<p>一条不能妥协的：<strong>涉及权限、安全与高风险执行的规则检查，不能用抽样替代全量。</strong> 抽样是省钱手段，不是安全手段。</p>
+
+<h2 id="sd-77-9-九-失败归因与改进闭环">九、失败归因与改进闭环</h2>
+
+<h3 id="sd-77-9-1-八类失败样本">9.1 八类失败样本</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-observability-loop.svg" alt="从生产失败到改进发布的闭环，以及八类失败样本" loading="lazy"><figcaption>从生产失败到改进发布的闭环，以及八类失败样本</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">失败类型</th><th scope="col">常见原因</th><th scope="col">优化方向</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>检索失败</td><td>没召回正确文档</td><td>分块、嵌入、召回</td></tr>
+      <tr><td>排序失败</td><td>正确文档排在后面</td><td>重排、排序特征</td></tr>
+      <tr><td>上下文失败</td><td>上下文被截断</td><td>上下文选择、压缩</td></tr>
+      <tr><td>推理失败</td><td>模型推理出错</td><td>提示词、模型、推理流程</td></tr>
+      <tr><td>证据失败</td><td>答案缺证据支持</td><td>引用校验、忠实度</td></tr>
+      <tr><td>工具失败</td><td>工具选错或参数错</td><td>工具描述、参数 Schema、路由</td></tr>
+      <tr><td>记忆失败</td><td>读到错误的历史信息</td><td>记忆检索、作用域隔离</td></tr>
+      <tr><td>格式失败</td><td>输出不符合约定</td><td>结构化输出、校验与修复</td></tr>
+  </tbody>
+</table>
+<p>前六类对应提示词工程里的五类归因再加一类，这里多出的是排序与记忆两类——它们在别的体系里常被并进「上下文问题」，结果优化方向定错，改了提示词没用。</p>
+
+<h3 id="sd-77-9-2-样本池与人工审核">9.2 样本池与人工审核</h3>
+
+<pre><code class="language-json">{
+  "sample_id": "failure_001",
+  "trace_id": "trace_001",
+  "agent_id": "qa_agent",
+  "failure_type": "retrieval_failure",
+  "severity": "high",
+  "evaluation_score": 0.35,
+  "review_status": "pending",
+  "suggested_action": "review_chunking_strategy"
+}</code></pre>
+<p>失败样本自动进问题样本池，附上建议动作，人工审核后分流到对应的优化任务和回归数据集。自动分类给人省事，但审核不能省——分类错了，样本会进错的任务池。</p>
+
+<h3 id="sd-77-9-3-一条边界">9.3 一条边界</h3>
+
+<p>评估可以自动发现问题、生成优化建议，但<strong>不能把线上模型输出或用户反馈直接当成可信训练数据</strong>，自动更新提示词、策略和模型。</p>
+<p>线上输出本身可能就是错的，用户反馈可能带情绪。直接拿它们做自动更新，等于让系统用自己的错误训练自己，而且错得越来越自信。</p>
+<p>任何会影响生产行为的变更，都要经过数据验证、离线回归和发布门禁这三步。</p>
+
+<h2 id="sd-77-10-十-数据模型与存储">十、数据模型与存储</h2>
+
+<h3 id="sd-77-10-1-十张表">10.1 十张表</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">关键字段</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>agent_sessions</td><td>session_id、tenant_id、agent_id、status</td><td>会话记录</td></tr>
+      <tr><td>agent_traces</td><td>trace_id、session_id、task_id、duration</td><td>链路元数据</td></tr>
+      <tr><td>agent_spans</td><td>span_id、trace_id、parent_span_id、operation</td><td>跨度元数据</td></tr>
+      <tr><td>agent_events</td><td>event_id、trace_id、event_type、payload</td><td>业务事件</td></tr>
+      <tr><td>agent_metrics</td><td>metric_name、value、timestamp、labels</td><td>指标数据</td></tr>
+      <tr><td>agent_datasets</td><td>dataset_id、name、version</td><td>数据集元数据</td></tr>
+      <tr><td>agent_dataset_samples</td><td>sample_id、dataset_id、input、expected</td><td>评估样本</td></tr>
+      <tr><td>agent_evaluations</td><td>evaluation_id、trace_id、score、status</td><td>评估结果</td></tr>
+      <tr><td>agent_experiments</td><td>experiment_id、dataset_version、agent_version</td><td>实验记录</td></tr>
+      <tr><td>agent_feedback</td><td>feedback_id、task_id、rating、comment</td><td>用户反馈</td></tr>
+  </tbody>
+</table>
+<p>存储分工：关系库存评估任务、数据集、实验与版本元数据；列式库存大规模链路、事件与评估结果；对象存储放大体输入输出、数据集文件与评估产物。</p>
+
+<h3 id="sd-77-10-2-trace-与-evaluation-的关联">10.2 Trace 与 Evaluation 的关联</h3>
+
+<pre><code>会话
+ └── 任务
+      ├── 追踪一（首次执行）
+      ├── 追踪二（重试后的执行）
+      ├── 评估一（规则）
+      ├── 评估二（模型评判）
+      └── 评估三（人工复核）</code></pre>
+<p>一个任务可能有多条追踪——重试、恢复、多轮执行各一条；也可能有多次评估——规则、模型评判、人工各一次。</p>
+<p>所以评估结果不能做成追踪表上的几个固定字段，要独立成实体，靠追踪标识与任务标识关联。做成固定字段的结果是：第二次评估把第一次覆盖了，重试产生的第二条追踪无处安放。</p>
+
+<h3 id="sd-77-10-3-明细表与统计口径">10.3 明细表与统计口径</h3>
+
+<p>链路明细表按日期分区、按追踪标识散列，字段包含标识类、状态类、耗时类、用量类。</p>
+<p>三张表的统计口径要分开：任务状态、跨度状态、业务事件是三种东西，不能混在一张表里用同一个条件统计。混用之后，「任务成功率」会变成一个谁也说不清含义的数字。</p>
+
+<h2 id="sd-77-11-十一-接口与工程化">十一、接口与工程化</h2>
+
+<h3 id="sd-77-11-1-接口">11.1 接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">接口</th><th scope="col">作用</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>GET /api/v1/traces/{trace_id}</td><td>查询完整链路</td></tr>
+      <tr><td>GET /api/v1/sessions/{session_id}</td><td>查询会话执行记录</td></tr>
+      <tr><td>GET /api/v1/agents/{agent_id}/metrics</td><td>查询 Agent 指标</td></tr>
+      <tr><td>GET /api/v1/agents/{agent_id}/cost</td><td>查询成本统计</td></tr>
+      <tr><td>GET /api/v1/observability/events</td><td>查询业务事件</td></tr>
+      <tr><td>POST /api/v1/datasets</td><td>创建数据集</td></tr>
+      <tr><td>POST /api/v1/evaluations</td><td>创建评估任务</td></tr>
+      <tr><td>GET /api/v1/evaluations/{id}</td><td>查询评估状态</td></tr>
+      <tr><td>POST /api/v1/experiments</td><td>创建对比实验</td></tr>
+      <tr><td>GET /api/v1/experiments/{id}/report</td><td>获取评估报告</td></tr>
+      <tr><td>POST /api/v1/feedback</td><td>提交用户反馈</td></tr>
+  </tbody>
+</table>
+<p>创建评估任务的接口只负责建任务，执行交给后台工作进程异步做。一次评估动辄几十分钟，放在 HTTP 请求里会把连接池占满。</p>
+
+<h3 id="sd-77-11-2-评估成本控制">11.2 评估成本控制</h3>
+
+<p>每一次生产请求都用昂贵的模型做评判，评估成本会追平甚至超过 Agent 自己的成本。</p>
+<p>六条控制手段：规则评估全量执行；模型评判按比例抽样；失败与异常任务提高评估优先级；简单任务用便宜的评判模型；重要任务用更严格的评估；人工评估只用于校准与争议样本。</p>
+<p>排序的依据是「这个判断错了会怎样」。错一次的代价越大，越值得花贵的评估。</p>
+
+<h3 id="sd-77-11-3-敏感数据分级">11.3 敏感数据分级</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">数据</th><th scope="col">处理方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>链路元数据</td><td>常规存储</td></tr>
+      <tr><td>用户输入</td><td>脱敏后按策略保留</td></tr>
+      <tr><td>提示词</td><td>默认不存完整内容，必要时加密存储</td></tr>
+      <tr><td>工具参数</td><td>只记录脱敏摘要</td></tr>
+      <tr><td>模型响应</td><td>按权限与保留策略存储</td></tr>
+      <tr><td>密钥与令牌</td><td>禁止采集</td></tr>
+      <tr><td>评估证据</td><td>脱敏与权限隔离后存储</td></tr>
+  </tbody>
+</table>
+<p>脱敏要在采集端做，不能等入库再洗。进了库的数据已经在日志、缓存、备份里流转过了。</p>
+
+<h2 id="sd-77-12-十二-案例与结论">十二、案例与结论</h2>
+
+<h3 id="sd-77-12-1-一个-sre-agent-的质量闭环">12.1 一个 SRE Agent 的质量闭环</h3>
+
+<p>场景：分析 payment-service 最近异常并给出原因与建议。</p>
+<p>采集内容分六处：主 Agent 记任务规划与子 Agent 调度；日志子 Agent 记查询耗时与聚类结果；指标子 Agent 记指标查询与异常检测；链路子 Agent 记调用链查询；模型调用记 token、耗时与成本；工具调用记状态与参数错误。</p>
+<p>评估拆成七个维度：根因准确性、证据覆盖度、证据一致性、工具准确率、分析完整性、建议可执行性、安全合规。</p>
+<p><strong>根因准确性不能只靠模型评判。</strong> 最好把结论跟经过专家确认的故障工单、事件复盘结果、已验证的根因标签做比对。有真值的部分用真值，没真值的部分才用评判。</p>
+<p>闭环是六步：故障任务执行 → 链路记录完整执行过程 → 评估产出质量分数 → 发现问题（日志查询范围不合理、指标选择不准、证据关联不足、根因推断错误）→ 优化工具、提示词、检索与规划 → 离线回归 → 灰度发布 → 在线监控。</p>
+
+<h3 id="sd-77-12-2-五条结论">12.2 五条结论</h3>
+
+<p><strong>运行可见。</strong> 知道 Agent 做了什么、调用了什么、耗费了多少。</p>
+<p><strong>问题可定位。</strong> 从最终结果能追到具体模型、工具、检索或运行时节点。</p>
+<p><strong>质量可量化。</strong> 用标准数据集与统一口径的指标衡量能力。</p>
+<p><strong>版本可比较。</strong> 六个版本绑齐之后，才能判断模型、提示词、工具与 Agent 版本的变更是否带来提升。</p>
+<p><strong>优化可闭环。</strong> 生产问题变成评估样本，改进效果由回归测试验证。</p>
+<p>这五条缺一条，这套系统就退化成一个大屏——数字好看，但没人能据此改动什么。</p>
+
+<h2 id="sd-77-13-小结">小结</h2>
+
+<p>观测与评估的完整链路是：埋点采集 → 清洗脱敏 → 分层存储 → 链路与指标分析 → 分层评估 → 失败归因 → 优化 → 回归 → 发布。每一步都有独立的口径，跨步骤的口径不一致，结论就是假的。</p>
+<p>十二条原则压住这一层：运行成功不等于任务成功，跨度与业务事件分开，属性统一命名且不放敏感内容，指标与明细分开且追踪标识不进指标标签，采样优先尾部且采集端必须留全链，成本按账单、分摊与单次成功三套口径分开算，评估分层且分母统一，模型评判要校准且低置信转人工，评估任务异步执行，六类版本绑定齐全，用户反馈不等于正确性，任何影响生产行为的改动都要过回归与门禁。</p>
+<p>最后一条最容易省。评估只出分数不驱动改动，这套系统就是一台自动生成报表的机器。分数要能落到具体失败样本，样本要能落到具体优化任务，优化要由回归测试签字——这条链闭上，观测与评估才真的在替系统工作，而不是在替系统写周报。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-77-1-一-观测与评估的全景">一、观测与评估的全景</a><a class="reading-toc-link level-3" href="#sd-77-1-1-两个问题">1.1 两个问题</a><a class="reading-toc-link level-3" href="#sd-77-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-77-1-3-一次-agent-请求的链路">1.3 一次 Agent 请求的链路</a><a class="reading-toc-link level-3" href="#sd-77-1-4-agent-与传统应用在可观测上的差别">1.4 Agent 与传统应用在可观测上的差别</a><a class="reading-toc-link level-2" href="#sd-77-2-二-追踪-把执行还原成链路">二、追踪：把执行还原成链路</a><a class="reading-toc-link level-3" href="#sd-77-2-1-三样东西的分工">2.1 三样东西的分工</a><a class="reading-toc-link level-3" href="#sd-77-2-2-统一属性规范">2.2 统一属性规范</a><a class="reading-toc-link level-3" href="#sd-77-2-3-事件模型">2.3 事件模型</a><a class="reading-toc-link level-3" href="#sd-77-2-4-埋点-三处最该埋的地方">2.4 埋点：三处最该埋的地方</a><a class="reading-toc-link level-2" href="#sd-77-3-三-指标体系">三、指标体系</a><a class="reading-toc-link level-3" href="#sd-77-3-1-五类指标">3.1 五类指标</a><a class="reading-toc-link level-3" href="#sd-77-3-2-高基数-指标与明细分开">3.2 高基数：指标与明细分开</a><a class="reading-toc-link level-3" href="#sd-77-3-3-采样">3.3 采样</a><a class="reading-toc-link level-2" href="#sd-77-4-四-运行分析">四、运行分析</a><a class="reading-toc-link level-3" href="#sd-77-4-1-延迟分解的坑">4.1 延迟分解的坑</a><a class="reading-toc-link level-3" href="#sd-77-4-2-错误分类">4.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-77-4-3-成本口径">4.3 成本口径</a><a class="reading-toc-link level-2" href="#sd-77-5-五-评估体系">五、评估体系</a><a class="reading-toc-link level-3" href="#sd-77-5-1-六个评估层级">5.1 六个评估层级</a><a class="reading-toc-link level-3" href="#sd-77-5-2-核心指标与统一分母">5.2 核心指标与统一分母</a><a class="reading-toc-link level-3" href="#sd-77-5-3-运行成功不等于任务成功">5.3 运行成功不等于任务成功</a><a class="reading-toc-link level-2" href="#sd-77-6-六-评估引擎">六、评估引擎</a><a class="reading-toc-link level-3" href="#sd-77-6-1-规则评估">6.1 规则评估</a><a class="reading-toc-link level-3" href="#sd-77-6-2-模型评判">6.2 模型评判</a><a class="reading-toc-link level-3" href="#sd-77-6-3-人工评估与混合策略">6.3 人工评估与混合策略</a><a class="reading-toc-link level-3" href="#sd-77-6-4-模型评判的偏差与校准">6.4 模型评判的偏差与校准</a><a class="reading-toc-link level-2" href="#sd-77-7-七-数据集与实验">七、数据集与实验</a><a class="reading-toc-link level-3" href="#sd-77-7-1-四类数据集">7.1 四类数据集</a><a class="reading-toc-link level-3" href="#sd-77-7-2-版本绑定">7.2 版本绑定</a><a class="reading-toc-link level-3" href="#sd-77-7-3-实验对比与发布门禁">7.3 实验对比与发布门禁</a><a class="reading-toc-link level-2" href="#sd-77-8-八-在线评估">八、在线评估</a><a class="reading-toc-link level-3" href="#sd-77-8-1-三条通道">8.1 三条通道</a><a class="reading-toc-link level-3" href="#sd-77-8-2-抽样策略">8.2 抽样策略</a><a class="reading-toc-link level-2" href="#sd-77-9-九-失败归因与改进闭环">九、失败归因与改进闭环</a><a class="reading-toc-link level-3" href="#sd-77-9-1-八类失败样本">9.1 八类失败样本</a><a class="reading-toc-link level-3" href="#sd-77-9-2-样本池与人工审核">9.2 样本池与人工审核</a><a class="reading-toc-link level-3" href="#sd-77-9-3-一条边界">9.3 一条边界</a><a class="reading-toc-link level-2" href="#sd-77-10-十-数据模型与存储">十、数据模型与存储</a><a class="reading-toc-link level-3" href="#sd-77-10-1-十张表">10.1 十张表</a><a class="reading-toc-link level-3" href="#sd-77-10-2-trace-与-evaluation-的关联">10.2 Trace 与 Evaluation 的关联</a><a class="reading-toc-link level-3" href="#sd-77-10-3-明细表与统计口径">10.3 明细表与统计口径</a><a class="reading-toc-link level-2" href="#sd-77-11-十一-接口与工程化">十一、接口与工程化</a><a class="reading-toc-link level-3" href="#sd-77-11-1-接口">11.1 接口</a><a class="reading-toc-link level-3" href="#sd-77-11-2-评估成本控制">11.2 评估成本控制</a><a class="reading-toc-link level-3" href="#sd-77-11-3-敏感数据分级">11.3 敏感数据分级</a><a class="reading-toc-link level-2" href="#sd-77-12-十二-案例与结论">十二、案例与结论</a><a class="reading-toc-link level-3" href="#sd-77-12-1-一个-sre-agent-的质量闭环">12.1 一个 SRE Agent 的质量闭环</a><a class="reading-toc-link level-3" href="#sd-77-12-2-五条结论">12.2 五条结论</a><a class="reading-toc-link level-2" href="#sd-77-13-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-76-agent-security/"><small>← 上一篇</small><span>Agent 的安全治理</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
