@@ -236,9 +236,9 @@
 
 <h3 id="sd-71-1-2-分层结构">1.2 分层结构</h3>
 
-<figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-layers.svg" alt="推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文工程、结果评估、可观测性与治理四件事横切每层" loading="lazy"><figcaption>推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文工程、结果评估、可观测性与治理四件事横切每层</figcaption></figure>
+<figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-layers.svg" alt="推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文装配、结果评估、可观测性与治理四件事横切每层" loading="lazy"><figcaption>推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文装配、结果评估、可观测性与治理四件事横切每层</figcaption></figure>
 <p>自上而下四层。接入层收下目标与约束，不把对话历史直接当任务目标；推理引擎是本篇的主体，内部展开成任务理解、策略路由、推理模式、结构化决策四块；执行层把动作变成真实副作用；能力层是记忆、工具与模型网关这三样被调用的东西。</p>
-<p>右边那条竖带是横切四件事：上下文工程、结果评估、可观测性、治理与权限。它们不属于任何一层，每层都要过。</p>
+<p>右边那条竖带是横切四件事：上下文装配、结果评估、可观测性、治理与权限。它们不属于任何一层，每层都要过。</p>
 <p>最底下那条红色的闸门带是这一篇的骨架：<strong>所有推理路径共享同一组闸门</strong>——步数上限、Token 预算、墙钟上限、重试与重规划上限、无进展检测。换模式不换闸门，否则复杂度只是从一处挪到另一处。</p>
 
 <h3 id="sd-71-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</h3>
@@ -541,22 +541,25 @@
 <p>存储按访问特征分：运行时状态与短期缓存进 Redis；任务计划、执行状态与检查点进 PostgreSQL；大规模执行结果与报告进对象存储；链路追踪用 OpenTelemetry；推理统计与分析进列式存储。</p>
 <p>检查点落多细是一个取舍。落太粗，恢复时要重跑多步；落太细，写检查点的开销超过执行本身。经验值是「一个不可逆动作之前」和「每个决策之后」各落一次。</p>
 
-<h2 id="sd-71-8-八-推理上下文-每轮装什么">八、推理上下文：每轮装什么</h2>
+<h2 id="sd-71-8-八-推理上下文-推理引擎要什么">八、推理上下文：推理引擎要什么</h2>
 
 <p>每一轮推理都要重新组装上下文。这一层决定推理质量，也决定推理成本。</p>
+<p>本篇只讲<strong>推理引擎对上下文的要求</strong>——每轮需要哪些内容、按什么顺序、什么绝对不能丢。上下文的统一数据结构、多源加载、权限隔离、快照还原这些运行时机制，是上下文服务的职责，本篇不展开。</p>
 
-<h3 id="sd-71-8-1-十段上下文与裁剪">8.1 十段上下文与裁剪</h3>
+<h3 id="sd-71-8-1-推理引擎要的十段">8.1 推理引擎要的十段</h3>
 
 <p>十段：系统提示、用户目标、任务约束、当前计划、当前任务、可用工具、相关知识、历史观察、执行摘要、输出格式。</p>
-<p>裁剪的取舍有优先级：保留原始任务目标，永不裁；保留当前任务相关数据；保留关键执行结果；压缩历史工具调用结果；删除无效与重复的观察；按相关性检索历史记忆；大型工具结果落库，只在上下文里传摘要与引用。</p>
+<p>推理引擎对它们的要求有一条硬规则：<strong>原始任务目标永不裁。</strong> 目标被裁掉，后面所有推理都失去锚点，哪怕其余九段都装得再好。</p>
+<p>其余九段按优先级取舍：保留当前任务相关数据；保留关键执行结果；压缩历史工具调用结果；删除无效与重复的观察；按相关性检索历史记忆；大型工具结果落库，只在上下文里传摘要与引用。</p>
 <p>目标放最前面还有第二个理由：它离生成位置近时被注意到的概率更高。放在中间容易被长上下文冲淡。</p>
 
-<h3 id="sd-71-8-2-预算分配">8.2 预算分配</h3>
+<h3 id="sd-71-8-2-推理侧看到的预算">8.2 推理侧看到的预算</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-context.svg" alt="推理上下文的预算分配：系统提示、任务目标与计划、工具结果、知识与历史、输出预留各占多少" loading="lazy"><figcaption>推理上下文的预算分配：系统提示、任务目标与计划、工具结果、知识与历史、输出预留各占多少</figcaption></figure>
 <p>32K 窗口的一个示例分配：系统提示 4K，任务目标与计划 5K，工具执行结果 10K，知识与历史上下文 8K，输出预留 5K。</p>
 <p>工具执行结果占得最多，是因为它最长也最不可压缩——一次日志查询返回几千 token 很常见。压缩的收益在这里最大：日志原样塞进上下文会占掉预算，还淹没有效信息；压成「关键行 + 时间范围 + 结论」能省掉六七成。</p>
 <p>输出预留不能省。压得太紧，模型会在写到一半时被截断，产出半截 JSON 那种失败比多花一点 token 糟糕得多。</p>
+<p>这是推理引擎站在调用方视角看到的分配。真正执行分配的是上下文服务，它按预算与窗口规则统一下发，推理引擎只负责提出「这一轮我需要哪几段、哪几段不能缺」。</p>
 
 <h2 id="sd-71-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</h2>
 
@@ -625,7 +628,7 @@
 <p>怎么实现动态规划？答：拆成结构化依赖图，按依赖调度，收集执行结果与异常，判断当前计划是否仍有效，保留已完成任务，对剩余任务局部重规划，新计划再过合法性与预算校验。</p>
 <p>怎么控制推理成本？答：简单任务直接回答，按复杂度选模式，按阶段选模型，压缩历史上下文，缓存可复用结果，减少重复调用，任务级 Token 预算，持续统计单任务成本。</p>
 <p>要挑一条先改，就去看循环异常率与平均步数这两项：平均步数在涨而完成率没涨，说明策略路由选错了模式；循环异常率突然升高，说明行为分布变了而没人知道为什么。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-71-1-一-推理引擎的全景-agent-os-的大脑">一、推理引擎的全景：Agent OS 的大脑</a><a class="reading-toc-link level-3" href="#sd-71-1-1-谁决定下一步-谁执行">1.1 谁决定下一步，谁执行</a><a class="reading-toc-link level-3" href="#sd-71-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-71-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</a><a class="reading-toc-link level-3" href="#sd-71-1-4-从概率推理到稳定执行">1.4 从概率推理到稳定执行</a><a class="reading-toc-link level-2" href="#sd-71-2-二-任务理解与目标建模">二、任务理解与目标建模</a><a class="reading-toc-link level-3" href="#sd-71-2-1-任务模型">2.1 任务模型</a><a class="reading-toc-link level-3" href="#sd-71-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</a><a class="reading-toc-link level-2" href="#sd-71-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</a><a class="reading-toc-link level-3" href="#sd-71-3-1-react-边想边做">3.1 ReAct：边想边做</a><a class="reading-toc-link level-3" href="#sd-71-3-2-plan-and-execute-先拆后做">3.2 Plan-and-Execute：先拆后做</a><a class="reading-toc-link level-3" href="#sd-71-3-3-reflection-再判一次">3.3 Reflection：再判一次</a><a class="reading-toc-link level-3" href="#sd-71-3-4-动态重规划-计划还能不能继续">3.4 动态重规划：计划还能不能继续</a><a class="reading-toc-link level-3" href="#sd-71-3-5-tree-of-thoughts-多想几条路">3.5 Tree of Thoughts：多想几条路</a><a class="reading-toc-link level-2" href="#sd-71-4-四-策略路由-不同任务不该用同一种模式">四、策略路由：不同任务不该用同一种模式</a><a class="reading-toc-link level-2" href="#sd-71-5-五-结构化决策输出">五、结构化决策输出</a><a class="reading-toc-link level-3" href="#sd-71-5-1-动作类型与决策结构">5.1 动作类型与决策结构</a><a class="reading-toc-link level-3" href="#sd-71-5-2-模型提议-运行时验证">5.2 模型提议，运行时验证</a><a class="reading-toc-link level-2" href="#sd-71-6-六-循环控制-步数-预算与终止">六、循环控制：步数、预算与终止</a><a class="reading-toc-link level-3" href="#sd-71-6-1-六种失控形态">6.1 六种失控形态</a><a class="reading-toc-link level-3" href="#sd-71-6-2-预算与重复动作检测">6.2 预算与重复动作检测</a><a class="reading-toc-link level-3" href="#sd-71-6-3-终止条件">6.3 终止条件</a><a class="reading-toc-link level-2" href="#sd-71-7-七-推理状态-引擎内部的任务状态机">七、推理状态：引擎内部的任务状态机</a><a class="reading-toc-link level-2" href="#sd-71-8-八-推理上下文-每轮装什么">八、推理上下文：每轮装什么</a><a class="reading-toc-link level-3" href="#sd-71-8-1-十段上下文与裁剪">8.1 十段上下文与裁剪</a><a class="reading-toc-link level-3" href="#sd-71-8-2-预算分配">8.2 预算分配</a><a class="reading-toc-link level-2" href="#sd-71-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</a><a class="reading-toc-link level-2" href="#sd-71-10-十-评估与可观测">十、评估与可观测</a><a class="reading-toc-link level-3" href="#sd-71-10-1-指标">10.1 指标</a><a class="reading-toc-link level-3" href="#sd-71-10-2-评估体系">10.2 评估体系</a><a class="reading-toc-link level-3" href="#sd-71-10-3-追踪与遥测">10.3 追踪与遥测</a><a class="reading-toc-link level-2" href="#sd-71-11-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-71-1-一-推理引擎的全景-agent-os-的大脑">一、推理引擎的全景：Agent OS 的大脑</a><a class="reading-toc-link level-3" href="#sd-71-1-1-谁决定下一步-谁执行">1.1 谁决定下一步，谁执行</a><a class="reading-toc-link level-3" href="#sd-71-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-71-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</a><a class="reading-toc-link level-3" href="#sd-71-1-4-从概率推理到稳定执行">1.4 从概率推理到稳定执行</a><a class="reading-toc-link level-2" href="#sd-71-2-二-任务理解与目标建模">二、任务理解与目标建模</a><a class="reading-toc-link level-3" href="#sd-71-2-1-任务模型">2.1 任务模型</a><a class="reading-toc-link level-3" href="#sd-71-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</a><a class="reading-toc-link level-2" href="#sd-71-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</a><a class="reading-toc-link level-3" href="#sd-71-3-1-react-边想边做">3.1 ReAct：边想边做</a><a class="reading-toc-link level-3" href="#sd-71-3-2-plan-and-execute-先拆后做">3.2 Plan-and-Execute：先拆后做</a><a class="reading-toc-link level-3" href="#sd-71-3-3-reflection-再判一次">3.3 Reflection：再判一次</a><a class="reading-toc-link level-3" href="#sd-71-3-4-动态重规划-计划还能不能继续">3.4 动态重规划：计划还能不能继续</a><a class="reading-toc-link level-3" href="#sd-71-3-5-tree-of-thoughts-多想几条路">3.5 Tree of Thoughts：多想几条路</a><a class="reading-toc-link level-2" href="#sd-71-4-四-策略路由-不同任务不该用同一种模式">四、策略路由：不同任务不该用同一种模式</a><a class="reading-toc-link level-2" href="#sd-71-5-五-结构化决策输出">五、结构化决策输出</a><a class="reading-toc-link level-3" href="#sd-71-5-1-动作类型与决策结构">5.1 动作类型与决策结构</a><a class="reading-toc-link level-3" href="#sd-71-5-2-模型提议-运行时验证">5.2 模型提议，运行时验证</a><a class="reading-toc-link level-2" href="#sd-71-6-六-循环控制-步数-预算与终止">六、循环控制：步数、预算与终止</a><a class="reading-toc-link level-3" href="#sd-71-6-1-六种失控形态">6.1 六种失控形态</a><a class="reading-toc-link level-3" href="#sd-71-6-2-预算与重复动作检测">6.2 预算与重复动作检测</a><a class="reading-toc-link level-3" href="#sd-71-6-3-终止条件">6.3 终止条件</a><a class="reading-toc-link level-2" href="#sd-71-7-七-推理状态-引擎内部的任务状态机">七、推理状态：引擎内部的任务状态机</a><a class="reading-toc-link level-2" href="#sd-71-8-八-推理上下文-推理引擎要什么">八、推理上下文：推理引擎要什么</a><a class="reading-toc-link level-3" href="#sd-71-8-1-推理引擎要的十段">8.1 推理引擎要的十段</a><a class="reading-toc-link level-3" href="#sd-71-8-2-推理侧看到的预算">8.2 推理侧看到的预算</a><a class="reading-toc-link level-2" href="#sd-71-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</a><a class="reading-toc-link level-2" href="#sd-71-10-十-评估与可观测">十、评估与可观测</a><a class="reading-toc-link level-3" href="#sd-71-10-1-指标">10.1 指标</a><a class="reading-toc-link level-3" href="#sd-71-10-2-评估体系">10.2 评估体系</a><a class="reading-toc-link level-3" href="#sd-71-10-3-追踪与遥测">10.3 追踪与遥测</a><a class="reading-toc-link level-2" href="#sd-71-11-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-70-agent-memory-knowledge/"><small>← 上一篇</small><span>Agent 的记忆与知识管理</span></a></div><div><a href="/2026/12/30/system-design-72-agent-tools/"><small>下一篇 →</small><span>Agent 的工具扩展能力</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>

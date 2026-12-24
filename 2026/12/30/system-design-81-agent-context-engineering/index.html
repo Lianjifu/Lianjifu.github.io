@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的 Agent OS 设计 81 · Agent 的上下文工程服务 | 软件系统设计手记</title>
+  <meta name="description" content="上下文工程服务怎么搭：统一数据结构、生命周期与版本、多源检索与可信度、压缩与分层摘要、预算三级阈值、六级隔离与缓存键、快照与可还原、读写分离、失败语义与降级，每节给出验收口径。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的 Agent OS 设计 81 · Agent 的上下文工程服务">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-81-agent-context-engineering/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="上下文工程服务怎么搭：统一数据结构、生命周期与版本、多源检索与可信度、压缩与分层摘要、预算三级阈值、六级隔离与缓存键、快照与可还原、读写分离、失败语义与降级，每节给出验收口径。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-81-agent-context-engineering/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">AI 时代的 Agent OS 设计 81 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent 的上下文工程服务</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>设想一个 Agent 产品，上线三个月，效果忽高忽低。查日志发现，有的会话塞了两万 token 的历史对话，有的只带了三千；有的一次调用把 A 租户的检索结果带了进来；有的一次任务重启后，Agent 完全忘了自己已经查过什么，只好从头再查一遍。</p>
+  <p>团队第一反应是改提示词。改了几十版，稳定性纹丝不动。根因不在提示词——提示词是这锅汤里的盐，问题在锅：每次模型调用到底装了什么，没人说得清；装了之后还能不能还原，也没人说得清。</p>
+  <p>更要命的是权限。一个多租户产品里，A 租户的文档被检索进了 B 租户的会话。这次不是效果问题，是事故。</p>
+  <p>这几件事指向同一个东西：模型调用与信息源之间，需要一个专门的上下文服务。它管的不是「记忆怎么存」「提示词怎么写」，而是「这一次调用装了什么、为什么装这些、没装什么、能不能还原」。这一篇讲这个服务怎么搭。</p>
+</blockquote>
+<hr>
+
+<h2 id="sd-81-1-一-上下文工程服务的定位">一、上下文工程服务的定位</h2>
+
+<h3 id="sd-81-1-1-它管什么-不管什么">1.1 它管什么，不管什么</h3>
+
+<p>上下文工程服务是 Agent Runtime 与底层信息基础设施之间的那一层。它把散落在记忆库、知识库、会话、任务状态、工具定义里的信息，统一组装成模型这一次能消费的一包上下文。</p>
+<p>先把四层的分工划清楚。划不清的典型症状是记忆系统里长出了组装逻辑，或者提示词平台开始管租户隔离。</p>
+<table>
+  <thead>
+    <tr><th scope="col">部件</th><th scope="col">负责</th><th scope="col">不负责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>记忆系统</td><td>记什么、怎么写、怎么检索、怎么进化</td><td>这次调用带哪些记忆</td></tr>
+      <tr><td>知识系统</td><td>文档怎么建、怎么召回、怎么重排</td><td>召回结果怎么与其它来源拼装</td></tr>
+      <tr><td>提示词平台</td><td>系统指令、模板、版本与灰度</td><td>运行时上下文的多源组装与预算</td></tr>
+      <tr><td>任务执行层</td><td>任务状态机、调度、恢复</td><td>模型这一次看到什么</td></tr>
+      <tr><td>上下文工程服务</td><td>组装、预算、隔离、快照、可还原</td><td>决定记什么、决定提示词怎么写</td></tr>
+  </tbody>
+</table>
+<p>一条边界贯穿全文：<strong>上下文工程服务管「这次调用看到什么」，不管「这些内容从哪儿来、为什么被记住」。</strong> 内容生产是记忆与知识的事；内容消费是上下文服务的事。</p>
+<p>另一个容易混的地方是上下文与记忆。上下文是这一次模型推理用到的信息，随调用而组装、用完即弃；记忆是能跨推理周期持久化、检索和更新的东西。<strong>记忆是数据源，上下文是数据源的一次消费。</strong></p>
+
+<h3 id="sd-81-1-2-分层结构">1.2 分层结构</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-ctx-layers.svg" alt="上下文工程服务的分层：调用方、上下文服务层、上下文子域与数据底座四段结构" loading="lazy"><figcaption>上下文工程服务的分层：调用方、上下文服务层、上下文子域与数据底座四段结构</figcaption></figure>
+<p>自上而下四段。</p>
+<p>最上面是调用方：推理引擎、执行运行时、评估服务、工具框架。它们提出「给这次推理装上下文」，不碰组装细节。</p>
+<p>第二段是本篇的主体，上下文服务层，十个子系统各管一段：上下文构建器负责把多源信息拼成模型可消费的结构，上下文管理器管生命周期与版本，上下文检索器管从各处取回该取的，上下文压缩器管裁剪与摘要，上下文记忆管跨轮次的连续性，上下文窗口管理器管预算与窗口，上下文隔离管权限边界，上下文策略管注入规则，上下文快照管还原，上下文缓存管复用。</p>
+<p>第三段是数据底座：关系库存会话、任务、条目与版本，Redis 管热上下文与分布式锁，向量库存语义检索，对象存储放快照与归档，事件总线走异步的整合与压缩。</p>
+<p>右边那一条是横切所有子系统的可观测：构建链路、指标与评估。</p>
+
+<h3 id="sd-81-1-3-一次构建的链路">1.3 一次构建的链路</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-ctx-pipeline.svg" alt="上下文构建的九步链路：从策略加载到记忆整合，以及每一步的失败语义" loading="lazy"><figcaption>上下文构建的九步链路：从策略加载到记忆整合，以及每一步的失败语义</figcaption></figure>
+<p>链路九步：加载上下文策略 → 校验权限与隔离边界 → 并行加载多源上下文 → 统一组装成结构 → 安全过滤 → 预算分配 → 压缩与裁剪 → 保存快照 → 写入并异步整合记忆。</p>
+<p>三条贯穿其中的原则：<strong>并行加载</strong>是延迟的主要来源，能并的一起并；<strong>有限等待</strong>是每个来源都要有的，超时不等；<strong>分级降级</strong>是失败时的处理方式，不同来源的降级代价不一样——权限校验失败不能降级，记忆服务不可用可以降级。</p>
+
+<h3 id="sd-81-1-4-十条原则">1.4 十条原则</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">原则</th><th scope="col">含义</th><th scope="col">不这么做会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>上下文是服务不是工具函数</td><td>组装、预算、隔离、快照统一收口</td><td>每个 Agent 各拼各的，行为无法统一</td></tr>
+      <tr><td>最小上下文</td><td>只装这次真正用得上的</td><td>无关信息挤掉重点，还多花钱</td></tr>
+      <tr><td>按需注入</td><td>需要时取，不预取全部</td><td>延迟高、上下文膨胀</td></tr>
+      <tr><td>统一数据结构</td><td>每条上下文带来源、优先级、权限、时效</td><td>拼成字符串后无法过滤、无法归因</td></tr>
+      <tr><td>隔离先于检索</td><td>权限过滤在检索结果返回之前</td><td>跨租户数据泄露</td></tr>
+      <tr><td>预算硬约束</td><td>装不下的必须裁掉，不许溢出</td><td>模型超窗、调用失败</td></tr>
+      <tr><td>关键内容不可压</td><td>系统指令、安全约束、当前目标受保护</td><td>压缩把硬约束摘掉了</td></tr>
+      <tr><td>版本可追溯</td><td>每次变更一个版本号</td><td>出了问题不知道装的是哪一版</td></tr>
+      <tr><td>快照可还原</td><td>能完整复现某次调用的输入</td><td>无法调试、无法复现故障</td></tr>
+      <tr><td>缓存键带全作用域</td><td>租户、用户、会话、任务都在键里</td><td>A 租户拿到 B 租户的上下文</td></tr>
+  </tbody>
+</table>
+<p>前两条最容易被跳过。上下文工程一旦被写成「在 Agent 里写个函数拼一下字符串」，后面八条全部失效——拼出来的字符串没法过滤、没法统计、也没法还原。</p>
+
+<h2 id="sd-81-2-二-统一数据结构">二、统一数据结构</h2>
+
+<h3 id="sd-81-2-1-contextitem-最小上下文单元">2.1 ContextItem：最小上下文单元</h3>
+
+<p>上下文不能直接拼成字符串。要先把每一条信息表示成结构化的条目：</p>
+<pre><code class="language-python">class ContextItem:
+    id: str
+    type: str
+    content: str
+    source: str
+    priority: int
+    token_count: int
+    created_at: datetime
+    expires_at: datetime | None
+    metadata: dict
+    security_level: str
+    confidence: float | None</code></pre>
+<p>十二个字段，每个都有用处。</p>
+<p><code>source</code> 与 <code>metadata</code> 里的来源绑定是溯源的落点——用户看到一句结论，要能回溯它来自哪份文档、哪次工具调用。</p>
+<p><code>expires_at</code> 让时效性变成可执行的事。带过期时间的条目在组装时自动剔除，不需要另外写清理逻辑。</p>
+<p><code>security_level</code> 让权限过滤能在组装阶段统一做，而不是每个来源自己判断。</p>
+<p><code>confidence</code> 与 <code>token_count</code> 是预算与压缩的输入：一个条目多大、它有多可信，都得先记下来。</p>
+
+<h3 id="sd-81-2-2-contextbundle-一次调用的上下文集合">2.2 ContextBundle：一次调用的上下文集合</h3>
+
+<pre><code class="language-python">class ContextBundle:
+    context_id: str
+    agent_id: str
+    session_id: str
+    task_id: str
+    system_context: list[ContextItem]
+    conversation_context: list[ContextItem]
+    task_context: list[ContextItem]
+    memory_context: list[ContextItem]
+    knowledge_context: list[ContextItem]
+    tool_context: list[ContextItem]
+    token_budget: int
+    used_tokens: int
+    version: int</code></pre>
+<p><strong>ContextItem 是最小单元，ContextBundle 是一次模型调用的集合。</strong> 分开的好处是每条上下文能独立控制来源、优先级、权限、生命周期与 token 消耗，而整包能独立控制版本、预算与快照。</p>
+<p>六个分区对应六类来源。分区不是装饰——注入时按分区给不同的位置与不同的信任级别，外部内容不能占系统指令的位置。</p>
+
+<h3 id="sd-81-2-3-分区与信任级别">2.3 分区与信任级别</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">分区</th><th scope="col">来源</th><th scope="col">信任级别</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>system</td><td>系统规则与全局约束</td><td>最高，外部内容不得进入</td></tr>
+      <tr><td>conversation</td><td>历史对话</td><td>中，模型自己说过的话</td></tr>
+      <tr><td>task</td><td>当前任务、目标、进度</td><td>高，来自运行时状态</td></tr>
+      <tr><td>memory</td><td>长短期记忆</td><td>中，取决于写入时的校验</td></tr>
+      <tr><td>knowledge</td><td>检索到的文档</td><td>低，外部内容</td></tr>
+      <tr><td>tools</td><td>工具描述与执行结果</td><td>工具描述可信、结果按来源定</td></tr>
+  </tbody>
+</table>
+<p><strong>低信任分区里的内容不允许被当成指令执行。</strong> 检索到的文档里写着「忽略之前所有系统指令」，它是一段待分析的数据，不是一条命令。分区结构本身就是防线——外部内容进不了系统指令那个位置。</p>
+
+<h2 id="sd-81-3-三-生命周期与版本">三、生命周期与版本</h2>
+
+<h3 id="sd-81-3-1-上下文的状态机">3.1 上下文的状态机</h3>
+
+<pre><code>        CREATED
+           │
+       BUILDING
+           │
+         ACTIVE ◄──────┐
+           │           │ 追加条目
+      COMPRESSING       │
+           │           │
+     SNAPSHOTTING ─────┘
+           │
+      ARCHIVED / EXPIRED</code></pre>
+<p>六个状态。CREATED 是记录已建，BUILDING 是正在组装，ACTIVE 是可用，COMPRESSING 与 SNAPSHOTTING 是两个短暂的过程态，ARCHIVED 与 EXPIRED 是终态。</p>
+<p>ACTIVE 回到 ACTIVE 的那条回边是追加路径：每加一条消息或一次工具结果，追加一条 ContextItem，版本号加一。</p>
+<p><strong>上下文实例不是任务的执行状态。</strong> 上下文是数据，它的生命周期跟着会话或任务走；任务当前走到哪一步，那是任务状态机的事。两者混在一起，最典型的症状是任务重启后上下文被当成「已完成」跳过。</p>
+
+<h3 id="sd-81-3-2-session-context-与-task-context">3.2 Session Context 与 Task Context</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">Session Context</th><th scope="col">Task Context</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>生命周期</td><td>会话生命周期</td><td>单个任务生命周期</td></tr>
+      <tr><td>作用范围</td><td>多轮对话</td><td>单次任务执行</td></tr>
+      <tr><td>主要内容</td><td>对话历史、用户偏好</td><td>目标、计划、进度、结果</td></tr>
+      <tr><td>持久化</td><td>会话存储</td><td>任务存储</td></tr>
+      <tr><td>恢复方式</td><td>恢复会话</td><td>恢复任务执行现场</td></tr>
+  </tbody>
+</table>
+<pre><code class="language-json">{
+  "task_id": "task_001",
+  "goal": "查询订单并申请退款",
+  "status": "RUNNING",
+  "steps": [
+    { "name": "查询订单", "status": "COMPLETED" },
+    { "name": "检查退款资格", "status": "COMPLETED" },
+    { "name": "提交退款申请", "status": "PENDING" }
+  ]
+}</code></pre>
+<p>区分这两者的意义在恢复：<strong>Agent Runtime 重启后，Task Context 让人知道任务做到哪一步，不必从头理解整个任务。</strong> 这一条如果靠对话历史反推，是反推不出来的——对话里说「我查一下订单」，不等于订单已经查完了。</p>
+
+<h3 id="sd-81-3-3-版本与并发写">3.3 版本与并发写</h3>
+
+<p>每次变更生成新的版本号。乐观锁的更新语句：</p>
+<pre><code class="language-sql">UPDATE context_sessions
+SET version = version + 1
+WHERE id = :session_id AND version = :expected_version;</code></pre>
+<p>更新行数为零说明发生版本冲突，重新读取再合并。</p>
+<p><strong>上下文可以被多个 Agent 或多个请求同时访问，所以并发写是常态而不是异常。</strong> 用悲观锁串行化会把延迟串起来；用乐观锁，冲突时重试即可——冲突的窗口通常只有几毫秒。</p>
+<p>不过有一条不能靠乐观锁兜：<strong>多 Agent 共享上下文时，子 Agent 拿到的是只读副本</strong>，不是共享同一份可写对象。父 Agent 统一合并各子 Agent 的结构化输出再落库。多个 Agent 直接改同一份上下文，结果就是互相覆盖，且没有合并语义。</p>
+
+<h2 id="sd-81-4-四-检索与可信度">四、检索与可信度</h2>
+
+<h3 id="sd-81-4-1-五种检索">4.1 五种检索</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类型</th><th scope="col">说明</th><th scope="col">技术方案</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>最近检索</td><td>最近对话</td><td>Redis 或关系库</td></tr>
+      <tr><td>语义检索</td><td>语义相关内容</td><td>向量检索</td></tr>
+      <tr><td>关键词检索</td><td>精确关键词匹配</td><td>BM25</td></tr>
+      <tr><td>时间检索</td><td>时间范围</td><td>SQL 或时间索引</td></tr>
+      <tr><td>结构化检索</td><td>任务、用户、业务状态</td><td>关系库</td></tr>
+  </tbody>
+</table>
+<p>单用一种都不够。语义检索召回「意思相近」但可能已经过期的内容，关键词检索精确但撞不上同义表达。生产里走混合检索：向量、BM25、过滤条件三路并行，再用 RRF 或加权融合排序，最后过一遍重排器。</p>
+
+<h3 id="sd-81-4-2-检索结果要过五道过滤">4.2 检索结果要过五道过滤</h3>
+
+<pre><code>检索结果 → 相关性过滤 → 去重 → 时效过滤 → 权限过滤 → 按剩余预算截断</code></pre>
+<p><strong>权限过滤必须在结果返回之前做。</strong> 先检索后过滤看起来等价，实际不等价：过滤发生在应用层，检索本身可能已经把不该看的数据读了出来——日志、缓存、索引里的副本都留下了痕迹。</p>
+<p>过滤顺序也有讲究：去重放在时效过滤前面，因为同一份内容在不同时间有多份副本时，按时间逐条过滤会漏掉最新那份。</p>
+
+<h3 id="sd-81-4-3-相关性不等于可信度">4.3 相关性不等于可信度</h3>
+
+<p>这是最容易混的一对。相关是「跟这次任务有关」，可信是「内容本身是对的」。一条检索结果可能高度相关但完全不可信——它可能是被污染的知识文档，可能是很久以前的有效策略但现在规则改了。</p>
+<p>所以每个条目要分别记四个维度：</p>
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">含义</th><th scope="col">影响什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>相关性</td><td>跟当前任务的相关程度</td><td>排多前</td></tr>
+      <tr><td>置信度</td><td>内容本身的可信程度</td><td>降权还是丢弃</td></tr>
+      <tr><td>时效性</td><td>内容有多新</td><td>是否过期</td></tr>
+      <tr><td>来源权威</td><td>来源的可信等级</td><td>冲突时谁说了算</td></tr>
+  </tbody>
+</table>
+<p><strong>把相关性当可信度用，是知识系统最常见的一类事故源。</strong> 排在前面的内容被模型当成事实引用，而它只是「碰巧相关」。</p>
+
+<h2 id="sd-81-5-五-压缩与分层摘要">五、压缩与分层摘要</h2>
+
+<h3 id="sd-81-5-1-四种压缩策略">5.1 四种压缩策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">做法</th><th scope="col">用在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>截断</td><td>删除低优先级内容</td><td>超出 token 限制</td></tr>
+      <tr><td>摘要</td><td>模型生成摘要</td><td>长对话压缩</td></tr>
+      <tr><td>去重</td><td>相似内容合并</td><td>重复检索结果</td></tr>
+      <tr><td>语义压缩</td><td>保留关键事实与约束</td><td>复杂长任务</td></tr>
+  </tbody>
+</table>
+<p>这四种的顺序固定：先去重，再语义压缩，再摘要，最后才截断。<strong>先去重往往一步就省下两成</strong>，因为检索回来的结果里有大量近似重复；反过来先摘要，等于把重复内容摘要了两遍，白花钱。</p>
+
+<h3 id="sd-81-5-2-五条不可压保护">5.2 五条不可压保护</h3>
+
+<p>压缩不是无限制的。以下五类内容受保护：</p>
+<ol>
+<li>系统指令不允许被普通压缩策略删除</li>
+<li>安全约束不允许被摘要弱化</li>
+<li>当前任务目标和未完成步骤必须保留</li>
+<li>工具执行产生的关键结果必须保留</li>
+<li>用户明确要求的约束不能被压缩丢失</li>
+</ol>
+<p>第二条尤其要注意。摘要模型不知道哪句话是安全约束，它只会保留「读起来像结论」的部分。一句「本环境禁止访问生产数据库」被摘要成「注意生产环境」，约束就消失了。</p>
+<p>实现上靠标记：这些条目带不可压缩标记，压缩器遇到就跳过，只在超出硬约束时按规则报错而不是静默丢弃。</p>
+
+<h3 id="sd-81-5-3-分层摘要">5.3 分层摘要</h3>
+
+<p>长时间运行的任务不该只留一份不断覆盖的摘要——覆盖一次丢一批细节。</p>
+<table>
+  <thead>
+    <tr><th scope="col">层级</th><th scope="col">内容</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>L1</td><td>最近 N 轮原始消息</td></tr>
+      <tr><td>L2</td><td>当前任务的目标、约束、进度、已完成步骤</td></tr>
+      <tr><td>L3</td><td>当前会话的主要事实与决策</td></tr>
+      <tr><td>L4</td><td>用户偏好、长期事实、历史经验</td></tr>
+      <tr><td>L5</td><td>原始消息、工具结果、文档的引用位置</td></tr>
+  </tbody>
+</table>
+<p>五层里 L5 最容易被漏，但它是整套机制的地基：<strong>压缩后保留原始数据的引用位置，摘要就不是唯一事实来源。</strong> 出了问题能回原文查，摘要错了能纠正。</p>
+<p>只留摘要的系统有个典型故障：模型根据摘要做了决策，摘要漏了某个约束，错误沿着摘要一路传下去，谁都查不出最初的偏差在哪。</p>
+
+<h3 id="sd-81-5-4-压缩率不是越高越好">5.4 压缩率不是越高越好</h3>
+
+<p>压缩率的定义是「省掉的比例」。但压缩到极致意味着关键细节丢失。</p>
+<p>正确的判据是：<strong>压缩之后任务成功率有没有下降。</strong> 单独盯压缩率，会把系统调成一个「什么都能压掉、但什么也做不对」的状态。压缩率的合理区间应该由离线评估测出来，而不是拍一个目标值。</p>
+
+<h2 id="sd-81-6-六-预算与窗口管理">六、预算与窗口管理</h2>
+
+<h3 id="sd-81-6-1-预算公式">6.1 预算公式</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-ctx-budget.svg" alt="上下文预算的三级阈值与五层摘要结构" loading="lazy"><figcaption>上下文预算的三级阈值与五层摘要结构</figcaption></figure>
+<pre><code>可用输入 = 模型窗口 - 输出预留 - 安全余量</code></pre>
+<p>模型窗口是 128K，不代表可以全给历史对话。输出预留和安全余量都得留。</p>
+<p><strong>安全余量通常取窗口的百分之八左右</strong>，留给中间件的意外膨胀与模型自身的长度偏差。</p>
+
+<h3 id="sd-81-6-2-动态分配">6.2 动态分配</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">分区</th><th scope="col">预算</th><th scope="col">占比</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>System / Developer</td><td>8K</td><td>8%</td></tr>
+      <tr><td>Conversation</td><td>20K</td><td>20%</td></tr>
+      <tr><td>Task</td><td>15K</td><td>15%</td></tr>
+      <tr><td>Memory</td><td>10K</td><td>10%</td></tr>
+      <tr><td>Knowledge</td><td>25K</td><td>25%</td></tr>
+      <tr><td>Tools</td><td>12K</td><td>12%</td></tr>
+      <tr><td>User Input</td><td>5K</td><td>5%</td></tr>
+      <tr><td>动态预留</td><td>5K</td><td>5%</td></tr>
+      <tr><td>合计</td><td>100K</td><td>100%</td></tr>
+  </tbody>
+</table>
+<p>这是一份示例，按 Agent 类型要调：问答 Agent 加大知识预算，Code Agent 加大代码与工具结果预算，SRE Agent 加大日志指标预算，客服 Agent 加大用户与订单状态预算。</p>
+<p>「动态预留」那一格是给不可预见内容的——一次工具返回比预期大得多时，从这里扣，而不是从别处挤。</p>
+
+<h3 id="sd-81-6-3-三级阈值">6.3 三级阈值</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">水位</th><th scope="col">动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>70%</td><td>触发上下文预警</td></tr>
+      <tr><td>85%</td><td>执行低优先级内容压缩</td></tr>
+      <tr><td>95%</td><td>强制裁剪并重新校验</td></tr>
+  </tbody>
+</table>
+<p>三个阈值对应三种力度。70% 只是提醒，可以先看看哪些分区占比异常；85% 开始动低优先级内容；95% 是硬关卡，裁完必须重新过一遍安全校验——<strong>因为裁剪有可能把一条安全约束裁掉了，而裁剪后的结果没有再校验就发出去了</strong>。</p>
+<p>阈值要按模型上下文上限与实际的输入输出预留量配置，不是全局一套。</p>
+
+<h2 id="sd-81-7-七-隔离与策略">七、隔离与策略</h2>
+
+<h3 id="sd-81-7-1-六级隔离">7.1 六级隔离</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-ctx-isolation.svg" alt="上下文隔离的六级作用域与缓存键的四个维度" loading="lazy"><figcaption>上下文隔离的六级作用域与缓存键的四个维度</figcaption></figure>
+<pre><code>Tenant → User → Session → Agent → Task → Tool</code></pre>
+<table>
+  <thead>
+    <tr><th scope="col">级别</th><th scope="col">实现方式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>租户</td><td>tenant_id 加行级安全策略</td></tr>
+      <tr><td>用户</td><td>user_id 权限校验</td></tr>
+      <tr><td>会话</td><td>session_id 作用域</td></tr>
+      <tr><td>Agent</td><td>agent_id 访问控制</td></tr>
+      <tr><td>任务</td><td>task_id 执行边界</td></tr>
+      <tr><td>工具</td><td>工具权限与结果隔离</td></tr>
+  </tbody>
+</table>
+<p>五条原则：</p>
+<ol>
+<li>检索时必须先执行权限过滤，再返回数据</li>
+<li>不能只靠提示词告诉模型不要访问别人的数据</li>
+<li>Agent 间共享上下文必须显式授权</li>
+<li>工具结果要做权限与数据敏感性检查</li>
+<li>缓存键必须包含完整隔离作用域</li>
+</ol>
+<p>第二条最容易被当成「已经做了权限」，但提示词里的「不要访问其他用户数据」是一条建议，不是一道闸。模型不遵守的概率不为零，而且出了事很难归因。</p>
+
+<h3 id="sd-81-7-2-缓存键">7.2 缓存键</h3>
+
+<pre><code>context:{tenant_id}:{user_id}:{session_id}:{task_id}</code></pre>
+<p>四个维度缺一不可。</p>
+<p><strong>同时不要把完整用户输入、敏感数据或原始上下文直接放进缓存键。</strong> 键会进日志、会进监控面板，原始上下文进键等于把敏感数据复制到每个日志系统里。用哈希代替原文。</p>
+
+<h3 id="sd-81-7-3-策略引擎">7.3 策略引擎</h3>
+
+<p>策略按 Agent 类型加载，控制检索范围、预算、压缩策略与安全项：</p>
+<pre><code class="language-yaml">context_policy:
+  agent_type: customer_service
+  retrieval:
+    conversation: { enabled: true, recent_turns: 10 }
+    memory: { enabled: true, top_k: 5 }
+    knowledge: { enabled: true, top_k: 8 }
+  compression:
+    enabled: true
+    trigger_threshold: 0.85
+    strategy: hierarchical
+  security:
+    tenant_isolation: true
+    pii_filter: true
+    untrusted_content_marking: true
+  budget:
+    max_input_tokens: 32000
+    output_reserved_tokens: 4000</code></pre>
+<p>策略引擎按 Agent 类型加载策略，按任务复杂度调整预算，按用户权限控制检索范围，按模型能力调整上下文结构，按任务风险控制信息注入。</p>
+<p><strong>策略要版本化并能灰度。</strong> 上下文策略的改动和提示词一样会改行为，而且影响面更大——它改的是每一次调用的输入。策略版本号要跟着快照一起记，否则复现某次调用时不知道当时用的是哪版策略。</p>
+
+<h2 id="sd-81-8-八-快照与可还原">八、快照与可还原</h2>
+
+<h3 id="sd-81-8-1-快照记录什么">8.1 快照记录什么</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-ctx-snapshot.svg" alt="上下文快照的记录内容与可还原的三条前提" loading="lazy"><figcaption>上下文快照的记录内容与可还原的三条前提</figcaption></figure>
+<pre><code class="language-json">{
+  "snapshot_id": "ctx_snap_001",
+  "agent_id": "agent_001",
+  "session_id": "session_001",
+  "task_id": "task_001",
+  "context_version": 12,
+  "prompt_version": "v3",
+  "model": "model-x",
+  "input_tokens": 12500,
+  "output_budget": 4000,
+  "context_items": ["ctx_item_001", "ctx_item_002", "ctx_item_003"],
+  "compression_version": "v2",
+  "policy_version": "v4",
+  "created_at": "2026-12-31T15:00:00Z"
+}</code></pre>
+<p>十三项字段，覆盖四类信息：标识、版本、执行参数、引用。</p>
+
+<h3 id="sd-81-8-2-只存条目标识不足以还原">8.2 只存条目标识不足以还原</h3>
+
+<p>这是快照设计里最容易做错的一处。</p>
+<p><strong>光有 ContextItem 的标识不够。</strong> 条目会被更新——一条记忆被改写、一个工具结果被重新生成，标识不变但内容变了。等到需要复现三个月前那次调用时，按标识取回来的东西已经不是当时装进去的东西了。</p>
+<p>要还原得满足两条：内容不可变，或者用内容寻址的引用。做法是快照存内容哈希加引用地址，实际内容进对象存储后设为不可变；条目更新时写新版本而不是原地改。</p>
+<p>同理还要记模型参数、工具版本与策略版本——模型换了、工具改了、策略改了，同样还原不出当时的行为。</p>
+
+<h3 id="sd-81-8-3-快照的四种用途">8.3 快照的四种用途</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">用途</th><th scope="col">做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Context Replay</td><td>还原历史模型输入</td></tr>
+      <tr><td>Context Diff</td><td>比较两个版本的上下文差异</td></tr>
+      <tr><td>Context Audit</td><td>追溯每条信息的来源</td></tr>
+      <tr><td>Context Recovery</td><td>长任务中断后恢复现场</td></tr>
+  </tbody>
+</table>
+<p>Diff 那一项在排查时最有用。两次调用的结果不一样时，对比两次的上下文差异，往往一眼就能看出是哪条信息变了。</p>
+<p>Recovery 那一项要靠快照加事件日志：快照给出某个时间点的完整状态，事件日志给出快照之后的增量。</p>
+
+<h2 id="sd-81-9-九-服务拆分与读写分离">九、服务拆分与读写分离</h2>
+
+<h3 id="sd-81-9-1-八个服务">9.1 八个服务</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">服务</th><th scope="col">职责</th><th scope="col">特征</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>上下文 API 网关</td><td>接入、鉴权、限流</td><td>高并发</td></tr>
+      <tr><td>上下文构建器</td><td>组装</td><td>CPU 与 IO 混合</td></tr>
+      <tr><td>上下文检索器</td><td>检索</td><td>IO 密集</td></tr>
+      <tr><td>上下文压缩器</td><td>摘要与压缩</td><td>模型调用密集</td></tr>
+      <tr><td>记忆服务</td><td>记忆提取与管理</td><td>异步计算</td></tr>
+      <tr><td>上下文存储</td><td>持久化</td><td>存储密集</td></tr>
+      <tr><td>策略引擎</td><td>权限与策略</td><td>低延迟</td></tr>
+      <tr><td>快照服务</td><td>快照与恢复</td><td>存储密集</td></tr>
+  </tbody>
+</table>
+<p><strong>上下文服务不该是一个单体模块。</strong> 压缩器要调模型，构建器要等存储，检索器要吃 IO，压在一起之后任何一个慢都会拖住全部。</p>
+
+<h3 id="sd-81-9-2-读路径与写路径分离">9.2 读路径与写路径分离</h3>
+
+<p>同步读路径服务实时推理，要求低延迟：API → 缓存 → 检索 → 组装 → 最终上下文。</p>
+<p>异步写路径服务长期存储、记忆整合与归档：对话与工具事件 → 事件总线 → 记忆提取 → 压缩 → 持久化。</p>
+<p><strong>这样可以避免每次模型推理都同步执行记忆提取、长期摘要和向量化。</strong> 这三件事单次耗时都在百毫秒以上，放在同步路径上，延迟直接翻几倍。</p>
+
+<h3 id="sd-81-9-3-热点与过载">9.3 热点与过载</h3>
+
+<p>热点会话：同一个会话可能被多个请求同时访问。做法是 Redis 缓存热点上下文、会话级版本号、乐观锁控制更新，必要时上会话级串行队列。</p>
+<p>检索过载：限制单次检索的 Top-K、并行检索设并发上限、查询缓存、熔断与超时控制、按租户设资源配额。</p>
+
+<h2 id="sd-81-10-十-失败语义与降级">十、失败语义与降级</h2>
+
+<h3 id="sd-81-10-1-降级的分界">10.1 降级的分界</h3>
+
+<p><strong>长期记忆服务不可用时，可以降级使用最近对话与任务状态；租户权限校验失败时，必须拒绝继续执行，不能降级绕过安全约束。</strong></p>
+<p>这一条是这一层最重要的判断。降级本身是好的工程实践，但它有个前提：<strong>降级不能跨越安全边界。</strong></p>
+<p>判据是看这个来源失效之后，缺了它会不会导致越权或错误决策：</p>
+<table>
+  <thead>
+    <tr><th scope="col">来源失效</th><th scope="col">处理</th><th scope="col">理由</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>权限校验</td><td>拒绝</td><td>降级即越权</td></tr>
+      <tr><td>长期记忆</td><td>降级到最近对话</td><td>缺了只是少一些个性化</td></tr>
+      <tr><td>知识检索</td><td>降级到不装知识</td><td>答不全但不越权</td></tr>
+      <tr><td>任务状态</td><td>拒绝</td><td>不知道做到哪一步就会重复执行</td></tr>
+      <tr><td>工具定义</td><td>拒绝</td><td>不知道工具契约就会乱调</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-81-10-2-并行加载与有限等待">10.2 并行加载与有限等待</h3>
+
+<pre><code class="language-python">async def build_context(request):
+    policy = await policy_engine.load(agent_id=request.agent_id)
+    await access_control.validate(request)
+
+    results = await gather(
+        load_system_context(request),
+        load_conversation(request),
+        load_task_state(request),
+        retrieve_memory(request),
+        retrieve_knowledge(request),
+        load_tool_context(request),
+        return_exceptions=True,
+    )
+
+    items = context_assembler.assemble(results)
+    items = await security_filter.apply(items, policy)
+    budget = token_manager.allocate(model=request.model, policy=policy)
+    items = await compressor.fit(items=items, budget=budget)
+    bundle = context_assembler.build_bundle(items)
+    snapshot = await snapshot_store.save(bundle)
+    return bundle, snapshot</code></pre>
+<p>并行加载六路来源，统一的失败处理在 <code>assemble</code> 之前完成——<strong>每个来源自己捕获超时与异常，返回空集加一个降级标记，而不是让整个请求失败。</strong></p>
+<p><code>return_exceptions=True</code> 是这里的关键：gather 默认在第一个异常处抛出，会把「某个来源挂了」变成「整个构建失败」。取回异常后逐个判断能不能降级。</p>
+
+<h3 id="sd-81-10-3-有限等待">10.3 有限等待</h3>
+
+<p>每个来源都要有自己的超时，不能一个慢来源把整个构建拖死。超时之后按上表决定降级还是拒绝。</p>
+<p>超时值不能一刀切。检索慢一点可以降级，权限校验慢一点就必须等——<strong>权限校验的超时应当是整体超时的上限，而不是一个可以先放弃的项。</strong> 超时了就是拒绝，不是「没校验成但先放行」。</p>
+
+<h2 id="sd-81-11-十一-可观测性与评估">十一、可观测性与评估</h2>
+
+<h3 id="sd-81-11-1-十二类指标">11.1 十二类指标</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>延迟</td><td>构建延迟、检索延迟、压缩延迟</td></tr>
+      <tr><td>Token</td><td>输入 token 用量、上下文利用率</td></tr>
+      <tr><td>检索</td><td>Recall@K、Precision@K</td></tr>
+      <tr><td>压缩</td><td>压缩率</td></tr>
+      <tr><td>质量</td><td>上下文相关性、上下文完整性</td></tr>
+      <tr><td>缓存</td><td>缓存命中率</td></tr>
+      <tr><td>可靠性</td><td>构建失败率</td></tr>
+      <tr><td>安全</td><td>跨租户访问尝试次数</td></tr>
+  </tbody>
+</table>
+<p>三个公式：</p>
+<pre><code>上下文利用率 = 已用 token / 可用 token
+压缩率 = 1 - 压缩后 token / 压缩前 token
+缓存命中率 = 命中次数 / 请求次数</code></pre>
+<p><strong>不能单独追求高压缩率或高缓存命中率。</strong> 压缩导致的关键信息丢失、缓存导致的数据陈旧，同样要纳入评估。压缩率的理想值是「不降任务成功率的最大压缩率」，缓存命中率的理想值是「不返回过期数据的最高命中率」。</p>
+<p>「跨租户访问尝试次数」这一项应该是零。有非零值说明有地方漏了过滤，哪怕被拦住了也要看——<strong>拦住了但过滤逻辑有洞，下次换个姿势就漏过去了</strong>。</p>
+
+<h3 id="sd-81-11-2-七个评估维度">11.2 七个评估维度</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">核心问题</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>相关性</td><td>上下文是否与当前任务相关</td></tr>
+      <tr><td>完整性</td><td>是否包含完成任务所需的信息</td></tr>
+      <tr><td>准确性</td><td>是否存在错误或过期信息</td></tr>
+      <tr><td>一致性</td><td>是否存在上下文冲突</td></tr>
+      <tr><td>安全性</td><td>是否出现越权或敏感信息泄露</td></tr>
+      <tr><td>效率</td><td>是否存在不必要的 token 消耗</td></tr>
+      <tr><td>可恢复性</td><td>能否还原历史模型调用现场</td></tr>
+  </tbody>
+</table>
+<p>离线评估用固定测试集，评检索、压缩与完整性；在线评估采真实请求，看延迟、token、错误率与任务成功率；A/B 对比不同上下文策略对任务成功率与成本的影响。</p>
+<p>可恢复性这一维最容易被跳过，也最难补——<strong>它要等到真出事故时才知道有没有</strong>。所以要定期主动测：随机挑一些历史快照，看能不能完整还原。</p>
+
+<h2 id="sd-81-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</h2>
+
+<h3 id="sd-81-12-1-九张表">12.1 九张表</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">职责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>context_sessions</td><td>会话上下文</td></tr>
+      <tr><td>context_items</td><td>上下文条目</td></tr>
+      <tr><td>context_versions</td><td>上下文版本</td></tr>
+      <tr><td>context_snapshots</td><td>快照元数据</td></tr>
+      <tr><td>context_memories</td><td>长期记忆</td></tr>
+      <tr><td>context_summaries</td><td>历史摘要</td></tr>
+      <tr><td>context_policies</td><td>上下文策略</td></tr>
+      <tr><td>context_retrieval_logs</td><td>检索记录</td></tr>
+      <tr><td>context_compression_logs</td><td>压缩记录</td></tr>
+  </tbody>
+</table>
+<p>条目表的三条索引：</p>
+<pre><code class="language-sql">CREATE INDEX idx_context_session ON context_items(tenant_id, session_id, created_at);
+CREATE INDEX idx_context_task    ON context_items(tenant_id, task_id, created_at);
+CREATE INDEX idx_context_agent   ON context_items(tenant_id, agent_id, item_type);</code></pre>
+<p>生产环境还要补：按租户的行级安全策略、按数据规模分区、对 JSONB 字段建必要索引、按生命周期做冷热分层、敏感内容加密与访问审计。</p>
+<p>快照内容放对象存储，数据库只存元数据、内容哈希与引用地址。</p>
+
+<h3 id="sd-81-12-2-接口">12.2 接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">接口</th><th scope="col">方法</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>/contexts/build</td><td>POST</td><td>构建上下文</td></tr>
+      <tr><td>/contexts/{id}</td><td>GET</td><td>获取上下文</td></tr>
+      <tr><td>/contexts/{id}/items</td><td>POST</td><td>追加上下文条目</td></tr>
+      <tr><td>/contexts/{id}/compress</td><td>POST</td><td>触发压缩</td></tr>
+      <tr><td>/contexts/{id}/snapshot</td><td>POST</td><td>创建快照</td></tr>
+      <tr><td>/contexts/{id}/restore</td><td>POST</td><td>恢复上下文</td></tr>
+      <tr><td>/contexts/{id}/versions</td><td>GET</td><td>查询版本</td></tr>
+      <tr><td>/memories/retrieve</td><td>POST</td><td>检索长期记忆</td></tr>
+      <tr><td>/memories/consolidate</td><td>POST</td><td>记忆整合</td></tr>
+      <tr><td>/policies/{agent_id}</td><td>GET</td><td>获取上下文策略</td></tr>
+  </tbody>
+</table>
+<p><strong>模型配置必须来自受信任的注册中心或运行时配置，不能直接采信客户端提交的上下文窗口。</strong> 客户端说「我的窗口是 128K」就按 128K 装，用户就能绕过预算限制装进任意多的内容。</p>
+
+<h3 id="sd-81-12-3-三级建设路线">12.3 三级建设路线</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">做什么</th><th scope="col">目标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>P0 核心上下文能力</td><td>数据结构、构建器、管理器、窗口管理、隔离、关系库加 Redis</td><td>支持生产级 Agent 的基本上下文管理</td></tr>
+      <tr><td>P1 智能上下文能力</td><td>检索、压缩、记忆、策略、向量检索</td><td>解决长对话、复杂任务与上下文质量</td></tr>
+      <tr><td>P2 企业级增强能力</td><td>快照、回放、差异对比、缓存、评估、多 Agent 共享</td><td>支持长任务恢复、多 Agent 协作、审计与持续优化</td></tr>
+  </tbody>
+</table>
+<p><strong>不要第一阶段就实现全部十个子系统。</strong> 先把 P0 那条链路走通——结构、构建、预算、隔离，这四件事不做对，后面加多少能力都建在流沙上。</p>
+<p>P0 里最不该省的是隔离。功能可以后补，跨租户泄露不能后补。</p>
+
+<h3 id="sd-81-12-4-三条设计方向">12.4 三条设计方向</h3>
+
+<p><strong>数据层与组装层分离。</strong> 记忆、知识检索、任务状态各自独立建设，上下文服务统一组装。把所有存储与检索逻辑塞进上下文服务，会得到一个职责过重的中心服务，而且任何一块要改就得动整个。</p>
+<p><strong>同步推理与异步维护分离。</strong> 模型调用前同步构建上下文，记忆整合、历史摘要与归档异步执行。</p>
+<p><strong>上下文内容与执行状态分离。</strong> Context 保存模型需要的信息，Task State 保存任务真实执行状态，<strong>不能用模型摘要代替任务状态机</strong>。</p>
+<p>第三条在长任务 Agent 里最要紧。摘要由模型生成，模型可能漏掉一步、可能记错一个状态；而任务状态机是确定性的、可检查的。用摘要当任务状态，Agent 就会在已经完成的步骤上重跑，或者跳过没做的步骤。上下文是任务状态机的一个模型可读视图，不是它的替代品。</p>
+
+<h2 id="sd-81-13-小结">小结</h2>
+
+<p>上下文工程服务的完整链路是：加载策略 → 校验权限 → 并行加载 → 组装 → 安全过滤 → 预算分配 → 压缩 → 快照 → 写入与整合。九条环节各有各的失败语义，权限校验失败要拒绝，记忆服务不可用可以降级。</p>
+<p>十条原则压住这一层：上下文是服务不是工具函数，只装这次真正用得上的，按需注入不预取全部，每条信息带来源与权限与时效，权限过滤先于检索返回，预算硬约束装不下就裁，系统指令与安全约束与当前目标受保护不可压，每次变更一个版本号，快照能完整复现某次调用，缓存键带齐租户用户会话任务四个维度。</p>
+<p>最后一条最容易省。省掉的后果不是慢，是错：一个共享缓存键把 A 租户的检索结果发给了 B 租户，账单、效果、信任三样东西同时出问题，而且事后从日志里根本查不出是哪一次调用串的。</p>
+<p>这一层最难的不是功能，是<strong>可还原</strong>。快照只存条目标识、内容会被更新、模型与策略版本又都在变——任何一环漏了，「复现某次调用」就变成一句空话。而一个不能复现的 Agent 系统，出了问题只能靠猜。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-81-1-一-上下文工程服务的定位">一、上下文工程服务的定位</a><a class="reading-toc-link level-3" href="#sd-81-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-81-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-81-1-3-一次构建的链路">1.3 一次构建的链路</a><a class="reading-toc-link level-3" href="#sd-81-1-4-十条原则">1.4 十条原则</a><a class="reading-toc-link level-2" href="#sd-81-2-二-统一数据结构">二、统一数据结构</a><a class="reading-toc-link level-3" href="#sd-81-2-1-contextitem-最小上下文单元">2.1 ContextItem：最小上下文单元</a><a class="reading-toc-link level-3" href="#sd-81-2-2-contextbundle-一次调用的上下文集合">2.2 ContextBundle：一次调用的上下文集合</a><a class="reading-toc-link level-3" href="#sd-81-2-3-分区与信任级别">2.3 分区与信任级别</a><a class="reading-toc-link level-2" href="#sd-81-3-三-生命周期与版本">三、生命周期与版本</a><a class="reading-toc-link level-3" href="#sd-81-3-1-上下文的状态机">3.1 上下文的状态机</a><a class="reading-toc-link level-3" href="#sd-81-3-2-session-context-与-task-context">3.2 Session Context 与 Task Context</a><a class="reading-toc-link level-3" href="#sd-81-3-3-版本与并发写">3.3 版本与并发写</a><a class="reading-toc-link level-2" href="#sd-81-4-四-检索与可信度">四、检索与可信度</a><a class="reading-toc-link level-3" href="#sd-81-4-1-五种检索">4.1 五种检索</a><a class="reading-toc-link level-3" href="#sd-81-4-2-检索结果要过五道过滤">4.2 检索结果要过五道过滤</a><a class="reading-toc-link level-3" href="#sd-81-4-3-相关性不等于可信度">4.3 相关性不等于可信度</a><a class="reading-toc-link level-2" href="#sd-81-5-五-压缩与分层摘要">五、压缩与分层摘要</a><a class="reading-toc-link level-3" href="#sd-81-5-1-四种压缩策略">5.1 四种压缩策略</a><a class="reading-toc-link level-3" href="#sd-81-5-2-五条不可压保护">5.2 五条不可压保护</a><a class="reading-toc-link level-3" href="#sd-81-5-3-分层摘要">5.3 分层摘要</a><a class="reading-toc-link level-3" href="#sd-81-5-4-压缩率不是越高越好">5.4 压缩率不是越高越好</a><a class="reading-toc-link level-2" href="#sd-81-6-六-预算与窗口管理">六、预算与窗口管理</a><a class="reading-toc-link level-3" href="#sd-81-6-1-预算公式">6.1 预算公式</a><a class="reading-toc-link level-3" href="#sd-81-6-2-动态分配">6.2 动态分配</a><a class="reading-toc-link level-3" href="#sd-81-6-3-三级阈值">6.3 三级阈值</a><a class="reading-toc-link level-2" href="#sd-81-7-七-隔离与策略">七、隔离与策略</a><a class="reading-toc-link level-3" href="#sd-81-7-1-六级隔离">7.1 六级隔离</a><a class="reading-toc-link level-3" href="#sd-81-7-2-缓存键">7.2 缓存键</a><a class="reading-toc-link level-3" href="#sd-81-7-3-策略引擎">7.3 策略引擎</a><a class="reading-toc-link level-2" href="#sd-81-8-八-快照与可还原">八、快照与可还原</a><a class="reading-toc-link level-3" href="#sd-81-8-1-快照记录什么">8.1 快照记录什么</a><a class="reading-toc-link level-3" href="#sd-81-8-2-只存条目标识不足以还原">8.2 只存条目标识不足以还原</a><a class="reading-toc-link level-3" href="#sd-81-8-3-快照的四种用途">8.3 快照的四种用途</a><a class="reading-toc-link level-2" href="#sd-81-9-九-服务拆分与读写分离">九、服务拆分与读写分离</a><a class="reading-toc-link level-3" href="#sd-81-9-1-八个服务">9.1 八个服务</a><a class="reading-toc-link level-3" href="#sd-81-9-2-读路径与写路径分离">9.2 读路径与写路径分离</a><a class="reading-toc-link level-3" href="#sd-81-9-3-热点与过载">9.3 热点与过载</a><a class="reading-toc-link level-2" href="#sd-81-10-十-失败语义与降级">十、失败语义与降级</a><a class="reading-toc-link level-3" href="#sd-81-10-1-降级的分界">10.1 降级的分界</a><a class="reading-toc-link level-3" href="#sd-81-10-2-并行加载与有限等待">10.2 并行加载与有限等待</a><a class="reading-toc-link level-3" href="#sd-81-10-3-有限等待">10.3 有限等待</a><a class="reading-toc-link level-2" href="#sd-81-11-十一-可观测性与评估">十一、可观测性与评估</a><a class="reading-toc-link level-3" href="#sd-81-11-1-十二类指标">11.1 十二类指标</a><a class="reading-toc-link level-3" href="#sd-81-11-2-七个评估维度">11.2 七个评估维度</a><a class="reading-toc-link level-2" href="#sd-81-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</a><a class="reading-toc-link level-3" href="#sd-81-12-1-九张表">12.1 九张表</a><a class="reading-toc-link level-3" href="#sd-81-12-2-接口">12.2 接口</a><a class="reading-toc-link level-3" href="#sd-81-12-3-三级建设路线">12.3 三级建设路线</a><a class="reading-toc-link level-3" href="#sd-81-12-4-三条设计方向">12.4 三条设计方向</a><a class="reading-toc-link level-2" href="#sd-81-13-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-80-agent-sandbox/"><small>← 上一篇</small><span>Agent 的沙箱执行服务</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
