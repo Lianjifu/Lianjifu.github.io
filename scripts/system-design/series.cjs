@@ -12,7 +12,7 @@
  *   领域驱动设计     46–52   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
  *   AI 时代的架构设计 53–60  推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
  *   AI 时代的分布式系统 61–69 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
- *   AI 时代的 Agent OS 设计 70–81  推理、工具、记忆与知识、任务执行、网关接入、提示词平台、安全治理、观测评估、协作进化、模型网关、沙箱执行、上下文工程：把 Agent 当成要长期运行的系统
+ *   AI 时代的 Agent OS 设计 70–81  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
  *
  * 全站编号连续 01–81。每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  *
@@ -98,7 +98,7 @@ const GROUPS = [
     name: 'AI 时代的 Agent OS 设计',
     no: '70',
     date: '2026-12-30',
-    desc: '把 Agent 当成一套要长期运行的系统来设计：基础推理能力怎么把目标变成动作，工具能力怎么接进来、找得到、调得动，记忆与知识怎么分类、存储、流动与自我进化，任务执行层怎么把一次决策可靠地做完，接入网关怎么把身份、租户、限流与路由管住，提示词怎么从散落在代码里变成可注册、可评估、可灰度的平台，安全治理怎么把身份、权限、风险与审批管在执行路径上，观测与评估怎么把执行事实还原、把质量量出来，多个 Agent 怎么分工协作、能力怎么在验证与门禁下持续演进，模型网关怎么把厂商差异屏蔽掉、把路由、容错与成本算清，代码与脚本在哪儿跑、隔离到多严、资源怎么配额、产物怎么留存，一次模型调用到底看到哪些信息、由谁组装、怎么预算、怎么隔离、怎么还原。十一层底座决定一个 Agent 是越用越顺手，还是越用越拧巴。',
+    desc: '把 Agent 当成一套要长期运行的系统来设计，按六层底座往下拆：内核与能力这一层，推理怎么把目标变成动作、工具怎么接进来、记忆与知识怎么分类与流动、上下文怎么装配成一次调用；执行与运行时这一层，一次任务怎么可靠地做完、代码在哪儿跑、隔离到多严、资源怎么配额、产物怎么留存；平台资产这一层，提示词怎么从散落在代码里变成可注册、可评估、可灰度的平台；接入这一层，外部请求怎么经过身份、租户、限流与路由找到 Agent，模型调用怎么经过网关屏蔽厂商差异、算清路由、容错与成本；治理这一层，安全怎么把身份、权限、风险与审批管在执行路径上，观测与评估怎么把执行事实还原、把质量量出来；最后是协作与进化，多个 Agent 怎么分工协作、能力怎么在验证与门禁下持续演进。六层底座决定一个 Agent 是越用越顺手，还是越用越拧巴。',
   },
 ];
 
@@ -173,18 +173,18 @@ const RAW_TABLE = [
   [67, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache', 62],
   [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
   [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
-  [70, 'agent-os', 'Agent 的记忆与知识管理', 'agent-memory-knowledge', '新'],
-  [71, 'agent-os', 'Agent 的基础推理能力', 'agent-reasoning', '新'],
-  [72, 'agent-os', 'Agent 的工具扩展能力', 'agent-tools', '新'],
-  [73, 'agent-os', 'Agent 的任务执行架构', 'agent-execution', '新'],
-  [74, 'agent-os', 'Agent 的网关服务', 'agent-gateway', '新'],
-  [75, 'agent-os', 'Agent 的提示词工程', 'agent-prompt', '新'],
-  [76, 'agent-os', 'Agent 的安全治理', 'agent-security', '新'],
-  [77, 'agent-os', 'Agent 的观测与评估', 'agent-observability', '新'],
-  [78, 'agent-os', 'Agent 的协作与进化', 'agent-collaboration', '新'],
-  [79, 'agent-os', 'Agent 的模型网关', 'agent-llm-gateway', '新'],
-  [80, 'agent-os', 'Agent 的沙箱执行服务', 'agent-sandbox', '新'],
-  [81, 'agent-os', 'Agent 的上下文工程服务', 'agent-context-engineering', '新'],
+  [70, 'agent-os', 'Agent 的推理内核', 'agent-reasoning', 71],
+  [71, 'agent-os', 'Agent 的工具系统', 'agent-tools', 72],
+  [72, 'agent-os', 'Agent 的记忆与知识', 'agent-memory-knowledge', 70],
+  [73, 'agent-os', 'Agent 的上下文工程', 'agent-context-engineering', 81],
+  [74, 'agent-os', 'Agent 的任务执行', 'agent-execution', 73],
+  [75, 'agent-os', 'Agent 的沙箱运行时', 'agent-sandbox', 80],
+  [76, 'agent-os', 'Agent 的提示词平台', 'agent-prompt', 75],
+  [77, 'agent-os', 'Agent 的接入网关', 'agent-gateway', 74],
+  [78, 'agent-os', 'Agent 的模型网关', 'agent-llm-gateway', 79],
+  [79, 'agent-os', 'Agent 的安全治理', 'agent-security', 76],
+  [80, 'agent-os', 'Agent 的观测与评估', 'agent-observability', 77],
+  [81, 'agent-os', 'Agent 的协作与进化', 'agent-collaboration', 78],
 ];
 
 const groupByKey = {};
@@ -246,6 +246,7 @@ const LEGACY_DATES = [
   { from: 41, to: 47, date: '2026-12-27' },
   { from: 48, to: 55, date: '2026-12-28' },
   { from: 56, to: 64, date: '2026-12-29' },
+  { from: 70, to: 81, date: '2026-12-30' },
 ];
 
 /* [旧号, 旧 slug, 新号] */

@@ -1,5 +1,5 @@
 ---
-title: Agent 的工具扩展能力
+title: Agent 的工具系统
 desc: 工具扩展层怎么搭：工具抽象与注册、动态发现、协议适配与 Skill 封装、结果标准化、可靠性与治理，每一节给出数据结构、阈值与验收口径。
 date: 2026-12-30
 section: AI 时代的 Agent OS 设计

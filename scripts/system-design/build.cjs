@@ -21,8 +21,10 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-source');
 const SHELL = path.join(ROOT, '2026/11/07/openclaw-01-overview/index.html');
 
-/* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，重建时把整站降回旧版本 */
-const PORTAL_CSS_V = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8').match(/\/css\/portal\.css\?v=(\d+)/)[1];
+/* portal.css 与 portal.js 的版本号跟着首页走：写死在这里会随全站升级而过期，重建时把整站降回旧版本 */
+const HOME_HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+const PORTAL_CSS_V = HOME_HTML.match(/\/css\/portal\.css\?v=(\d+)/)[1];
+const PORTAL_JS_V = HOME_HTML.match(/\/js\/portal\.js\?v=(\d+)/)[1];
 
 /* ---------- 源稿解析 ---------- */
 
@@ -205,7 +207,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/system-design-series.css?v=1">
-  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/portal.js?v=${PORTAL_JS_V}" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
