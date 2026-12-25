@@ -85,9 +85,9 @@ PAUSED 要和 CANCELLED 分开。把暂停做成取消的别名，暂停就变�
 
 TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行器报的，两者的排查路径不一样：超时先看超时预算配得合不合适，失败先看错误栈。
 
-![任务状态机：五个非终态、四个终态，以及允许的迁移](figs/agent-os-execution-state.svg)
+![任务状态机：五个非终态、四个终态，主链路与两条回边](figs/agent-os-execution-state.svg)
 
-图里中间一列是主链路：创建、入队、执行；终态挂在执行的两侧。重试与暂停是两条回边——重试回到队列，暂停恢复后回到执行中。取消与超时从执行节点直接分出去，因为任何时刻都可能被叫停。
+图里中间一列是主链路：创建、入队、执行；终态挂在执行的两侧。重试与暂停是两条回边——重试回到队列，暂停恢复后回到执行中。取消与超时从执行节点直接分出去，因为任何时刻都可能被叫停。图上只画了主链路与这两条回边，完整的允许迁移见 2.3 的 ALLOWED 表。
 
 ### 2.2 Task 与 Execution 的双层模型
 
@@ -156,7 +156,7 @@ async def transition(task_id: str, target: str, expected_version: int):
 
 并发控制靠版本号。Worker 领任务时读到版本号，落状态时带上这个版本号，数据库用 `WHERE version = ?` 做条件更新，影响行数为零就说明有人改过了，这次更新直接作废。代码里的 `get_for_update` 取行锁，只是为了让读到的状态与写回的状态出自同一次快照；真正挡住并发写的是版本号条件更新，两者不是一回事——少了条件更新，一个已经失去租约的旧 Worker 一样能覆盖接管者的状态。
 
-这张表只约束任务级状态。节点级的状态记在执行记录表里，一个任务可以同时有正在跑的节点和已经失败的节点，两者的终态互不干扰——任务整体成功与否，取决于工作流里所有节点的结果。取消只受这张表约束，但约束可以放宽：上表里 PENDING、QUEUED、RUNNING、PAUSED 都能迁到 CANCELLED，RETRY_WAIT 也能迁到 CANCELLED——等重试的任务同样可以被用户取消，这一条补进 ALLOWED 即可。真正不受这张表限制的是节点级的状态：取消只改任务级状态，节点级的取消是执行器内部的事，图上只画了从执行态分出的那一条。
+这张表只约束任务级状态。节点级的状态记在执行记录表里，一个任务可以同时有正在跑的节点和已经失败的节点，两者的终态互不干扰——任务整体成功与否，取决于工作流里所有节点的结果。取消只受这张表约束：ALLOWED 里 PENDING、QUEUED、RUNNING、PAUSED、RETRY_WAIT 都能迁到 CANCELLED——等重试的任务同样可以被用户取消，这条已经写进表里。真正不受这张表限制的是节点级的状态：取消只改任务级状态，节点级的取消是执行器内部的事，图上只画了从执行态分出的那一条。
 
 ## 三、调度：谁先跑，跑多少
 
@@ -212,9 +212,9 @@ async def run(self, task):
 
 租约有三个作用：Worker 崩溃后任务不会永久卡在运行中，调度器能通过租约过期发现它；同一个任务不会被两个 Worker 同时执行；Worker 每隔一段时间续约，续约失败说明自己已经失去这个任务，该停手了。
 
-租约的续约由 Worker 的心跳循环驱动：每 `ttl/3` 续一次，续约返回的令牌与本地不一致，说明租约已被别人接管，Worker 立刻停止当前动作。
+租约的续约由 Worker 的心跳循环驱动：续约间隔取 ttl/3 以内（本例心跳 15 秒一次、租约 180 秒），续约返回的令牌与本地不一致，说明租约已被别人接管，Worker 立刻停止当前动作。
 
-租约过期时间要大于一个正常节点的执行时间，否则任务会被反复判定为失联、反复重启，永远跑不完。常见做法是租约取节点超时的两到三倍，并让 Worker 在超时到期前主动续约。代码里租约是 180 秒、节点超时上限是 60 秒，取的三倍；心跳 15 秒一次，Worker 每 ttl/3 续一次约，租约到期前会滚动延长。
+租约过期时间要大于一个正常节点的执行时间，否则任务会被反复判定为失联、反复重启，永远跑不完。常见做法是租约取节点超时的两到三倍，并让 Worker 在超时到期前主动续约。代码里租约是 180 秒、节点超时上限是 60 秒，取的三倍；心跳 15 秒一次，续约周期远小于 ttl/3，租约到期前会滚动延长。
 
 ## 四、工作流引擎：把复杂任务拆成依赖图
 
@@ -231,7 +231,7 @@ async def run(self, task):
 | 嵌套 | A → {B, 子流程 D} | 子 Agent 自己带流程 |
 | 扇出扇入 | A → {B, C, D} → E | 三路证据汇成根因 |
 
-这六种形态中前五种（去掉有界循环）可以用 DAG 表达；循环需要额外的迭代计数器与回边标注，本篇不展开，落地时要么改成有界的重试节点，要么把循环体展开成有限层。
+这六种形态里，去掉有界循环之后的五种（串行、并行、条件分支、嵌套、扇出扇入）可以用 DAG 表达；循环需要额外的迭代计数器与回边标注，本篇不展开，落地时要么改成有界的重试节点，要么把循环体展开成有限层。
 
 ### 4.2 节点数据模型
 
@@ -255,7 +255,7 @@ async def run(self, task):
 
 ### 4.3 就绪队列调度
 
-DAG 的调度是动态的，不是拓扑序一次排完。
+DAG 的调度是动态的，不是拓扑序一次排完。下面伪代码里的状态是节点级状态，取值 RUNNING / COMPLETED / FAILED / SKIPPED；任务级状态见 2.1，两者不要混用。
 
 ```python
 async def tick(self, workflow):
@@ -475,7 +475,7 @@ idempotency_key = tenant_id + task_id + node_id + workflow_version
 
 这里有个容易搞错的地方：键里不能带尝试序号。带 attempt 序号的话，第二次尝试算出一个新键，外部系统认为是两次不同的业务请求，去重就失效了。同理，键里也不能带随机数或时间戳。
 
-`workflow_version` 的作用是区分「同一个节点在两版工作流里的两次执行」——如果工作流定义变了，同一节点的新版本应该被视为新的业务动作。这条构成规则在长任务那篇同样成立，只是把节点换成了 Activity：租户、任务标识、节点标识与工作流版本四要素不变，键里同样不带尝试序号。
+`workflow_version` 的作用是区分「同一个节点在两版工作流里的两次执行」——如果工作流定义变了，同一节点的新版本应该被视为新的业务动作。这条构成规则在长任务那篇同样成立，只是把节点换成了 Activity：键由运行实例标识、Activity 标识与逻辑操作序号三段构成，键里同样不带尝试序号，也不带随机数或时间戳。
 
 ### 8.3 执行记录与唯一约束
 
@@ -577,7 +577,7 @@ Outbox 值得多说一句：把「改状态」和「发消息」放进同一个�
 | 表 | 关键字段 |
 | --- | --- |
 | tasks | id、tenant_id、agent_id、status、priority、input、result_ref、deadline_at、version |
-| executions | id、task_id、node_id、workflow_version、idempotency_key、status、worker_id、started_at、finished_at、result_ref、error |
+| executions | id、task_id、node_id、workflow_version、idempotency_key、executor_type、status、worker_id、started_at、finished_at、result_ref、error |
 | execution_attempts | id、execution_id、attempt、worker_id、status、started_at、finished_at、error |
 | checkpoints | id、task_id、version、state、created_at |
 | task_leases | task_id、worker_id、token、expires_at、renewed_at |
@@ -585,7 +585,7 @@ Outbox 值得多说一句：把「改状态」和「发消息」放进同一个�
 
 `tasks.version` 是乐观锁字段。`executions.idempotency_key` 上建唯一索引，约束作用在一个逻辑操作上；`execution_attempts` 只记第几次尝试，不带幂等键，两者分开是为了让重试记录与幂等约束各有各的生命周期。`task_events` 上建 `(task_id, sequence)` 唯一索引，防止同一个序号写入两次。
 
-死信任务不另设表：`tasks.status` 取 `FAILED` 且 `deadline_at` 已过的记录就是死信任务，失败上下文写在 `task_events` 的 `TaskFailed` 事件载荷里；发件箱复用 `task_events` 表——事件本身就是事务内写入的「消息」，投递进程读它再发，不需要第二张表。
+死信任务不另设表：`tasks.status` 取 `FAILED` 且 `task_events` 里存在 `TaskDeadLettered` 事件的记录就是死信任务，失败上下文写在 `task_events` 的 `TaskFailed` 事件载荷里；发件箱复用 `task_events` 表——事件本身就是事务内写入的「消息」，投递进程读它再发，不需要第二张表。
 
 ### 10.2 任务接口
 

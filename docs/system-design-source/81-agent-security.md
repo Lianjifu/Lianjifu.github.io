@@ -46,9 +46,9 @@ Agent OS 核心是推理引擎、工具框架、执行运行时、记忆与检�
 
 ### 1.3 一次工具调用的安全链路
 
-![工具调用的安全链路：模型提议、工具框架、安全网关七道检查、运行时执行、结果过滤](figs/agent-os-security-toolchain.svg)
+![工具调用的安全链路：模型提议、工具框架、安全网关前六道检查、运行时执行、结果过滤](figs/agent-os-security-toolchain.svg)
 
-链路七段：模型提出调用、工具框架识别工具、工具框架内的安全网关执行七道检查、运行时执行、外部系统产生副作用、结果安全过滤、回到上下文。
+链路七段：模型提出调用、工具框架识别工具、工具框架内的安全网关执行前六道检查、运行时执行、外部系统产生副作用、结果安全过滤（第七道）、回到上下文。
 
 七道检查依次是：调用主体是否合法、Agent 是否有该工具权限、参数是否符合 Schema、参数涉及的资源是否在授权范围、是否存在敏感数据访问、当前操作是否需要审批、返回结果是否需要脱敏。
 
@@ -449,11 +449,11 @@ Fail-Open 的诱惑很大：策略引擎挂了还能服务，总比全停好。�
 | security_role_bindings | subject_id、role_id | 主体角色关系 |
 | security_policies | id、policy_type、content、version | 策略定义 |
 | security_policy_bindings | policy_id、subject_id、resource_id | 策略绑定 |
-| security_approvals | id、task_id、tool_name、risk_level、summary、initiator_id、approver_id、params_hash、status、expires_at | 审批记录 |
+| security_approvals | id、task_id、tool_name、risk_level、summary、initiator_id、approver_id、params_hash、status、expires_at、decided_at | 审批记录 |
 | security_audit_events | id、trace_id、actor、action、decision | 审计事件 |
 | security_credentials | id、owner_id、secret_ref、expires_at | 凭证元数据 |
 
-九张表分四组：身份（前三张）、策略（中间三张）、审批、审计与凭证。凭证表只存引用，密钥本体在专门的密钥系统里。
+九张表分四组：身份（security_subjects、security_roles、security_permissions、security_role_bindings 四张）、策略（security_policies、security_policy_bindings 两张）、审批（security_approvals）、审计与凭证（security_audit_events、security_credentials）。凭证表只存引用，密钥本体在专门的密钥系统里。
 
 ### 10.2 授权接口
 
@@ -471,7 +471,7 @@ POST /api/v1/security/authorize
   "policy_id": "policy_prod_001",
   "policy_version": "v3",
   "reason": "production_restart_requires_approval",
-  "obligations": { "approval_required": true, "approval_level": 2 }
+  "obligations": { "approval_required": true, "approval_level": 1 }
 }
 ```
 
