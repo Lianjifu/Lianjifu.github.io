@@ -79,7 +79,7 @@ Result Aggregator
 
 **接入层**是 Agent Gateway 与 Workflow Engine：接收任务提交，展开 DAG 依赖，产出执行计划。它只管「任务长什么样」，不管「任务去哪」。
 
-**调度层**是本篇的主体，八个部件各管一段：任务准入做校验与限流，优先级调度器排队，公平调度器在租户之间分资源，资源匹配器筛节点，分发管理器投递，租约管理器管归属，重试调度器管延迟重试，负载均衡器挑节点。
+**调度层**是本篇的主体，八个部件各管一段：任务准入做校验与限流，优先级调度器排队，公平调度器在租户之间分资源，资源匹配器筛节点并做原子预留，分发管理器投递，租约管理器管归属，重试调度器管到期重投，负载均衡器挑节点。
 
 **队列层**把任务生产与 Worker 消费解耦。按优先级分高、中、低三条，按任务类型分模型、工具、计算三类——六条逻辑队列。
 
@@ -124,7 +124,7 @@ Result Aggregator
 
 ## 二、任务模型与统一调度协议
 
-### 2.1 八类任务
+### 2.1 七类进入 Worker Pool 的任务
 
 不同 Agent、工具、模型、沙箱产生的任务，必须用同一套调度协议描述，否则调度器就得为每种任务写一套分支。
 
@@ -132,14 +132,13 @@ Result Aggregator
 | --- | --- | --- |
 | Agent 任务 | CPU 与 I/O 混合 | Agent Worker |
 | 模型任务 | 网络 I/O 与 Token 配额 | 模型 Worker |
-| 工具任务 | 网络 I/O | 工具 Worker |
-| 检索任务 | 数据库 I/O | 检索 Worker |
-| 计算任务 | CPU 与内存 | 计算 Worker |
-| GPU 任务 | 显存与算力 | GPU Worker |
+| 工具任务 | 网络 I/O（含数据库与检索类工具） | 工具 Worker |
 | 沙箱任务 | CPU、内存与隔离环境 | 沙箱 Worker |
-| 工作流任务 | 依赖编排 | 工作流 Worker |
+| 计算任务 | CPU 与内存 | CPU Worker |
+| GPU 任务 | 显存与算力 | GPU Worker |
+| 工作流任务 | 依赖编排 | 不直接进 Worker Pool，由工作流引擎展开成具体任务 |
 
-分类型不是为了分类本身，是为了分流：八类任务的资源特征完全不同，混在一个池子里，长任务会把短任务堵死。
+分类型不是为了分类本身，是为了分流：进入 Worker Pool 的七类任务资源特征完全不同，混在一个池子里，长任务会把短任务堵死。
 
 ### 2.2 任务数据结构
 
@@ -197,7 +196,7 @@ class DistributedTask(BaseModel):
 
 把两者混在一个字典里，调度器就只能对所有字段做同一种判断，而资源预留只能处理可加的字段。
 
-### 2.4 任务的七个状态
+### 2.4 任务的十一个状态
 
 ```text
 CREATED → ADMITTED → QUEUED → SCHEDULED → DISPATCHED → RUNNING
@@ -208,7 +207,7 @@ CREATED → ADMITTED → QUEUED → SCHEDULED → DISPATCHED → RUNNING
                                                        └─→ TIMEOUT
 ```
 
-中间四个状态必须分开，它们的失败处理完全不同：
+中间四个状态必须分开，它们是失败处理差异最大的地方：
 
 | 状态 | 含义 | 失败时退回哪 |
 | --- | --- | --- |
@@ -271,7 +270,7 @@ async def worker_heartbeat(worker_id):
 
 心跳要带负载，不只是「我还活着」。只发存活信号的注册表，调度器只能按类型轮询分配；带上负载与可用槽位，调度器才有得选。
 
-心跳频率与租约有效期要匹配：心跳 10 秒一次、租约 60 秒过期，抖动容忍三次心跳；反过来配置，一次网络抖动就会被误判成宕机。
+心跳频率与租约有效期要匹配：心跳 15 秒一次、租约 60 秒过期，能容忍连续三次心跳丢失，也就是 45 秒的抖动窗口。反过来配，租约只留 30 秒，一次网络抖动就会被误判成宕机。
 
 ### 3.3 健康与容量是两个维度
 
@@ -346,12 +345,13 @@ Pool Pool Pool
 
 **第一级是逻辑调度队列**，按优先级、租户、任务类型组织任务。这一级决定「谁先谁后」，是调度策略的地盘。
 
+物理上分三条优先级队列（高、中、低），而 5.1 讲的是五档业务优先级，两者不是一一对应：Critical 与 High 进高优队列，Normal 进中优队列，Low 与 Background 进低优队列。分三条而不是分五条，是因为队列是物理分区——每条都要一个消费组与一组 Worker Pool，分太细会让大多数池长期空转。
+
 ```text
 tenant-A
- ├── critical
  ├── high
  ├── normal
- └── background
+ └── low
 
 tenant-B
  ├── critical
@@ -396,22 +396,37 @@ async def dispatch_task(task):
 async def consume_task(message):
     task = await task_store.get(message["task_id"])
     if not task:
+        await queue.ack(message)
         return
-    if not await task_store.claim(task.task_id):
+
+    claim = await task_store.claim(
+        task_id=task.task_id,
+        worker_id=runtime.worker_id,
+        fencing_token=message["fencing_token"],
+    )
+    if not claim:
+        await queue.ack(message)
         return
 
     try:
-        result = await worker.execute(task)
-        await task_store.complete(task.task_id, result)
+        result = await worker.execute(task, claim.fencing_token)
+        await task_store.complete(task.task_id, result, claim.fencing_token)
         await queue.ack(message)
-    except RetryableError:
-        await queue.retry(message)
-    except Exception:
-        await task_store.fail(task.task_id)
+    except RetryableError as e:
+        await retry_scheduler.enqueue(
+            task_id=task.task_id,
+            error=e,
+            attempt=task.retry_count + 1,
+        )                      # 进延迟重试队列，到期后再回原队列
+        await queue.ack(message)
+    except Exception as e:
+        await task_store.fail(task.task_id, e)
         await queue.ack(message)
 ```
 
-`claim` 必须是原子条件更新，两个 Worker 同时领到同一条消息时只能有一个成功。消费失败也不立刻确认消息，而是转进延迟重试队列——立刻确认并重新投递，会形成高频重试风暴。
+`claim` 必须是原子条件更新，两个 Worker 同时领到同一条消息时只能有一个成功。
+
+两处容易写错的地方：**没拿到任务或没抢到执行权时也要确认消息**——不确认，消息会留在 broker 的 Pending 里，可见性超时后被反复重投，形成自旋；**可重试的失败要交给重试调度器**（`retry_scheduler.enqueue`），不是就地重新投递——就地重投是立即重试，会形成高频重试风暴，而重试调度器负责分类、算退避、投延迟队列，到期后才放回原队列，重试次数超过上限时由它转死信。
 
 顺序上有个容易错的地方：**结果先落库，再确认消息**。反过来的话，确认之后进程崩溃，结果就永远丢了。反过来做的代价是可能重复提交结果，但结果落库是幂等的，这个代价小得多。
 
@@ -438,12 +453,12 @@ class PriorityQueue:
         self.heap = []
 
     def push(self, task):
-        heapq.heappush(self.heap, (-task.priority, task.created_at, task))
+        heapq.heappush(self.heap, (-task.priority_score, task.created_at, task.task_id, task))
 
     def pop(self):
         if not self.heap:
             return None
-        return heapq.heappop(self.heap)[2]
+        return heapq.heappop(self.heap)[3]
 ```
 
 优先级取负数入堆，是为了让 Python 的最小堆能弹出最大值。`created_at` 是次级排序键，保证同优先级的任务按先进先出走，不会被后来者插队。
@@ -546,7 +561,7 @@ A → B → C → A → B → C → …
 
 注意前提：资源需求相近且持续有任务。如果 A 的任务全是十分钟的重计算，权重 5 也拿不到 5 份 CPU——一个槽位给谁，取决于任务的实际消耗。这正是为什么要把权重与资源预留结合起来。
 
-### 6.4 三级分层公平调度
+### 6.4 公平调度的分层职责
 
 ```text
 Global Scheduler
@@ -560,15 +575,17 @@ Task Type Scheduler
 Worker
 ```
 
-![三级分层公平调度：全局、租户、优先级、任务类型到 Worker 的五级选择顺序](figs/agent-os-sched-fair.svg)
+![公平调度的五层职责：全局、租户、优先级、任务类型到 Worker](figs/agent-os-sched-fair.svg)
 
-五步顺序，每一步只做一件事：
+五层各管一段。这里列的是**每一层的职责**，不是 1.4 节那条八步时序：
 
-1. 检查租户是否满足资源配额，不满足直接跳过这个租户
-2. 通过公平调度选出下一个有资格使用资源的租户
-3. 在该租户内部选优先级最高的任务
-4. 按资源要求筛出候选 Worker
-5. 预留槽位并投递
+1. Global Scheduler：管平台总并发上限，超了就不排
+2. Tenant Fair Scheduler：按权重在租户之间分，配额满的租户直接跳过
+3. Priority Scheduler：在该租户内部挑优先级最高的任务
+4. Task Type Scheduler：按任务类型挑对应的队列与 Worker 池
+5. Worker：资源匹配筛出候选、负载均衡挑一个、预留槽位并投递
+
+一次调度的完整时序见 1.4 节的八步与 12.2 节的决策流程。
 
 这个顺序不能乱。把优先级放在公平前面，高优先级的任务会把配额占满，其余租户照样饿死；把资源匹配放在公平前面，等于在决定「给谁」之前先决定「给谁什么」，而这两件事的层次不同。
 
@@ -742,10 +759,10 @@ GPU 这类离散资源还要额外考虑显存碎片与设备兼容性——两�
 
 推荐 Hybrid：
 
-- 调度器负责任务分类、租户公平、资源约束
-- Worker 从自己有权消费的队列拉取
-- Worker 用原子 Claim 拿到执行权
-- 调度器管租约、超时与故障接管
+- 调度器负责任务分类、租户公平、资源约束与资源预留
+- 调度器用原子 Claim 把任务指派给某个 Worker（写入 worker_id 与围栏令牌）
+- Worker 从自己有权消费的队列拉取被指派给自己的任务
+- 调度器管租约续期、超时与故障接管
 
 这个组合把「选谁」和「怎么送」分开：调度器决定任务属于哪个分区，Worker 自己去分区里取。好处是 Worker 扩缩容不需要调度器同步感知——新节点上线后自己注册、自己开始拉，调度器下一次匹配时自然就能看到它。
 
@@ -800,6 +817,8 @@ def select_worker(workers):
 
 调度器要能回答两个问题：哪些任务现在可以执行，哪些必须等依赖完成。
 
+边界先说清：**就绪集合由工作流引擎算出并落到依赖表**，调度器在决策的第 4 步只做一次确认——问这个候选任务的依赖是否已满足，不自己推进依赖图，也不决定下一个节点是哪个。
+
 ```python
 class DAGTask(BaseModel):
     task_id: str
@@ -813,7 +832,7 @@ class DAGTask(BaseModel):
     required_resources: dict
 ```
 
-### 8.2 调度八步
+### 8.2 依赖推进的八个环节
 
 1. 创建任务 DAG
 2. 计算所有入度为零的节点
@@ -872,17 +891,21 @@ Original Task Queue
 ### 9.2 退避与抖动
 
 ```text
-Delay(n) = min(D_max, D_0 × 2^n)
+Delay(n) = min(D_max, D_0 × 2^(n-1))
 Delay_actual = Uniform(0, Delay(n))
 ```
 
 | 重试次数 | 最大等待 |
 | --- | --- |
-| 1 | 2 秒 |
-| 2 | 4 秒 |
-| 3 | 8 秒 |
-| 4 | 16 秒 |
-| 5 | 32 秒 |
+| 1 | 1 秒 |
+| 2 | 2 秒 |
+| 3 | 4 秒 |
+| 4 | 8 秒 |
+| 5 | 16 秒 |
+| 6 | 32 秒 |
+| 7 | 60 秒（触顶） |
+
+D_0 取 1 秒、D_max 取 60 秒，与持久化执行那一层的退避参数用同一组值。本篇讲的是**调度侧的重新入队时机**——错误分类与退避次数的判定归持久化执行那一层，两层各管一半，才不会一个失败在两层各重试三轮。
 
 抖动是必须的。全部任务在同一毫秒重试，下游刚恢复就被打回去，恢复周期被无限拉长。
 
@@ -985,7 +1008,7 @@ async def renew_lease(task_id, worker_id, token):
         WHERE id = :task_id
           AND worker_id = :worker_id
           AND fencing_token = :token
-          AND status = 'running'
+          AND status IN ('scheduled', 'dispatched', 'running')
     """)
 ```
 
@@ -1122,7 +1145,7 @@ Worker Pool: 10 个执行槽位
 
 | 表 | 作用 |
 | --- | --- |
-| tasks | 任务基本信息 |
+| task_runs | 任务基本信息与调度执行实例 |
 | task_queue_entries | 待调度任务索引 |
 | task_attempts | 任务执行尝试 |
 | workers | Worker 注册信息 |
@@ -1149,6 +1172,15 @@ CREATE TABLE tasks (
 
     status VARCHAR(32) NOT NULL,
 
+    agent_id UUID,
+    worker_id UUID,
+    scheduled_worker_id UUID,
+    input_ref TEXT,
+    timeout_seconds INT,
+
+    lease_expires_at TIMESTAMPTZ,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+
     input JSONB,
     output JSONB,
 
@@ -1168,8 +1200,8 @@ CREATE TABLE tasks (
 索引设计：
 
 ```sql
-CREATE INDEX idx_tasks_tenant_status ON tasks(tenant_id, status);
-CREATE INDEX idx_tasks_priority       ON tasks(status, priority DESC, created_at ASC);
+CREATE INDEX idx_tasks_tenant_status ON task_runs(tenant_id, status);
+CREATE INDEX idx_tasks_priority       ON task_runs(status, priority DESC, created_at ASC);
 CREATE INDEX idx_workers_status       ON workers(status);
 CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);
 ```
@@ -1329,7 +1361,7 @@ Task Submitted → Task Admission → Tenant Fair Scheduling → Priority Schedu
 
 | 技术 | 定位 | 适合 |
 | --- | --- | --- |
-| 持久化工作流引擎 | 持久化流程执行 | 长任务、重试、定时、恢复 |
+| 持久化工作流引擎 | 持久化流程执行 | 长任务、定时、恢复 |
 | Celery / Dramatiq | 分布式任务队列 | 普通异步任务 |
 | Ray | 分布式计算框架 | CPU 与 GPU 计算 |
 | Kubernetes 调度器 | 容器资源调度 | Pod 放置与节点资源 |
@@ -1337,12 +1369,12 @@ Task Submitted → Task Admission → Tenant Fair Scheduling → Priority Schedu
 
 两个必须说清的边界：容器平台的调度器负责 Pod 放到哪个节点，不负责业务任务的优先级、公平性与依赖；Ray 解决分布式计算，不等于完整的 Agent 任务调度。
 
-推荐的分工是三层：
+推荐的分工是三个层次，落到职责上是四件事：
 
 ```text
-Agent 业务调度器      自研：租户公平、优先级、依赖、路由、Token 配额
+Agent 业务调度器      自研：租户公平、优先级、路由、Token 配额（就绪集合由工作流引擎提供）
         ↓
-持久化工作流引擎      流程生命周期、持久化执行、定时、信号、重试
+持久化工作流引擎      流程生命周期、持久化执行、定时、信号
         ↓
 容器与计算调度        容器资源放置、集群扩缩容、分布式计算
 ```

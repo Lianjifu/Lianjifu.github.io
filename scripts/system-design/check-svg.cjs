@@ -5,11 +5,13 @@
  *   node scripts/system-design/check-svg.cjs                  全部插图
  *   node scripts/system-design/check-svg.cjs a.svg b.svg      指定插图
  *
- * 查四件事：
+ * 查五件事：
  *   1. 文本超出画布（viewBox）
  *   2. 文本超出它所在的方框（按文本中心点落在哪个 rect 里判断）
  *   3. 同一行上的两段文本互相重叠
  *   4. 方框或线段跑出画布
+ *   5. XML 合法性：正文里写了 <Foo> 或 < 这样的裸尖括号而没转义时，
+ *      浏览器会整个拒绝渲染这张图，几何检查看不出这个问题
  *
  * 只做几何估算：汉字按字号等宽，英文字母与数字按 0.56 倍字号，够抓出
  * 「字比框长」这类问题，不追求像素级精确。
@@ -161,6 +163,33 @@ const files = args.length
   ? args.map((a) => path.resolve(a))
   : fs.readdirSync(DIR).filter((f) => f.endsWith('.svg')).map((f) => path.join(DIR, f));
 
+/* XML 合法性：标签配对 + 文本里的裸尖括号与裸 &。
+ * 浏览器遇到不合法 XML 会整张拒绝渲染，页面上留一片空白。 */
+const checkXml = (file) => {
+  const source = fs.readFileSync(file, 'utf8');
+  const stack = [];
+  const re = /<\/?([A-Za-z][\w:-]*)([^>]*?)(\/?)>/g;
+  let m;
+  while ((m = re.exec(source)) !== null) {
+    if (m[0].startsWith('<?') || m[0].startsWith('<!')) continue;
+    if (m[0].startsWith('</')) {
+      const open = stack.pop();
+      if (open !== m[1]) {
+        return 'XML 不合法：标签 </' + m[1] + '> 与 <' + open + '> 不配对';
+      }
+    } else if (!m[3]) {
+      stack.push(m[1]);
+    }
+  }
+  if (stack.length) return 'XML 不合法：未闭合的标签 <' + stack[stack.length - 1] + '>';
+  const text = source.replace(/<[^<>]*>/g, '');
+  const bare = text.match(/<[^<]*>/);
+  if (bare) return 'XML 不合法：文本里有未转义的尖括号「' + bare[0].slice(0, 20) + '」';
+  const amp = text.match(/&(?!#\d+;|#x[0-9a-fA-F]+;|[a-zA-Z][a-zA-Z0-9]*;)/);
+  if (amp) return 'XML 不合法：文本里有未转义的 & 「' + amp[0] + '」';
+  return null;
+};
+
 let bad = 0;
 files.forEach((f) => {
   if (!fs.existsSync(f)) {
@@ -169,6 +198,8 @@ files.forEach((f) => {
     return;
   }
   const problems = check(f);
+  const xml = checkXml(f);
+  if (xml) problems.push(xml);
   if (problems.length) {
     bad++;
     problems.forEach((p) => console.error('× ' + p));
@@ -179,4 +210,4 @@ if (bad) {
   console.error('\n' + bad + ' 张插图有几何问题（共查 ' + files.length + ' 张）');
   process.exit(1);
 }
-console.log('插图体检：' + files.length + ' 张，文本都在画布与方框之内，全部通过');
+console.log('插图体检：' + files.length + ' 张，文本都在画布与方框之内，XML 全部合法，全部通过');

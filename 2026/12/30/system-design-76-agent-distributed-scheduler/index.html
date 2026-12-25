@@ -272,7 +272,7 @@ Result Aggregator
 <figure class="sd-figure"><img src="/images/system-design/agent-os-sched-layers.svg" alt="分布式任务调度的五层结构：接入层、调度层、队列层、执行层与基础设施层" loading="lazy"><figcaption>分布式任务调度的五层结构：接入层、调度层、队列层、执行层与基础设施层</figcaption></figure>
 <p>五层，自上而下。</p>
 <p><strong>接入层</strong>是 Agent Gateway 与 Workflow Engine：接收任务提交，展开 DAG 依赖，产出执行计划。它只管「任务长什么样」，不管「任务去哪」。</p>
-<p><strong>调度层</strong>是本篇的主体，八个部件各管一段：任务准入做校验与限流，优先级调度器排队，公平调度器在租户之间分资源，资源匹配器筛节点，分发管理器投递，租约管理器管归属，重试调度器管延迟重试，负载均衡器挑节点。</p>
+<p><strong>调度层</strong>是本篇的主体，八个部件各管一段：任务准入做校验与限流，优先级调度器排队，公平调度器在租户之间分资源，资源匹配器筛节点并做原子预留，分发管理器投递，租约管理器管归属，重试调度器管到期重投，负载均衡器挑节点。</p>
 <p><strong>队列层</strong>把任务生产与 Worker 消费解耦。按优先级分高、中、低三条，按任务类型分模型、工具、计算三类——六条逻辑队列。</p>
 <p><strong>执行层</strong>是六类 Worker Pool：Agent Worker 跑编排与推理，模型 Worker 跑模型调用，工具 Worker 跑外部调用，沙箱 Worker 跑不可信代码，CPU Worker 跑普通计算，GPU Worker 跑训练与推理。</p>
 <p><strong>基础设施层</strong>是 PostgreSQL、Redis、Kafka、Prometheus、对象存储与 Kubernetes。</p>
@@ -306,7 +306,7 @@ Result Aggregator
 
 <h2 id="sd-76-2-二-任务模型与统一调度协议">二、任务模型与统一调度协议</h2>
 
-<h3 id="sd-76-2-1-八类任务">2.1 八类任务</h3>
+<h3 id="sd-76-2-1-七类进入-worker-pool-的任务">2.1 七类进入 Worker Pool 的任务</h3>
 
 <p>不同 Agent、工具、模型、沙箱产生的任务，必须用同一套调度协议描述，否则调度器就得为每种任务写一套分支。</p>
 <table>
@@ -316,15 +316,14 @@ Result Aggregator
   <tbody>
       <tr><td>Agent 任务</td><td>CPU 与 I/O 混合</td><td>Agent Worker</td></tr>
       <tr><td>模型任务</td><td>网络 I/O 与 Token 配额</td><td>模型 Worker</td></tr>
-      <tr><td>工具任务</td><td>网络 I/O</td><td>工具 Worker</td></tr>
-      <tr><td>检索任务</td><td>数据库 I/O</td><td>检索 Worker</td></tr>
-      <tr><td>计算任务</td><td>CPU 与内存</td><td>计算 Worker</td></tr>
-      <tr><td>GPU 任务</td><td>显存与算力</td><td>GPU Worker</td></tr>
+      <tr><td>工具任务</td><td>网络 I/O（含数据库与检索类工具）</td><td>工具 Worker</td></tr>
       <tr><td>沙箱任务</td><td>CPU、内存与隔离环境</td><td>沙箱 Worker</td></tr>
-      <tr><td>工作流任务</td><td>依赖编排</td><td>工作流 Worker</td></tr>
+      <tr><td>计算任务</td><td>CPU 与内存</td><td>CPU Worker</td></tr>
+      <tr><td>GPU 任务</td><td>显存与算力</td><td>GPU Worker</td></tr>
+      <tr><td>工作流任务</td><td>依赖编排</td><td>不直接进 Worker Pool，由工作流引擎展开成具体任务</td></tr>
   </tbody>
 </table>
-<p>分类型不是为了分类本身，是为了分流：八类任务的资源特征完全不同，混在一个池子里，长任务会把短任务堵死。</p>
+<p>分类型不是为了分类本身，是为了分流：进入 Worker Pool 的七类任务资源特征完全不同，混在一个池子里，长任务会把短任务堵死。</p>
 
 <h3 id="sd-76-2-2-任务数据结构">2.2 任务数据结构</h3>
 
@@ -374,7 +373,7 @@ Result Aggregator
 <p><code>required_resources</code> 是量，<code>constraints</code> 是性。量能累加、能预留、能打分；性是布尔判断——这个节点是不是 python 运行时、是不是在指定区域、是不是带沙箱隔离。</p>
 <p>把两者混在一个字典里，调度器就只能对所有字段做同一种判断，而资源预留只能处理可加的字段。</p>
 
-<h3 id="sd-76-2-4-任务的七个状态">2.4 任务的七个状态</h3>
+<h3 id="sd-76-2-4-任务的十一个状态">2.4 任务的十一个状态</h3>
 
 <pre><code class="language-text">CREATED → ADMITTED → QUEUED → SCHEDULED → DISPATCHED → RUNNING
                                                        ├─→ COMPLETED
@@ -382,7 +381,7 @@ Result Aggregator
                                                        ├─→ RETRY_WAIT
                                                        ├─→ CANCELLED
                                                        └─→ TIMEOUT</code></pre>
-<p>中间四个状态必须分开，它们的失败处理完全不同：</p>
+<p>中间四个状态必须分开，它们是失败处理差异最大的地方：</p>
 <table>
   <thead>
     <tr><th scope="col">状态</th><th scope="col">含义</th><th scope="col">失败时退回哪</th></tr>
@@ -440,7 +439,7 @@ Result Aggregator
         )
         await asyncio.sleep(10)</code></pre>
 <p>心跳要带负载，不只是「我还活着」。只发存活信号的注册表，调度器只能按类型轮询分配；带上负载与可用槽位，调度器才有得选。</p>
-<p>心跳频率与租约有效期要匹配：心跳 10 秒一次、租约 60 秒过期，抖动容忍三次心跳；反过来配置，一次网络抖动就会被误判成宕机。</p>
+<p>心跳频率与租约有效期要匹配：心跳 15 秒一次、租约 60 秒过期，能容忍连续三次心跳丢失，也就是 45 秒的抖动窗口。反过来配，租约只留 30 秒，一次网络抖动就会被误判成宕机。</p>
 
 <h3 id="sd-76-3-3-健康与容量是两个维度">3.3 健康与容量是两个维度</h3>
 
@@ -506,11 +505,11 @@ Queue Queue  Queue
 Worker Worker Worker
 Pool Pool Pool</code></pre>
 <p><strong>第一级是逻辑调度队列</strong>，按优先级、租户、任务类型组织任务。这一级决定「谁先谁后」，是调度策略的地盘。</p>
+<p>物理上分三条优先级队列（高、中、低），而 5.1 讲的是五档业务优先级，两者不是一一对应：Critical 与 High 进高优队列，Normal 进中优队列，Low 与 Background 进低优队列。分三条而不是分五条，是因为队列是物理分区——每条都要一个消费组与一组 Worker Pool，分太细会让大多数池长期空转。</p>
 <pre><code class="language-text">tenant-A
- ├── critical
  ├── high
  ├── normal
- └── background
+ └── low
 
 tenant-B
  ├── critical
@@ -551,20 +550,34 @@ tenant-B
 <pre><code class="language-python">async def consume_task(message):
     task = await task_store.get(message["task_id"])
     if not task:
+        await queue.ack(message)
         return
-    if not await task_store.claim(task.task_id):
+
+    claim = await task_store.claim(
+        task_id=task.task_id,
+        worker_id=runtime.worker_id,
+        fencing_token=message["fencing_token"],
+    )
+    if not claim:
+        await queue.ack(message)
         return
 
     try:
-        result = await worker.execute(task)
-        await task_store.complete(task.task_id, result)
+        result = await worker.execute(task, claim.fencing_token)
+        await task_store.complete(task.task_id, result, claim.fencing_token)
         await queue.ack(message)
-    except RetryableError:
-        await queue.retry(message)
-    except Exception:
-        await task_store.fail(task.task_id)
+    except RetryableError as e:
+        await retry_scheduler.enqueue(
+            task_id=task.task_id,
+            error=e,
+            attempt=task.retry_count + 1,
+        )                      # 进延迟重试队列，到期后再回原队列
+        await queue.ack(message)
+    except Exception as e:
+        await task_store.fail(task.task_id, e)
         await queue.ack(message)</code></pre>
-<p><code>claim</code> 必须是原子条件更新，两个 Worker 同时领到同一条消息时只能有一个成功。消费失败也不立刻确认消息，而是转进延迟重试队列——立刻确认并重新投递，会形成高频重试风暴。</p>
+<p><code>claim</code> 必须是原子条件更新，两个 Worker 同时领到同一条消息时只能有一个成功。</p>
+<p>两处容易写错的地方：<strong>没拿到任务或没抢到执行权时也要确认消息</strong>——不确认，消息会留在 broker 的 Pending 里，可见性超时后被反复重投，形成自旋；<strong>可重试的失败要交给重试调度器</strong>（<code>retry_scheduler.enqueue</code>），不是就地重新投递——就地重投是立即重试，会形成高频重试风暴，而重试调度器负责分类、算退避、投延迟队列，到期后才放回原队列，重试次数超过上限时由它转死信。</p>
 <p>顺序上有个容易错的地方：<strong>结果先落库，再确认消息</strong>。反过来的话，确认之后进程崩溃，结果就永远丢了。反过来做的代价是可能重复提交结果，但结果落库是幂等的，这个代价小得多。</p>
 
 <h2 id="sd-76-5-五-优先级调度-老化与截止时间">五、优先级调度：老化与截止时间</h2>
@@ -594,12 +607,12 @@ class PriorityQueue:
         self.heap = []
 
     def push(self, task):
-        heapq.heappush(self.heap, (-task.priority, task.created_at, task))
+        heapq.heappush(self.heap, (-task.priority_score, task.created_at, task.task_id, task))
 
     def pop(self):
         if not self.heap:
             return None
-        return heapq.heappop(self.heap)[2]</code></pre>
+        return heapq.heappop(self.heap)[3]</code></pre>
 <p>优先级取负数入堆，是为了让 Python 的最小堆能弹出最大值。<code>created_at</code> 是次级排序键，保证同优先级的任务按先进先出走，不会被后来者插队。</p>
 <table>
   <thead>
@@ -693,7 +706,7 @@ class PriorityQueue:
 <p>在资源需求相近且持续有任务的理想情况下，分配比例约为 5 : 3 : 2。</p>
 <p>注意前提：资源需求相近且持续有任务。如果 A 的任务全是十分钟的重计算，权重 5 也拿不到 5 份 CPU——一个槽位给谁，取决于任务的实际消耗。这正是为什么要把权重与资源预留结合起来。</p>
 
-<h3 id="sd-76-6-4-三级分层公平调度">6.4 三级分层公平调度</h3>
+<h3 id="sd-76-6-4-公平调度的分层职责">6.4 公平调度的分层职责</h3>
 
 <pre><code class="language-text">Global Scheduler
       ↓
@@ -704,15 +717,16 @@ Priority Scheduler
 Task Type Scheduler
       ↓
 Worker</code></pre>
-<figure class="sd-figure"><img src="/images/system-design/agent-os-sched-fair.svg" alt="三级分层公平调度：全局、租户、优先级、任务类型到 Worker 的五级选择顺序" loading="lazy"><figcaption>三级分层公平调度：全局、租户、优先级、任务类型到 Worker 的五级选择顺序</figcaption></figure>
-<p>五步顺序，每一步只做一件事：</p>
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sched-fair.svg" alt="公平调度的五层职责：全局、租户、优先级、任务类型到 Worker" loading="lazy"><figcaption>公平调度的五层职责：全局、租户、优先级、任务类型到 Worker</figcaption></figure>
+<p>五层各管一段。这里列的是<strong>每一层的职责</strong>，不是 1.4 节那条八步时序：</p>
 <ol>
-<li>检查租户是否满足资源配额，不满足直接跳过这个租户</li>
-<li>通过公平调度选出下一个有资格使用资源的租户</li>
-<li>在该租户内部选优先级最高的任务</li>
-<li>按资源要求筛出候选 Worker</li>
-<li>预留槽位并投递</li>
+<li>Global Scheduler：管平台总并发上限，超了就不排</li>
+<li>Tenant Fair Scheduler：按权重在租户之间分，配额满的租户直接跳过</li>
+<li>Priority Scheduler：在该租户内部挑优先级最高的任务</li>
+<li>Task Type Scheduler：按任务类型挑对应的队列与 Worker 池</li>
+<li>Worker：资源匹配筛出候选、负载均衡挑一个、预留槽位并投递</li>
 </ol>
+<p>一次调度的完整时序见 1.4 节的八步与 12.2 节的决策流程。</p>
 <p>这个顺序不能乱。把优先级放在公平前面，高优先级的任务会把配额占满，其余租户照样饿死；把资源匹配放在公平前面，等于在决定「给谁」之前先决定「给谁什么」，而这两件事的层次不同。</p>
 
 <h3 id="sd-76-6-5-并发的八个层级">6.5 并发的八个层级</h3>
@@ -876,10 +890,10 @@ Scheduler 2 分配 6 Core
 </table>
 <p>推荐 Hybrid：</p>
 <ul>
-<li>调度器负责任务分类、租户公平、资源约束</li>
-<li>Worker 从自己有权消费的队列拉取</li>
-<li>Worker 用原子 Claim 拿到执行权</li>
-<li>调度器管租约、超时与故障接管</li>
+<li>调度器负责任务分类、租户公平、资源约束与资源预留</li>
+<li>调度器用原子 Claim 把任务指派给某个 Worker（写入 worker_id 与围栏令牌）</li>
+<li>Worker 从自己有权消费的队列拉取被指派给自己的任务</li>
+<li>调度器管租约续期、超时与故障接管</li>
 </ul>
 <p>这个组合把「选谁」和「怎么送」分开：调度器决定任务属于哪个分区，Worker 自己去分区里取。好处是 Worker 扩缩容不需要调度器同步感知——新节点上线后自己注册、自己开始拉，调度器下一次匹配时自然就能看到它。</p>
 
@@ -930,6 +944,7 @@ def select_worker(workers):
             ↓
          生成报告</code></pre>
 <p>调度器要能回答两个问题：哪些任务现在可以执行，哪些必须等依赖完成。</p>
+<p>边界先说清：<strong>就绪集合由工作流引擎算出并落到依赖表</strong>，调度器在决策的第 4 步只做一次确认——问这个候选任务的依赖是否已满足，不自己推进依赖图，也不决定下一个节点是哪个。</p>
 <pre><code class="language-python">class DAGTask(BaseModel):
     task_id: str
     task_type: str
@@ -941,7 +956,7 @@ def select_worker(workers):
 
     required_resources: dict</code></pre>
 
-<h3 id="sd-76-8-2-调度八步">8.2 调度八步</h3>
+<h3 id="sd-76-8-2-依赖推进的八个环节">8.2 依赖推进的八个环节</h3>
 
 <ol>
 <li>创建任务 DAG</li>
@@ -992,20 +1007,23 @@ Original Task Queue</code></pre>
 
 <h3 id="sd-76-9-2-退避与抖动">9.2 退避与抖动</h3>
 
-<pre><code class="language-text">Delay(n) = min(D_max, D_0 × 2^n)
+<pre><code class="language-text">Delay(n) = min(D_max, D_0 × 2^(n-1))
 Delay_actual = Uniform(0, Delay(n))</code></pre>
 <table>
   <thead>
     <tr><th scope="col">重试次数</th><th scope="col">最大等待</th></tr>
   </thead>
   <tbody>
-      <tr><td>1</td><td>2 秒</td></tr>
-      <tr><td>2</td><td>4 秒</td></tr>
-      <tr><td>3</td><td>8 秒</td></tr>
-      <tr><td>4</td><td>16 秒</td></tr>
-      <tr><td>5</td><td>32 秒</td></tr>
+      <tr><td>1</td><td>1 秒</td></tr>
+      <tr><td>2</td><td>2 秒</td></tr>
+      <tr><td>3</td><td>4 秒</td></tr>
+      <tr><td>4</td><td>8 秒</td></tr>
+      <tr><td>5</td><td>16 秒</td></tr>
+      <tr><td>6</td><td>32 秒</td></tr>
+      <tr><td>7</td><td>60 秒（触顶）</td></tr>
   </tbody>
 </table>
+<p>D_0 取 1 秒、D_max 取 60 秒，与持久化执行那一层的退避参数用同一组值。本篇讲的是<strong>调度侧的重新入队时机</strong>——错误分类与退避次数的判定归持久化执行那一层，两层各管一半，才不会一个失败在两层各重试三轮。</p>
 <p>抖动是必须的。全部任务在同一毫秒重试，下游刚恢复就被打回去，恢复周期被无限拉长。</p>
 
 <h3 id="sd-76-9-3-死信队列">9.3 死信队列</h3>
@@ -1089,7 +1107,7 @@ LIMIT 100;</code></pre>
         WHERE id = :task_id
           AND worker_id = :worker_id
           AND fencing_token = :token
-          AND status = 'running'
+          AND status IN ('scheduled', 'dispatched', 'running')
     """)</code></pre>
 <p>续期要带令牌。旧 Worker 的令牌已经失效，它发来的续期请求会被拒绝。</p>
 <p>租约过期后调度器扫到任务，七步处理：</p>
@@ -1221,7 +1239,7 @@ N = 6000 / (2 × 60) = 50</code></pre>
     <tr><th scope="col">表</th><th scope="col">作用</th></tr>
   </thead>
   <tbody>
-      <tr><td>tasks</td><td>任务基本信息</td></tr>
+      <tr><td>task_runs</td><td>任务基本信息与调度执行实例</td></tr>
       <tr><td>task_queue_entries</td><td>待调度任务索引</td></tr>
       <tr><td>task_attempts</td><td>任务执行尝试</td></tr>
       <tr><td>workers</td><td>Worker 注册信息</td></tr>
@@ -1248,6 +1266,15 @@ N = 6000 / (2 × 60) = 50</code></pre>
 
     status VARCHAR(32) NOT NULL,
 
+    agent_id UUID,
+    worker_id UUID,
+    scheduled_worker_id UUID,
+    input_ref TEXT,
+    timeout_seconds INT,
+
+    lease_expires_at TIMESTAMPTZ,
+    fencing_token BIGINT NOT NULL DEFAULT 0,
+
     input JSONB,
     output JSONB,
 
@@ -1263,8 +1290,8 @@ N = 6000 / (2 × 60) = 50</code></pre>
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );</code></pre>
 <p>索引设计：</p>
-<pre><code class="language-sql">CREATE INDEX idx_tasks_tenant_status ON tasks(tenant_id, status);
-CREATE INDEX idx_tasks_priority       ON tasks(status, priority DESC, created_at ASC);
+<pre><code class="language-sql">CREATE INDEX idx_tasks_tenant_status ON task_runs(tenant_id, status);
+CREATE INDEX idx_tasks_priority       ON task_runs(status, priority DESC, created_at ASC);
 CREATE INDEX idx_workers_status       ON workers(status);
 CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);</code></pre>
 <p>第一条索引服务「这个租户有多少在跑」，第二条服务「取下一批可调度任务」。所有调度器都盯着同一条全局索引，是热点所在——分区调度能缓解这一点。</p>
@@ -1434,7 +1461,7 @@ CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);</code></pre>
     <tr><th scope="col">技术</th><th scope="col">定位</th><th scope="col">适合</th></tr>
   </thead>
   <tbody>
-      <tr><td>持久化工作流引擎</td><td>持久化流程执行</td><td>长任务、重试、定时、恢复</td></tr>
+      <tr><td>持久化工作流引擎</td><td>持久化流程执行</td><td>长任务、定时、恢复</td></tr>
       <tr><td>Celery / Dramatiq</td><td>分布式任务队列</td><td>普通异步任务</td></tr>
       <tr><td>Ray</td><td>分布式计算框架</td><td>CPU 与 GPU 计算</td></tr>
       <tr><td>Kubernetes 调度器</td><td>容器资源调度</td><td>Pod 放置与节点资源</td></tr>
@@ -1442,10 +1469,10 @@ CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);</code></pre>
   </tbody>
 </table>
 <p>两个必须说清的边界：容器平台的调度器负责 Pod 放到哪个节点，不负责业务任务的优先级、公平性与依赖；Ray 解决分布式计算，不等于完整的 Agent 任务调度。</p>
-<p>推荐的分工是三层：</p>
-<pre><code class="language-text">Agent 业务调度器      自研：租户公平、优先级、依赖、路由、Token 配额
+<p>推荐的分工是三个层次，落到职责上是四件事：</p>
+<pre><code class="language-text">Agent 业务调度器      自研：租户公平、优先级、路由、Token 配额（就绪集合由工作流引擎提供）
         ↓
-持久化工作流引擎      流程生命周期、持久化执行、定时、信号、重试
+持久化工作流引擎      流程生命周期、持久化执行、定时、信号
         ↓
 容器与计算调度        容器资源放置、集群扩缩容、分布式计算</code></pre>
 <p>四者协作的边界：</p>
@@ -1490,7 +1517,7 @@ CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);</code></pre>
 </ol>
 <p>回到第一章那张分层图，这十句话对应的是每一层的责任：接入层只描述任务不分配，调度层做全部决策，队列层解耦生产与消费，执行层只管干活，基础设施层存权威状态。少了准入与租约这两处，其他三层都会退化成「谁先抢到谁先跑」。</p>
 <p>调度系统最容易出的不是功能缺失，而是<strong>看起来在工作、实际在空转</strong>：预留泄漏了没人发现，租约过期了没人回收，队列积压了没人背压。这些问题的共同点是都不会立刻报错，只会在几天后表现为「系统变慢了」。所以调度指标里的租约过期率、预留失败率与公平性离散度，比吞吐更值得盯。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-76-1-一-分布式任务调度的全景">一、分布式任务调度的全景</a><a class="reading-toc-link level-3" href="#sd-76-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-76-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-76-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-76-1-4-一次调度的链路">1.4 一次调度的链路</a><a class="reading-toc-link level-3" href="#sd-76-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-76-2-二-任务模型与统一调度协议">二、任务模型与统一调度协议</a><a class="reading-toc-link level-3" href="#sd-76-2-1-八类任务">2.1 八类任务</a><a class="reading-toc-link level-3" href="#sd-76-2-2-任务数据结构">2.2 任务数据结构</a><a class="reading-toc-link level-3" href="#sd-76-2-3-资源需求与约束">2.3 资源需求与约束</a><a class="reading-toc-link level-3" href="#sd-76-2-4-任务的七个状态">2.4 任务的七个状态</a><a class="reading-toc-link level-2" href="#sd-76-3-三-worker-注册-健康与故障检测">三、Worker 注册、健康与故障检测</a><a class="reading-toc-link level-3" href="#sd-76-3-1-worker-注册模型">3.1 Worker 注册模型</a><a class="reading-toc-link level-3" href="#sd-76-3-2-注册与心跳">3.2 注册与心跳</a><a class="reading-toc-link level-3" href="#sd-76-3-3-健康与容量是两个维度">3.3 健康与容量是两个维度</a><a class="reading-toc-link level-3" href="#sd-76-3-4-故障检测">3.4 故障检测</a><a class="reading-toc-link level-2" href="#sd-76-4-四-任务队列-两级设计与消息选型">四、任务队列：两级设计与消息选型</a><a class="reading-toc-link level-3" href="#sd-76-4-1-为什么不把所有任务放进一个队列">4.1 为什么不把所有任务放进一个队列</a><a class="reading-toc-link level-3" href="#sd-76-4-2-两级队列">4.2 两级队列</a><a class="reading-toc-link level-3" href="#sd-76-4-3-消息队列选型">4.3 消息队列选型</a><a class="reading-toc-link level-3" href="#sd-76-4-4-投递与消费">4.4 投递与消费</a><a class="reading-toc-link level-2" href="#sd-76-5-五-优先级调度-老化与截止时间">五、优先级调度：老化与截止时间</a><a class="reading-toc-link level-3" href="#sd-76-5-1-五档业务优先级">5.1 五档业务优先级</a><a class="reading-toc-link level-3" href="#sd-76-5-2-最大堆">5.2 最大堆</a><a class="reading-toc-link level-3" href="#sd-76-5-3-优先级饥饿与老化">5.3 优先级饥饿与老化</a><a class="reading-toc-link level-3" href="#sd-76-5-4-与截止时间结合">5.4 与截止时间结合</a><a class="reading-toc-link level-2" href="#sd-76-6-六-多租户公平调度与容量治理">六、多租户公平调度与容量治理</a><a class="reading-toc-link level-3" href="#sd-76-6-1-失衡是什么样">6.1 失衡是什么样</a><a class="reading-toc-link level-3" href="#sd-76-6-2-租户配额">6.2 租户配额</a><a class="reading-toc-link level-3" href="#sd-76-6-3-公平队列与加权公平">6.3 公平队列与加权公平</a><a class="reading-toc-link level-3" href="#sd-76-6-4-三级分层公平调度">6.4 三级分层公平调度</a><a class="reading-toc-link level-3" href="#sd-76-6-5-并发的八个层级">6.5 并发的八个层级</a><a class="reading-toc-link level-3" href="#sd-76-6-6-背压">6.6 背压</a><a class="reading-toc-link level-2" href="#sd-76-7-七-资源匹配与任务分发">七、资源匹配与任务分发</a><a class="reading-toc-link level-3" href="#sd-76-7-1-资源模型">7.1 资源模型</a><a class="reading-toc-link level-3" href="#sd-76-7-2-匹配流程">7.2 匹配流程</a><a class="reading-toc-link level-3" href="#sd-76-7-3-评分算法">7.3 评分算法</a><a class="reading-toc-link level-3" href="#sd-76-7-4-资源预留与超卖">7.4 资源预留与超卖</a><a class="reading-toc-link level-3" href="#sd-76-7-5-分发模式">7.5 分发模式</a><a class="reading-toc-link level-3" href="#sd-76-7-6-负载均衡算法">7.6 负载均衡算法</a><a class="reading-toc-link level-2" href="#sd-76-8-八-dag-依赖调度">八、DAG 依赖调度</a><a class="reading-toc-link level-3" href="#sd-76-8-1-依赖结构">8.1 依赖结构</a><a class="reading-toc-link level-3" href="#sd-76-8-2-调度八步">8.2 调度八步</a><a class="reading-toc-link level-3" href="#sd-76-8-3-依赖更新与入队的一致性">8.3 依赖更新与入队的一致性</a><a class="reading-toc-link level-2" href="#sd-76-9-九-重试-延迟与定时任务调度">九、重试、延迟与定时任务调度</a><a class="reading-toc-link level-3" href="#sd-76-9-1-独立的延迟重试队列">9.1 独立的延迟重试队列</a><a class="reading-toc-link level-3" href="#sd-76-9-2-退避与抖动">9.2 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-76-9-3-死信队列">9.3 死信队列</a><a class="reading-toc-link level-3" href="#sd-76-9-4-定时与延迟任务">9.4 定时与延迟任务</a><a class="reading-toc-link level-2" href="#sd-76-10-十-租约-接管与调度集群">十、租约、接管与调度集群</a><a class="reading-toc-link level-3" href="#sd-76-10-1-为什么需要租约">10.1 为什么需要租约</a><a class="reading-toc-link level-3" href="#sd-76-10-2-原子-claim">10.2 原子 Claim</a><a class="reading-toc-link level-3" href="#sd-76-10-3-租约续期与过期恢复">10.3 租约续期与过期恢复</a><a class="reading-toc-link level-3" href="#sd-76-10-4-两种集群模式">10.4 两种集群模式</a><a class="reading-toc-link level-3" href="#sd-76-10-5-调度分片">10.5 调度分片</a><a class="reading-toc-link level-2" href="#sd-76-11-十一-弹性扩缩容与抢占">十一、弹性扩缩容与抢占</a><a class="reading-toc-link level-3" href="#sd-76-11-1-扩缩容指标">11.1 扩缩容指标</a><a class="reading-toc-link level-3" href="#sd-76-11-2-按积压估算-worker-数">11.2 按积压估算 Worker 数</a><a class="reading-toc-link level-3" href="#sd-76-11-3-扩容的落地方式">11.3 扩容的落地方式</a><a class="reading-toc-link level-3" href="#sd-76-11-4-抢占">11.4 抢占</a><a class="reading-toc-link level-3" href="#sd-76-11-5-定时与延迟任务的调度位置">11.5 定时与延迟任务的调度位置</a><a class="reading-toc-link level-2" href="#sd-76-12-十二-数据模型-决策流程-故障与治理">十二、数据模型、决策流程、故障与治理</a><a class="reading-toc-link level-3" href="#sd-76-12-1-核心表">12.1 核心表</a><a class="reading-toc-link level-3" href="#sd-76-12-2-调度决策流程">12.2 调度决策流程</a><a class="reading-toc-link level-3" href="#sd-76-12-3-故障场景">12.3 故障场景</a><a class="reading-toc-link level-3" href="#sd-76-12-4-调度指标">12.4 调度指标</a><a class="reading-toc-link level-3" href="#sd-76-12-5-安全与调度治理">12.5 安全与调度治理</a><a class="reading-toc-link level-3" href="#sd-76-12-6-选型与分层">12.6 选型与分层</a><a class="reading-toc-link level-3" href="#sd-76-12-7-三阶段路线">12.7 三阶段路线</a><a class="reading-toc-link level-2" href="#sd-76-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-76-1-一-分布式任务调度的全景">一、分布式任务调度的全景</a><a class="reading-toc-link level-3" href="#sd-76-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-76-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-76-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-76-1-4-一次调度的链路">1.4 一次调度的链路</a><a class="reading-toc-link level-3" href="#sd-76-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-76-2-二-任务模型与统一调度协议">二、任务模型与统一调度协议</a><a class="reading-toc-link level-3" href="#sd-76-2-1-七类进入-worker-pool-的任务">2.1 七类进入 Worker Pool 的任务</a><a class="reading-toc-link level-3" href="#sd-76-2-2-任务数据结构">2.2 任务数据结构</a><a class="reading-toc-link level-3" href="#sd-76-2-3-资源需求与约束">2.3 资源需求与约束</a><a class="reading-toc-link level-3" href="#sd-76-2-4-任务的十一个状态">2.4 任务的十一个状态</a><a class="reading-toc-link level-2" href="#sd-76-3-三-worker-注册-健康与故障检测">三、Worker 注册、健康与故障检测</a><a class="reading-toc-link level-3" href="#sd-76-3-1-worker-注册模型">3.1 Worker 注册模型</a><a class="reading-toc-link level-3" href="#sd-76-3-2-注册与心跳">3.2 注册与心跳</a><a class="reading-toc-link level-3" href="#sd-76-3-3-健康与容量是两个维度">3.3 健康与容量是两个维度</a><a class="reading-toc-link level-3" href="#sd-76-3-4-故障检测">3.4 故障检测</a><a class="reading-toc-link level-2" href="#sd-76-4-四-任务队列-两级设计与消息选型">四、任务队列：两级设计与消息选型</a><a class="reading-toc-link level-3" href="#sd-76-4-1-为什么不把所有任务放进一个队列">4.1 为什么不把所有任务放进一个队列</a><a class="reading-toc-link level-3" href="#sd-76-4-2-两级队列">4.2 两级队列</a><a class="reading-toc-link level-3" href="#sd-76-4-3-消息队列选型">4.3 消息队列选型</a><a class="reading-toc-link level-3" href="#sd-76-4-4-投递与消费">4.4 投递与消费</a><a class="reading-toc-link level-2" href="#sd-76-5-五-优先级调度-老化与截止时间">五、优先级调度：老化与截止时间</a><a class="reading-toc-link level-3" href="#sd-76-5-1-五档业务优先级">5.1 五档业务优先级</a><a class="reading-toc-link level-3" href="#sd-76-5-2-最大堆">5.2 最大堆</a><a class="reading-toc-link level-3" href="#sd-76-5-3-优先级饥饿与老化">5.3 优先级饥饿与老化</a><a class="reading-toc-link level-3" href="#sd-76-5-4-与截止时间结合">5.4 与截止时间结合</a><a class="reading-toc-link level-2" href="#sd-76-6-六-多租户公平调度与容量治理">六、多租户公平调度与容量治理</a><a class="reading-toc-link level-3" href="#sd-76-6-1-失衡是什么样">6.1 失衡是什么样</a><a class="reading-toc-link level-3" href="#sd-76-6-2-租户配额">6.2 租户配额</a><a class="reading-toc-link level-3" href="#sd-76-6-3-公平队列与加权公平">6.3 公平队列与加权公平</a><a class="reading-toc-link level-3" href="#sd-76-6-4-公平调度的分层职责">6.4 公平调度的分层职责</a><a class="reading-toc-link level-3" href="#sd-76-6-5-并发的八个层级">6.5 并发的八个层级</a><a class="reading-toc-link level-3" href="#sd-76-6-6-背压">6.6 背压</a><a class="reading-toc-link level-2" href="#sd-76-7-七-资源匹配与任务分发">七、资源匹配与任务分发</a><a class="reading-toc-link level-3" href="#sd-76-7-1-资源模型">7.1 资源模型</a><a class="reading-toc-link level-3" href="#sd-76-7-2-匹配流程">7.2 匹配流程</a><a class="reading-toc-link level-3" href="#sd-76-7-3-评分算法">7.3 评分算法</a><a class="reading-toc-link level-3" href="#sd-76-7-4-资源预留与超卖">7.4 资源预留与超卖</a><a class="reading-toc-link level-3" href="#sd-76-7-5-分发模式">7.5 分发模式</a><a class="reading-toc-link level-3" href="#sd-76-7-6-负载均衡算法">7.6 负载均衡算法</a><a class="reading-toc-link level-2" href="#sd-76-8-八-dag-依赖调度">八、DAG 依赖调度</a><a class="reading-toc-link level-3" href="#sd-76-8-1-依赖结构">8.1 依赖结构</a><a class="reading-toc-link level-3" href="#sd-76-8-2-依赖推进的八个环节">8.2 依赖推进的八个环节</a><a class="reading-toc-link level-3" href="#sd-76-8-3-依赖更新与入队的一致性">8.3 依赖更新与入队的一致性</a><a class="reading-toc-link level-2" href="#sd-76-9-九-重试-延迟与定时任务调度">九、重试、延迟与定时任务调度</a><a class="reading-toc-link level-3" href="#sd-76-9-1-独立的延迟重试队列">9.1 独立的延迟重试队列</a><a class="reading-toc-link level-3" href="#sd-76-9-2-退避与抖动">9.2 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-76-9-3-死信队列">9.3 死信队列</a><a class="reading-toc-link level-3" href="#sd-76-9-4-定时与延迟任务">9.4 定时与延迟任务</a><a class="reading-toc-link level-2" href="#sd-76-10-十-租约-接管与调度集群">十、租约、接管与调度集群</a><a class="reading-toc-link level-3" href="#sd-76-10-1-为什么需要租约">10.1 为什么需要租约</a><a class="reading-toc-link level-3" href="#sd-76-10-2-原子-claim">10.2 原子 Claim</a><a class="reading-toc-link level-3" href="#sd-76-10-3-租约续期与过期恢复">10.3 租约续期与过期恢复</a><a class="reading-toc-link level-3" href="#sd-76-10-4-两种集群模式">10.4 两种集群模式</a><a class="reading-toc-link level-3" href="#sd-76-10-5-调度分片">10.5 调度分片</a><a class="reading-toc-link level-2" href="#sd-76-11-十一-弹性扩缩容与抢占">十一、弹性扩缩容与抢占</a><a class="reading-toc-link level-3" href="#sd-76-11-1-扩缩容指标">11.1 扩缩容指标</a><a class="reading-toc-link level-3" href="#sd-76-11-2-按积压估算-worker-数">11.2 按积压估算 Worker 数</a><a class="reading-toc-link level-3" href="#sd-76-11-3-扩容的落地方式">11.3 扩容的落地方式</a><a class="reading-toc-link level-3" href="#sd-76-11-4-抢占">11.4 抢占</a><a class="reading-toc-link level-3" href="#sd-76-11-5-定时与延迟任务的调度位置">11.5 定时与延迟任务的调度位置</a><a class="reading-toc-link level-2" href="#sd-76-12-十二-数据模型-决策流程-故障与治理">十二、数据模型、决策流程、故障与治理</a><a class="reading-toc-link level-3" href="#sd-76-12-1-核心表">12.1 核心表</a><a class="reading-toc-link level-3" href="#sd-76-12-2-调度决策流程">12.2 调度决策流程</a><a class="reading-toc-link level-3" href="#sd-76-12-3-故障场景">12.3 故障场景</a><a class="reading-toc-link level-3" href="#sd-76-12-4-调度指标">12.4 调度指标</a><a class="reading-toc-link level-3" href="#sd-76-12-5-安全与调度治理">12.5 安全与调度治理</a><a class="reading-toc-link level-3" href="#sd-76-12-6-选型与分层">12.6 选型与分层</a><a class="reading-toc-link level-3" href="#sd-76-12-7-三阶段路线">12.7 三阶段路线</a><a class="reading-toc-link level-2" href="#sd-76-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-75-agent-durable-execution/"><small>← 上一篇</small><span>Agent 的长任务与持久化执行架构</span></a></div><div><a href="/2026/12/30/system-design-77-agent-sandbox/"><small>下一篇 →</small><span>Agent 的沙箱运行时</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>

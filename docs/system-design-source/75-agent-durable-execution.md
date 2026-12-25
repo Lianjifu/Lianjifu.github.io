@@ -63,9 +63,9 @@ slug: agent-durable-execution
 
 **控制面**是这一层的全部逻辑所在，八个部件各管一段：任务服务管生命周期与执行实例，工作流引擎管编排，任务调度器管分发，状态机管状态转换的合法性，检查点管理器管执行位置，恢复管理器管故障接管，审批服务管人工等待，资源治理管并发与配额。控制面不执行任何耗时动作，它只做决定。
 
-**执行面**是真正干活的 Worker：Agent Worker 跑推理与编排，工具 Worker 跑外部调用，计算 Worker 跑重活，沙箱 Worker 跑模型生成的代码。执行面应该尽可能无状态——它拿到的每一份状态都是从持久层读来的。
+**执行面**是真正干活的 Worker：Agent Worker 跑推理与编排，工具 Worker 跑外部调用，计算 Worker 跑重活，沙箱 Worker 跑模型生成的代码，模型 Worker 跑纯推理调用，多 Agent Worker 跑多 Agent 之间的协作。执行面应该尽可能无状态——它拿到的每一份状态都是从持久层读来的。
 
-**持久层**是四类存储：状态库存任务与工作流状态，事件库存执行事实，检查点库存执行位置，产物库存中间结果与文件，对象存储放大文件，记忆库存跨任务的记忆。
+**持久层**是六类存储：状态库存任务与工作流状态，事件库存执行事实，检查点库存执行位置，产物库存中间结果与文件，对象存储放大文件，记忆库存跨任务的记忆。
 
 右边一条是横切所有段的治理与可观测：链路追踪、指标、审计、成本归因与评估。
 
@@ -81,7 +81,7 @@ slug: agent-durable-execution
 
 **编排**：工作流引擎把目标拆成带依赖的子任务，落成执行计划，调度器按依赖就绪情况分发给 Worker。
 
-**执行**：Worker 领取任务并建立租约，跑 Activity（一次具体的模型调用或工具调用），每完成一个节点就写检查点。
+**执行**：Worker 领取任务并建立租约，跑 Activity（一次具体的模型调用或工具调用），每完成一个 Activity 就写检查点。
 
 **等待与恢复**：这是长任务独有的段落。任务可能因为等待审批、等待子任务、等待定时器而进入 WAITING，Worker 与算力当场释放；也可能因为 Worker 宕机而由别的 Worker 接管，从检查点接着跑。两件事在任务状态上看起来相似——都不在执行——但唤醒来源完全不同：一个是外部事件，一个是租约失效。
 
@@ -159,7 +159,7 @@ class AgentTask(BaseModel):
     output: dict | None
 
     checkpoint_id: str | None
-    current_step: str | None
+    current_activity: str | None
 
     retry_count: int
     max_retries: int
@@ -242,12 +242,12 @@ RETRYING 也不能省。没有它，重试就是在 RUNNING 状态里直接再�
 ```python
 ALLOWED_TRANSITIONS = {
     "created": ["queued", "cancelled"],
-    "queued": ["running", "cancelled"],
+    "queued": ["running", "cancelled", "timeout"],
     "running": ["waiting", "paused", "retrying",
                 "completed", "failed", "cancelled", "timeout"],
     "waiting": ["queued", "cancelled", "timeout"],
     "paused": ["queued", "cancelled"],
-    "retrying": ["queued", "failed", "cancelled"],
+    "retrying": ["queued", "failed", "cancelled", "timeout"],
 }
 ```
 
@@ -275,7 +275,7 @@ WHERE id = :task_id
 
 超时不是失败的一种，是独立的终态。区别在排查时很要紧：超时的任务大概率是「慢」而不是「错」，重新跑一次可能还是慢；失败的任务是「做不动」，重跑可能遇到同样的问题。
 
-同理，重试耗尽落到 FAILED，而单次超时要落到 TIMEOUT。把两者混成一个 FAILED，运维面板上就分不出「该加资源」还是「该改代码」。
+同理，重试耗尽落到 FAILED，而单次超时要落到 TIMEOUT。把两者混成一个 FAILED，运维面板上就分不出「该加资源」还是「该改代码」。队列超时与重试窗口耗尽都落到 TIMEOUT 而不是 FAILED——前者说明任务没等到执行机会，后者说明这一轮重试预算用尽，两者的处置动作都是调整资源或重排，而不是改代码。
 
 ## 四、持久化执行引擎：执行不依赖进程
 
@@ -361,11 +361,11 @@ if random.random() > 0.5: ...
 
 ### 5.1 为什么需要检查点
 
-假设一个任务有 100 个步骤，执行到第 80 步时 Worker 宕机。
+假设一个任务有 100 个 Activity，执行到第 80 个时 Worker 宕机。
 
-没有检查点：第 80 步失败，第 1 到 79 步全部重做。假设每步一次模型调用、每次三秒、每次两毛钱，重做一次就是四十分钟、近三十块，还不算工具调用的副作用。
+没有检查点：第 80 个 Activity 失败，第 1 到 79 个全部重做。假设每个 Activity 一次模型调用、每次三十秒、每次四毛钱，重做一次就是四十分钟、三十来块，还不算工具调用的副作用。
 
-有检查点：从第 75 步的检查点恢复，只处理尚未提交的第 76 到 80 步。
+有检查点：从最后一个已落盘的检查点恢复——按每个 Activity 写一次检查点的策略，那就是第 79 个，只处理尚未提交的第 80 个。
 
 检查点的价值不在于「恢复快」，而在于**恢复的起点是确定的**。没有检查点，恢复逻辑得靠猜——猜到哪一步做完了、哪些结果还能用。猜错了就是重复副作用。
 
@@ -378,7 +378,7 @@ class AgentCheckpoint(BaseModel):
     task_id: str
 
     sequence: int
-    current_step: str
+    current_activity: str
     execution_state: dict
 
     context_snapshot_ref: str
@@ -397,11 +397,11 @@ class AgentCheckpoint(BaseModel):
 
 八类内容：
 
-- **当前执行位置**：`current_step` 与 `sequence`，恢复的起点
+- **当前执行位置**：`current_activity` 与 `sequence`，恢复的起点
 - **已完成的 Activity**：`completed_activities`，恢复时直接跳过的清单
 - **待执行的 Activity**：`pending_activities`，恢复时要接着跑的清单
 - **执行状态**：`execution_state`，工作流变量
-- **上下文与记忆快照的引用**：`context_snapshot_ref`、`memory_snapshot_ref`，只存引用不存内容
+- **上下文与记忆快照的引用**：`context_snapshot_ref`、`memory_snapshot_ref`，只存引用不存内容——这里的快照指上下文与记忆的不可变副本，与检查点不是一回事
 - **中间产物引用**：`artifact_refs`
 - **版本**：`workflow_version` 与 `agent_version`，保证恢复的是同一套逻辑
 - **序号**：`sequence`，快照的先后顺序
@@ -426,16 +426,16 @@ class AgentCheckpoint(BaseModel):
 
 最后一行同样重要：每个内存变量变化都存一次全量快照，会把存储和 IO 拖垮。检查点的触发要挑在**有外部可见影响**的节点上。
 
-### 5.4 三种快照方案
+### 5.4 四种检查点方案
 
 | 方案 | 优点 | 缺点 |
 | --- | --- | --- |
-| 全量快照 | 恢复简单，读一次就够 | 存储与写入开销随状态增长 |
-| 增量快照 | 存储成本低 | 恢复要合并，链断了就废 |
+| 全量检查点 | 恢复简单，读一次就够 | 存储与写入开销随状态增长 |
+| 增量检查点 | 存储成本低 | 恢复要合并，链断了就废 |
 | 事件溯源 | 可审计、可重放 | 实现复杂，读状态要重放事件 |
-| 快照加事件 | 兼顾恢复与审计 | 要维护两者一致 |
+| 检查点加事件 | 兼顾恢复与审计 | 要维护两者一致 |
 
-实践里用的是最后一种：**周期性全量快照 + 快照之后的增量事件日志**。
+实践里用的是最后一种：**周期性全量检查点 + 检查点之后的增量事件**。
 
 ```text
 Event 1 → Event 2 → Event 3
@@ -449,11 +449,11 @@ Event 4 → Event 5 → Event 6
 Event 7 → Event 8 → Failure
 ```
 
-恢复时读最近的有效快照，把之后的事件重放一遍，状态就回来了。事件日志同时也是审计材料，一次任务从头到尾发生过什么，读事件就够了。
+恢复时读最近的有效检查点，把之后的事件重放一遍，状态就回来了。事件同时也是审计材料，一次任务从头到尾发生过什么，读事件就够了。
 
 ### 5.5 恢复的五步
 
-1. 加载最近一个有效快照；
+1. 加载最近一个有效检查点；
 2. 读取该快照之后的全部事件；
 3. 重放事件重建执行状态；
 4. 比对已完成与待执行清单，确定从哪个 Activity 接着跑；
@@ -570,21 +570,21 @@ async def heartbeat(task_id, worker_id):
         await lease_store.renew(
             task_id=task_id,
             worker_id=worker_id,
-            ttl=60,
+            ttl=600,
         )
         await asyncio.sleep(15)
 ```
 
 | 参数 | 示例值 | 定这个值的依据 |
 | --- | --- | --- |
-| 心跳间隔 | 15 秒 | 抖动时间的两倍 |
-| 租约有效期 | 60 秒 | 心跳间隔的四倍 |
+| 心跳间隔 | 15 秒 | 与调度器的 Worker 注册心跳同频 |
+| 租约有效期 | 600 秒 | Activity 超时的两倍，租约必须长于一次正常执行 |
 | 恢复扫描间隔 | 10 秒 | 租约失效后的最大额外延迟 |
-| Activity 超时 | 按任务类型配 | 模型调用与工具调用的耗时差异很大 |
+| Activity 超时 | 300 秒 | 模型调用与工具调用的耗时差异很大，按任务类型配 |
 
-这四个值是一组，不能各自乱调。心跳间隔必须显著小于租约有效期，否则一次网络抖动就会被误判成宕机；租约有效期必须显著大于恢复扫描间隔，否则故障后要等很久才能被发现。
+这四个值是一组，不能各自乱调。心跳间隔必须显著小于租约有效期，否则一次网络抖动就会被误判成宕机；租约有效期必须显著大于恢复扫描间隔，否则故障后要等很久才能被发现；租约有效期还必须显著大于 Activity 超时，否则一次还在正常执行的 Activity 会被判成失联并被重新调度。
 
-代价是：**故障发现的最坏延迟 = 租约有效期 + 扫描间隔**。上面这组配置是 70 秒。任务越短，越要压低这个值；任务以小时计，70 秒的发现延迟无所谓。
+代价是：**故障发现的最坏延迟 = 租约有效期 + 扫描间隔**。上面这组配置是 610 秒。任务越短，越要压低这个值；任务以小时计，610 秒的发现延迟无所谓。
 
 ### 7.3 网络分区与围栏令牌
 
@@ -613,12 +613,15 @@ Task A
 
 ```sql
 UPDATE task_runs
-SET status = 'completed',
+SET status = :new_status,
     version = version + 1
 WHERE id = :task_id
-  AND fencing_token = :token
-  AND version = :version;
+  AND status = :expected_status
+  AND version = :expected_version
+  AND fencing_token = :token;
 ```
+
+这道更新由状态机代为执行，Worker 只提交带围栏令牌的状态变更命令；命中零行时先分清是「令牌过期」还是「版本已被别人推进」，前者静默丢弃，后者重新读取再判断。
 
 Worker B 接管后令牌变成 102，A 手里的 101 再也提交不上去——它的更新会命中零行，被静默丢弃。
 
@@ -651,7 +654,7 @@ class RetryPolicy(BaseModel):
 退避公式：
 
 ```text
-T_n = min(T_max, T_0 × 2^(n-1))
+T_n = min(T_max, T_0 × 2^(n-1)) + jitter
 ```
 
 | 次序 | 等待 |
@@ -660,9 +663,7 @@ T_n = min(T_max, T_0 × 2^(n-1))
 | R2 | 2 秒 |
 | R3 | 4 秒 |
 | R4 | 8 秒 |
-| R5 | 16 秒 |
-| R6 | 32 秒 |
-| R7 | 60 秒（触顶） |
+| R5 | 16 秒（`max_attempts = 5`，到这一轮用尽） |
 
 表里没有随机抖动。生产环境必须加，原因是这样一个场景：下游服务刚恢复，上百个任务同时在第 3 次重试，退避值全是 8 秒，于是这批请求在同一秒涌过去，把刚恢复的下游再次打挂，然后进入下一轮循环。
 
@@ -714,7 +715,7 @@ CREATE TABLE activity_executions (
 );
 ```
 
-执行流程是三步：拿到幂等键先查执行记录；已完成就直接返回已有结果；没有记录才执行，并把结果连同键一起写入。唯一约束在这里兜底——两个 Worker 同时写同一条记录时，其中一个会被数据库拒绝，那个冲突正好说明有人已经在做这件事。
+执行流程是三步：拿到幂等键先查执行记录；已 SUCCEEDED 就直接返回已有结果，RUNNING 或 UNKNOWN 先按 8.5 的办法核对下游；确认为未执行才执行，但执行记录要先以 RUNNING 落库再调外部调用，落 SUCCEEDED 后再回传结果。唯一约束在这里兜底——两个 Worker 同时插入同一条记录时，其中一个会被数据库拒绝，它拿到的正是「已经有人在做这件事」的信号，不需要再发一次请求。
 
 ### 8.4 三种执行语义
 
@@ -852,12 +853,13 @@ class TimeoutPolicy(BaseModel):
     activity_timeout: int = 300
     queue_timeout: int = 600
     heartbeat_timeout: int = 60
-    approval_timeout: int = 86400
+    approval_timeout: int = 3600
+    retry_window: int = 1800
 ```
 
-七级是层层收窄的：外层给整体兜底，内层给具体动作兜底。缺了外层，一个死循环的任务能一直挂着；缺了内层，一个卡死的模型调用能一直占着槽位。
+七级不是同一条收窄链，而是三组。外层兜底（工作流 86400 秒）必须大于内层之和（任务 3600 秒 + 队列 600 秒），而不是大于单项；同层里审批超时（3600 秒）必须小于工作流超时，否则任务等审批时先被工作流掐断；重试窗口（1800 秒）必须小于任务超时，否则一轮重试还没走完就被上层判超时。缺了外层，一个死循环的任务能一直挂着；缺了内层，一个卡死的模型调用能一直占着槽位。
 
-审批超时值得单独说：它默认和工作流超时一样长（一整天），但实际操作中没人愿意等一整天。把它配成几小时甚至几分钟，同时在超时后转成「按默认策略继续执行」或「转人工工单」，比干等到超时更有用。
+审批超时值得单独说：它默认配成一小时，长任务可以按小时调，但没人愿意等一整天。把它配成几小时甚至几分钟，同时在超时后转成「按默认策略继续执行」或「转人工工单」，比干等到超时更有用。
 
 
 ### 10.2 取消传播
@@ -900,7 +902,7 @@ Parent Workflow  ── 取消请求 ──→  子任务 A / 子任务 B / 子�
 | agent.task.retry | 重试任务 |
 | agent.task.dead-letter | 死信 |
 
-不同类型用独立的 Worker Pool。理由很实际：一个跑数据分析的计算任务可能占住核十分钟，如果它和模型调用共用一个池，这一池里的模型调用就全在排队。反过来，用十个池意味着资源利用不均——某类任务空闲时另一类在排队。池的数量与容量要按各类的实际流量配，不是按类型数配。
+不同类型用独立的 Worker Pool。理由很实际：一个跑数据分析的计算任务可能占住核十分钟，如果它和模型调用共用一个池，这一池里的模型调用就全在排队。反过来，用九个池意味着资源利用不均——某类任务空闲时另一类在排队。池的数量与容量要按各类的实际流量配，不是按类型数配。
 
 
 ### 10.5 优先级与老化
@@ -966,6 +968,7 @@ class ConcurrencyPolicy(BaseModel):
     tool_concurrency: int = 200
 
     tokens_per_minute: int = 1_000_000
+    compute_slots: int = 500
 ```
 
 租户这一维最容易被漏。少了它，一个租户的批量任务能吃光全局配额，其他租户全部排队。多租户产品的第一道公平性保障就是租户并发上限。
@@ -1036,7 +1039,7 @@ async def execute_saga(steps):
 ```python
 class ContextSnapshot(BaseModel):
     goal: str
-    current_step: str
+    current_activity: str
     plan_version: int
 
     execution_summary: str
@@ -1121,7 +1124,7 @@ Plan V2
 
 ## 十二、数据模型、接口、治理与选型
 
-### 12.1 十四张表
+### 12.1 十五张表
 
 | 表 | 职责 |
 | --- | --- |
@@ -1168,7 +1171,7 @@ POST /v1/jobs
   "input": { "goal": "分析生产环境服务异常" },
   "priority": "high",
   "timeout_seconds": 7200,
-  "retry_policy": { "max_attempts": 3 }
+  "retry_policy": { "max_attempts": 5 }
 }
 ```
 
@@ -1188,7 +1191,7 @@ HTTP 状态码是 202 Accepted。长任务不能靠同步 HTTP 请求一路阻�
 {
   "event": "task.progress",
   "task_id": "task-003",
-  "current_step": "root_cause_analysis",
+  "current_activity": "root_cause_analysis",
   "completed_tasks": 3,
   "total_tasks": 5,
   "status": "running"

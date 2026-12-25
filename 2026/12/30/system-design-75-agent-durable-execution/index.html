@@ -264,8 +264,8 @@
 <p>四段，自上而下。</p>
 <p><strong>接入层</strong>是 Agent Gateway：任务提交、查询、暂停、恢复、取消。它是外部世界唯一能碰到的面，长任务的异步语义也从这里开始——提交即返回，不阻塞。</p>
 <p><strong>控制面</strong>是这一层的全部逻辑所在，八个部件各管一段：任务服务管生命周期与执行实例，工作流引擎管编排，任务调度器管分发，状态机管状态转换的合法性，检查点管理器管执行位置，恢复管理器管故障接管，审批服务管人工等待，资源治理管并发与配额。控制面不执行任何耗时动作，它只做决定。</p>
-<p><strong>执行面</strong>是真正干活的 Worker：Agent Worker 跑推理与编排，工具 Worker 跑外部调用，计算 Worker 跑重活，沙箱 Worker 跑模型生成的代码。执行面应该尽可能无状态——它拿到的每一份状态都是从持久层读来的。</p>
-<p><strong>持久层</strong>是四类存储：状态库存任务与工作流状态，事件库存执行事实，检查点库存执行位置，产物库存中间结果与文件，对象存储放大文件，记忆库存跨任务的记忆。</p>
+<p><strong>执行面</strong>是真正干活的 Worker：Agent Worker 跑推理与编排，工具 Worker 跑外部调用，计算 Worker 跑重活，沙箱 Worker 跑模型生成的代码，模型 Worker 跑纯推理调用，多 Agent Worker 跑多 Agent 之间的协作。执行面应该尽可能无状态——它拿到的每一份状态都是从持久层读来的。</p>
+<p><strong>持久层</strong>是六类存储：状态库存任务与工作流状态，事件库存执行事实，检查点库存执行位置，产物库存中间结果与文件，对象存储放大文件，记忆库存跨任务的记忆。</p>
 <p>右边一条是横切所有段的治理与可观测：链路追踪、指标、审计、成本归因与评估。</p>
 <p>三段分离带来一条硬约束：<strong>Worker 的内存里不能有执行状态。</strong> Worker 挂了，任务还在；Worker 重启，读一次状态库就能接着干。做不到这一条，后面的检查点、租约、围栏令牌全都没有意义，因为状态压根没离开过那个进程。</p>
 
@@ -275,7 +275,7 @@
 <p>链路五段。</p>
 <p><strong>提交</strong>：调用方 POST 一个任务，拿到 job_id 与 run_id，HTTP 202 立即返回。任务此刻只是排队中，谁也没开始执行。</p>
 <p><strong>编排</strong>：工作流引擎把目标拆成带依赖的子任务，落成执行计划，调度器按依赖就绪情况分发给 Worker。</p>
-<p><strong>执行</strong>：Worker 领取任务并建立租约，跑 Activity（一次具体的模型调用或工具调用），每完成一个节点就写检查点。</p>
+<p><strong>执行</strong>：Worker 领取任务并建立租约，跑 Activity（一次具体的模型调用或工具调用），每完成一个 Activity 就写检查点。</p>
 <p><strong>等待与恢复</strong>：这是长任务独有的段落。任务可能因为等待审批、等待子任务、等待定时器而进入 WAITING，Worker 与算力当场释放；也可能因为 Worker 宕机而由别的 Worker 接管，从检查点接着跑。两件事在任务状态上看起来相似——都不在执行——但唤醒来源完全不同：一个是外部事件，一个是租约失效。</p>
 <p><strong>回传</strong>：执行结果以事件与产物的形式落库，进度通过 SSE 推给订阅方。调用方随时可以拿 job_id 查当前状态、当前步骤、已完成的节点清单。</p>
 <p>这条链路上最容易被忽略的是「等待与恢复」这一段里的分叉：等待是<strong>主动挂起</strong>，恢复是<strong>被动重放</strong>。前者要有人或某个事件来唤醒，后者要有人确认旧 Worker 真的不会再写状态——这就是围栏令牌存在的理由。</p>
@@ -342,7 +342,7 @@
     output: dict | None
 
     checkpoint_id: str | None
-    current_step: str | None
+    current_activity: str | None
 
     retry_count: int
     max_retries: int
@@ -418,12 +418,12 @@
 
 <pre><code class="language-python">ALLOWED_TRANSITIONS = {
     "created": ["queued", "cancelled"],
-    "queued": ["running", "cancelled"],
+    "queued": ["running", "cancelled", "timeout"],
     "running": ["waiting", "paused", "retrying",
                 "completed", "failed", "cancelled", "timeout"],
     "waiting": ["queued", "cancelled", "timeout"],
     "paused": ["queued", "cancelled"],
-    "retrying": ["queued", "failed", "cancelled"],
+    "retrying": ["queued", "failed", "cancelled", "timeout"],
 }</code></pre>
 <p>三条约束：</p>
 <p><strong>只能由状态机改状态。</strong> Worker 不允许直接写库改状态，只能发命令给状态机，由状态机校验转换合法性后落库。绕开状态机直接 UPDATE 的后果是：出现 running → completed 这种跳过了所有中间检查的脏路径，事后没人说得清它经过了哪些步骤。</p>
@@ -441,7 +441,7 @@ WHERE id = :task_id
 <h3 id="sd-75-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</h3>
 
 <p>超时不是失败的一种，是独立的终态。区别在排查时很要紧：超时的任务大概率是「慢」而不是「错」，重新跑一次可能还是慢；失败的任务是「做不动」，重跑可能遇到同样的问题。</p>
-<p>同理，重试耗尽落到 FAILED，而单次超时要落到 TIMEOUT。把两者混成一个 FAILED，运维面板上就分不出「该加资源」还是「该改代码」。</p>
+<p>同理，重试耗尽落到 FAILED，而单次超时要落到 TIMEOUT。把两者混成一个 FAILED，运维面板上就分不出「该加资源」还是「该改代码」。队列超时与重试窗口耗尽都落到 TIMEOUT 而不是 FAILED——前者说明任务没等到执行机会，后者说明这一轮重试预算用尽，两者的处置动作都是调整资源或重排，而不是改代码。</p>
 
 <h2 id="sd-75-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</h2>
 
@@ -514,9 +514,9 @@ if random.random() &gt; 0.5: ...</code></pre>
 
 <h3 id="sd-75-5-1-为什么需要检查点">5.1 为什么需要检查点</h3>
 
-<p>假设一个任务有 100 个步骤，执行到第 80 步时 Worker 宕机。</p>
-<p>没有检查点：第 80 步失败，第 1 到 79 步全部重做。假设每步一次模型调用、每次三秒、每次两毛钱，重做一次就是四十分钟、近三十块，还不算工具调用的副作用。</p>
-<p>有检查点：从第 75 步的检查点恢复，只处理尚未提交的第 76 到 80 步。</p>
+<p>假设一个任务有 100 个 Activity，执行到第 80 个时 Worker 宕机。</p>
+<p>没有检查点：第 80 个 Activity 失败，第 1 到 79 个全部重做。假设每个 Activity 一次模型调用、每次三十秒、每次四毛钱，重做一次就是四十分钟、三十来块，还不算工具调用的副作用。</p>
+<p>有检查点：从最后一个已落盘的检查点恢复——按每个 Activity 写一次检查点的策略，那就是第 79 个，只处理尚未提交的第 80 个。</p>
 <p>检查点的价值不在于「恢复快」，而在于<strong>恢复的起点是确定的</strong>。没有检查点，恢复逻辑得靠猜——猜到哪一步做完了、哪些结果还能用。猜错了就是重复副作用。</p>
 
 <h3 id="sd-75-5-2-检查点存什么">5.2 检查点存什么</h3>
@@ -527,7 +527,7 @@ if random.random() &gt; 0.5: ...</code></pre>
     task_id: str
 
     sequence: int
-    current_step: str
+    current_activity: str
     execution_state: dict
 
     context_snapshot_ref: str
@@ -544,11 +544,11 @@ if random.random() &gt; 0.5: ...</code></pre>
     created_at: datetime</code></pre>
 <p>八类内容：</p>
 <ul>
-<li><strong>当前执行位置</strong>：<code>current_step</code> 与 <code>sequence</code>，恢复的起点</li>
+<li><strong>当前执行位置</strong>：<code>current_activity</code> 与 <code>sequence</code>，恢复的起点</li>
 <li><strong>已完成的 Activity</strong>：<code>completed_activities</code>，恢复时直接跳过的清单</li>
 <li><strong>待执行的 Activity</strong>：<code>pending_activities</code>，恢复时要接着跑的清单</li>
 <li><strong>执行状态</strong>：<code>execution_state</code>，工作流变量</li>
-<li><strong>上下文与记忆快照的引用</strong>：<code>context_snapshot_ref</code>、<code>memory_snapshot_ref</code>，只存引用不存内容</li>
+<li><strong>上下文与记忆快照的引用</strong>：<code>context_snapshot_ref</code>、<code>memory_snapshot_ref</code>，只存引用不存内容——这里的快照指上下文与记忆的不可变副本，与检查点不是一回事</li>
 <li><strong>中间产物引用</strong>：<code>artifact_refs</code></li>
 <li><strong>版本</strong>：<code>workflow_version</code> 与 <code>agent_version</code>，保证恢复的是同一套逻辑</li>
 <li><strong>序号</strong>：<code>sequence</code>，快照的先后顺序</li>
@@ -576,20 +576,20 @@ if random.random() &gt; 0.5: ...</code></pre>
 <p>「关键外部操作之前」记执行意图、「之后」记执行结果，这两条看着多余，实际是排查重复副作用时唯一能自证清白的材料。只有结果没有意图，就说不清这次操作是谁发起的；只有意图没有结果，就说不清它成没成。</p>
 <p>最后一行同样重要：每个内存变量变化都存一次全量快照，会把存储和 IO 拖垮。检查点的触发要挑在<strong>有外部可见影响</strong>的节点上。</p>
 
-<h3 id="sd-75-5-4-三种快照方案">5.4 三种快照方案</h3>
+<h3 id="sd-75-5-4-四种检查点方案">5.4 四种检查点方案</h3>
 
 <table>
   <thead>
     <tr><th scope="col">方案</th><th scope="col">优点</th><th scope="col">缺点</th></tr>
   </thead>
   <tbody>
-      <tr><td>全量快照</td><td>恢复简单，读一次就够</td><td>存储与写入开销随状态增长</td></tr>
-      <tr><td>增量快照</td><td>存储成本低</td><td>恢复要合并，链断了就废</td></tr>
+      <tr><td>全量检查点</td><td>恢复简单，读一次就够</td><td>存储与写入开销随状态增长</td></tr>
+      <tr><td>增量检查点</td><td>存储成本低</td><td>恢复要合并，链断了就废</td></tr>
       <tr><td>事件溯源</td><td>可审计、可重放</td><td>实现复杂，读状态要重放事件</td></tr>
-      <tr><td>快照加事件</td><td>兼顾恢复与审计</td><td>要维护两者一致</td></tr>
+      <tr><td>检查点加事件</td><td>兼顾恢复与审计</td><td>要维护两者一致</td></tr>
   </tbody>
 </table>
-<p>实践里用的是最后一种：<strong>周期性全量快照 + 快照之后的增量事件日志</strong>。</p>
+<p>实践里用的是最后一种：<strong>周期性全量检查点 + 检查点之后的增量事件</strong>。</p>
 <pre><code class="language-text">Event 1 → Event 2 → Event 3
                       ↓
                  Snapshot 1
@@ -599,12 +599,12 @@ Event 4 → Event 5 → Event 6
                  Snapshot 2
                       ↓
 Event 7 → Event 8 → Failure</code></pre>
-<p>恢复时读最近的有效快照，把之后的事件重放一遍，状态就回来了。事件日志同时也是审计材料，一次任务从头到尾发生过什么，读事件就够了。</p>
+<p>恢复时读最近的有效检查点，把之后的事件重放一遍，状态就回来了。事件同时也是审计材料，一次任务从头到尾发生过什么，读事件就够了。</p>
 
 <h3 id="sd-75-5-5-恢复的五步">5.5 恢复的五步</h3>
 
 <ol>
-<li>加载最近一个有效快照；</li>
+<li>加载最近一个有效检查点；</li>
 <li>读取该快照之后的全部事件；</li>
 <li>重放事件重建执行状态；</li>
 <li>比对已完成与待执行清单，确定从哪个 Activity 接着跑；</li>
@@ -711,7 +711,7 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
         await lease_store.renew(
             task_id=task_id,
             worker_id=worker_id,
-            ttl=60,
+            ttl=600,
         )
         await asyncio.sleep(15)</code></pre>
 <table>
@@ -719,14 +719,14 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
     <tr><th scope="col">参数</th><th scope="col">示例值</th><th scope="col">定这个值的依据</th></tr>
   </thead>
   <tbody>
-      <tr><td>心跳间隔</td><td>15 秒</td><td>抖动时间的两倍</td></tr>
-      <tr><td>租约有效期</td><td>60 秒</td><td>心跳间隔的四倍</td></tr>
+      <tr><td>心跳间隔</td><td>15 秒</td><td>与调度器的 Worker 注册心跳同频</td></tr>
+      <tr><td>租约有效期</td><td>600 秒</td><td>Activity 超时的两倍，租约必须长于一次正常执行</td></tr>
       <tr><td>恢复扫描间隔</td><td>10 秒</td><td>租约失效后的最大额外延迟</td></tr>
-      <tr><td>Activity 超时</td><td>按任务类型配</td><td>模型调用与工具调用的耗时差异很大</td></tr>
+      <tr><td>Activity 超时</td><td>300 秒</td><td>模型调用与工具调用的耗时差异很大，按任务类型配</td></tr>
   </tbody>
 </table>
-<p>这四个值是一组，不能各自乱调。心跳间隔必须显著小于租约有效期，否则一次网络抖动就会被误判成宕机；租约有效期必须显著大于恢复扫描间隔，否则故障后要等很久才能被发现。</p>
-<p>代价是：<strong>故障发现的最坏延迟 = 租约有效期 + 扫描间隔</strong>。上面这组配置是 70 秒。任务越短，越要压低这个值；任务以小时计，70 秒的发现延迟无所谓。</p>
+<p>这四个值是一组，不能各自乱调。心跳间隔必须显著小于租约有效期，否则一次网络抖动就会被误判成宕机；租约有效期必须显著大于恢复扫描间隔，否则故障后要等很久才能被发现；租约有效期还必须显著大于 Activity 超时，否则一次还在正常执行的 Activity 会被判成失联并被重新调度。</p>
+<p>代价是：<strong>故障发现的最坏延迟 = 租约有效期 + 扫描间隔</strong>。上面这组配置是 610 秒。任务越短，越要压低这个值；任务以小时计，610 秒的发现延迟无所谓。</p>
 
 <h3 id="sd-75-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</h3>
 
@@ -746,11 +746,13 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
  └─ Worker B  └─ Fencing Token = 102</code></pre>
 <p>提交状态时把令牌带上：</p>
 <pre><code class="language-sql">UPDATE task_runs
-SET status = 'completed',
+SET status = :new_status,
     version = version + 1
 WHERE id = :task_id
-  AND fencing_token = :token
-  AND version = :version;</code></pre>
+  AND status = :expected_status
+  AND version = :expected_version
+  AND fencing_token = :token;</code></pre>
+<p>这道更新由状态机代为执行，Worker 只提交带围栏令牌的状态变更命令；命中零行时先分清是「令牌过期」还是「版本已被别人推进」，前者静默丢弃，后者重新读取再判断。</p>
 <p>Worker B 接管后令牌变成 102，A 手里的 101 再也提交不上去——它的更新会命中零行，被静默丢弃。</p>
 <p>围栏令牌比「检查 worker_id 还是不是我」更可靠。Worker A 拿着自己的 worker_id 去提交，数据库一看 worker_id 没变，照样放行；令牌则是每次接管都会变的。</p>
 
@@ -773,7 +775,7 @@ WHERE id = :task_id
 
     non_retryable_errors: list[str] = []</code></pre>
 <p>退避公式：</p>
-<pre><code class="language-text">T_n = min(T_max, T_0 × 2^(n-1))</code></pre>
+<pre><code class="language-text">T_n = min(T_max, T_0 × 2^(n-1)) + jitter</code></pre>
 <table>
   <thead>
     <tr><th scope="col">次序</th><th scope="col">等待</th></tr>
@@ -783,9 +785,7 @@ WHERE id = :task_id
       <tr><td>R2</td><td>2 秒</td></tr>
       <tr><td>R3</td><td>4 秒</td></tr>
       <tr><td>R4</td><td>8 秒</td></tr>
-      <tr><td>R5</td><td>16 秒</td></tr>
-      <tr><td>R6</td><td>32 秒</td></tr>
-      <tr><td>R7</td><td>60 秒（触顶）</td></tr>
+      <tr><td>R5</td><td>16 秒（<code>max_attempts = 5</code>，到这一轮用尽）</td></tr>
   </tbody>
 </table>
 <p>表里没有随机抖动。生产环境必须加，原因是这样一个场景：下游服务刚恢复，上百个任务同时在第 3 次重试，退避值全是 8 秒，于是这批请求在同一秒涌过去，把刚恢复的下游再次打挂，然后进入下一轮循环。</p>
@@ -827,7 +827,7 @@ WHERE id = :task_id
     result JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );</code></pre>
-<p>执行流程是三步：拿到幂等键先查执行记录；已完成就直接返回已有结果；没有记录才执行，并把结果连同键一起写入。唯一约束在这里兜底——两个 Worker 同时写同一条记录时，其中一个会被数据库拒绝，那个冲突正好说明有人已经在做这件事。</p>
+<p>执行流程是三步：拿到幂等键先查执行记录；已 SUCCEEDED 就直接返回已有结果，RUNNING 或 UNKNOWN 先按 8.5 的办法核对下游；确认为未执行才执行，但执行记录要先以 RUNNING 落库再调外部调用，落 SUCCEEDED 后再回传结果。唯一约束在这里兜底——两个 Worker 同时插入同一条记录时，其中一个会被数据库拒绝，它拿到的正是「已经有人在做这件事」的信号，不需要再发一次请求。</p>
 
 <h3 id="sd-75-8-4-三种执行语义">8.4 三种执行语义</h3>
 
@@ -951,9 +951,10 @@ async def on_approval_received(event):
     activity_timeout: int = 300
     queue_timeout: int = 600
     heartbeat_timeout: int = 60
-    approval_timeout: int = 86400</code></pre>
-<p>七级是层层收窄的：外层给整体兜底，内层给具体动作兜底。缺了外层，一个死循环的任务能一直挂着；缺了内层，一个卡死的模型调用能一直占着槽位。</p>
-<p>审批超时值得单独说：它默认和工作流超时一样长（一整天），但实际操作中没人愿意等一整天。把它配成几小时甚至几分钟，同时在超时后转成「按默认策略继续执行」或「转人工工单」，比干等到超时更有用。</p>
+    approval_timeout: int = 3600
+    retry_window: int = 1800</code></pre>
+<p>七级不是同一条收窄链，而是三组。外层兜底（工作流 86400 秒）必须大于内层之和（任务 3600 秒 + 队列 600 秒），而不是大于单项；同层里审批超时（3600 秒）必须小于工作流超时，否则任务等审批时先被工作流掐断；重试窗口（1800 秒）必须小于任务超时，否则一轮重试还没走完就被上层判超时。缺了外层，一个死循环的任务能一直挂着；缺了内层，一个卡死的模型调用能一直占着槽位。</p>
+<p>审批超时值得单独说：它默认配成一小时，长任务可以按小时调，但没人愿意等一整天。把它配成几小时甚至几分钟，同时在超时后转成「按默认策略继续执行」或「转人工工单」，比干等到超时更有用。</p>
 
 <h3 id="sd-75-10-2-取消传播">10.2 取消传播</h3>
 
@@ -996,7 +997,7 @@ async def on_approval_received(event):
       <tr><td>agent.task.dead-letter</td><td>死信</td></tr>
   </tbody>
 </table>
-<p>不同类型用独立的 Worker Pool。理由很实际：一个跑数据分析的计算任务可能占住核十分钟，如果它和模型调用共用一个池，这一池里的模型调用就全在排队。反过来，用十个池意味着资源利用不均——某类任务空闲时另一类在排队。池的数量与容量要按各类的实际流量配，不是按类型数配。</p>
+<p>不同类型用独立的 Worker Pool。理由很实际：一个跑数据分析的计算任务可能占住核十分钟，如果它和模型调用共用一个池，这一池里的模型调用就全在排队。反过来，用九个池意味着资源利用不均——某类任务空闲时另一类在排队。池的数量与容量要按各类的实际流量配，不是按类型数配。</p>
 
 <h3 id="sd-75-10-5-优先级与老化">10.5 优先级与老化</h3>
 
@@ -1051,7 +1052,8 @@ async def on_approval_received(event):
     llm_concurrency: int = 100
     tool_concurrency: int = 200
 
-    tokens_per_minute: int = 1_000_000</code></pre>
+    tokens_per_minute: int = 1_000_000
+    compute_slots: int = 500</code></pre>
 <p>租户这一维最容易被漏。少了它，一个租户的批量任务能吃光全局配额，其他租户全部排队。多租户产品的第一道公平性保障就是租户并发上限。</p>
 
 <h3 id="sd-75-10-8-saga-补偿">10.8 Saga 补偿</h3>
@@ -1111,7 +1113,7 @@ async def execute_saga(steps):
 
 <pre><code class="language-python">class ContextSnapshot(BaseModel):
     goal: str
-    current_step: str
+    current_activity: str
     plan_version: int
 
     execution_summary: str
@@ -1175,7 +1177,7 @@ Plan V2
 
 <h2 id="sd-75-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</h2>
 
-<h3 id="sd-75-12-1-十四张表">12.1 十四张表</h3>
+<h3 id="sd-75-12-1-十五张表">12.1 十五张表</h3>
 
 <table>
   <thead>
@@ -1228,7 +1230,7 @@ Plan V2
   "input": { "goal": "分析生产环境服务异常" },
   "priority": "high",
   "timeout_seconds": 7200,
-  "retry_policy": { "max_attempts": 3 }
+  "retry_policy": { "max_attempts": 5 }
 }</code></pre>
 <pre><code class="language-json">{
   "job_id": "job-001",
@@ -1240,7 +1242,7 @@ Plan V2
 <pre><code class="language-json">{
   "event": "task.progress",
   "task_id": "task-003",
-  "current_step": "root_cause_analysis",
+  "current_activity": "root_cause_analysis",
   "completed_tasks": 3,
   "total_tasks": 5,
   "status": "running"
@@ -1353,7 +1355,7 @@ Plan V2
 </ol>
 <p>最后一条最容易被越过。Agent 自主规划是这个系统的价值所在，但自主性必须被关在笼子里：计划可以变，状态机不能变；可以重新规划，不能绕过权限与预算。</p>
 <p>回过头看第一章那张分层图，这十句话对应的是图里的每一段——接入层保证异步语义，控制面保证状态一致，执行面保证无状态可替换，持久层保证事实不丢，横切的那一条保证这一切看得见、算得清、审得动。少了任何一段，长任务都会在某个时刻变成一个没人说得清发生了什么的长任务。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-75-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</a><a class="reading-toc-link level-3" href="#sd-75-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-75-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-75-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-75-1-4-一次长任务的链路">1.4 一次长任务的链路</a><a class="reading-toc-link level-3" href="#sd-75-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-75-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</a><a class="reading-toc-link level-3" href="#sd-75-2-1-六个层级">2.1 六个层级</a><a class="reading-toc-link level-3" href="#sd-75-2-2-task-数据结构">2.2 Task 数据结构</a><a class="reading-toc-link level-3" href="#sd-75-2-3-不要越级调用">2.3 不要越级调用</a><a class="reading-toc-link level-2" href="#sd-75-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</a><a class="reading-toc-link level-3" href="#sd-75-3-1-十个状态">3.1 十个状态</a><a class="reading-toc-link level-3" href="#sd-75-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</a><a class="reading-toc-link level-3" href="#sd-75-3-3-转换表与原子性">3.3 转换表与原子性</a><a class="reading-toc-link level-3" href="#sd-75-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</a><a class="reading-toc-link level-2" href="#sd-75-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</a><a class="reading-toc-link level-3" href="#sd-75-4-1-两种模式">4.1 两种模式</a><a class="reading-toc-link level-3" href="#sd-75-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</a><a class="reading-toc-link level-3" href="#sd-75-4-3-确定性的边界">4.3 确定性的边界</a><a class="reading-toc-link level-2" href="#sd-75-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</a><a class="reading-toc-link level-3" href="#sd-75-5-1-为什么需要检查点">5.1 为什么需要检查点</a><a class="reading-toc-link level-3" href="#sd-75-5-2-检查点存什么">5.2 检查点存什么</a><a class="reading-toc-link level-3" href="#sd-75-5-3-什么时候写">5.3 什么时候写</a><a class="reading-toc-link level-3" href="#sd-75-5-4-三种快照方案">5.4 三种快照方案</a><a class="reading-toc-link level-3" href="#sd-75-5-5-恢复的五步">5.5 恢复的五步</a><a class="reading-toc-link level-2" href="#sd-75-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</a><a class="reading-toc-link level-3" href="#sd-75-6-1-事件模型">6.1 事件模型</a><a class="reading-toc-link level-3" href="#sd-75-6-2-事件日志的六种用途">6.2 事件日志的六种用途</a><a class="reading-toc-link level-3" href="#sd-75-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</a><a class="reading-toc-link level-3" href="#sd-75-6-4-事务性发件箱">6.4 事务性发件箱</a><a class="reading-toc-link level-2" href="#sd-75-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</a><a class="reading-toc-link level-3" href="#sd-75-7-1-恢复链路">7.1 恢复链路</a><a class="reading-toc-link level-3" href="#sd-75-7-2-心跳与租约">7.2 心跳与租约</a><a class="reading-toc-link level-3" href="#sd-75-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</a><a class="reading-toc-link level-3" href="#sd-75-7-4-重复执行窗口">7.4 重复执行窗口</a><a class="reading-toc-link level-2" href="#sd-75-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</a><a class="reading-toc-link level-3" href="#sd-75-8-1-退避与抖动">8.1 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-75-8-2-错误分类">8.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-75-8-3-幂等键与执行记录">8.3 幂等键与执行记录</a><a class="reading-toc-link level-3" href="#sd-75-8-4-三种执行语义">8.4 三种执行语义</a><a class="reading-toc-link level-3" href="#sd-75-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</a><a class="reading-toc-link level-2" href="#sd-75-9-九-人工审批与长等待">九、人工审批与长等待</a><a class="reading-toc-link level-3" href="#sd-75-9-1-等待的八步">9.1 等待的八步</a><a class="reading-toc-link level-3" href="#sd-75-9-2-审批模型">9.2 审批模型</a><a class="reading-toc-link level-3" href="#sd-75-9-3-挂起与唤醒">9.3 挂起与唤醒</a><a class="reading-toc-link level-3" href="#sd-75-9-4-审批事件的四道校验">9.4 审批事件的四道校验</a><a class="reading-toc-link level-2" href="#sd-75-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</a><a class="reading-toc-link level-3" href="#sd-75-10-1-七级超时">10.1 七级超时</a><a class="reading-toc-link level-3" href="#sd-75-10-2-取消传播">10.2 取消传播</a><a class="reading-toc-link level-3" href="#sd-75-10-3-三种取消">10.3 三种取消</a><a class="reading-toc-link level-3" href="#sd-75-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</a><a class="reading-toc-link level-3" href="#sd-75-10-5-优先级与老化">10.5 优先级与老化</a><a class="reading-toc-link level-3" href="#sd-75-10-6-背压">10.6 背压</a><a class="reading-toc-link level-3" href="#sd-75-10-7-并发的八个维度">10.7 并发的八个维度</a><a class="reading-toc-link level-3" href="#sd-75-10-8-saga-补偿">10.8 Saga 补偿</a><a class="reading-toc-link level-2" href="#sd-75-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</a><a class="reading-toc-link level-3" href="#sd-75-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</a><a class="reading-toc-link level-3" href="#sd-75-11-2-上下文快照与重建">11.2 上下文快照与重建</a><a class="reading-toc-link level-3" href="#sd-75-11-3-数据引用-数算分离">11.3 数据引用：数算分离</a><a class="reading-toc-link level-3" href="#sd-75-11-4-动态重规划">11.4 动态重规划</a><a class="reading-toc-link level-2" href="#sd-75-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</a><a class="reading-toc-link level-3" href="#sd-75-12-1-十四张表">12.1 十四张表</a><a class="reading-toc-link level-3" href="#sd-75-12-2-接口">12.2 接口</a><a class="reading-toc-link level-3" href="#sd-75-12-3-指标与执行预算">12.3 指标与执行预算</a><a class="reading-toc-link level-3" href="#sd-75-12-4-技术选型">12.4 技术选型</a><a class="reading-toc-link level-3" href="#sd-75-12-5-六个阶段">12.5 六个阶段</a><a class="reading-toc-link level-2" href="#sd-75-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-75-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</a><a class="reading-toc-link level-3" href="#sd-75-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-75-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-75-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-75-1-4-一次长任务的链路">1.4 一次长任务的链路</a><a class="reading-toc-link level-3" href="#sd-75-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-75-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</a><a class="reading-toc-link level-3" href="#sd-75-2-1-六个层级">2.1 六个层级</a><a class="reading-toc-link level-3" href="#sd-75-2-2-task-数据结构">2.2 Task 数据结构</a><a class="reading-toc-link level-3" href="#sd-75-2-3-不要越级调用">2.3 不要越级调用</a><a class="reading-toc-link level-2" href="#sd-75-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</a><a class="reading-toc-link level-3" href="#sd-75-3-1-十个状态">3.1 十个状态</a><a class="reading-toc-link level-3" href="#sd-75-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</a><a class="reading-toc-link level-3" href="#sd-75-3-3-转换表与原子性">3.3 转换表与原子性</a><a class="reading-toc-link level-3" href="#sd-75-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</a><a class="reading-toc-link level-2" href="#sd-75-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</a><a class="reading-toc-link level-3" href="#sd-75-4-1-两种模式">4.1 两种模式</a><a class="reading-toc-link level-3" href="#sd-75-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</a><a class="reading-toc-link level-3" href="#sd-75-4-3-确定性的边界">4.3 确定性的边界</a><a class="reading-toc-link level-2" href="#sd-75-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</a><a class="reading-toc-link level-3" href="#sd-75-5-1-为什么需要检查点">5.1 为什么需要检查点</a><a class="reading-toc-link level-3" href="#sd-75-5-2-检查点存什么">5.2 检查点存什么</a><a class="reading-toc-link level-3" href="#sd-75-5-3-什么时候写">5.3 什么时候写</a><a class="reading-toc-link level-3" href="#sd-75-5-4-四种检查点方案">5.4 四种检查点方案</a><a class="reading-toc-link level-3" href="#sd-75-5-5-恢复的五步">5.5 恢复的五步</a><a class="reading-toc-link level-2" href="#sd-75-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</a><a class="reading-toc-link level-3" href="#sd-75-6-1-事件模型">6.1 事件模型</a><a class="reading-toc-link level-3" href="#sd-75-6-2-事件日志的六种用途">6.2 事件日志的六种用途</a><a class="reading-toc-link level-3" href="#sd-75-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</a><a class="reading-toc-link level-3" href="#sd-75-6-4-事务性发件箱">6.4 事务性发件箱</a><a class="reading-toc-link level-2" href="#sd-75-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</a><a class="reading-toc-link level-3" href="#sd-75-7-1-恢复链路">7.1 恢复链路</a><a class="reading-toc-link level-3" href="#sd-75-7-2-心跳与租约">7.2 心跳与租约</a><a class="reading-toc-link level-3" href="#sd-75-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</a><a class="reading-toc-link level-3" href="#sd-75-7-4-重复执行窗口">7.4 重复执行窗口</a><a class="reading-toc-link level-2" href="#sd-75-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</a><a class="reading-toc-link level-3" href="#sd-75-8-1-退避与抖动">8.1 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-75-8-2-错误分类">8.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-75-8-3-幂等键与执行记录">8.3 幂等键与执行记录</a><a class="reading-toc-link level-3" href="#sd-75-8-4-三种执行语义">8.4 三种执行语义</a><a class="reading-toc-link level-3" href="#sd-75-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</a><a class="reading-toc-link level-2" href="#sd-75-9-九-人工审批与长等待">九、人工审批与长等待</a><a class="reading-toc-link level-3" href="#sd-75-9-1-等待的八步">9.1 等待的八步</a><a class="reading-toc-link level-3" href="#sd-75-9-2-审批模型">9.2 审批模型</a><a class="reading-toc-link level-3" href="#sd-75-9-3-挂起与唤醒">9.3 挂起与唤醒</a><a class="reading-toc-link level-3" href="#sd-75-9-4-审批事件的四道校验">9.4 审批事件的四道校验</a><a class="reading-toc-link level-2" href="#sd-75-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</a><a class="reading-toc-link level-3" href="#sd-75-10-1-七级超时">10.1 七级超时</a><a class="reading-toc-link level-3" href="#sd-75-10-2-取消传播">10.2 取消传播</a><a class="reading-toc-link level-3" href="#sd-75-10-3-三种取消">10.3 三种取消</a><a class="reading-toc-link level-3" href="#sd-75-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</a><a class="reading-toc-link level-3" href="#sd-75-10-5-优先级与老化">10.5 优先级与老化</a><a class="reading-toc-link level-3" href="#sd-75-10-6-背压">10.6 背压</a><a class="reading-toc-link level-3" href="#sd-75-10-7-并发的八个维度">10.7 并发的八个维度</a><a class="reading-toc-link level-3" href="#sd-75-10-8-saga-补偿">10.8 Saga 补偿</a><a class="reading-toc-link level-2" href="#sd-75-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</a><a class="reading-toc-link level-3" href="#sd-75-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</a><a class="reading-toc-link level-3" href="#sd-75-11-2-上下文快照与重建">11.2 上下文快照与重建</a><a class="reading-toc-link level-3" href="#sd-75-11-3-数据引用-数算分离">11.3 数据引用：数算分离</a><a class="reading-toc-link level-3" href="#sd-75-11-4-动态重规划">11.4 动态重规划</a><a class="reading-toc-link level-2" href="#sd-75-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</a><a class="reading-toc-link level-3" href="#sd-75-12-1-十五张表">12.1 十五张表</a><a class="reading-toc-link level-3" href="#sd-75-12-2-接口">12.2 接口</a><a class="reading-toc-link level-3" href="#sd-75-12-3-指标与执行预算">12.3 指标与执行预算</a><a class="reading-toc-link level-3" href="#sd-75-12-4-技术选型">12.4 技术选型</a><a class="reading-toc-link level-3" href="#sd-75-12-5-六个阶段">12.5 六个阶段</a><a class="reading-toc-link level-2" href="#sd-75-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-74-agent-execution/"><small>← 上一篇</small><span>Agent 的任务执行</span></a></div><div><a href="/2026/12/30/system-design-76-agent-distributed-scheduler/"><small>下一篇 →</small><span>Agent 的分布式任务调度系统</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>

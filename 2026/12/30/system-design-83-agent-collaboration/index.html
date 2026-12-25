@@ -230,7 +230,7 @@
 <p>两个体系是横向能力层，不是某个 Agent 的内部功能。</p>
 <p>协作侧有六个模块：注册与发现、任务分解、协作调度、通信管理、上下文管理、结果聚合。注册中心与能力发现合成「注册与发现」一段，所以是六段而不是七段。</p>
 <p>进化侧有六个模块：经验采集、经验挖掘、能力管理、优化引擎、实验与评估、发布管理。</p>
-<p>一条边界要划清楚：<strong>协作决定多个 Agent 如何分工，执行运行时负责把这些子任务可靠地跑完，进化负责经过验证的能力迭代。</strong> 三者混在一起，调度逻辑会长到 Agent 代码里，回滚也回不干净。</p>
+<p>一条边界要划清楚：<strong>协作决定多个 Agent 如何分工与谁来做；依赖解析、就绪队列、跨实例分发与并发配额沿用执行运行时与分布式调度两处的既有部件，本篇只定分工语义、协作上下文与结果合流口径；进化负责经过验证的能力迭代。</strong> 三者混在一起，调度逻辑会长到 Agent 代码里，回滚也回不干净。</p>
 
 <h3 id="sd-83-1-2-分层结构">1.2 分层结构</h3>
 
@@ -273,7 +273,7 @@
   "version": "1.2.0",
   "effective_at": "2026-12-30T12:00:00Z",
   "status": "active",
-  "capabilities": ["logs.query", "logs.cluster", "logs.anomaly_detection"],
+  "capability_ids": ["logs.query", "logs.cluster", "logs.anomaly_detection"],
   "input_schema": {
     "type": "object",
     "properties": {
@@ -291,14 +291,15 @@
   },
   "execution": { "timeout": 60, "max_concurrency": 10 }
 }</code></pre>
-<p>七类字段缺一不可：缺能力清单就没法做能力发现，缺输入输出结构就没法判断接口是否兼容，缺执行约束就没法算超时与并发，缺版本就没法在复现问题时还原现场。</p>
+<p>九项字段缺一不可：身份（<code>agent_id</code>、<code>name</code>）让调用方知道在跟谁说话，版本与生效时间（<code>version</code>、<code>effective_at</code>）让协作中的任务能用注册那一刻的版本，<code>status</code> 决定它是否可被选中，<code>capability_ids</code> 决定它能不能被发现，<code>input_schema</code> 与 <code>output_schema</code> 决定接口是否兼容，<code>execution</code> 决定超时与并发怎么算。缺任何一项，系统就会出现一类查不出原因的问题。</p>
+<p>这里的能力指一次可调用的接口能力（capability），是发现与兼容判断的单位；第九章的「能力」指构成一个 Agent 的工程资产全集，两者不是同一个词，读到第九章时要按资产集理解。</p>
 <p>注册信息要有版本与生效时间，不能原地覆盖——协作中的任务用的是注册那一刻的版本。</p>
 
 <h3 id="sd-83-2-2-发现的四步">2.2 发现的四步</h3>
 
 <pre><code>任务需求 → 能力匹配 → 结构兼容 → 策略与可用性检查 → 候选 Agent → 选定</code></pre>
-<p>匹配维度有七个：能力、输入输出兼容、当前可用、是否有权限、成本、预估延迟、历史质量表现。</p>
-<p>前四个是硬条件，后三个是排序依据。<strong>权限与租户隔离必须是硬过滤，不能用相似度分数补偿。</strong> 一个能力完全匹配但没有权限的 Agent，永远不能进入候选集——把它排在候选里靠分数往后挪，等于把越权的可能留在了系统内。</p>
+<p>匹配维度有八个：能力、输入输出兼容、当前可用、是否有权限、服务等级承诺、成本、预估延迟、质量评估与历史表现。</p>
+<p>前五个是硬条件，后三个是排序依据。<strong>权限与租户隔离必须是硬过滤，不能用相似度分数补偿。</strong> 一个能力完全匹配但没有权限的 Agent，永远不能进入候选集——把它排在候选里靠分数往后挪，等于把越权的可能留在了系统内。</p>
 <p>实现上常用规则过滤加向量检索加排序的组合：规则过滤能力与租户，向量检索匹配描述语义，再按质量、延迟、成本与历史表现排序。</p>
 
 <h2 id="sd-83-3-三-任务分解">三、任务分解</h2>
@@ -337,10 +338,12 @@
 <pre><code>待处理 → 就绪 → 执行中
                 ├── 完成
                 ├── 失败
+                ├── 超时
                 ├── 重试中
                 ├── 已取消
                 └── 已阻塞</code></pre>
-<p>「已阻塞」是协作特有的状态：子任务本身没出错，但被权限、审批或上游缺失卡住了。它和「失败」必须分开——失败要重试或降级，阻塞要等人或等审批。</p>
+<p>超时单独成态，不并进失败：超时是外部时钟判定的，失败是执行器报的，排查路径不同，超时先看超时预算，失败先看错误栈。状态名与执行运行时那篇的执行状态一一对应，一次重试是同一任务下的新执行，不新建任务。</p>
+<p>「已阻塞」是协作特有的状态，但它不是一个状态，至少要分三种：等审批（由审批事件唤醒）、等上游子任务（由上游完成事件唤醒）、等授权（由权限变更或人工放行唤醒）。三者的唤醒来源不同，合并成一个状态会让审批通过后没有人处理。它和「失败」必须分开——失败要重试或降级，阻塞要等人或等审批。选 Agent 时就把子任务可能落在哪一类阻塞上标出来。</p>
 
 <h3 id="sd-83-3-4-依赖图的六条校验">3.4 依赖图的六条校验</h3>
 
@@ -356,19 +359,21 @@
 
 <h2 id="sd-83-4-四-协作调度">四、协作调度</h2>
 
-<h3 id="sd-83-4-1-调度链路">4.1 调度链路</h3>
+<h3 id="sd-83-4-1-协作侧看到的调度视角">4.1 协作侧看到的调度视角</h3>
 
 <pre><code>依赖图 → 依赖解析 → 就绪队列 → Agent 选择 → 并发控制 → 执行 → 状态更新 → 回到依赖解析</code></pre>
 <p>调度器不做推理，它只回答一个问题：现在哪些子任务可以跑、跑给谁、跑几个。</p>
+<p>这条链路是协作侧的视角，不是另一套调度器：依赖解析与就绪队列复用执行运行时的工作流引擎与调度器，跨实例分发与配额复用分布式调度，本篇不重复实现。</p>
 
 <h3 id="sd-83-4-2-打分与硬约束">4.2 打分与硬约束</h3>
 
-<pre><code>Agent 得分 = 质量分 × 0.40 + 延迟分 × 0.25 + 成本分 × 0.20 + 历史表现分 × 0.15</code></pre>
-<p>能力、输入输出兼容、当前可用、权限这四项已在上一步硬过滤通过，不参与打分——已经满足的条件再算一次分，等于给硬条件开了个可以补偿的口子。这个分数只用于候选排序。权限校验、租户隔离、能力兼容和硬性服务等级承诺，不能通过打分放宽。</p>
+<pre><code>Agent 得分 = 当前质量分 × 0.40 + 延迟分 × 0.25 + 成本分 × 0.20 + 历史表现分 × 0.15</code></pre>
+<p>当前质量分来自评估引擎给这次调用的评分，历史表现分来自这个 Agent 的历史轨迹；两项拆开，是因为「这一次答得好」和「长期表现稳定」经常不是一回事。</p>
+<p>能力、输入输出兼容、当前可用、权限、服务等级承诺这五项已在上一步硬过滤通过，不参与打分——已经满足的条件再算一次分，等于给硬条件开了个可以补偿的口子。这个分数只用于候选排序。权限校验、租户隔离、能力兼容与服务等级承诺，都不能通过打分放宽。</p>
 
 <h3 id="sd-83-4-3-并发控制">4.3 并发控制</h3>
 
-<p>并发上限沿用执行运行时与接入网关那侧的分层配额，协作层只额外加两层：单父任务的子任务 fan-out 上限，以及整棵协作任务树的总 token 与费用预算。</p>
+<p>并发上限沿用执行运行时、接入网关与分布式调度三侧已有的分层配额，协作层只额外加两层：单父任务的子任务 fan-out 上限，以及整棵协作任务树的总 token 与费用预算。</p>
 <p>进程内的信号量只管得住单实例：</p>
 <pre><code class="language-python">async def execute_parallel(tasks, limit=5):
     semaphore = asyncio.Semaphore(limit)
@@ -453,7 +458,7 @@
     <tr><th scope="col">层级</th><th scope="col">内容</th><th scope="col">共享范围</th></tr>
   </thead>
   <tbody>
-      <tr><td>全局上下文</td><td>用户目标、任务约束、公共事实</td><td>所有相关 Agent</td></tr>
+      <tr><td>全局上下文</td><td>用户目标、任务约束、跨任务可复用的公共结论</td><td>所有相关 Agent</td></tr>
       <tr><td>任务上下文</td><td>子任务输入、相关证据、执行要求</td><td>按任务分发</td></tr>
       <tr><td>私有上下文</td><td>Agent 内部推理状态与临时数据</td><td>默认不共享</td></tr>
   </tbody>
@@ -477,6 +482,7 @@
 }</code></pre>
 <p>把主 Agent 的完整上下文直接发给所有子 Agent，会同时踩四个坑：token 消耗高、无关信息污染、用户隐私外泄、子 Agent 拿到不必要的权限信息。</p>
 <p>私有上下文默认不共享，是权限边界的一部分，不是性能优化。</p>
+<p>本节的「上下文」指协作侧在多个 Agent 之间共享的那部分内容，与上下文工程篇说的「一次调用装了什么」不是同一个口径：那边的上下文是单次推理的组装视图，跨 Agent 共享的公共结论与用户目标在那边属于记忆与知识这类数据源。本篇只讨论共享范围、脱敏与一致性；装配、预算与分区信任级别由上下文工程服务负责，协作层不重复实现。公共结论存放在记忆侧，进入协作上下文是一次引用而不是复制。</p>
 
 <h3 id="sd-83-6-2-上下文管理的六项职责">6.2 上下文管理的六项职责</h3>
 
@@ -567,8 +573,8 @@
 
 <h3 id="sd-83-8-3-生命周期">8.3 生命周期</h3>
 
-<pre><code>采集 → 提取 → 待审核 → 驳回 或 通过 → 已验证 → 已发布 → 已废弃</code></pre>
-<p>只有验证通过的经验才进正式经验库。存储上：关系库存元数据与状态，向量库存语义检索，对象存储放大体原始证据。</p>
+<pre><code>采集 → 提取 → 待审核 →（驳回 → 已废弃）/（通过 → 已验证）→ 已入库 → 已废弃</code></pre>
+<p>审核与验证是两件事：审核看描述是否属实，验证看结论是否可复用；置信度只覆盖前者。只有验证通过的经验才进正式经验库。经验侧的「已入库」表示进入正式经验库，与第十一章的版本发布不是同一件事，两处不要用同一个词。存储上：关系库存元数据与状态，向量库存语义检索，对象存储放大体原始证据。</p>
 
 <h3 id="sd-83-8-4-经验与记忆的区别">8.4 经验与记忆的区别</h3>
 
@@ -589,9 +595,9 @@
 
 <h2 id="sd-83-9-九-能力演进">九、能力演进</h2>
 
-<h3 id="sd-83-9-1-能力不是一段提示词">9.1 能力不是一段提示词</h3>
+<h3 id="sd-83-9-1-一个-agent-的工程资产不只是一段提示词">9.1 一个 Agent 的工程资产不只是一段提示词</h3>
 
-<p>一个 Agent 的能力由九类工程资产共同构成：系统提示、模型配置、技能、工具、工作流、知识与检索、记忆策略、评估规则、安全策略。</p>
+<p>一个 Agent 的工程资产由十类共同构成：系统提示、模型配置、技能、工具、工作流、计划策略、知识与检索、记忆策略、评估规则、安全策略。</p>
 <p>每一类都要有独立版本与变更记录。回滚时才知道要退哪几项。</p>
 
 <h3 id="sd-83-9-2-八个演进方向">9.2 八个演进方向</h3>
@@ -612,6 +618,7 @@
   </tbody>
 </table>
 <p>这张表的用法是：评估发现的问题落到哪一行，就从哪一行开始查。八个方向一起改，改完不知道是哪一处起了作用，也没法回退。</p>
+<p>这八个方向覆盖十类资产里可由实验驱动改动的那八项；评估规则的改动随实验数据集走，安全策略按独立生效规则走，都不单独进优化流程。</p>
 
 <h3 id="sd-83-9-3-版本快照">9.3 版本快照</h3>
 
@@ -625,9 +632,12 @@
     "toolset_version": "t5",
     "knowledge_version": "kb_v8",
     "workflow_version": "w3",
+    "planning_version": "p2",
     "memory_policy_version": "m2",
     "security_policy_version": "sec_v4",
-    "evaluation_rule_version": "er_v2"
+    "evaluation_rule_version": "er_v2",
+    "config_digest": "sha256:9f2c...",
+    "artifact_ref": "registry://agents/sre_agent/2.1.0"
   },
   "evaluation": {
     "dataset_version": "sre_dataset_v3",
@@ -635,7 +645,7 @@
     "status": "passed"
   }
 }</code></pre>
-<p>版本快照是可复现、可回滚、可审计的基础：线上出问题时要能还原当时用的模型、提示词、技能、工具、工作流、知识库、记忆策略、评估规则与安全策略。</p>
+<p>版本快照是可复现、可回滚、可审计的基础：线上出问题时要能还原当时用的模型、提示词、技能、工具、工作流、计划策略、知识库、记忆策略、评估规则与安全策略。</p>
 <p>只记版本号不够精确。要精确复现，还要存配置内容摘要、制品地址与内容哈希。</p>
 
 <h2 id="sd-83-10-十-优化引擎与实验">十、优化引擎与实验</h2>
@@ -643,8 +653,9 @@
 <h3 id="sd-83-10-1-优化流程">10.1 优化流程</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-collab-evolution.svg" alt="能力进化闭环：从运行数据到经验、候选、验证，再到灰度与回滚" loading="lazy"><figcaption>能力进化闭环：从运行数据到经验、候选、验证，再到灰度与回滚</figcaption></figure>
-<pre><code>评估失败 → 失败分类 → 根因分析 → 优化建议 → 人工或自动审核
-        → 创建候选版本 → 离线评估 → 回归测试 → 发布审批</code></pre>
+<pre><code>运行数据 → 质量评估 → 失败分类 → 经验沉淀 → 优化候选
+        → 离线评估 → 回归测试 → 灰度发布</code></pre>
+<p>其中根因分析与人工或自动审核是失败分类之后的可选展开，发布审批、安全校验与灰度后的监控在 11.1 的发布流程里；经验沉淀的落点在 8.3 的生命周期。</p>
 <p>模型可以辅助分析，但<strong>不能让模型直接改线上配置</strong>。它生成的只能是候选方案。</p>
 
 <h3 id="sd-83-10-2-从失败到方案">10.2 从失败到方案</h3>
@@ -663,7 +674,7 @@
   </tbody>
 </table>
 <p>以提示词优化为例：原提示词只有角色和「根据知识库回答」，分析后发现缺四样东西——证据约束、无答案时的处理策略、引用要求、信息冲突的处理规则。候选版本补上这四条，再用同一份数据集对比：正确性 82% 到 91%，忠实度 85% 到 94%，相关性 93% 掉到 92%，延迟基本不变。</p>
-<p>质量涨了、延迟没涨，才能进灰度。相关性那一个点的回落要记录下来，灰度期间盯住。</p>
+<p>质量涨了、延迟没涨，才能进灰度。相关性那一个点的回落要写进回滚触发条件：灰度期间相关性回落超过 1 个点即回滚，与 11.1 的「指标退化即回滚」是同一条规则。</p>
 
 <h3 id="sd-83-10-3-三种实验模式">10.3 三种实验模式</h3>
 
@@ -702,16 +713,17 @@
   <tbody>
       <tr><td>质量</td><td>正确率与完成率达标</td></tr>
       <tr><td>可靠性</td><td>错误率与超时率不恶化</td></tr>
-      <tr><td>成本</td><td>单次成功任务成本在预算内</td></tr>
+      <tr><td>效率</td><td>P95 延迟不高于基线，单次成功任务成本在预算内</td></tr>
       <tr><td>安全</td><td>无严重越权与安全违规</td></tr>
+      <tr><td>相关性</td><td>不低于基线；回落超过 1 个点即触发回滚</td></tr>
   </tbody>
 </table>
 <p>高风险 Agent 还要加人工审批与业务验收。</p>
 
 <h3 id="sd-83-11-3-回滚要退全套">11.3 回滚要退全套</h3>
 
-<p>回滚不能只退提示词。要恢复完整的配置快照：模型、提示词、技能、工具集、工作流、知识与检索配置、记忆策略、评估规则、安全策略——九类资产一套都不能少。</p>
-<p><strong>但安全策略与权限撤销有例外</strong>：Agent 回滚到旧版本，也不能把已经撤销的权限恢复回去。安全策略按独立的最新生效规则走，不跟着业务版本回滚。</p>
+<p>回滚不能只退提示词。要恢复完整的配置快照：模型、提示词、技能、工具集、工作流、知识与检索配置、记忆策略、评估规则——八类业务资产一套都不能少。</p>
+<p><strong>但安全策略不进业务回滚清单</strong>：快照里记录的 <code>security_policy_version</code> 只用于审计线上当时的口径，回滚不会把它写回去；已撤销的权限同样不恢复。安全策略按独立的最新生效规则走。</p>
 <p>这一条是两种回滚语义的分工——业务能力回滚是恢复旧状态，安全状态回滚是把当下收紧的状态留住。混在一起处理，安全收紧会被一次业务回滚顺手撤销。</p>
 
 <h2 id="sd-83-12-十二-数据模型-接口与选型">十二、数据模型、接口与选型</h2>
@@ -802,7 +814,7 @@
 <p>协作侧的完整链路是：注册与发现 → 任务分解 → 依赖校验 → 调度分发 → 通信与上下文传递 → 结果标准化 → 冲突解决 → 汇总。进化侧的链路是：运行数据 → 评估 → 失败分类 → 经验沉淀 → 优化候选 → 离线评估 → 回归 → 灰度 → 监控与回滚。两条链路各有八到九个环节，缺一段就会有人绕过它。</p>
 <p>十五条原则压住这一层：按任务分工而不是按人数分工，能力边界写进元数据，发现时权限与租户是硬过滤，模型生成的依赖图必须过结构与授权两道校验，评分只用于排序不能放宽硬约束，并发要跨实例限住，子任务失败允许降级但结果要标明缺失证据，通信用统一消息结构与版本号，上下文按全局、任务、私有三层共享且脱敏在共享之前，聚合以证据优先而非投票，经验必须验证过才能进库，能力快照要覆盖九类资产，优化只能生成候选不能改线上，回滚退全套但权限不跟着退，多 Agent 要用对照实验算账。</p>
 <p>最后一条是这一层最容易省的。多 Agent 架构看着先进，但每一层都让成本、延迟和出错面变大。省掉对照实验的代价，是团队会一直加 Agent，因为加一个分析维度看起来总是对的；等到账单翻倍、质量却没动，再回头拆就难了。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-83-1-一-协作与进化的全景">一、协作与进化的全景</a><a class="reading-toc-link level-3" href="#sd-83-1-1-两个问题">1.1 两个问题</a><a class="reading-toc-link level-3" href="#sd-83-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-83-1-3-一次协作任务的链路">1.3 一次协作任务的链路</a><a class="reading-toc-link level-3" href="#sd-83-1-4-六条原则">1.4 六条原则</a><a class="reading-toc-link level-2" href="#sd-83-2-二-agent-注册与能力发现">二、Agent 注册与能力发现</a><a class="reading-toc-link level-3" href="#sd-83-2-1-元数据模型">2.1 元数据模型</a><a class="reading-toc-link level-3" href="#sd-83-2-2-发现的四步">2.2 发现的四步</a><a class="reading-toc-link level-2" href="#sd-83-3-三-任务分解">三、任务分解</a><a class="reading-toc-link level-3" href="#sd-83-3-1-三种形态">3.1 三种形态</a><a class="reading-toc-link level-3" href="#sd-83-3-2-任务依赖图">3.2 任务依赖图</a><a class="reading-toc-link level-3" href="#sd-83-3-3-协作任务状态">3.3 协作任务状态</a><a class="reading-toc-link level-3" href="#sd-83-3-4-依赖图的六条校验">3.4 依赖图的六条校验</a><a class="reading-toc-link level-2" href="#sd-83-4-四-协作调度">四、协作调度</a><a class="reading-toc-link level-3" href="#sd-83-4-1-调度链路">4.1 调度链路</a><a class="reading-toc-link level-3" href="#sd-83-4-2-打分与硬约束">4.2 打分与硬约束</a><a class="reading-toc-link level-3" href="#sd-83-4-3-并发控制">4.3 并发控制</a><a class="reading-toc-link level-3" href="#sd-83-4-4-超时与失败降级">4.4 超时与失败降级</a><a class="reading-toc-link level-2" href="#sd-83-5-五-agent-间通信">五、Agent 间通信</a><a class="reading-toc-link level-3" href="#sd-83-5-1-四种模式">5.1 四种模式</a><a class="reading-toc-link level-3" href="#sd-83-5-2-统一消息结构">5.2 统一消息结构</a><a class="reading-toc-link level-3" href="#sd-83-5-3-协议边界">5.3 协议边界</a><a class="reading-toc-link level-2" href="#sd-83-6-六-上下文共享">六、上下文共享</a><a class="reading-toc-link level-3" href="#sd-83-6-1-三层上下文">6.1 三层上下文</a><a class="reading-toc-link level-3" href="#sd-83-6-2-上下文管理的六项职责">6.2 上下文管理的六项职责</a><a class="reading-toc-link level-2" href="#sd-83-7-七-结果聚合与冲突解决">七、结果聚合与冲突解决</a><a class="reading-toc-link level-3" href="#sd-83-7-1-统一结果结构">7.1 统一结果结构</a><a class="reading-toc-link level-3" href="#sd-83-7-2-五种聚合策略">7.2 五种聚合策略</a><a class="reading-toc-link level-3" href="#sd-83-7-3-冲突处理">7.3 冲突处理</a><a class="reading-toc-link level-2" href="#sd-83-8-八-经验管理">八、经验管理</a><a class="reading-toc-link level-3" href="#sd-83-8-1-什么才算经验">8.1 什么才算经验</a><a class="reading-toc-link level-3" href="#sd-83-8-2-六类经验与结构">8.2 六类经验与结构</a><a class="reading-toc-link level-3" href="#sd-83-8-3-生命周期">8.3 生命周期</a><a class="reading-toc-link level-3" href="#sd-83-8-4-经验与记忆的区别">8.4 经验与记忆的区别</a><a class="reading-toc-link level-2" href="#sd-83-9-九-能力演进">九、能力演进</a><a class="reading-toc-link level-3" href="#sd-83-9-1-能力不是一段提示词">9.1 能力不是一段提示词</a><a class="reading-toc-link level-3" href="#sd-83-9-2-八个演进方向">9.2 八个演进方向</a><a class="reading-toc-link level-3" href="#sd-83-9-3-版本快照">9.3 版本快照</a><a class="reading-toc-link level-2" href="#sd-83-10-十-优化引擎与实验">十、优化引擎与实验</a><a class="reading-toc-link level-3" href="#sd-83-10-1-优化流程">10.1 优化流程</a><a class="reading-toc-link level-3" href="#sd-83-10-2-从失败到方案">10.2 从失败到方案</a><a class="reading-toc-link level-3" href="#sd-83-10-3-三种实验模式">10.3 三种实验模式</a><a class="reading-toc-link level-3" href="#sd-83-10-4-影子执行的红线">10.4 影子执行的红线</a><a class="reading-toc-link level-2" href="#sd-83-11-十一-发布与回滚">十一、发布与回滚</a><a class="reading-toc-link level-3" href="#sd-83-11-1-发布流程">11.1 发布流程</a><a class="reading-toc-link level-3" href="#sd-83-11-2-发布门禁">11.2 发布门禁</a><a class="reading-toc-link level-3" href="#sd-83-11-3-回滚要退全套">11.3 回滚要退全套</a><a class="reading-toc-link level-2" href="#sd-83-12-十二-数据模型-接口与选型">十二、数据模型、接口与选型</a><a class="reading-toc-link level-3" href="#sd-83-12-1-十五张表">12.1 十五张表</a><a class="reading-toc-link level-3" href="#sd-83-12-2-两组接口">12.2 两组接口</a><a class="reading-toc-link level-3" href="#sd-83-12-3-技术选型与两个引擎的边界">12.3 技术选型与两个引擎的边界</a><a class="reading-toc-link level-3" href="#sd-83-12-4-什么时候不该用多-agent">12.4 什么时候不该用多 Agent</a><a class="reading-toc-link level-2" href="#sd-83-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-83-1-一-协作与进化的全景">一、协作与进化的全景</a><a class="reading-toc-link level-3" href="#sd-83-1-1-两个问题">1.1 两个问题</a><a class="reading-toc-link level-3" href="#sd-83-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-83-1-3-一次协作任务的链路">1.3 一次协作任务的链路</a><a class="reading-toc-link level-3" href="#sd-83-1-4-六条原则">1.4 六条原则</a><a class="reading-toc-link level-2" href="#sd-83-2-二-agent-注册与能力发现">二、Agent 注册与能力发现</a><a class="reading-toc-link level-3" href="#sd-83-2-1-元数据模型">2.1 元数据模型</a><a class="reading-toc-link level-3" href="#sd-83-2-2-发现的四步">2.2 发现的四步</a><a class="reading-toc-link level-2" href="#sd-83-3-三-任务分解">三、任务分解</a><a class="reading-toc-link level-3" href="#sd-83-3-1-三种形态">3.1 三种形态</a><a class="reading-toc-link level-3" href="#sd-83-3-2-任务依赖图">3.2 任务依赖图</a><a class="reading-toc-link level-3" href="#sd-83-3-3-协作任务状态">3.3 协作任务状态</a><a class="reading-toc-link level-3" href="#sd-83-3-4-依赖图的六条校验">3.4 依赖图的六条校验</a><a class="reading-toc-link level-2" href="#sd-83-4-四-协作调度">四、协作调度</a><a class="reading-toc-link level-3" href="#sd-83-4-1-协作侧看到的调度视角">4.1 协作侧看到的调度视角</a><a class="reading-toc-link level-3" href="#sd-83-4-2-打分与硬约束">4.2 打分与硬约束</a><a class="reading-toc-link level-3" href="#sd-83-4-3-并发控制">4.3 并发控制</a><a class="reading-toc-link level-3" href="#sd-83-4-4-超时与失败降级">4.4 超时与失败降级</a><a class="reading-toc-link level-2" href="#sd-83-5-五-agent-间通信">五、Agent 间通信</a><a class="reading-toc-link level-3" href="#sd-83-5-1-四种模式">5.1 四种模式</a><a class="reading-toc-link level-3" href="#sd-83-5-2-统一消息结构">5.2 统一消息结构</a><a class="reading-toc-link level-3" href="#sd-83-5-3-协议边界">5.3 协议边界</a><a class="reading-toc-link level-2" href="#sd-83-6-六-上下文共享">六、上下文共享</a><a class="reading-toc-link level-3" href="#sd-83-6-1-三层上下文">6.1 三层上下文</a><a class="reading-toc-link level-3" href="#sd-83-6-2-上下文管理的六项职责">6.2 上下文管理的六项职责</a><a class="reading-toc-link level-2" href="#sd-83-7-七-结果聚合与冲突解决">七、结果聚合与冲突解决</a><a class="reading-toc-link level-3" href="#sd-83-7-1-统一结果结构">7.1 统一结果结构</a><a class="reading-toc-link level-3" href="#sd-83-7-2-五种聚合策略">7.2 五种聚合策略</a><a class="reading-toc-link level-3" href="#sd-83-7-3-冲突处理">7.3 冲突处理</a><a class="reading-toc-link level-2" href="#sd-83-8-八-经验管理">八、经验管理</a><a class="reading-toc-link level-3" href="#sd-83-8-1-什么才算经验">8.1 什么才算经验</a><a class="reading-toc-link level-3" href="#sd-83-8-2-六类经验与结构">8.2 六类经验与结构</a><a class="reading-toc-link level-3" href="#sd-83-8-3-生命周期">8.3 生命周期</a><a class="reading-toc-link level-3" href="#sd-83-8-4-经验与记忆的区别">8.4 经验与记忆的区别</a><a class="reading-toc-link level-2" href="#sd-83-9-九-能力演进">九、能力演进</a><a class="reading-toc-link level-3" href="#sd-83-9-1-一个-agent-的工程资产不只是一段提示词">9.1 一个 Agent 的工程资产不只是一段提示词</a><a class="reading-toc-link level-3" href="#sd-83-9-2-八个演进方向">9.2 八个演进方向</a><a class="reading-toc-link level-3" href="#sd-83-9-3-版本快照">9.3 版本快照</a><a class="reading-toc-link level-2" href="#sd-83-10-十-优化引擎与实验">十、优化引擎与实验</a><a class="reading-toc-link level-3" href="#sd-83-10-1-优化流程">10.1 优化流程</a><a class="reading-toc-link level-3" href="#sd-83-10-2-从失败到方案">10.2 从失败到方案</a><a class="reading-toc-link level-3" href="#sd-83-10-3-三种实验模式">10.3 三种实验模式</a><a class="reading-toc-link level-3" href="#sd-83-10-4-影子执行的红线">10.4 影子执行的红线</a><a class="reading-toc-link level-2" href="#sd-83-11-十一-发布与回滚">十一、发布与回滚</a><a class="reading-toc-link level-3" href="#sd-83-11-1-发布流程">11.1 发布流程</a><a class="reading-toc-link level-3" href="#sd-83-11-2-发布门禁">11.2 发布门禁</a><a class="reading-toc-link level-3" href="#sd-83-11-3-回滚要退全套">11.3 回滚要退全套</a><a class="reading-toc-link level-2" href="#sd-83-12-十二-数据模型-接口与选型">十二、数据模型、接口与选型</a><a class="reading-toc-link level-3" href="#sd-83-12-1-十五张表">12.1 十五张表</a><a class="reading-toc-link level-3" href="#sd-83-12-2-两组接口">12.2 两组接口</a><a class="reading-toc-link level-3" href="#sd-83-12-3-技术选型与两个引擎的边界">12.3 技术选型与两个引擎的边界</a><a class="reading-toc-link level-3" href="#sd-83-12-4-什么时候不该用多-agent">12.4 什么时候不该用多 Agent</a><a class="reading-toc-link level-2" href="#sd-83-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-82-agent-observability/"><small>← 上一篇</small><span>Agent 的观测与评估</span></a></div><div></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>

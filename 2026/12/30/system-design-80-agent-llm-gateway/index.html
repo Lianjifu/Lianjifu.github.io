@@ -229,7 +229,7 @@
       <tr><td>统一不同厂商的请求与响应协议</td><td>决定这次任务要不要调模型</td></tr>
       <tr><td>维护模型元数据、能力与价格</td><td>决定用哪种推理模式、跑几步</td></tr>
       <tr><td>按能力、预算、延迟、健康状态选模型</td><td>决定调用哪些工具、参数是什么</td></tr>
-      <tr><td>认证调用方、配额与 Token 预算</td><td>判断这次任务能不能执行</td></tr>
+      <tr><td>接收上游注入的租户上下文，做模型资源维度的授权与配额、Token 预算</td><td>判断这次任务能不能执行</td></tr>
       <tr><td>重试、熔断、故障转移</td><td>任务状态机、检查点与恢复</td></tr>
       <tr><td>归因成本到租户、Agent、任务</td><td>判断回答质量好不好</td></tr>
       <tr><td>记录调用链路与指标</td><td>决定提示词怎么写</td></tr>
@@ -242,15 +242,15 @@
 <figure class="sd-figure"><img src="/images/system-design/agent-os-llm-gateway-layers.svg" alt="模型网关的分层：统一接入、模型注册、路由决策、调用执行器、治理与观测六个模块与厂商适配层" loading="lazy"><figcaption>模型网关的分层：统一接入、模型注册、路由决策、调用执行器、治理与观测六个模块与厂商适配层</figcaption></figure>
 <p>自上而下四段。</p>
 <p>最上面是调用方：推理引擎、执行运行时、评估服务、内部业务系统。它们只声明能力需求和预算，不直连厂商。</p>
-<p>中间是网关层，本篇的主体，六个模块各管一段：统一接入层把各家协议收敛成一套请求与响应；模型注册中心维护有哪些模型、能干什么、多少钱；路由决策层挑这次用哪个模型；调用执行器负责重试、熔断与故障转移；治理层管认证、限流、配额与预算；观测层管链路、指标与账单。</p>
+<p>中间是网关层，本篇的主体，六个模块各管一段：统一接入层把各家协议收敛成一套请求与响应；模型注册中心维护有哪些模型、能干什么、多少钱；路由决策层挑这次用哪个模型；调用执行器负责重试、熔断与故障转移；治理层管授权、限流、配额与预算；观测层管链路、指标与账单。</p>
 <p>下面适配层把统一请求翻成厂商格式，再把厂商响应翻回来。适配层之下是云端厂商、私有化部署与本地模型三类供给。</p>
 <p>横向那一条是贯穿所有模块的两件事：成本归因与安全策略。成本要在路由决策时就参与计算，安全策略要在发出请求前拦住。</p>
 
 <h3 id="sd-80-1-3-一次调用的链路">1.3 一次调用的链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-llm-gateway-pipeline.svg" alt="模型网关的一次调用链路：十步与各自的失败语义" loading="lazy"><figcaption>模型网关的一次调用链路：十步与各自的失败语义</figcaption></figure>
-<p>链路十步：解析请求 → 认证调用方 → 匹配租户与策略 → 限流与配额检查 → Token 预算预检 → 路由选模型 → 适配与执行 → 响应归一 → 用量与成本结算 → 返回并记账。</p>
-<p>每一步都可能失败，失败的处理各不相同：限流失败要带上触发它的维度与指标类型，是租户的 RPM 还是 TPM、是应用的并发还是密钥的频率；预算失败要告诉上层「预算不足」而不是「内部错误」；路由失败意味着没有满足硬性条件的模型；执行失败按统一错误分类走，决定重试、熔断还是故障转移。这几种失败对上层是完全不同的信号，不能都归成 500。</p>
+<p>链路十步：解析请求 → 取租户上下文 → 匹配租户与策略 → 限流与配额检查 → Token 预算预检 → 路由选模型 → 适配与执行 → 响应归一 → 用量与成本结算 → 返回并记账。</p>
+<p>每一步都可能失败，失败的处理各不相同：限流失败要带上触发它的维度与指标类型，是租户的 RPM 还是 TPM、是应用的并发还是密钥的频率；预算失败要告诉上层「预算不足」而不是「内部错误」；路由失败意味着没有满足硬性条件的模型；执行失败按统一错误分类走，决定重试、熔断还是故障转移。这几种失败对上层是完全不同的信号，不能都归成 500。授权失败的语义是「这个主体不能用这个模型」，与限流、预算失败是三回事。</p>
 
 <h3 id="sd-80-1-4-十五条原则">1.4 十五条原则</h3>
 
@@ -292,10 +292,11 @@
     metadata: dict[str, Any] = {}
     routing_policy: Optional[str] = None
     max_cost: Optional[float] = None
+    max_input_tokens: Optional[int] = None   # 本次输入上限，缺省按窗口减输出预留推
     timeout: int = 60</code></pre>
-<p>十个字段里只有 messages 是必填的。<code>model</code> 省略（也就是 None）时表示「你来选」，这是网关最有价值的用法：底下换了模型、换了厂商，上层一行代码不用动。</p>
+<p>十一个字段里只有 messages 是必填的。<code>model</code> 省略（也就是 None）时表示「你来选」，这是网关最有价值的用法：底下换了模型、换了厂商，上层一行代码不用动。</p>
 <p><code>routing_policy</code> 是策略名而不是参数值。上层传 <code>"quality_first"</code>，具体「质量权重 0.4、成本权重 0.2」这些是平台侧的配置。<strong>把权重暴露给调用方，等于把成本失控的风险散出去了。</strong></p>
-<p><code>max_cost</code> 是单次调用的成本上限，与租户配额、任务预算是三件事：配额是租户一段时间内的总量，任务预算是任务级别的一次性额度，<code>max_cost</code> 是这一次调用的封顶。三个都要有，缺一个就会有一层管不住。</p>
+<p><code>max_cost</code> 是单次调用的成本上限，与租户配额、任务预算是三件事：配额是租户一段时间内的总量，任务预算是任务级别的一次性额度，<code>max_cost</code> 是这一次调用的封顶。三个都要有，缺一个就会有一层管不住。<code>max_input_tokens</code> 补上的是 token 那一侧的封顶：<code>max_cost</code> 只管钱，一次调用带十万 token 但只花几分钱的请求不会触发它。</p>
 
 <h3 id="sd-80-2-2-统一响应模型">2.2 统一响应模型</h3>
 
@@ -315,7 +316,7 @@
 
 <h3 id="sd-80-2-3-流式事件">2.3 流式事件</h3>
 
-<p>统一 SSE 事件五种：<code>message_start</code>、<code>content_delta</code>、<code>tool_call_delta</code>、<code>message_end</code>、<code>error</code>。</p>
+<p>统一 SSE 事件五种：<code>message_start</code>、<code>content_delta</code>、<code>tool_call_delta</code>、<code>message_end</code>、<code>error</code>。这五种事件都要带单调递增的序号，客户端断线后带游标回来，网关按序号续传已经产生的内容。</p>
 <p>各家厂商的流式事件形状不一样，适配层负责归一。但归一有一条底线：<strong>不能为了统一而丢掉厂商特有的字段。</strong> 厂商特有的思考内容、缓存命中标记、多模态片段、原生推理摘要，这些统一协议里没有对应字段，就放进 <code>provider_metadata</code> 原样带上来。</p>
 <p>丢掉它们看起来统一了，实际上是拿调用方的能力换了一致性——需要这些能力的调用方只能退回各家 SDK，接入层就白做了。</p>
 
@@ -368,7 +369,7 @@
 <h3 id="sd-80-4-1-决策链路">4.1 决策链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-llm-gateway-routing.svg" alt="模型路由的决策链路：解析、分类、硬性过滤、候选打分、选择五段与硬软条件的分界" loading="lazy"><figcaption>模型路由的决策链路：解析、分类、硬性过滤、候选打分、选择五段与硬软条件的分界</figcaption></figure>
-<p>五段：解析请求 → 判断任务类型 → 硬性过滤 → 候选打分 → 选出模型。</p>
+<p>五段：解析请求 → 归一能力需求 → 硬性过滤 → 候选打分 → 选出模型。</p>
 <p>硬过滤在打分之前。这一步排除不满足六个硬条件的模型：已启用、能力满足、租户合规、上下文够用、预算够用、服务健康。</p>
 <p>过滤之后候选集可能为空。空集不是「选一个最接近的」，而是明确的失败：要么放宽需求重新问上层，要么报错。<strong>在空集时降级选一个能力不够的模型，比报错更糟</strong>——上层拿到的是一个看起来正常、实际答不好的回答。</p>
 
@@ -382,12 +383,12 @@
       <tr><td>已启用</td><td>status 与开关</td><td>停用的模型可能被误召回</td></tr>
       <tr><td>能力满足</td><td>所需能力是模型能力标签的子集</td><td>工具调用不支持就是不能接</td></tr>
       <tr><td>租户合规</td><td>数据地域、外发许可</td><td>合规不是分数能补偿的</td></tr>
-      <tr><td>上下文够用</td><td>输入估算 + 输出上限 ≤ 窗口</td><td>超了必然失败</td></tr>
+      <tr><td>上下文够用</td><td>输入估算 + 本次输出预留（请求的 <code>max_tokens</code>） ≤ 窗口</td><td>超了必然失败</td></tr>
       <tr><td>预算够用</td><td>预估成本 ≤ 上限</td><td>事后拒付已经晚了</td></tr>
       <tr><td>服务健康</td><td>未熔断、未超限流</td><td>打分低可以等，熔断了不行</td></tr>
   </tbody>
 </table>
-<p>上下文窗口这一条容易写成「窗口 ≥ 输入长度」。要加上输出预留：输入 8 万、窗口 8 万的模型可用，但只要模型要输出 2000 token，它就会在生成阶段被截断或报错。<strong>窗口的约束对象是输入加输出，不是输入。</strong></p>
+<p>上下文窗口这一条容易写成「窗口 ≥ 输入长度」。要加上输出预留：输入 8 万、窗口 8 万的模型可用，但只要模型要输出 2000 token，它就会在生成阶段被截断或报错。<strong>窗口的约束对象是输入加输出，不是输入。</strong> 这里用的是这次调用要输出多少，不是模型最多能输出多少——按模型上限过滤会把一批本来能用的模型误杀。</p>
 
 <h3 id="sd-80-4-3-打分">4.3 打分</h3>
 
@@ -401,7 +402,7 @@
 <p><strong>四个分项的方向要一致：分数越高越该选。</strong> 延迟分取倒数是因为延迟越低越好，成本分同样要取倒数——不取的话单价越高的模型总分越高，越贵的越容易被选中，与「成本优先」策略正好相反。</p>
 <p>权重不是全局固定的。同一租户、同一任务类型可以配一套权重，简单问答把成本权重调到 0.6，复杂推理把质量权重调到 0.6。</p>
 
-<h3 id="sd-80-4-4-六类路由策略">4.4 六类路由策略</h3>
+<h3 id="sd-80-4-4-五类路由策略">4.4 五类路由策略</h3>
 
 <table>
   <thead>
@@ -413,15 +414,16 @@
       <tr><td>成本优先</td><td>质量达标的前提下挑最便宜</td><td>简单问答、批量任务</td></tr>
       <tr><td>延迟优先</td><td>挑最快可用的</td><td>实时对话</td></tr>
       <tr><td>质量优先</td><td>挑历史评估最好的</td><td>复杂推理、关键决策</td></tr>
-      <tr><td>加权分流</td><td>按权重把流量分给多个模型</td><td>多模型对比与灰度</td></tr>
   </tbody>
 </table>
-<p>策略之间有优先级：固定策略在能力策略之前。加权分流是流量分配方式，与其它策略不冲突——它决定候选集怎么加权，不决定候选集是谁。</p>
+<p>策略之间有优先级：固定策略在能力策略之前。</p>
+<p>成本优先、延迟优先、质量优先这三条在实现上不是改权重，而是把对应维度单独排序后取极值——先按「质量达标」筛出合格集，再在合格集里取单价最低的那一个。单纯把成本权重调到 0.6 只能表达偏好，不能保证选出最便宜的那个。</p>
+<p>加权分流不是第六类策略，是叠在其上的流量分配层：它决定候选集里各占多少比例，不决定候选集是谁。</p>
 
 <h3 id="sd-80-4-5-路由以任务为单位-不以-agent-为单位">4.5 路由以任务为单位，不以 Agent 为单位</h3>
 
 <p>同一个 Agent 在不同阶段要不同的模型。意图分类用小模型，复杂规划用大模型，报告生成再切回小模型。</p>
-<p>阶段选择由推理引擎决定——哪个阶段该用哪一档能力，那是推理侧的事；本层只在该阶段给出的能力需求内，选具体模型与具体部署。如果按 Agent 配模型，一个 Agent 只能用一档，整个链路的成本就被最贵的那一档绑架了。<strong>路由粒度要跟调用粒度一致：一次调用一次决策。</strong></p>
+<p>阶段选择由推理引擎决定——哪个阶段该用哪一档能力，那是推理侧的事；本层只在该阶段给出的能力需求内，选具体模型与具体部署。网关不做任务分类器：上层声明能力需求，网关负责把这组需求映射到封闭词表里的能力标签，映射不上的直接判为路由失败。如果按 Agent 配模型，一个 Agent 只能用一档，整个链路的成本就被最贵的那一档绑架了。<strong>路由粒度要跟调用粒度一致：一次调用一次决策。</strong></p>
 
 <h2 id="sd-80-5-五-适配层">五、适配层</h2>
 
@@ -487,11 +489,12 @@
 <h3 id="sd-80-6-3-故障转移">6.3 故障转移</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-llm-gateway-failover.svg" alt="故障转移的四种结果：成功切换、能力不兼容、状态未知与流式已开始" loading="lazy"><figcaption>故障转移的四种结果：成功切换、能力不兼容、状态未知与流式已开始</figcaption></figure>
-<p>故障转移有四种结局，每种的处理不一样。</p>
+<p>故障转移的结局由两个正交的维度决定：响应是否已经开始下发，以及调用状态是否确定、能否安全切换。只按「四种结局」列会漏掉交叉的组合。</p>
 <p>成功切换：备选模型满足全部能力要求，输出正常返回。这是最好的一种，也是最容易被忽略的一种——<strong>切换之后要记录实际使用的模型和切换原因</strong>，否则成本归因和效果分析都错。</p>
 <p>能力不兼容：原模型支持工具调用，备选不支持。这时不能切。返回一个明确的「无可用替代」，让上层决定是改写任务还是降级处理——而不是切过去拿到一个没有工具调用的回答。</p>
 <p>状态未知：原调用超时且状态不明。此时既不能盲目重试原模型，也不能确定切到备选没有重复扣费。这是最需要谨慎的一种，通常的做法是挂起等厂商侧的查询结果。</p>
 <p>流式已开始：已经往客户端发了内容，这时切换模型会造成内容重复和上下文断裂。<strong>流式响应一旦开始就不能透明切换</strong>，只能终止并报错。</p>
+<p>未切换即失败：备选里没有满足能力要求的模型，或者错误属于不可重试类（认证失败、参数非法），原样返回错误，不进入故障转移。这一类不在上面四种之内，但每次调用都要先判定它。</p>
 
 <h3 id="sd-80-6-4-切换要保能力">6.4 切换要保能力</h3>
 
@@ -514,7 +517,7 @@
   <tbody>
       <tr><td>租户</td><td>RPM、TPM（容量口径，保护厂商配额）</td></tr>
       <tr><td>应用</td><td>并发数、请求频率</td></tr>
-      <tr><td>Agent</td><td>单次调用的 token 与成本封顶</td></tr>
+      <tr><td>Agent</td><td>单次调用的 token 上限与成本封顶</td></tr>
       <tr><td>模型</td><td>厂商侧的 RPM、TPM 上限</td></tr>
       <tr><td>密钥</td><td>请求频率、有效期</td></tr>
   </tbody>
@@ -523,7 +526,8 @@
 <p>Redis 做分布式计数，键按维度分开：</p>
 <pre><code>llm:rate:{tenant_id}:rpm
 llm:rate:{tenant_id}:tpm
-llm:quota:{tenant_id}:daily</code></pre>
+llm:budget:{task_id}:reserved</code></pre>
+<p>预占额度由接入网关写入，本层只读它做单次校验，不自己维护租户日配额。</p>
 <p>RPM 和 TPM 必须分开算。一个请求带两千 token 和一个带二十 token 的，次数一样但消耗差一百倍，只按次数限流就等于让带长上下文的调用无上限地占用厂商配额。</p>
 
 <h3 id="sd-80-7-3-token-预算的三级">7.3 Token 预算的三级</h3>
@@ -537,7 +541,8 @@ llm:quota:{tenant_id}:daily</code></pre>
   },
   "cost_budget": 0.5
 }</code></pre>
-<p>三级分别是：租户配额（上一节的日/月 token 配额）、任务预算（本节的 <code>token_budget</code> 与 <code>cost_budget</code>）、单次封顶（请求里的 <code>max_cost</code>）。前两级由接入网关预占下发，本层只校验第三级并做结算。</p>
+<p>三级分别是：租户配额（接入网关下发的日/月费用与 token 额度，本节的 RPM/TPM 是容量口径，是另一把尺子）、任务预算（本节的 <code>token_budget</code> 与 <code>cost_budget</code>）、单次封顶（请求里的 <code>max_cost</code>）。前两级由接入网关预占下发，本层只校验第三级并做结算。</p>
+<p>单次封顶有两把尺子：<code>max_input_tokens</code> 管 token 规模，<code>max_cost</code> 管金额，任一超限即拒绝。</p>
 <p><strong>预检不等于预留。</strong> 预检是「算一下够不够」，预留是「先把额度占住」——并发请求会一起通过预检然后一起超发。任务级预算在入口侧做原子预占，本层按预占额度校验单次调用；预占与结算必须成对出现，没结算的预占要有过期回收。</p>
 <p>执行后按厂商返回的用量结算。<strong>预估值只是预估值，结算必须以厂商返回的 usage 为准。</strong> 有的厂商对缓存命中、推理 token 有独立计费项，估算时没算进去，结算时才发现超了。</p>
 <p>预算不足有五种处理，从硬到软：直接拒绝、压缩上下文、调低输出上限、换更便宜的模型、把「预算不足」这个信号返回给上层由它决定。</p>
@@ -556,7 +561,7 @@ llm:quota:{tenant_id}:daily</code></pre>
 <figure class="sd-figure"><img src="/images/system-design/agent-os-llm-gateway-cost.svg" alt="成本归因与调用观测：标识在入口打上，记录字段决定能回答哪些问题" loading="lazy"><figcaption>成本归因与调用观测：标识在入口打上，记录字段决定能回答哪些问题</figcaption></figure>
 <pre><code>成本 = 输入 token × 输入单价 / 1e6 + 输出 token × 输出单价 / 1e6</code></pre>
 <p>有缓存 token、图片、音频等独立计费项的，公式要扩展。</p>
-<p>每次调用记录一组最小字段：请求标识、租户、Agent、任务、供应商、模型、输入输出 token、总 token、成本、延迟、状态。<strong>没有任务标识，就归因不到任务；没有 Agent 标识，就归因不到 Agent。</strong> 这两个字段要在入口就打上，不要等事后从日志里猜。</p>
+<p>每次调用记录一组最小字段：请求标识、会话标识、租户、Agent、任务、供应商、模型、输入输出 token、总 token、成本、延迟、状态。<strong>没有任务标识，就归因不到任务；没有 Agent 标识，就归因不到 Agent。</strong> 这两个字段要在入口就打上，不要等事后从日志里猜。</p>
 <p>有了这些字段才能回答四类问题：哪个租户花钱最多、哪个 Agent 成本最高、哪类任务的单次成本最贵、模型换了之后省了多少钱。</p>
 
 <h3 id="sd-80-8-2-两类指标要分开">8.2 两类指标要分开</h3>
@@ -584,7 +589,7 @@ llm:quota:{tenant_id}:daily</code></pre>
   │     ├── Provider Request
   │     └── Response Normalization
   └── Tool Invocation</code></pre>
-<p>记录属性：trace 标识、请求标识、任务标识、Agent 标识、租户、供应商、实际模型、路由策略、切换次数、输入输出 token、延迟、成本、状态。</p>
+<p>记录属性：trace 标识、请求标识、任务标识、会话标识、Agent 标识、租户、供应商、实际模型、路由策略、切换次数、输入输出 token、延迟、成本、状态。</p>
 <p><strong>完整的提示词与模型输出不要直接写进普通 trace 属性。</strong> 内容要走独立的数据留存与脱敏策略。trace 属性会进索引、会跨系统传、保留周期通常比业务数据长得多。</p>
 
 <h3 id="sd-80-8-4-关键指标">8.4 关键指标</h3>
@@ -592,7 +597,7 @@ llm:quota:{tenant_id}:daily</code></pre>
 <p>可用性：请求成功率、供应商可用率、超时率、熔断次数、故障转移触发次数。</p>
 <p>性能：P50/P95/P99、首 token 延迟、每秒 token 数、并发请求数、排队等待时间。</p>
 <p>成本：输入输出 token、单次请求成本、单 Agent 成本、单租户成本、缓存命中率。</p>
-<p>质量：由评估服务产出，网关只提供调用事实作为输入——模型任务成功率、结构化输出合规率、工具调用成功率、JSON 校验通过率、切换前后的质量对比。</p>
+<p>质量：分两类。形式合规指标——结构化输出合规率、JSON 校验通过率、工具调用成功率——网关自己能算，它手里就有响应和工具调用，直接归到基础调用指标里；语义质量指标——回答准确率、任务完成率、推理质量——由评估服务产出，网关只提供调用事实作为输入，包括切换前后的质量对比。</p>
 <p>首 token 延迟和总延迟要分开看。一个模型总时长短但首 token 慢，用户体感比一个首 token 快、总时长长的更差——因为对话里等待第一句的时间才是人感知的等待。</p>
 
 <h2 id="sd-80-9-九-高可用与部署">九、高可用与部署</h2>
@@ -606,7 +611,7 @@ llm:quota:{tenant_id}:daily</code></pre>
 
 <p>流式调用比普通请求多出一堆问题：SSE 连接管理、客户端断开时取消上游请求、上游连接超时与整体请求超时分开算、流式响应的背压、流式过程中异常的错误事件格式。</p>
 <p>上游连接超时和整体请求超时必须分开。整体超时按请求里的 timeout 字段走，默认六十秒；上游连接超时可以再短，比如一秒——一个请求可能在整体时限内连了三次上游，每次都快速失败。</p>
-<p><strong>客户端断开要主动取消上游。</strong> 不取消的话，用户已经关掉页面了，厂商那边还在生成，token 在烧，账单在涨，而这次调用的结果没人要。</p>
+<p><strong>客户端断开先挂起上游，再取消上游。</strong> 给重连留一段窗口（比如几十秒），窗口内客户端带游标回来就续传；超过窗口仍没回来再取消上游。不取消的话，用户已经关掉页面了，厂商那边还在生成，token 在烧，账单在涨，而这次调用的结果没人要。</p>
 
 <h3 id="sd-80-9-3-多租户隔离">9.3 多租户隔离</h3>
 
@@ -628,8 +633,8 @@ llm:quota:{tenant_id}:daily</code></pre>
       <tr><td>Report Agent</td><td>生成故障报告</td><td>structured_output</td></tr>
   </tbody>
 </table>
-<p>十步执行过程：Main Agent 用 <code>routing_policy=quality_first</code> 发起请求 → 网关识别为复杂推理任务，硬过滤掉不具推理能力与超预算的模型 → 路由按质量、延迟、成本、健康打分 → 适配器转换并执行 → 主模型超时就重试或故障转移 → Log 与 Metrics 并行发起各自请求 → RCA 用高质量模型做多源证据关联 → Report 用低成本模型出结构化报告 → 网关记录所有调用的 token、成本与 trace → 评估服务评估 RCA 质量并反馈到路由策略优化。</p>
-<p>这十步里最容易出错的是第九步和第十步之间的反馈闭环。评估结果要能真的改变路由策略——比如某个模型在 RCA 任务上的质量分连续两次低于阈值，自动把它从 RCA 的候选集里摘掉。这个闭环不通，路由策略就只能靠人工定期调。</p>
+<p>十步执行过程：Main Agent 用 <code>routing_policy=quality_first</code> 发起请求并声明需要 reasoning 能力 → 网关按声明的能力需求硬过滤掉不具推理能力与超预算的模型 → 路由按质量、延迟、成本、健康打分 → 适配器转换并执行 → 主模型超时就重试或故障转移 → Log 与 Metrics 并行发起各自请求 → RCA 用高质量模型做多源证据关联 → Report 用低成本模型出结构化报告 → 网关记录所有调用的 token、成本与 trace → 评估服务评估 RCA 质量并反馈到路由策略优化。</p>
+<p>这十步里最容易出错的是第九步和第十步之间的反馈闭环。评估结果要能真的改变路由策略——比如某个模型在 RCA 任务上的质量分连续两次低于阈值，先生成一条下线建议，走离线回归与发布门禁后再从 RCA 的候选集里摘掉，并保留可回滚的入口。在线评估只能提建议，不能直接改生产路由；否则评估口径一偏，候选集就被悄悄改掉了。</p>
 
 <h2 id="sd-80-11-十一-接口-数据模型与选型">十一、接口、数据模型与选型</h2>
 
@@ -706,10 +711,10 @@ llm:quota:{tenant_id}:daily</code></pre>
 
 <h2 id="sd-80-12-小结">小结</h2>
 
-<p>模型网关的完整链路是：解析 → 认证 → 策略匹配 → 限流配额 → 预算预检 → 路由 → 适配执行 → 响应归一 → 用量结算 → 记账。十步各有各的失败语义，不能笼统地归成「调用失败」。</p>
+<p>模型网关的完整链路是：解析 → 取租户上下文 → 策略匹配 → 限流配额 → 预算预检 → 路由 → 适配执行 → 响应归一 → 用量结算 → 记账。十步各有各的失败语义，不能笼统地归成「调用失败」。</p>
 <p>十五条原则压住这一层：统一协议，厂商特有能力放进 provider_metadata 保留，能力标签用封闭词表，静态配置与动态健康分开两张表，硬过滤在打分之前，上下文约束的是输入加输出，错误分类要区分限流的具体原因，状态未知的调用不盲目重试，熔断按供应商与模型的组合隔离，流式开始后不透明切换，切换要逐项验证能力等价，RPM 与 TPM 分开限流，预算三级各管各的，选模型的策略是平台配置，成本归因字段在入口就打上。</p>
 <p>最后一条是这一层最容易省的。模型调用是 Agent OS 里唯一按量计费的环节，没有任务与 Agent 标识的成本数据，账单只能拆到项目，拆不到任务也拆不到 Agent——换模型、剪提示词、调预算全都只能凭感觉。归因字段要在入口就打上，事后补是补不回来的。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-80-1-一-模型网关的定位">一、模型网关的定位</a><a class="reading-toc-link level-3" href="#sd-80-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-80-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-80-1-3-一次调用的链路">1.3 一次调用的链路</a><a class="reading-toc-link level-3" href="#sd-80-1-4-十五条原则">1.4 十五条原则</a><a class="reading-toc-link level-2" href="#sd-80-2-二-统一模型接入层">二、统一模型接入层</a><a class="reading-toc-link level-3" href="#sd-80-2-1-统一请求模型">2.1 统一请求模型</a><a class="reading-toc-link level-3" href="#sd-80-2-2-统一响应模型">2.2 统一响应模型</a><a class="reading-toc-link level-3" href="#sd-80-2-3-流式事件">2.3 流式事件</a><a class="reading-toc-link level-3" href="#sd-80-2-4-统一协议的边界">2.4 统一协议的边界</a><a class="reading-toc-link level-2" href="#sd-80-3-三-模型注册中心">三、模型注册中心</a><a class="reading-toc-link level-3" href="#sd-80-3-1-元数据">3.1 元数据</a><a class="reading-toc-link level-3" href="#sd-80-3-2-静态配置与动态健康要分开">3.2 静态配置与动态健康要分开</a><a class="reading-toc-link level-3" href="#sd-80-3-3-注册表要能表达降级关系">3.3 注册表要能表达降级关系</a><a class="reading-toc-link level-2" href="#sd-80-4-四-路由决策">四、路由决策</a><a class="reading-toc-link level-3" href="#sd-80-4-1-决策链路">4.1 决策链路</a><a class="reading-toc-link level-3" href="#sd-80-4-2-硬过滤的六个条件">4.2 硬过滤的六个条件</a><a class="reading-toc-link level-3" href="#sd-80-4-3-打分">4.3 打分</a><a class="reading-toc-link level-3" href="#sd-80-4-4-六类路由策略">4.4 六类路由策略</a><a class="reading-toc-link level-3" href="#sd-80-4-5-路由以任务为单位-不以-agent-为单位">4.5 路由以任务为单位，不以 Agent 为单位</a><a class="reading-toc-link level-2" href="#sd-80-5-五-适配层">五、适配层</a><a class="reading-toc-link level-3" href="#sd-80-5-1-适配器接口">5.1 适配器接口</a><a class="reading-toc-link level-3" href="#sd-80-5-2-错误标准化">5.2 错误标准化</a><a class="reading-toc-link level-2" href="#sd-80-6-六-调用执行器">六、调用执行器</a><a class="reading-toc-link level-3" href="#sd-80-6-1-重试的判定">6.1 重试的判定</a><a class="reading-toc-link level-3" href="#sd-80-6-2-熔断">6.2 熔断</a><a class="reading-toc-link level-3" href="#sd-80-6-3-故障转移">6.3 故障转移</a><a class="reading-toc-link level-3" href="#sd-80-6-4-切换要保能力">6.4 切换要保能力</a><a class="reading-toc-link level-2" href="#sd-80-7-七-治理层">七、治理层</a><a class="reading-toc-link level-3" href="#sd-80-7-1-认证与授权">7.1 认证与授权</a><a class="reading-toc-link level-3" href="#sd-80-7-2-限流与配额">7.2 限流与配额</a><a class="reading-toc-link level-3" href="#sd-80-7-3-token-预算的三级">7.3 Token 预算的三级</a><a class="reading-toc-link level-3" href="#sd-80-7-4-数据安全">7.4 数据安全</a><a class="reading-toc-link level-2" href="#sd-80-8-八-成本归因与观测">八、成本归因与观测</a><a class="reading-toc-link level-3" href="#sd-80-8-1-成本公式与口径">8.1 成本公式与口径</a><a class="reading-toc-link level-3" href="#sd-80-8-2-两类指标要分开">8.2 两类指标要分开</a><a class="reading-toc-link level-3" href="#sd-80-8-3-链路属性">8.3 链路属性</a><a class="reading-toc-link level-3" href="#sd-80-8-4-关键指标">8.4 关键指标</a><a class="reading-toc-link level-2" href="#sd-80-9-九-高可用与部署">九、高可用与部署</a><a class="reading-toc-link level-3" href="#sd-80-9-1-无状态多实例">9.1 无状态多实例</a><a class="reading-toc-link level-3" href="#sd-80-9-2-流式的特殊处理">9.2 流式的特殊处理</a><a class="reading-toc-link level-3" href="#sd-80-9-3-多租户隔离">9.3 多租户隔离</a><a class="reading-toc-link level-2" href="#sd-80-10-十-sre-场景串一遍">十、SRE 场景串一遍</a><a class="reading-toc-link level-2" href="#sd-80-11-十一-接口-数据模型与选型">十一、接口、数据模型与选型</a><a class="reading-toc-link level-3" href="#sd-80-11-1-接口">11.1 接口</a><a class="reading-toc-link level-3" href="#sd-80-11-2-数据表">11.2 数据表</a><a class="reading-toc-link level-3" href="#sd-80-11-3-技术选型">11.3 技术选型</a><a class="reading-toc-link level-3" href="#sd-80-11-4-自研还是用现成的">11.4 自研还是用现成的</a><a class="reading-toc-link level-2" href="#sd-80-12-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-80-1-一-模型网关的定位">一、模型网关的定位</a><a class="reading-toc-link level-3" href="#sd-80-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-80-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-80-1-3-一次调用的链路">1.3 一次调用的链路</a><a class="reading-toc-link level-3" href="#sd-80-1-4-十五条原则">1.4 十五条原则</a><a class="reading-toc-link level-2" href="#sd-80-2-二-统一模型接入层">二、统一模型接入层</a><a class="reading-toc-link level-3" href="#sd-80-2-1-统一请求模型">2.1 统一请求模型</a><a class="reading-toc-link level-3" href="#sd-80-2-2-统一响应模型">2.2 统一响应模型</a><a class="reading-toc-link level-3" href="#sd-80-2-3-流式事件">2.3 流式事件</a><a class="reading-toc-link level-3" href="#sd-80-2-4-统一协议的边界">2.4 统一协议的边界</a><a class="reading-toc-link level-2" href="#sd-80-3-三-模型注册中心">三、模型注册中心</a><a class="reading-toc-link level-3" href="#sd-80-3-1-元数据">3.1 元数据</a><a class="reading-toc-link level-3" href="#sd-80-3-2-静态配置与动态健康要分开">3.2 静态配置与动态健康要分开</a><a class="reading-toc-link level-3" href="#sd-80-3-3-注册表要能表达降级关系">3.3 注册表要能表达降级关系</a><a class="reading-toc-link level-2" href="#sd-80-4-四-路由决策">四、路由决策</a><a class="reading-toc-link level-3" href="#sd-80-4-1-决策链路">4.1 决策链路</a><a class="reading-toc-link level-3" href="#sd-80-4-2-硬过滤的六个条件">4.2 硬过滤的六个条件</a><a class="reading-toc-link level-3" href="#sd-80-4-3-打分">4.3 打分</a><a class="reading-toc-link level-3" href="#sd-80-4-4-五类路由策略">4.4 五类路由策略</a><a class="reading-toc-link level-3" href="#sd-80-4-5-路由以任务为单位-不以-agent-为单位">4.5 路由以任务为单位，不以 Agent 为单位</a><a class="reading-toc-link level-2" href="#sd-80-5-五-适配层">五、适配层</a><a class="reading-toc-link level-3" href="#sd-80-5-1-适配器接口">5.1 适配器接口</a><a class="reading-toc-link level-3" href="#sd-80-5-2-错误标准化">5.2 错误标准化</a><a class="reading-toc-link level-2" href="#sd-80-6-六-调用执行器">六、调用执行器</a><a class="reading-toc-link level-3" href="#sd-80-6-1-重试的判定">6.1 重试的判定</a><a class="reading-toc-link level-3" href="#sd-80-6-2-熔断">6.2 熔断</a><a class="reading-toc-link level-3" href="#sd-80-6-3-故障转移">6.3 故障转移</a><a class="reading-toc-link level-3" href="#sd-80-6-4-切换要保能力">6.4 切换要保能力</a><a class="reading-toc-link level-2" href="#sd-80-7-七-治理层">七、治理层</a><a class="reading-toc-link level-3" href="#sd-80-7-1-认证与授权">7.1 认证与授权</a><a class="reading-toc-link level-3" href="#sd-80-7-2-限流与配额">7.2 限流与配额</a><a class="reading-toc-link level-3" href="#sd-80-7-3-token-预算的三级">7.3 Token 预算的三级</a><a class="reading-toc-link level-3" href="#sd-80-7-4-数据安全">7.4 数据安全</a><a class="reading-toc-link level-2" href="#sd-80-8-八-成本归因与观测">八、成本归因与观测</a><a class="reading-toc-link level-3" href="#sd-80-8-1-成本公式与口径">8.1 成本公式与口径</a><a class="reading-toc-link level-3" href="#sd-80-8-2-两类指标要分开">8.2 两类指标要分开</a><a class="reading-toc-link level-3" href="#sd-80-8-3-链路属性">8.3 链路属性</a><a class="reading-toc-link level-3" href="#sd-80-8-4-关键指标">8.4 关键指标</a><a class="reading-toc-link level-2" href="#sd-80-9-九-高可用与部署">九、高可用与部署</a><a class="reading-toc-link level-3" href="#sd-80-9-1-无状态多实例">9.1 无状态多实例</a><a class="reading-toc-link level-3" href="#sd-80-9-2-流式的特殊处理">9.2 流式的特殊处理</a><a class="reading-toc-link level-3" href="#sd-80-9-3-多租户隔离">9.3 多租户隔离</a><a class="reading-toc-link level-2" href="#sd-80-10-十-sre-场景串一遍">十、SRE 场景串一遍</a><a class="reading-toc-link level-2" href="#sd-80-11-十一-接口-数据模型与选型">十一、接口、数据模型与选型</a><a class="reading-toc-link level-3" href="#sd-80-11-1-接口">11.1 接口</a><a class="reading-toc-link level-3" href="#sd-80-11-2-数据表">11.2 数据表</a><a class="reading-toc-link level-3" href="#sd-80-11-3-技术选型">11.3 技术选型</a><a class="reading-toc-link level-3" href="#sd-80-11-4-自研还是用现成的">11.4 自研还是用现成的</a><a class="reading-toc-link level-2" href="#sd-80-12-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-79-agent-gateway/"><small>← 上一篇</small><span>Agent 的接入网关</span></a></div><div><a href="/2026/12/30/system-design-81-agent-security/"><small>下一篇 →</small><span>Agent 的安全治理</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
   </article>
