@@ -1,0 +1,865 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>AI 时代的 Agent OS 设计 77 · Agent 的沙箱运行时 | 软件系统设计手记</title>
+  <meta name="description" content="沙箱运行时怎么搭：运行形态与生命周期、环境模板与版本、执行引擎、隔离技术选型、多级配额与预热池、会话与工作区、文件与产物、执行治理、异常与恢复、成本归因，每节给出验收口径。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="AI 时代的 Agent OS 设计 77 · Agent 的沙箱运行时">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-77-agent-sandbox/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="沙箱运行时怎么搭：运行形态与生命周期、环境模板与版本、执行引擎、隔离技术选型、多级配额与预热池、会话与工作区、文件与产物、执行治理、异常与恢复、成本归因，每节给出验收口径。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-77-agent-sandbox/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <script src="/js/portal.js?v=8" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">AI 时代的 Agent OS 设计 77 ·</span>
+      <h1 class="post-title" itemprop="name headline">Agent 的沙箱运行时</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>设想一个 Code Agent 产品。上线前是这么测的：本地开发机上跑一遍脚本，看着没问题就发出去。</p>
+  <p>上线第一天，某个租户的任务生成了一段带死循环的代码。Agent Runtime 把它当普通工具调用直接在服务进程里跑了——那个进程的内存被吃满，CPU 被打满，同进程里其他租户的任务全部卡住。运维紧急扩容了六台机器，问题暂时压住，但根因没动：这段代码是模型生成的，没人知道它会不会无限循环。</p>
+  <p>第二个问题是环境。任务要装 pandas、生成 Excel、写图表，依赖装一次要三分钟。用户看到的是「Agent 想了三分钟才回一句话」。有人提议把依赖都装进镜像——镜像做出来是四十个 G，每个环境的启动都要拉这一份，冷启动更慢了。</p>
+  <p>第三个问题是收尾。任务跑完，生成的报告文件在执行环境的临时目录里。环境一销毁，报告没了。用户等了两分钟，看到的是一句「已生成 report.xlsx」，点下去是 404。</p>
+  <p>这三件事指向同一个东西：模型生成的代码需要一个受控的执行空间——隔离到跑不垮别人，快到不用等，产物丢不掉。沙箱运行时就干这三件事。</p>
+</blockquote>
+<hr>
+
+<h2 id="sd-77-1-一-沙箱运行时的全景">一、沙箱运行时的全景</h2>
+
+<h3 id="sd-77-1-1-它管什么-不管什么">1.1 它管什么，不管什么</h3>
+
+<p>沙箱是 Agent OS 的隔离执行基础设施。它提供独立、受控、可回收的执行环境，让 Agent 有能力跑代码、读写文件、调用外部工具，同时把执行过程限制在明确的资源与权限边界内。</p>
+<p>先把三层的分工划清楚。划不清的典型症状是：沙箱里写着任务重试逻辑，或者工具框架里在算文件路径。</p>
+<table>
+  <thead>
+    <tr><th scope="col">部件</th><th scope="col">决定什么</th><th scope="col">不管什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>工具扩展层</td><td>有哪些能力可调、怎么找到、怎么调</td><td>代码在哪跑、能碰什么</td></tr>
+      <tr><td>任务执行运行时</td><td>任务什么状态、排队、失败怎么恢复</td><td>这段代码在什么环境里跑</td></tr>
+      <tr><td>沙箱运行时</td><td>代码在哪跑、隔离多严、跑多久、留下什么</td><td>任务该不该重试、该不该换模型</td></tr>
+  </tbody>
+</table>
+<p>一条边界贯穿全文：<strong>沙箱管执行空间，不管业务决策。</strong> 沙箱决定「这次执行用哪个环境、给多少资源、允许访问什么、产物存哪」，它不决定「这段代码要不要跑」「失败了要不要改」。后者是推理引擎和运行时的事。</p>
+
+<h3 id="sd-77-1-2-分层结构">1.2 分层结构</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-layers.svg" alt="沙箱运行时的分层：调用方、沙箱网关与控制器、隔离运行环境、产物与日志存储四段结构" loading="lazy"><figcaption>沙箱运行时的分层：调用方、沙箱网关与控制器、隔离运行环境、产物与日志存储四段结构</figcaption></figure>
+<p>自上而下四段。</p>
+<p>最上面是调用方：Code Agent、Data Agent、Report Agent，以及工具框架。它们提出「跑这段代码、给它这几个文件、产出这几个文件」，不碰底层。</p>
+<p>第二段是沙箱网关与控制器。网关做统一接入、身份识别与请求校验；控制器管沙箱实例的完整生命周期，展开成五个模块：生命周期管理管创建与销毁，调度器管把实例分配到哪个节点，资源管理管配额的分配与用量统计，会话管理管多轮复用，策略管理管权限与策略边界——配额额度由资源管理分下来，具体上限由策略给定。</p>
+<p>第三段是隔离运行环境。Runtime 之下是各类语言环境，每种语言有自己的工作区。再往下是产物与日志存储这一层底座。</p>
+<p>横切每一段的是观测：执行日志、指标与链路追踪。</p>
+
+<h3 id="sd-77-1-3-一次执行的链路">1.3 一次执行的链路</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-execution.svg" alt="沙箱的一次执行链路：校验、策略、配额、准备、执行、收集、留存、回收八步" loading="lazy"><figcaption>沙箱的一次执行链路：校验、策略、配额、准备、执行、收集、留存、回收八步</figcaption></figure>
+<p>链路八步：请求校验 → 策略检查 → 资源配额检查 → 环境准备 → 任务执行 → 结果收集 → 产物留存 → 实例回收或归还会话。</p>
+<p>每一步的失败语义不同。策略检查失败是「这个操作不被允许」，配额检查失败是「这个租户用超了」，环境准备失败是「平台暂时没有可用节点」，执行失败是「这段代码自己报错了」。前两种是平台拒绝，第三种是平台故障、由沙箱自己重试或换节点，第四种要原样回给上层——因为代码出错是 Agent 该修的事，不是平台该重试的事。</p>
+
+<h3 id="sd-77-1-4-八条原则">1.4 八条原则</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">原则</th><th scope="col">含义</th><th scope="col">不这么做会怎样</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>执行环境按需分配</td><td>不为每个任务常驻一个环境</td><td>机器全被空环境占着</td></tr>
+      <tr><td>隔离等级按代码来源定</td><td>自研脚本与模型生成的代码不同档</td><td>所有任务都上最重的隔离，延迟无法接受</td></tr>
+      <tr><td>沙箱不管业务重试</td><td>沙箱只报执行事实</td><td>沙箱里的重试绕过了运行时的幂等与配额</td></tr>
+      <tr><td>状态唯一在元数据库</td><td>工作区内容不作为状态来源</td><td>状态与实际文件对不上</td></tr>
+      <tr><td>产物先留存再回收</td><td>销毁前完成上传与校验</td><td>用户拿到一个 404 的下载链接</td></tr>
+      <tr><td>网络默认关闭</td><td>外部访问走受控出口</td><td>模型生成的代码直接连到内网</td></tr>
+      <tr><td>回收有两道期限</td><td>空闲超时与最大生命周期各管一件事</td><td>卡死的任务永久占着资源</td></tr>
+      <tr><td>配额取最紧的那一级</td><td>多级配额取交集而不是各算各的</td><td>租户配额合规，单任务仍然超限</td></tr>
+  </tbody>
+</table>
+<p>前三条最容易被忽略。沙箱一旦被写成「顺便也管一下业务」，它就变成了第二个运行时，两边的重试逻辑互相叠加，故障时谁都说不清是沙箱重试了还是运行时重试了。</p>
+
+<h2 id="sd-77-2-二-运行形态与生命周期">二、运行形态与生命周期</h2>
+
+<h3 id="sd-77-2-1-四种运行形态">2.1 四种运行形态</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">形态</th><th scope="col">存活范围</th><th scope="col">用在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>临时沙箱</td><td>任务结束即销毁</td><td>单次脚本执行</td></tr>
+      <tr><td>会话沙箱</td><td>会话期间持续存在</td><td>多轮改代码、跑测试</td></tr>
+      <tr><td>常驻沙箱</td><td>长期保留工作区</td><td>长周期开发任务</td></tr>
+      <tr><td>预热池</td><td>提前备好待分配</td><td>低延迟高并发调用</td></tr>
+  </tbody>
+</table>
+<p>推荐组合是会话沙箱加预热池：会话沙箱管多轮复用避免反复初始化，预热池管首次分配的延迟。</p>
+<p>四者不是同一维度上的选择。临时、会话、常驻讲的是<strong>存活多久</strong>，预热池讲的是<strong>什么时候准备好</strong>。一个会话沙箱同样可以是预热池里取出来的实例。</p>
+
+<h3 id="sd-77-2-2-生命周期状态机">2.2 生命周期状态机</h3>
+
+<pre><code>        CREATED
+           │
+      PROVISIONING
+           │
+         READY ◄─────────────┐
+           │                 │ 会话复用
+        RUNNING               │
+           │                 │
+    ┌──────┴──────┐          │
+    │             │          │
+ COMPLETED    FAILED ────────┘
+    │             │
+    │             │
+    └──────┬──────┘
+           │
+      TERMINATING
+           │
+      TERMINATED</code></pre>
+<p>八个状态：CREATED 是记录已建、PROVISIONING 是环境准备中、READY 是待执行、RUNNING 是执行中、COMPLETED 与 FAILED 是单次执行的终态、TERMINATING 是清理中、TERMINATED 是已销毁。</p>
+<p><strong>会话沙箱在一次执行结束后回到 READY 而不是 TERMINATING</strong>，这是会话沙箱与临时沙箱的分岔点；常驻沙箱在这一点上与会话沙箱一致，差别只在它不设空闲超时、工作区长期保留。</p>
+<p>COMPLETED 与 FAILED 是单次执行的终态，不是整个沙箱的终态。会话沙箱到这里回到 READY 等下一轮，临时沙箱到这里才进入 TERMINATING。</p>
+<p>FAILED 与 TERMINATED 要分开看。FAILED 是一次执行失败，环境本身可能还是好的——会话沙箱这时回到 READY 等下一轮；TERMINATED 是环境不可用了，要重新分配。</p>
+
+<h3 id="sd-77-2-3-两道回收期限">2.3 两道回收期限</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">期限</th><th scope="col">含义</th><th scope="col">解决什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>空闲超时</td><td>距上次执行超过 N 分钟</td><td>Agent 思考久了、对话停了</td></tr>
+      <tr><td>最大生命周期</td><td>从创建起超过 N 分钟</td><td>任务卡死、Agent 异常退出</td></tr>
+  </tbody>
+</table>
+<p>两道期限缺一不可。只有空闲超时，Agent 一直快速提交小任务就能无限续命；只有最大生命周期，长任务的会话会被腰斩。</p>
+<p>每个沙箱都要配 TTL。Agent 异常退出时没有人来销毁它，TTL 是最后的兜底。</p>
+
+<h3 id="sd-77-2-4-重启后的状态恢复">2.4 重启后的状态恢复</h3>
+
+<p>控制器重启后，要从元数据库恢复实例的真实状态，而不是从内存里的缓存恢复。缓存是加速用的，缓存里的实例如果进程已经不存在了，就是一个僵尸。</p>
+<p><strong>判断实例是否还活着要问执行节点，不能只看数据库。</strong> 数据库说 READY，节点上那个 Pod 早就被驱逐了，照着数据库重建就是把一个坏实例当成好的。</p>
+
+<h2 id="sd-77-3-三-环境注册中心">三、环境注册中心</h2>
+
+<h3 id="sd-77-3-1-环境模板">3.1 环境模板</h3>
+
+<pre><code class="language-yaml">environment:
+  id: python-data
+  version: "1.0"
+  runtime: python
+  image: python-data:1.0
+  resources:
+    cpu: 2
+    memory_mb: 2048
+    disk_mb: 10240
+  timeout_seconds: 300
+  packages:
+    - pandas
+    - numpy
+    - matplotlib
+    - openpyxl</code></pre>
+<p>环境模板是「这类任务需要什么」的声明，不是「怎么装出来」的过程。</p>
+<p><strong>镜像应该尽量小，依赖在实例启动时按需装。</strong> 把所有依赖烤进镜像有两个坏处：镜像大到拉取慢，冷启动反而更慢；一个依赖升级要重推几十个 G 的镜像。折中做法是把最常用的几个依赖做进基础镜像，其余在启动时从内部镜像源装——启动阶段并发装，几十秒能好，比拉一个大镜像快。</p>
+
+<h3 id="sd-77-3-2-环境类型">3.2 环境类型</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">环境</th><th scope="col">环境标识</th><th scope="col">预置依赖</th><th scope="col">用在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Python 基础</td><td>python-basic</td><td>仅标准库</td><td>通用脚本</td></tr>
+      <tr><td>Python 数据</td><td>python-data</td><td>Pandas、NumPy</td><td>数据分析</td></tr>
+      <tr><td>Python 报表</td><td>python-report</td><td>Matplotlib、OpenPyXL</td><td>报表生成</td></tr>
+      <tr><td>Node.js</td><td>nodejs</td><td>Node.js、npm</td><td>JavaScript 执行</td></tr>
+      <tr><td>Go</td><td>go</td><td>Go 工具链</td><td>编译测试</td></tr>
+      <tr><td>文档</td><td>document</td><td>PDF 与 Office 处理库</td><td>文档处理</td></tr>
+  </tbody>
+</table>
+<p>类型不在多，关键是<strong>每个任务挑的那个环境刚好够用</strong>。给一个只打印字符串的任务分配带 Pandas 的镜像，是把启动延迟和内存成本都付了一遍，拿到的却用不上。</p>
+
+<h3 id="sd-77-3-3-版本绑定">3.3 版本绑定</h3>
+
+<p>环境版本要关联六样东西：基础镜像版本、语言运行时版本、第三方依赖版本、环境配置版本、资源配置、执行策略版本。</p>
+<p>固定版本是为了<strong>可复现</strong>：同一个任务半年后重跑，要能拿到当时那套依赖。依赖不锁版本，「昨天能跑今天不能跑」就成了常态，而且没法判断是代码变了还是环境漂了。</p>
+<p>版本快照要连内容摘要一起存。只记版本号不够——同一个版本号在不同时间构建出来的镜像内容可以不一样。</p>
+
+<h2 id="sd-77-4-四-执行引擎">四、执行引擎</h2>
+
+<h3 id="sd-77-4-1-统一执行请求">4.1 统一执行请求</h3>
+
+<pre><code class="language-python">class SandboxExecuteRequest(BaseModel):
+    sandbox_id: str
+    language: str
+    code: str
+    timeout_seconds: int = Field(default=30, gt=0, le=300)
+    input_files: list[str] = Field(default_factory=list)
+    task_id: Optional[str] = None
+    agent_id: Optional[str] = None</code></pre>
+<p>超时的上下界要写死在契约里。上界是防止上层传一个「跑一小时」的请求把资源占死；下界是防止零和负值这种明显错误的请求进来。300 秒是单次执行的默认上限，需要更长的任务要走后台作业型沙箱，那属于另一类资源，不受这条契约约束。</p>
+
+<h3 id="sd-77-4-2-统一执行结果">4.2 统一执行结果</h3>
+
+<pre><code class="language-python">class SandboxExecuteResult(BaseModel):
+    execution_id: str
+    sandbox_id: str
+    status: str
+    exit_code: Optional[int] = None
+    stdout: str = ""
+    stderr: str = ""
+    duration_ms: int = 0
+    artifacts: list[str] = Field(default_factory=list)</code></pre>
+<p>结果里同时给退出码、标准输出与错误输出，三者各有用途：退出码给程序判断成功与否，标准输出是结果，错误输出是诊断线索。<strong>只回退出码，Agent 就没法修自己的代码</strong>——它需要看到具体哪一行报了什么错。</p>
+
+<h3 id="sd-77-4-3-三种交付方式">4.3 三种交付方式</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方式</th><th scope="col">用在哪</th><th scope="col">上层怎么拿结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>同步</td><td>短任务</td><td>阻塞等返回</td></tr>
+      <tr><td>异步</td><td>长任务</td><td>拿 execution_id 轮询或订阅</td></tr>
+      <tr><td>流式</td><td>需要实时日志</td><td>SSE 事件流</td></tr>
+  </tbody>
+</table>
+<p>异步执行返回 execution_id，上层通过查询接口或事件订阅获取结果。执行记录必须持久化——<strong>异步任务的进程重启后，结果不能丢</strong>。</p>
+
+<h3 id="sd-77-4-4-执行是天然不幂等的">4.4 执行是天然不幂等的</h3>
+
+<p>一段代码跑一次产生一次副作用。执行接口被重试调用两次，就是跑了两遍。</p>
+<p>所以每次执行都要有独立的 execution_id，标识「这是第几次尝试」，而不是拿 sandbox_id 加一个序号。重试要新建一条执行记录，不是重放旧记录。</p>
+
+<h2 id="sd-77-5-五-隔离技术选型">五、隔离技术选型</h2>
+
+<h3 id="sd-77-5-1-五档隔离">5.1 五档隔离</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-isolation.svg" alt="五档隔离技术的对比：独立进程、容器、用户态内核沙箱、MicroVM 与完整虚拟机" loading="lazy"><figcaption>五档隔离技术的对比：独立进程、容器、用户态内核沙箱、MicroVM 与完整虚拟机</figcaption></figure>
+<table>
+  <thead>
+    <tr><th scope="col">技术</th><th scope="col">隔离级别</th><th scope="col">启动开销</th><th scope="col">用在哪</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>独立进程</td><td>最低</td><td>最低</td><td>可信的内部计算</td></tr>
+      <tr><td>容器</td><td>操作系统级</td><td>低</td><td>常规任务</td></tr>
+      <tr><td>用户态内核沙箱</td><td>增强</td><td>中</td><td>不可信代码执行</td></tr>
+      <tr><td>MicroVM</td><td>虚拟机级</td><td>中</td><td>高隔离要求</td></tr>
+      <tr><td>完整虚拟机</td><td>虚拟机级</td><td>高</td><td>长期独立环境</td></tr>
+  </tbody>
+</table>
+<p>常见实现：Docker 与 Kubernetes 走容器，gVisor 走用户态内核沙箱，Firecracker 与 Kata Containers 走 MicroVM——Kata 默认基于 QEMU/KVM 的轻量虚拟机，隔离机制与 gVisor 不是一类。</p>
+
+<h3 id="sd-77-5-2-按代码来源分档">5.2 按代码来源分档</h3>
+
+<p><strong>不要把所有任务放进同一种执行环境。</strong> 一段自研的、经过代码评审的统计脚本和一段模型现写的、没经过任何人看的代码，威胁等级差着两个数量级。</p>
+<p>前者用进程甚至容器就够了，后者至少要用户态内核沙箱。按来源分档之后，整体成本能降一大截，因为高危任务本来就是少数。</p>
+<p>判断依据有三样：代码是谁写的（模型生成还是人写的）、有没有经过静态检查、能不能拿到网络。<strong>模型生成的代码默认按高危处理</strong>，哪怕它看起来很简单——看起来简单不等于没有注入，代码里可能带着从上下文里抄进来的字符串拼接。</p>
+
+<h3 id="sd-77-5-3-网络默认关闭">5.3 网络默认关闭</h3>
+
+<p>沙箱默认不给外网。Agent 要访问外部服务，通过受控的工具接口走——那条路径上有审计、有策略、有速率限制。</p>
+<p>给沙箱直接开网，等于给模型一段任意出网的代码。网络出口一旦打开，沙箱里的东西就能往外发数据，也能从外面拉东西进来。</p>
+
+<h2 id="sd-77-6-六-资源配额与调度">六、资源配额与调度</h2>
+
+<h3 id="sd-77-6-1-七个限制维度">6.1 七个限制维度</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">维度</th><th scope="col">控制什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>CPU</td><td>核数与计算配额</td></tr>
+      <tr><td>内存</td><td>最大内存</td></tr>
+      <tr><td>磁盘</td><td>工作区容量</td></tr>
+      <tr><td>执行时长</td><td>单次执行超时</td></tr>
+      <tr><td>并发</td><td>同时执行的任务数</td></tr>
+      <tr><td>输出</td><td>标准输出与文件大小</td></tr>
+      <tr><td>生命周期</td><td>沙箱最大存活时间</td></tr>
+  </tbody>
+</table>
+<p>输出大小要单独限。<strong>标准输出不限大小，一个 print 循环就能打爆日志系统</strong>，而且日志系统的写入成本远高于执行的算力成本。</p>
+
+<h3 id="sd-77-6-2-多级配额取交集">6.2 多级配额取交集</h3>
+
+<pre><code>平台总量 → 租户 → 应用 → Agent → 任务 → 沙箱</code></pre>
+<p>平台最多一千个沙箱、租户最多一百个、单个 Agent 最多十个、单任务最多用四 G 内存。</p>
+<p><strong>各级配额是取最紧的那个，不是各算各的。</strong> 租户配额说可用内存八 G，单任务配额说四 G，那这次执行就是四 G。实现上如果按「租户八 G 减掉已用」算，就会给一个任务分到八 G，撞上单任务上界。</p>
+<p>任务级配额尤其重要：租户级配额防的是「这个租户把平台占满」，任务级配额防的是「这个租户里某一个失控任务把同租户其他任务挤掉」。</p>
+
+<h3 id="sd-77-6-3-调度策略">6.3 调度策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">做法</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>FIFO</td><td>按请求顺序</td></tr>
+      <tr><td>优先级</td><td>按任务优先级</td></tr>
+      <tr><td>资源感知</td><td>挑剩余资源够的节点</td></tr>
+      <tr><td>公平调度</td><td>防止单个租户占满</td></tr>
+      <tr><td>截止期感知</td><td>优先处理临近截止的任务</td></tr>
+  </tbody>
+</table>
+<p>优先级和公平调度会冲突。<strong>只用优先级，一个高优先级的长任务能把整批节点占死，后面的低优先级任务全在排队。</strong> 做法是给单个租户设并发上限，在租户之间做公平，租户内部再按优先级排。</p>
+
+<h3 id="sd-77-6-4-预热池">6.4 预热池</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-quota.svg" alt="多级资源配额与预热池：配额逐级收窄，预热池按环境类型分池取用" loading="lazy"><figcaption>多级资源配额与预热池：配额逐级收窄，预热池按环境类型分池取用</figcaption></figure>
+<p>冷启动要初始化运行环境，这段时间对用户是实打实的等待。预热池提前备好空闲实例，请求到了直接取。</p>
+<p>按环境模板分池：基础与数据各备十个，报表备四个，Node 池备五个，Go 池备三个。池容量不足时动态创建。三档 Python 的预置依赖不同，混在一个池里，池内实例的「干净初始状态」并不等价。</p>
+<p><strong>预热实例分配给不同任务之前必须恢复成干净的初始状态。</strong> 上一个任务在工作区里写的文件、装的包、改的环境变量，不能带进下一个任务。这条不守住，预热池就变成了交叉污染源——A 任务写的临时脚本出现在 B 任务的工作区里，排查起来极其痛苦。</p>
+<p>还原不只是删文件。装过的包、设过的环境变量、跑过之后残留的进程、内存里缓存的东西，都要清。实现上最稳的做法是每个任务用独立的根文件系统或独立的工作区挂载，复位靠销毁重建而不是靠清理逻辑。</p>
+
+<h3 id="sd-77-6-5-节点选择顺序">6.5 节点选择顺序</h3>
+
+<pre><code>环境类型筛选 → 资源过滤 → 优先已有环境缓存的节点 → 按负载选节点</code></pre>
+<p>第四步排在第三步后面，但<strong>第三步的权重更高</strong>——节点上已有对应环境的缓存，省下的初始化时间往往比负载差那一点更值钱。一个已经预热好 Python 环境的节点，即使当前负载高一些，也比冷节点快。</p>
+
+<h2 id="sd-77-7-七-会话与工作区">七、会话与工作区</h2>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-sandbox-session.svg" alt="会话复用与工作区目录约定：多轮执行回到 READY，四个目录权限固定，产物先留存再回收" loading="lazy"><figcaption>会话复用与工作区目录约定：多轮执行回到 READY，四个目录权限固定，产物先留存再回收</figcaption></figure>
+
+<h3 id="sd-77-7-1-会话数据模型">7.1 会话数据模型</h3>
+
+<pre><code class="language-json">{
+  "session_id": "session_001",
+  "sandbox_id": "sandbox_001",
+  "tenant_id": "tenant_001",
+  "agent_id": "code_agent",
+  "task_id": "task_001",
+  "environment": "python-basic:1.0",
+  "status": "READY",
+  "execution_count": 4,
+  "idle_timeout_seconds": 600
+}</code></pre>
+<p>会话把沙箱、Agent 与任务绑在一起。多轮改代码、跑测试、导出产物都在同一个会话里，同一个工作区。</p>
+
+<h3 id="sd-77-7-2-同一会话默认串行">7.2 同一会话默认串行</h3>
+
+<p>两个执行同时改同一个工作区，文件状态会互相踩：一个任务在写输出，另一个任务正在读输入。</p>
+<p><strong>同一会话的并发执行默认是 1。</strong> 需要并行时，要么是不同会话，要么是明确声明了互不重叠的文件范围——后者实现起来容易出错，多数情况下不值得。</p>
+
+<h3 id="sd-77-7-3-工作区目录约定">7.3 工作区目录约定</h3>
+
+<pre><code>/workspace/
+├── input/      # 输入文件，只读
+├── code/       # Agent 写的代码
+├── output/     # 产物写出
+└── temporary/  # 临时文件，会话结束清理</code></pre>
+<p>四个目录的权限要固定：input 只读，output 可写但只有沙箱自己能写，temporary 会话结束时清空。</p>
+<p><strong>input 只读这一条经常被漏掉。</strong> 输入文件通常是用户上传的原始数据，让沙箱里的代码改它，改坏了用户就丢了原始件。Agent 要基于输入做修改，得先拷到 code 或 temporary 里。</p>
+
+<h3 id="sd-77-7-4-会话结束">7.4 会话结束</h3>
+
+<p>会话结束要做三件事：导出需要保留的产物、清空工作区、回收资源。顺序不能颠倒——先回收再导出，产物就丢了。</p>
+
+<h2 id="sd-77-8-八-文件与产物">八、文件与产物</h2>
+
+<h3 id="sd-77-8-1-产物元数据">8.1 产物元数据</h3>
+
+<pre><code class="language-json">{
+  "artifact_id": "artifact_001",
+  "sandbox_id": "sandbox_001",
+  "execution_id": "exec_001",
+  "file_name": "report.xlsx",
+  "content_type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  "size_bytes": 102400,
+  "storage_key": "tenant_001/task_001/report.xlsx"
+}</code></pre>
+<p>文件本体放对象存储，数据库只存元数据与归属关系。</p>
+<p><strong>存储键要带上租户与任务。</strong> 一个扁平的命名空间下，两个租户都生成 <code>report.xlsx</code> 就会互相覆盖，而且覆盖之后谁都查不出原来是谁的。</p>
+
+<h3 id="sd-77-8-2-产物大小与数量都要限">8.2 产物大小与数量都要限</h3>
+
+<p>单个产物的上限和单次执行的产物数量上限是两件事。一次执行能产出十个文件，每个十个 M，就是一百 M——单文件不超限也超了总额。</p>
+<p>超过限额的处理要有明确策略：直接拒绝、截断、还是只保留前 N 个。默认应该是拒绝并明确报错，而不是悄悄截断——用户拿到一个缺了一半的报告却不知道。</p>
+
+<h3 id="sd-77-8-3-销毁前完成上传">8.3 销毁前完成上传</h3>
+
+<p>产物要在实例销毁前上传并校验。<strong>先销毁再上传是最常见的丢产物原因</strong>：销毁是异步的，上传也是异步的，两个并行跑，销毁先完成，文件就没了。</p>
+<p>正确做法是：产物上传完成并校验通过之后，才让销毁流程开始。上传失败时实例不能销毁——销毁了就真的没了。</p>
+
+<h2 id="sd-77-9-九-执行治理与权限边界">九、执行治理与权限边界</h2>
+
+<h3 id="sd-77-9-1-七类策略">9.1 七类策略</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">控制什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>身份策略</td><td>谁能创建和使用沙箱</td></tr>
+      <tr><td>环境策略</td><td>允许用哪些运行环境</td></tr>
+      <tr><td>资源策略</td><td>资源与执行时间上限</td></tr>
+      <tr><td>文件策略</td><td>可访问的输入与输出范围</td></tr>
+      <tr><td>网络策略</td><td>是否允许访问外部服务</td></tr>
+      <tr><td>执行策略</td><td>允许执行的任务类型与执行能力</td></tr>
+      <tr><td>审计策略</td><td>执行记录与数据保留</td></tr>
+  </tbody>
+</table>
+<p>执行策略值得单独说。<strong>「能不能装包、能不能写文件」这些不是环境属性，是策略属性。</strong> 同一个 Python 环境，允许装包和不允许装包是两种完全不同的执行能力，后者更适合跑外部上传的代码。</p>
+
+<h3 id="sd-77-9-2-默认策略">9.2 默认策略</h3>
+
+<pre><code class="language-yaml">sandbox_policy:
+  name: default
+  environment:
+    allowed:
+      - python-basic
+      - python-data
+  network:
+    enabled: false
+  resources:
+    max_cpu: 2
+    max_memory_mb: 2048
+    max_execution_seconds: 300
+  workspace:
+    isolated: true
+  lifecycle:
+    max_lifetime_seconds: 3600
+  audit:
+    enabled: true</code></pre>
+<p>默认策略是收紧的：网络关、审计开、隔离开。放开某一项要显式配置，不能靠缺省。</p>
+<p>上面这份是策略的下发格式。策略本身存在策略表里，资源额度存在资源策略表里——前者管「允不允许」，后者管「给多少」，两者分开存，改一个不会牵动另一个。</p>
+
+<h3 id="sd-77-9-3-权限边界">9.3 权限边界</h3>
+
+<ul>
+<li>默认不授予宿主机资源访问</li>
+<li>不向沙箱直接暴露平台级凭证</li>
+<li>不同租户与任务的工作区互相隔离</li>
+<li>外部服务访问走受控工具接口</li>
+<li>高风险操作由上层治理流程审批</li>
+<li>全部执行操作保留审计记录</li>
+</ul>
+<p>第三条最容易被误解。<strong>工作区隔离靠的是挂载与命名空间，不是目录名不同。</strong> 同一个节点上跑两个沙箱，如果它们只是目录路径不同却在同一命名空间里，一个沙箱里的进程仍然可能通过路径穿越读到另一个的目录。权限是第二层：input 只读、output 可写，那是挂载权限。</p>
+<p>平台级凭证不下发这条同样关键。沙箱里的代码是模型写的，<strong>它可能把环境变量打出来，也可能把环境变量写进产物</strong>。凭据一旦进去，就跟着产物流出去了。</p>
+
+<h2 id="sd-77-10-十-异常处理与恢复">十、异常处理与恢复</h2>
+
+<h3 id="sd-77-10-1-九类异常">10.1 九类异常</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">异常</th><th scope="col">处理</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>沙箱创建失败</td><td>有限重试或重新调度</td></tr>
+      <tr><td>运行环境不可用</td><td>切到可用节点</td></tr>
+      <tr><td>代码执行错误</td><td>返回 stderr，由上层决定是否修</td></tr>
+      <tr><td>执行超时</td><td>终止当前执行</td></tr>
+      <tr><td>内存超限</td><td>终止并返回资源错误</td></tr>
+      <tr><td>磁盘超限</td><td>停止写入并返回错误</td></tr>
+      <tr><td>节点故障</td><td>标记实例异常，按策略恢复</td></tr>
+      <tr><td>上层连接断开</td><td>按会话策略回收</td></tr>
+      <tr><td>产物上传失败</td><td>保留临时状态并有限重试</td></tr>
+  </tbody>
+</table>
+<p><strong>代码执行错误与平台错误必须分开。</strong> 代码报错了要原样返回给上层，让 Agent 去改；平台创建失败了才重试或换节点。混在一起处理的结果是：Agent 写的代码有 bug，沙箱平台把它当平台故障重试三次，浪费三次执行额度，然后上层收到一个「创建失败」，而真正的问题——代码有 bug——根本没暴露出来。</p>
+
+<h3 id="sd-77-10-2-错误响应">10.2 错误响应</h3>
+
+<pre><code class="language-json">{
+  "execution_id": "exec_001",
+  "status": "failed",
+  "error": {
+    "code": "EXECUTION_TIMEOUT",
+    "message": "Execution exceeded 300 seconds",
+    "retryable": false
+  }
+}</code></pre>
+<p><code>retryable</code> 这个字段要填准。它是给上层看的——上层据此决定是换个模型重试还是直接报错给用户。填成 true 而实际重试也没用，是白白消耗额度；填成 false 而实际可以重试，是让用户白等一轮。</p>
+
+<h3 id="sd-77-10-3-两类恢复">10.3 两类恢复</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">覆盖什么</th><th scope="col">谁负责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>基础设施恢复</td><td>节点故障、环境创建失败</td><td>沙箱服务</td></tr>
+      <tr><td>业务任务恢复</td><td>代码错误、测试失败、任务中断</td><td>任务执行运行时</td></tr>
+  </tbody>
+</table>
+<p><strong>可能产生外部副作用的任务不自动重复执行。</strong> 这条是两类恢复的分界：如果一次执行已经调用了外部接口发了邮件，重试一次就是发两封。沙箱不知道这次执行有没有副作用，所以「能不能自动重试」这个决定不能由沙箱单方面做。</p>
+
+<h2 id="sd-77-11-十一-可观测性与成本">十一、可观测性与成本</h2>
+
+<h3 id="sd-77-11-1-链路结构">11.1 链路结构</h3>
+
+<pre><code>Agent Task
+  ├── Sandbox Create
+  │     ├── Resource Scheduling
+  │     └── Environment Provisioning
+  ├── Sandbox Execute
+  │     ├── Execution Start
+  │     ├── Runtime Processing
+  │     └── Result Collection
+  ├── Artifact Upload
+  └── Sandbox Destroy</code></pre>
+<p>创建、执行、上传、销毁四段各自成段，这样一段慢或一段失败，在链路上能直接看出来。合成一段的话，只知道「沙箱花了八秒」，不知道是启动慢还是代码慢。</p>
+
+<h3 id="sd-77-11-2-七类指标">11.2 七类指标</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类别</th><th scope="col">指标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>实例</td><td>活跃沙箱数、空闲沙箱数</td></tr>
+      <tr><td>性能</td><td>创建延迟、执行延迟、排队时间</td></tr>
+      <tr><td>资源</td><td>CPU、内存、磁盘使用率</td></tr>
+      <tr><td>可靠性</td><td>创建成功率、执行失败率、超时率</td></tr>
+      <tr><td>成本</td><td>CPU 时间、内存使用时长、存储用量</td></tr>
+      <tr><td>业务</td><td>任务成功率、代码测试通过率（由上层评估服务算，沙箱只提供执行明细）</td></tr>
+      <tr><td>回收</td><td>空闲回收数、异常残留实例数</td></tr>
+  </tbody>
+</table>
+<p>「异常残留实例数」是最该盯的一个。它涨了说明回收机制漏了——Agent 异常退出、控制器重启、节点驱逐，各种路径都可能留下没人管的实例。这些实例在持续吃内存和磁盘，用户却一点感知都没有。</p>
+
+<h3 id="sd-77-11-3-日志模型">11.3 日志模型</h3>
+
+<pre><code class="language-json">{
+  "trace_id": "trace_001",
+  "tenant_id": "tenant_001",
+  "agent_id": "code_agent",
+  "task_id": "task_001",
+  "sandbox_id": "sandbox_001",
+  "execution_id": "exec_001",
+  "environment": "python-basic:1.0",
+  "status": "completed",
+  "duration_ms": 1520,
+  "cpu_time_ms": 850,
+  "peak_memory_mb": 128
+}</code></pre>
+<p>标准输出不要全量写进链路属性。要保留的进属性，被截断的进日志；完整输出走产物通道。</p>
+
+<h3 id="sd-77-11-4-成本归因">11.4 成本归因</h3>
+
+<p>沙箱的成本有三块：CPU 时间、内存使用时长、存储用量。</p>
+<p>内存使用时长容易被漏算——一个跑了两分钟、内存占用一百二十八 M 的实例，内存成本和 CPU 成本量级相当。<strong>只看 CPU 时间算账，沙箱这一层的成本会被低估一半左右。</strong></p>
+<p>成本要归到租户、Agent 与任务三级，跟模型调用一样。归因字段在入口就打上。</p>
+
+<h2 id="sd-77-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</h2>
+
+<h3 id="sd-77-12-1-十一张表">12.1 十一张表</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">表</th><th scope="col">职责</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>sandbox_environments</td><td>环境模板</td></tr>
+      <tr><td>sandbox_environment_versions</td><td>环境版本</td></tr>
+      <tr><td>sandbox_instances</td><td>沙箱实例</td></tr>
+      <tr><td>sandbox_sessions</td><td>会话</td></tr>
+      <tr><td>sandbox_executions</td><td>执行记录</td></tr>
+      <tr><td>sandbox_artifacts</td><td>文件与产物</td></tr>
+      <tr><td>sandbox_policies</td><td>执行策略（环境、资源、文件、网络、执行、审计）</td></tr>
+      <tr><td>sandbox_resource_policies</td><td>资源策略（配额额度与用量上限）</td></tr>
+      <tr><td>sandbox_nodes</td><td>执行节点</td></tr>
+      <tr><td>sandbox_usage_records</td><td>资源使用记录</td></tr>
+      <tr><td>sandbox_audit_logs</td><td>审计记录</td></tr>
+  </tbody>
+</table>
+<p>存储分工：PostgreSQL 存实例、会话与执行元数据；Redis 存状态缓存、调度队列与配额计数；对象存储放输入文件与输出产物；Kafka 走执行事件；列式库存资源使用与任务分析。</p>
+
+<h3 id="sd-77-12-2-实例表与执行表要分开">12.2 实例表与执行表要分开</h3>
+
+<pre><code class="language-sql">CREATE TABLE sandbox_executions (
+    execution_id UUID PRIMARY KEY,
+    sandbox_id UUID NOT NULL REFERENCES sandbox_instances(id),
+    task_id VARCHAR(64),
+    trace_id VARCHAR(64),
+    status VARCHAR(32) NOT NULL,
+    exit_code INTEGER,
+    error_code VARCHAR(64),
+    duration_ms BIGINT,
+    cpu_time_ms BIGINT,
+    peak_memory_mb INTEGER,
+    started_at TIMESTAMPTZ,
+    finished_at TIMESTAMPTZ
+);</code></pre>
+<p>一个沙箱可以有多次执行记录，每次执行单独一行。合成一张表，「这个沙箱跑了四轮」和「这四轮有重叠」就分不清了——后者是并发写同一个工作区，属于状态冲突；前者是正常的多轮会话。</p>
+
+<h3 id="sd-77-12-3-接口">12.3 接口</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">接口</th><th scope="col">方法</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>/v1/sandboxes</td><td>POST</td><td>创建沙箱</td></tr>
+      <tr><td>/v1/sandboxes/{id}</td><td>GET</td><td>查询沙箱</td></tr>
+      <tr><td>/v1/sandboxes/{id}</td><td>DELETE</td><td>销毁沙箱</td></tr>
+      <tr><td>/v1/sandboxes/{id}/renew</td><td>POST</td><td>会话续期</td></tr>
+      <tr><td>/v1/sandboxes/{id}/health</td><td>GET</td><td>健康检查</td></tr>
+      <tr><td>/v1/sandboxes/{id}/execute</td><td>POST</td><td>执行任务</td></tr>
+      <tr><td>/v1/executions/{id}</td><td>GET</td><td>查询执行结果</td></tr>
+      <tr><td>/v1/executions/{id}/cancel</td><td>POST</td><td>取消执行</td></tr>
+      <tr><td>/v1/executions/{id}/events</td><td>GET</td><td>SSE 执行事件</td></tr>
+      <tr><td>/v1/executions/{id}/logs</td><td>GET</td><td>查询执行日志</td></tr>
+      <tr><td>/v1/sandboxes/{id}/files</td><td>POST</td><td>上传输入文件</td></tr>
+      <tr><td>/v1/sandboxes/{id}/files</td><td>GET</td><td>查询工作区文件</td></tr>
+      <tr><td>/v1/artifacts/{id}</td><td>GET</td><td>获取执行产物</td></tr>
+      <tr><td>/v1/artifacts/{id}</td><td>DELETE</td><td>删除产物</td></tr>
+      <tr><td>/v1/environments</td><td>GET</td><td>查询环境模板</td></tr>
+      <tr><td>/admin/environments</td><td>POST</td><td>注册环境</td></tr>
+      <tr><td>/admin/environments/{id}</td><td>PATCH</td><td>更新环境配置</td></tr>
+      <tr><td>/admin/resource-policies</td><td>POST</td><td>创建资源策略</td></tr>
+  </tbody>
+</table>
+<p>执行接口要带幂等键。幂等键标识的是<strong>上层的一次调用</strong>，同一个键重发时沙箱直接返回原 execution_id、不再执行；沙箱内部的执行失败重试由沙箱自己发起，用新的 execution_id 建新记录。两者不是一回事。</p>
+
+<h3 id="sd-77-12-4-与-agent-的集成">12.4 与 Agent 的集成</h3>
+
+<p>沙箱通过工具框架向 Agent 暴露能力，工具分八个：创建沙箱、写文件、执行代码、读文件、查询执行结果、取消执行、导出产物、销毁沙箱。会话续期由沙箱侧按空闲超时自动处理，不暴露给 Agent。</p>
+<p>Agent 不直接管理执行节点，只通过这六个工具操作沙箱。<strong>Agent 不该拿到「选哪个节点」「申请多少配额」这类能力</strong>——那不是 Agent 该操心的事，而且模型拿到这些参数后大概率会乱填。</p>
+
+<h3 id="sd-77-12-5-三个阶段的建设路线">12.5 三个阶段的建设路线</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">做什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>基础沙箱</td><td>单节点或小规模，Python 与 Node.js，创建与销毁，基础资源限制，文件上传下载</td></tr>
+      <tr><td>分布式平台</td><td>多节点调度，多租户配额，会话沙箱，环境版本管理，预热池，异步与流式日志，自动回收与故障恢复</td></tr>
+      <tr><td>企业级执行</td><td>多级隔离环境，资源动态调度，统一执行治理，成本归因，全链路可观测，环境快照与任务复现</td></tr>
+  </tbody>
+</table>
+<p>第一阶段不要急着上 MicroVM。<strong>先把「执行事实能记录下来、产物不丢、实例能回收」这三件事做扎实</strong>，比隔离等级高一档但漏了回收机制要有用得多。</p>
+
+<h2 id="sd-77-13-小结">小结</h2>
+
+<p>沙箱运行时的完整链路是：请求校验 → 策略检查 → 配额检查 → 环境准备 → 执行 → 结果收集 → 产物留存 → 实例回收。八个环节各有各的失败语义，代码执行错误要原样回给上层，平台错误才走重试。</p>
+<p>二十一条原则压住这一层：执行环境按需分配不常驻，隔离等级按代码来源分档而不是一律最重，沙箱只报执行事实不管业务重试，工作区状态唯一在元数据库，产物先留存校验再回收，网络默认关闭走受控出口，空闲超时与最大生命周期两道期限各管一件事，多级配额取最紧的那一级而非各算各的，环境版本要固定六样绑定才能复现，异步执行的结果必须持久化，执行天然不幂等所以每次尝试单独一条记录，输出大小单独限不能被 print 循环打爆日志，预热实例复用前必须还原成干净初始状态，节点选择优先已有环境缓存的，同一会话默认串行避免文件状态互踩，工作区里 input 目录只读，产物存储键要带租户与任务以免互相覆盖，销毁必须在上传校验完成之后，代码错误与平台错误分开处理，有外部副作用的任务不自动重试，内存使用时长要计入成本不能只算 CPU 时间。</p>
+<p>最后一条最容易被漏。沙箱的成本大头常常不是 CPU 而是内存占用时长——一个跑两分钟、占一百二十八 M 的实例，内存和 CPU 的费用量级相当。只按 CPU 时间算账，这层成本会被低估一半。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-77-1-一-沙箱运行时的全景">一、沙箱运行时的全景</a><a class="reading-toc-link level-3" href="#sd-77-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-77-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-77-1-3-一次执行的链路">1.3 一次执行的链路</a><a class="reading-toc-link level-3" href="#sd-77-1-4-八条原则">1.4 八条原则</a><a class="reading-toc-link level-2" href="#sd-77-2-二-运行形态与生命周期">二、运行形态与生命周期</a><a class="reading-toc-link level-3" href="#sd-77-2-1-四种运行形态">2.1 四种运行形态</a><a class="reading-toc-link level-3" href="#sd-77-2-2-生命周期状态机">2.2 生命周期状态机</a><a class="reading-toc-link level-3" href="#sd-77-2-3-两道回收期限">2.3 两道回收期限</a><a class="reading-toc-link level-3" href="#sd-77-2-4-重启后的状态恢复">2.4 重启后的状态恢复</a><a class="reading-toc-link level-2" href="#sd-77-3-三-环境注册中心">三、环境注册中心</a><a class="reading-toc-link level-3" href="#sd-77-3-1-环境模板">3.1 环境模板</a><a class="reading-toc-link level-3" href="#sd-77-3-2-环境类型">3.2 环境类型</a><a class="reading-toc-link level-3" href="#sd-77-3-3-版本绑定">3.3 版本绑定</a><a class="reading-toc-link level-2" href="#sd-77-4-四-执行引擎">四、执行引擎</a><a class="reading-toc-link level-3" href="#sd-77-4-1-统一执行请求">4.1 统一执行请求</a><a class="reading-toc-link level-3" href="#sd-77-4-2-统一执行结果">4.2 统一执行结果</a><a class="reading-toc-link level-3" href="#sd-77-4-3-三种交付方式">4.3 三种交付方式</a><a class="reading-toc-link level-3" href="#sd-77-4-4-执行是天然不幂等的">4.4 执行是天然不幂等的</a><a class="reading-toc-link level-2" href="#sd-77-5-五-隔离技术选型">五、隔离技术选型</a><a class="reading-toc-link level-3" href="#sd-77-5-1-五档隔离">5.1 五档隔离</a><a class="reading-toc-link level-3" href="#sd-77-5-2-按代码来源分档">5.2 按代码来源分档</a><a class="reading-toc-link level-3" href="#sd-77-5-3-网络默认关闭">5.3 网络默认关闭</a><a class="reading-toc-link level-2" href="#sd-77-6-六-资源配额与调度">六、资源配额与调度</a><a class="reading-toc-link level-3" href="#sd-77-6-1-七个限制维度">6.1 七个限制维度</a><a class="reading-toc-link level-3" href="#sd-77-6-2-多级配额取交集">6.2 多级配额取交集</a><a class="reading-toc-link level-3" href="#sd-77-6-3-调度策略">6.3 调度策略</a><a class="reading-toc-link level-3" href="#sd-77-6-4-预热池">6.4 预热池</a><a class="reading-toc-link level-3" href="#sd-77-6-5-节点选择顺序">6.5 节点选择顺序</a><a class="reading-toc-link level-2" href="#sd-77-7-七-会话与工作区">七、会话与工作区</a><a class="reading-toc-link level-3" href="#sd-77-7-1-会话数据模型">7.1 会话数据模型</a><a class="reading-toc-link level-3" href="#sd-77-7-2-同一会话默认串行">7.2 同一会话默认串行</a><a class="reading-toc-link level-3" href="#sd-77-7-3-工作区目录约定">7.3 工作区目录约定</a><a class="reading-toc-link level-3" href="#sd-77-7-4-会话结束">7.4 会话结束</a><a class="reading-toc-link level-2" href="#sd-77-8-八-文件与产物">八、文件与产物</a><a class="reading-toc-link level-3" href="#sd-77-8-1-产物元数据">8.1 产物元数据</a><a class="reading-toc-link level-3" href="#sd-77-8-2-产物大小与数量都要限">8.2 产物大小与数量都要限</a><a class="reading-toc-link level-3" href="#sd-77-8-3-销毁前完成上传">8.3 销毁前完成上传</a><a class="reading-toc-link level-2" href="#sd-77-9-九-执行治理与权限边界">九、执行治理与权限边界</a><a class="reading-toc-link level-3" href="#sd-77-9-1-七类策略">9.1 七类策略</a><a class="reading-toc-link level-3" href="#sd-77-9-2-默认策略">9.2 默认策略</a><a class="reading-toc-link level-3" href="#sd-77-9-3-权限边界">9.3 权限边界</a><a class="reading-toc-link level-2" href="#sd-77-10-十-异常处理与恢复">十、异常处理与恢复</a><a class="reading-toc-link level-3" href="#sd-77-10-1-九类异常">10.1 九类异常</a><a class="reading-toc-link level-3" href="#sd-77-10-2-错误响应">10.2 错误响应</a><a class="reading-toc-link level-3" href="#sd-77-10-3-两类恢复">10.3 两类恢复</a><a class="reading-toc-link level-2" href="#sd-77-11-十一-可观测性与成本">十一、可观测性与成本</a><a class="reading-toc-link level-3" href="#sd-77-11-1-链路结构">11.1 链路结构</a><a class="reading-toc-link level-3" href="#sd-77-11-2-七类指标">11.2 七类指标</a><a class="reading-toc-link level-3" href="#sd-77-11-3-日志模型">11.3 日志模型</a><a class="reading-toc-link level-3" href="#sd-77-11-4-成本归因">11.4 成本归因</a><a class="reading-toc-link level-2" href="#sd-77-12-十二-数据模型-接口与建设路线">十二、数据模型、接口与建设路线</a><a class="reading-toc-link level-3" href="#sd-77-12-1-十一张表">12.1 十一张表</a><a class="reading-toc-link level-3" href="#sd-77-12-2-实例表与执行表要分开">12.2 实例表与执行表要分开</a><a class="reading-toc-link level-3" href="#sd-77-12-3-接口">12.3 接口</a><a class="reading-toc-link level-3" href="#sd-77-12-4-与-agent-的集成">12.4 与 Agent 的集成</a><a class="reading-toc-link level-3" href="#sd-77-12-5-三个阶段的建设路线">12.5 三个阶段的建设路线</a><a class="reading-toc-link level-2" href="#sd-77-13-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-76-agent-distributed-scheduler/"><small>← 上一篇</small><span>Agent 的分布式任务调度系统</span></a></div><div><a href="/2026/12/30/system-design-78-agent-prompt/"><small>下一篇 →</small><span>Agent 的提示词平台</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
