@@ -1,8 +1,8 @@
 'use strict';
-/* 全站十二个专题的名称、顺序与一句话简介：唯一事实源。
+/* 全站专题的名称、顺序与一句话简介：唯一事实源。
  *
  * 这一份清单决定三处必须一致的界面：
- *   1. 首页「十二条路径，持续探索」专题卡
+ *   1. 首页「阅读路径」专题卡
  *   2. 每页右上角的博客面板
  *   3. 归档页的品类链接与「探索其他专题」
  *
@@ -23,6 +23,7 @@ const SERIES = [
   { cat: 'ai-agent',            name: 'AI 编程工程实践手记',         short: '从个人交付到数字员工平台',   dot: 'violet' },
   { cat: 'agent-design',        name: 'AI 智能体系统设计手记',       short: '十八类 Agent 的系统设计',    dot: 'slate' },
   { cat: 'system-design',       name: '软件系统设计手记',             short: '架构基础、DDD、AI 时代与微服务', dot: 'indigo' },
+  { cat: 'agent-os',            name: 'Agent OS 设计手记',      short: '从推理内核到运行时与治理',     dot: 'blue' },
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
 ];
 
@@ -42,8 +43,8 @@ SERIES.forEach((s) => {
   byCat[s.cat] = s;
 });
 
-/* 博客面板的十二个入口，顺序与上面一致。
- * 受保护的四个带 data-protected-series-link，点击时先出密码框而不是直接进入。 */
+/* 博客面板的入口顺序与上面一致。
+ * 受保护的入口带 data-protected-series-link，点击时先出密码框。 */
 const panelGrid = () =>
   SERIES.map(
     (s) =>

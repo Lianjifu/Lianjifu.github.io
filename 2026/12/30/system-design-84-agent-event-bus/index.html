@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>Agent OS 设计手记 15 · 事件总线：可靠投递、幂等消费与重放 | Agent OS 设计手记</title>
+  <meta name="description" content="以客服 Agent 的任务完成事件为主线，拆解事件契约、事务发布、分区订阅、幂等消费与受控重放。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Agent OS 设计手记 15 · 事件总线：可靠投递、幂等消费与重放">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-84-agent-event-bus/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="以客服 Agent 的任务完成事件为主线，拆解事件契约、事务发布、分区订阅、幂等消费与受控重放。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="agent-os">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-84-agent-event-bus/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=2">
+  <script src="/js/portal.js?v=10" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="agent-os"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/agent-os/" data-protected-series-link="agent-os"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Agent OS 设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从推理内核到运行时与治理</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-os/">Agent OS 设计手记</a></div>
+      <span class="article-kicker">Agent OS 设计手记 15 ·</span>
+      <h1 class="post-title" itemprop="name headline">事件总线：可靠投递、幂等消费与重放</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-os/" itemprop="url" rel="index"><span itemprop="name">Agent OS 设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>一个企业客服 Agent 处理完工单，已经保存结果，却在通知用户之前退出。重启后重跑整个任务，可能再次提交工单。只重试通知，又需要知道任务是否真的完成、通知是否已经发出。</p>
+  <p>将「任务已完成」写成一个有稳定标识的事实。任务服务在提交状态时记录待发布事件。总线持久化并分发事件，工作流、通知、记忆和评估各自按照自己的状态处理。沿着这条链路，可以逐段回答故障发生后从哪里恢复，以及哪一步需要防止重复生效。</p>
+</blockquote>
+
+<h2 id="sd-84-1-一-总体架构-从业务提交到独立消费">一、总体架构：从业务提交到独立消费</h2>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-event-bus-layers.svg" alt="Agent OS Event Bus 总体架构：生产层在同一事务写入业务状态与 Outbox，接入层校验并发布，传输层持久化与路由，消费层提交业务处理结果后确认，契约、权限和观测贯穿各层" loading="lazy"><figcaption>Agent OS Event Bus 总体架构：生产层在同一事务写入业务状态与 Outbox，接入层校验并发布，传输层持久化与路由，消费层提交业务处理结果后确认，契约、权限和观测贯穿各层</figcaption></figure>
+
+<h3 id="sd-84-1-1-四层数据链路">1.1 四层数据链路</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">层</th><th scope="col">输入与输出</th><th scope="col">成功的判据</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>生产层</td><td>任务服务提交任务状态，同时写入待发布事件</td><td>同一个本地事务提交成功</td></tr>
+      <tr><td>接入层</td><td>Relay 读取 Outbox，校验事件契约、写入范围与路由键，再发布</td><td>Broker 按配置返回持久化确认</td></tr>
+      <tr><td>传输层</td><td>Broker 保存事件，并通过主题、分区和订阅组分发</td><td>订阅可从自己的游标继续读取</td></tr>
+      <tr><td>消费层</td><td>消费者检查事件和当前状态，完成本地事务后确认消费</td><td>副作用或后续动作意图已持久化</td></tr>
+  </tbody>
+</table>
+<p>契约登记、租户授权、观测和审计贯穿四层。图中的 Outbox 是生产服务数据库中的待发布记录。Relay 负责将它送到 Broker。消费侧用 Inbox 记录已经处理的事件。图中的重试和死信是订阅级恢复路径，通知订阅发生故障时，评估订阅仍可继续。</p>
+
+<h3 id="sd-84-1-2-业务状态与流程由谁负责">1.2 业务状态与流程由谁负责</h3>
+
+<p>任务服务保存当前状态和结果引用。工作流引擎依据实例的等待条件与版本决定是否推进。调度器接受已就绪的任务，负责队列、优先级和 Worker 资源。Event Bus 承担事实的传输与重投。调用方要立即确定任务当前状态时，查询任务服务的权威状态。</p>
+<p>客服请求是否执行退款，仍由负责该业务命令的服务核对权限、审批和业务约束。用户通知、质量评估和记忆写入可以各自订阅任务完成事件。只要任务契约允许，这些派生动作可以独立完成，用户便能先拿到已保存的任务结果。</p>
+
+<h3 id="sd-84-1-3-事件-命令和查询">1.3 事件、命令和查询</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">类型</th><th scope="col">示例</th><th scope="col">处理边界</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>事件</td><td><code>agent.task.completed</code></td><td>描述已经提交的事实，可以被多个订阅独立消费</td></tr>
+      <tr><td>命令</td><td><code>ResumeWorkflow</code></td><td>请求特定服务执行，处理方可以拒绝或稍后执行</td></tr>
+      <tr><td>查询</td><td><code>GetTaskStatus</code></td><td>读取状态，按业务需要指定读一致性</td></tr>
+  </tbody>
+</table>
+<p>事件名使用已经发生的动作。同一条事件发布后保持原样。如果完成结果后来被撤销，生产服务发布 <code>agent.task.result_invalidated</code>，引用原任务和结果版本。消费者据此撤销投影或启动补偿。</p>
+
+<h2 id="sd-84-2-二-事件契约-标识-范围与因果关系">二、事件契约：标识、范围与因果关系</h2>
+
+<h3 id="sd-84-2-1-统一事件信封">2.1 统一事件信封</h3>
+
+<p>下面采用 CloudEvents 结构，并添加符合属性命名约束的扩展。可选字段按事件类型使用。敏感任务结果保存在受授权的产物存储中，事件只携带引用和必要元数据。<a href="https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/spec.md" target="_blank" rel="noopener noreferrer">CloudEvents 规范</a></p>
+<pre><code class="language-json">{
+  "specversion": "1.0",
+  "id": "evt_task001_v8_completed",
+  "source": "urn:agentos:task-service",
+  "type": "agent.task.completed",
+  "subject": "tasks/task_001",
+  "time": "2026-12-30T10:00:00Z",
+  "datacontenttype": "application/json",
+  "tenantid": "tenant_001",
+  "correlationid": "case_123",
+  "causationid": "cmd_finish_task001",
+  "aggregateversion": 8,
+  "data": {
+    "task_id": "task_001",
+    "result_ref": "artifact_001",
+    "status": "completed"
+  }
+}</code></pre>
+<ul>
+<li><strong>事件身份</strong>用 <code>source + id</code>。Relay 重试沿用同一标识。消费者保存这组标识，识别重新投递的同一事件。</li>
+<li><strong>业务关联</strong>用 <code>correlationid</code> 串起这次工单。示例中的 <code>causationid</code> 指向直接触发本次变更的命令。存在多个前置条件时，工作流状态可保存完整的因果引用。</li>
+<li><strong>状态推进</strong>用 <code>subject + aggregateversion</code> 核对任务版本。消息的到达时间用于诊断延迟，任务版本用于判断能否应用状态变更。</li>
+<li><strong>追踪上下文</strong>按传输协议传播。可以将 W3C Trace Context 带到消费端，在异步或批量处理中关联生产与消费 Span，同时保留业务关联 ID。</li>
+</ul>
+<p>信封版本与业务载荷版本要分别管理。<code>specversion</code> 指明 CloudEvents 信封规范版本。业务事件可通过 <code>dataschema</code> 指向其载荷契约，也可把不兼容版本体现在事件类型中。注册中心发布的约束应同时覆盖样例、必填字段、订阅过滤和敏感字段分类。对普通消费者，事件体里只有取证所需的最小引用。</p>
+
+<h3 id="sd-84-2-2-命名和演进">2.2 命名和演进</h3>
+
+<p>按「领域.聚合.动作」命名。例如 <code>agent.task.completed</code>、<code>approval.request.approved</code> 和 <code>memory.record.created</code>。会影响订阅判断的语义要由负责该聚合的团队维护。将契约、生产者、授权订阅、兼容规则和保留期登记在同一处。</p>
+<p>新增可选字段前，用现有消费者的契约测试验证解析路径。删除必填字段、修改类型或更换语义时，采用新的契约版本。按订阅逐一迁移并对账，确认旧订阅已读过迁移水位后再下线旧版本。若过渡期双发同一业务事实，在副作用层沿用同一个业务幂等键。</p>
+
+<h2 id="sd-84-3-三-可靠发布-事务-outbox-与确认边界">三、可靠发布：事务、Outbox 与确认边界</h2>
+
+<h3 id="sd-84-3-1-业务提交和待发布记录同事务">3.1 业务提交和待发布记录同事务</h3>
+
+<p>仅分别写业务数据库和 Broker 时，进程可能在其中任一步之后退出。采用事务 Outbox，将状态变更和待发布记录留在同一个事务里。<a href="https://docs.aws.amazon.com/prescriptive-guidance/latest/cloud-design-patterns/transactional-outbox.html" target="_blank" rel="noopener noreferrer">Transactional outbox pattern</a></p>
+<pre><code class="language-text">BEGIN
+  条件更新任务：running / version 7 → completed / version 8
+  若没有更新到记录，读取当前状态并按命令幂等规则返回
+  INSERT outbox(事件标识, 租户, 分区键, 版本, 信封, 待发布)
+COMMIT</code></pre>
+<p>产物引用在提交前应指向可读取的对象。Relay 用有界批量领取或 CDC 读取已提交的记录。Broker 确认后，Relay 记录已发送状态与发布回执。若确认已发出但 Relay 在记录前退出，重新领取仍会发送同一标识。消费端要按至少一次投递设计。</p>
+<p>Outbox 记录至少要能查询到 <code>event_id</code>、<code>partition_key</code>、<code>aggregate_version</code>、<code>payload</code>、<code>status</code>、<code>next_attempt_at</code> 和领取租约。生产重试时，通过同一业务命令键判断任务是否已经提交。Relay 在多副本运行时用租约或数据库行锁领取。租约可能到期，接管者仍发送原事件身份，因此消费端去重依然必要。</p>
+<p>监控要覆盖积压的年龄和数量。数据库正在接受业务写入、Broker 暂时不可用时，Outbox 会持续增大。超过存储或时延预算后，按业务等级降低可推迟请求的进入速率，并给已经提交的核心事件保留重试资源。</p>
+
+<h3 id="sd-84-3-2-哪一步能对调用者承诺什么">3.2 哪一步能对调用者承诺什么</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">边界</th><th scope="col">可确认的结果</th><th scope="col">后续检查</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务事务已提交</td><td>任务结果已保存，事件已进入 Outbox</td><td>跟踪最老的未发布记录</td></tr>
+      <tr><td>Broker 已确认</td><td>事件按配置持久化，等待订阅读取</td><td>跟踪分区积压和消费游标</td></tr>
+      <tr><td>消费事务已提交</td><td>此订阅的本地更新或外部动作意图已保存</td><td>核对消费确认与外部回执</td></tr>
+      <tr><td>外部回执已确认</td><td>例如通知服务已接受一次发送</td><td>按外部幂等键对账</td></tr>
+  </tbody>
+</table>
+<p>SDK 可暴露事务内的 <code>record_event(tx, event)</code>，并提供含订阅名称校验和 Ack 管理的消费包装器。允许业务直接发布的场景应另行定义语义，例如只用于可丢弃的遥测。对核心状态事件，优先检查待发布积压和投递时延。</p>
+
+<h2 id="sd-84-4-四-路由与顺序-主题-订阅组-聚合版本">四、路由与顺序：主题、订阅组、聚合版本</h2>
+
+<h3 id="sd-84-4-1-按业务域和服务等级划分通道">4.1 按业务域和服务等级划分通道</h3>
+
+<p>核心任务事件进 <code>agent.task.lifecycle</code>，审批进 <code>approval.lifecycle</code>，高频用量遥测进独立通道。Broker 负责主题到订阅组的分发。同一组中的实例分摊工作，通知和评估分别使用各自订阅组，因此各自都有完整的处理进度。</p>
+<p>订阅声明维护事件类型、允许版本、租户范围、最大并发和重试规则。路由键由接入层根据可信上下文生成。进度流和 Token 增量可由网关单独承载，按连接和游标管理。对可合并的进度更新限频，避免它们挤占审批或任务终态事件的处理资源。</p>
+<p>对于同一个任务生命周期，主题内可以按正式事件类型过滤状态更新。订阅一旦依赖过滤条件，需要冻结配置版本和起始位置，变更前用真实历史验证匹配结果。仅消费完成事件的通知服务通常按结果版本去重，维护任务视图的订阅则要订阅能构建完整视图的变更集。动态增减消费者实例时，先确保关闭中的实例完成或回滚正在处理的事务，再迁移消费进度。</p>
+
+<h3 id="sd-84-4-2-分区内排序与业务版本">4.2 分区内排序与业务版本</h3>
+
+<p>任务状态变更以 <code>tenantid + task_id</code> 作为分区键。对要求顺序的订阅，Relay 必须按同一任务的版本发送，消费者也要控制同一键的并发提交。分区顺序无法覆盖跨主题、跨聚合的到达次序。<a href="https://kafka.apache.org/41/design/design/" target="_blank" rel="noopener noreferrer">Apache Kafka 设计文档</a></p>
+<p>消费者已应用版本 7 时，收到版本 8 可以按状态规则应用。收到 7 或更低版本时，按重复或过期处理。收到版本 10 时，先按契约判断订阅是否本来就只接收部分事件。完整生命周期投影才需要按缺失版本核对。存在缺口时可暂存、补拉权威状态或重建投影。审批和任务属于不同聚合，工作流依据等待条件与业务引用将它们关联起来。</p>
+
+<h2 id="sd-84-5-五-幂等消费-inbox-确认与故障恢复">五、幂等消费：Inbox、确认与故障恢复</h2>
+
+<h3 id="sd-84-5-1-先提交消费副作用-再确认">5.1 先提交消费副作用，再确认</h3>
+
+<p>对于本地数据库副作用，在同一个事务里插入 Inbox 记录，并更新业务状态。Inbox 的唯一键包含订阅名、源和事件 ID。独立订阅能够各自处理一次。处理事务一旦回滚，留给下一次重投完整的重试机会。</p>
+<pre><code class="language-text">BEGIN
+  INSERT inbox(subscription, source, event_id) ON CONFLICT DO NOTHING
+  若本次插入成功：
+    检查业务版本与状态
+    写入本地结果，或记录待执行的外部动作
+COMMIT
+ACK</code></pre>
+<p>对支持事务或批量 offset 的 Broker，也应确保提交位置之前的事件都已持久化处理，避免跨过仍在运行的消息。收到一条需要暂存的高版本事件时，先落库再确认，后续由补齐流程处理。</p>
+
+<h3 id="sd-84-5-2-外部副作用单独管理">5.2 外部副作用单独管理</h3>
+
+<p>发送通知和请求退款跨出本地数据库。消费事务先将这类动作写入带有业务幂等键的待执行表，由专门的执行器派发。例如通知键可以由租户、任务 ID、结果版本和渠道组成。外部支持幂等时传入该键，记录返回凭证。外部超时且结果未知时，先查询回执再决定是否重试。若没有幂等或查询能力，将该动作进入人工核对。</p>
+
+<h3 id="sd-84-5-3-重试-死信和顺序修复">5.3 重试、死信和顺序修复</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">失败类型</th><th scope="col">判定</th><th scope="col">恢复动作</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>短时超时或限流</td><td>依赖可恢复，重试预算充足</td><td>带抖动退避，并限制单订阅并发</td></tr>
+      <tr><td>契约不兼容</td><td>重试仍无法解析或处理</td><td>进入该订阅的死信队列，保留版本和错误原因</td></tr>
+      <tr><td>业务版本缺口</td><td>顺序订阅发现应有的版本缺失</td><td>按键暂缓或复查权威状态</td></tr>
+      <tr><td>外部调用结果未知</td><td>请求可能已经生效</td><td>用业务幂等键对账，确定是否补发</td></tr>
+      <tr><td>长期失败</td><td>超过次数、时限或业务恢复责任范围</td><td>持久化死信，再推进消费位置</td></tr>
+  </tbody>
+</table>
+<p>死信处理附带原主题、分区、位置、订阅、事件 ID 和失败摘要。修复后按指定订阅重投，记录操作人和范围。严格有序的订阅应明确失败事件之后的同键记录是暂停、隔离还是从快照恢复，避免简单跳过导致状态缺口。</p>
+
+<h2 id="sd-84-6-六-工作流案例-从等待审批到任务完成">六、工作流案例：从等待审批到任务完成</h2>
+
+<h3 id="sd-84-6-1-同一工单里的因果链">6.1 同一工单里的因果链</h3>
+
+<p>企业客服 Agent 已查到订单，准备发起需人工审批的操作。工作流在持久化时写入 <code>waiting_for_approval</code>、审批单 ID、等待版本与到期时间，再释放 Worker。审批服务提交批准结果后，通过自己的 Outbox 发布 <code>approval.request.approved</code>。</p>
+<table>
+  <thead>
+    <tr><th scope="col">事件或动作</th><th scope="col">消费者与检查</th><th scope="col">结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>approval.request.approved</code></td><td>工作流核对租户、审批单和等待版本</td><td>原子推进实例，并写入恢复命令</td></tr>
+      <tr><td><code>ResumeWorkflow</code></td><td>调度器去重入队，Worker 领取后读取检查点</td><td>从待执行步骤继续</td></tr>
+      <tr><td><code>agent.task.completed</code></td><td>通知、记忆、评估使用各自的订阅组</td><td>通知写发送意图，记忆提取候选，评估排队</td></tr>
+      <tr><td><code>evaluation.run.completed</code></td><td>质量系统汇总并关联原工单</td><td>产出质量信号，由发布流程决定是否采用</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-84-6-2-重复审批和延迟完成">6.2 重复审批和延迟完成</h3>
+
+<p>如果工作流收到两次批准消息，Inbox 拦截相同事件，状态条件更新拦截同一等待点被不同事件重复推进。若批准晚于到期，按实例语义进入超时处理。通知订阅积压时，客服界面仍可查询已保存的任务结果。通知与评估的积压按照自己的目标修复。</p>
+<p>并行子 Agent 同样可以发布子任务完成事实。汇聚点由工作流维护需要等待的子任务集合、截止时间和失败规则。收到子任务事件时先更新集合，达到条件后再提交下一步，避免因重复完成事件重复推进。</p>
+
+<h2 id="sd-84-7-七-生产治理-隔离-重放-容量与验收">七、生产治理：隔离、重放、容量与验收</h2>
+
+<h3 id="sd-84-7-1-租户隔离与大对象">7.1 租户隔离与大对象</h3>
+
+<p>接入层从可信身份派生租户，与事件中的租户字段比对。主题 ACL、订阅范围和消费端资源读取都执行授权检查。共享基础设施以租户与订阅限额削峰，需独立保留策略的租户再使用独立通道或集群。结果引用按租户验证读取权限。死信、归档、重放也沿用同一权限边界。</p>
+<p>事件仅包含投影、路由和核验所需的字段。工具输出、全文与附件存入产物存储，事件记录可追踪引用。产物保留期与实际订阅延迟和历史重放策略对齐。引用已到期时，消费者查询权威数据或记录无法恢复的范围。</p>
+<p>发布契约需标注哪些字段可进入追踪和死信。日志记录事件身份、订阅、失败分类和延迟，业务正文保留在经授权的数据源中。运维对历史租户事件执行搜索和批量重投时，需要独立的权限范围、有效期和操作记录。审计可以追到输入的选择条件、影响条数、执行结果和异常明细。</p>
+
+<h3 id="sd-84-7-2-区分消息保留-重放与事件溯源">7.2 区分消息保留、重放与事件溯源</h3>
+
+<p>Broker 保留期决定可按原游标回读的窗口。Outbox 协助可靠发布，可按发布对账策略清理。业务需要用事件历史重建权威状态时，应单独把 Event Store 设计为事实来源，为聚合版本、快照、保留和迁移制定规则。</p>
+<p>重建投影时使用隔离的重放订阅、独立 Inbox 和目标表。保持原始事件标识，并另记重放批次标识。先限制租户、时间范围与速率，再核对水位、数量和抽样数据。对于会发通知或提交外部操作的消费者，明确禁用外部副作用。人工补发走独立的授权与对账流程。</p>
+
+<h3 id="sd-84-7-3-背压-容量和观测">7.3 背压、容量和观测</h3>
+
+<p>核心事件、普通工作流事件和高频进度分别配置并发和保留能力。队列深度上升时，同时观察最老事件年龄与净消化速度。消费能力不足可扩容，外部依赖过载则限制并发。有损降级只用于明确允许合并或采样的遥测。核心事件停发时，按业务约定减缓入口并保留已提交的待发布事件。</p>
+<p>用素材中的假设估算，10,000 个活跃 Agent 平均每秒各产生 0.5 条，总计 5,000 条每秒。每条平均 2 KB 时，原始写入约 10 MB/s。按十进制计算，七天三副本约 18.14 TB，峰值三倍时验证 15,000 条每秒。订阅读流量、消息头、索引、重试、积压恢复和重放容量需要另算。</p>
+<table>
+  <thead>
+    <tr><th scope="col">观察项</th><th scope="col">计算口径或用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Outbox 积压</td><td>最老未发布行的等待时间，用于发现 Relay 或 Broker 故障</td></tr>
+      <tr><td>订阅延迟</td><td>事件发生到消费者提交的分布，分订阅报告 P95 与 P99</td></tr>
+      <tr><td>重复与死信</td><td>重投率、去重命中率和死信增长，分开记录</td></tr>
+      <tr><td>外部未决动作</td><td>超时后仍无权威回执的动作数量与年龄</td></tr>
+      <tr><td>恢复目标</td><td>对已经持久化的核心事件验证恢复窗口、积压消化时间和重新投递范围</td></tr>
+  </tbody>
+</table>
+<p>中间件选型从交付目标推导。若多个独立订阅都要长期回读、分区有序且吞吐高，可评估支持保留日志和消费位置的系统。若主要需求是按订阅路由与处理后确认，可评估以队列投递为中心的系统。选型对照三项实际负载：每个订阅组的长期读量、最热点聚合的并发与延迟、全区或节点故障后的恢复时间。Broker 的交付语义和外部业务副作用的交付语义分别验收。</p>
+<p>指标目标按业务分级设定。例如审批恢复以「批准提交到工作流重获执行资格」为时延口径。任务完成通知以「任务提交到通知发送获得回执」为口径，用户在页面看到通知的时间则单独采集。报告 P99 时注明正常运行与重放窗口，避免重放流量改变线上延迟的解释。</p>
+<p>恢复期间可用「可持续消费速率减去实时到达速率」估算积压清理速度。若订阅积压 60,000 条，实时流入每秒 1,000 条，而处理端只能稳定提交每秒 1,200 条，清理约需 300 秒。若下游已接近容量上限，盲目提高消费并发会让超时和重试反过来吃掉净处理能力。可将重放限额与正常订阅分开，优先保障审批恢复等有时效的事件。</p>
+
+<h3 id="sd-84-7-4-上线验收">7.4 上线验收</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">注入故障</th><th scope="col">期望结果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>数据库提交前退出</td><td>业务状态与 Outbox 均回滚</td></tr>
+      <tr><td>业务提交后、Broker 确认前退出</td><td>Relay 恢复后发布待处理记录</td></tr>
+      <tr><td>Broker 确认后、Outbox 标记前退出</td><td>允许重投，通知意图最多生成一次</td></tr>
+      <tr><td>消费事务提交后、Ack 前退出</td><td>重投命中 Inbox，业务更新不重复</td></tr>
+      <tr><td>审批重复或晚到</td><td>工作流最多推进一次，超时后按本地规则裁决</td></tr>
+      <tr><td>以错租户订阅或读取附件</td><td>接入、消费或产物读取阶段拒绝，留下审计记录</td></tr>
+      <tr><td>重放历史任务完成事件</td><td>重建投影，外部通知与退款接口调用数为零</td></tr>
+  </tbody>
+</table>
+
+<h2 id="sd-84-8-小结">小结</h2>
+
+<p>Event Bus 将 Agent OS 的跨服务协作拆成四段可核对的交接。生产层在同一事务保存任务状态和发布意图，接入层发布并核对确认，传输层按分区和订阅投递，消费层依据 Inbox、业务版本和回执提交结果。工作流依据自己的状态决定是否推进，失败订阅可以独立恢复。</p>
+<p>最小闭环从一条任务完成事件开始。先验证 Outbox 重发和 Inbox 去重，再接入审批恢复和多个独立订阅。等能够解释一次故障发生在哪个确认边界、怎样重试以及会不会重复作用，再开放历史重放和更高并发。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-84-1-一-总体架构-从业务提交到独立消费">一、总体架构：从业务提交到独立消费</a><a class="reading-toc-link level-3" href="#sd-84-1-1-四层数据链路">1.1 四层数据链路</a><a class="reading-toc-link level-3" href="#sd-84-1-2-业务状态与流程由谁负责">1.2 业务状态与流程由谁负责</a><a class="reading-toc-link level-3" href="#sd-84-1-3-事件-命令和查询">1.3 事件、命令和查询</a><a class="reading-toc-link level-2" href="#sd-84-2-二-事件契约-标识-范围与因果关系">二、事件契约：标识、范围与因果关系</a><a class="reading-toc-link level-3" href="#sd-84-2-1-统一事件信封">2.1 统一事件信封</a><a class="reading-toc-link level-3" href="#sd-84-2-2-命名和演进">2.2 命名和演进</a><a class="reading-toc-link level-2" href="#sd-84-3-三-可靠发布-事务-outbox-与确认边界">三、可靠发布：事务、Outbox 与确认边界</a><a class="reading-toc-link level-3" href="#sd-84-3-1-业务提交和待发布记录同事务">3.1 业务提交和待发布记录同事务</a><a class="reading-toc-link level-3" href="#sd-84-3-2-哪一步能对调用者承诺什么">3.2 哪一步能对调用者承诺什么</a><a class="reading-toc-link level-2" href="#sd-84-4-四-路由与顺序-主题-订阅组-聚合版本">四、路由与顺序：主题、订阅组、聚合版本</a><a class="reading-toc-link level-3" href="#sd-84-4-1-按业务域和服务等级划分通道">4.1 按业务域和服务等级划分通道</a><a class="reading-toc-link level-3" href="#sd-84-4-2-分区内排序与业务版本">4.2 分区内排序与业务版本</a><a class="reading-toc-link level-2" href="#sd-84-5-五-幂等消费-inbox-确认与故障恢复">五、幂等消费：Inbox、确认与故障恢复</a><a class="reading-toc-link level-3" href="#sd-84-5-1-先提交消费副作用-再确认">5.1 先提交消费副作用，再确认</a><a class="reading-toc-link level-3" href="#sd-84-5-2-外部副作用单独管理">5.2 外部副作用单独管理</a><a class="reading-toc-link level-3" href="#sd-84-5-3-重试-死信和顺序修复">5.3 重试、死信和顺序修复</a><a class="reading-toc-link level-2" href="#sd-84-6-六-工作流案例-从等待审批到任务完成">六、工作流案例：从等待审批到任务完成</a><a class="reading-toc-link level-3" href="#sd-84-6-1-同一工单里的因果链">6.1 同一工单里的因果链</a><a class="reading-toc-link level-3" href="#sd-84-6-2-重复审批和延迟完成">6.2 重复审批和延迟完成</a><a class="reading-toc-link level-2" href="#sd-84-7-七-生产治理-隔离-重放-容量与验收">七、生产治理：隔离、重放、容量与验收</a><a class="reading-toc-link level-3" href="#sd-84-7-1-租户隔离与大对象">7.1 租户隔离与大对象</a><a class="reading-toc-link level-3" href="#sd-84-7-2-区分消息保留-重放与事件溯源">7.2 区分消息保留、重放与事件溯源</a><a class="reading-toc-link level-3" href="#sd-84-7-3-背压-容量和观测">7.3 背压、容量和观测</a><a class="reading-toc-link level-3" href="#sd-84-7-4-上线验收">7.4 上线验收</a><a class="reading-toc-link level-2" href="#sd-84-8-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-83-agent-collaboration/"><small>← 上一篇</small><span>多 Agent 协作：任务分解、结果聚合与能力演进</span></a></div><div></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>

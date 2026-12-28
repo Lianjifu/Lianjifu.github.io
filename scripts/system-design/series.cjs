@@ -12,15 +12,17 @@
  *   领域驱动设计     46–52   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
  *   AI 时代的架构设计 53–60  推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
  *   AI 时代的分布式系统 61–69 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
- *   AI 时代的 Agent OS 设计 70–83  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
+ *   Agent OS 设计手记 70–85  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
  *
- * 全站编号连续 01–83。每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
+ * 01–85 是源稿与 URL 的稳定编号。Agent OS 设计手记在站内独立显示为 00–15，00 为导读。
+ * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  *
  * 重排前的 64 个 URL 由 LEGACY_* 记录，用于生成 _redirects。
  */
 
 const SERIES = '软件系统设计手记';
 const CAT = 'system-design';
+const AGENT_OS_CAT = 'agent-os';
 
 const GROUPS = [
   {
@@ -95,14 +97,16 @@ const GROUPS = [
   },
   {
     key: 'agent-os',
-    name: 'AI 时代的 Agent OS 设计',
-    no: '70',
+    name: 'Agent OS 设计手记',
+    no: '85',
     date: '2026-12-30',
-    desc: '把 Agent 当成一套要长期运行的系统来设计，按六层底座往下拆：内核与能力这一层，推理怎么把目标变成动作、工具怎么接进来、记忆与知识怎么分类与流动、上下文怎么装配成一次调用；执行与运行时这一层，一次任务怎么可靠地做完、跨小时的长任务怎么在进程重启后接着跑、任务怎么在多节点之间被公平地分发、代码在哪儿跑、隔离到多严、资源怎么配额、产物怎么留存；平台资产这一层，提示词怎么从散落在代码里变成可注册、可评估、可灰度的平台；接入这一层，外部请求怎么经过身份、租户、限流与路由找到 Agent，模型调用怎么经过网关屏蔽厂商差异、算清路由、容错与成本；治理这一层，安全怎么把身份、权限、风险与审批管在执行路径上，观测与评估怎么把执行事实还原、把质量量出来；最后是协作与进化，多个 Agent 怎么分工协作、能力怎么在验证与门禁下持续演进。六层底座决定一个 Agent 是越用越顺手，还是越用越拧巴。',
+    desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
   },
 ];
 
-/* [全站编号, 组 key, 标题, slug, 重排前的旧编号；'新' 表示新增篇目] */
+/* [稳定编号, 组 key, 标题, slug, 重排前的旧编号，可选展示编号；'新' 表示新增篇目]
+ * 行顺序决定各组的阅读顺序，稳定编号继续用于源稿、URL 和锚点。
+ */
 const RAW_TABLE = [
   [1, 'arch', '架构是什么：本质、特点与边界', 'what-is-architecture', 1],
   [2, 'arch', '架构的目标与度量', 'architecture-goals', 2],
@@ -173,20 +177,22 @@ const RAW_TABLE = [
   [67, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache', 62],
   [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
   [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
-  [70, 'agent-os', 'Agent 的推理内核', 'agent-reasoning', 71],
-  [71, 'agent-os', 'Agent 的工具系统', 'agent-tools', 72],
-  [72, 'agent-os', 'Agent 的记忆与知识', 'agent-memory-knowledge', 70],
-  [73, 'agent-os', 'Agent 的上下文工程', 'agent-context-engineering', 81],
-  [74, 'agent-os', 'Agent 的任务执行', 'agent-execution', 73],
-  [75, 'agent-os', 'Agent 的长任务与持久化执行架构', 'agent-durable-execution', '新'],
-  [76, 'agent-os', 'Agent 的分布式任务调度系统', 'agent-distributed-scheduler', '新'],
-  [77, 'agent-os', 'Agent 的沙箱运行时', 'agent-sandbox', 80],
-  [78, 'agent-os', 'Agent 的提示词平台', 'agent-prompt', 75],
-  [79, 'agent-os', 'Agent 的接入网关', 'agent-gateway', 74],
-  [80, 'agent-os', 'Agent 的模型网关', 'agent-llm-gateway', 79],
-  [81, 'agent-os', 'Agent 的安全治理', 'agent-security', 76],
-  [82, 'agent-os', 'Agent 的观测与评估', 'agent-observability', 77],
-  [83, 'agent-os', 'Agent 的协作与进化', 'agent-collaboration', 78],
+  [85, 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview', '新', '00'],
+  [70, 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning', 71],
+  [71, 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools', 72],
+  [72, 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge', 70],
+  [73, 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering', 81],
+  [78, 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt', 75],
+  [74, 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution', 73],
+  [77, 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox', 80],
+  [75, 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution', '新'],
+  [76, 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler', '新'],
+  [79, 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway', 74],
+  [80, 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway', 79],
+  [81, 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security', 76],
+  [82, 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability', 77],
+  [83, 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration', 78],
+  [84, 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus', '新'],
 ];
 
 const groupByKey = {};
@@ -196,7 +202,8 @@ GROUPS.forEach((g) => {
 
 /* [连续编号, 组, 组内号, 标题, slug] */
 const groupCounters = {};
-const TABLE = RAW_TABLE.map(([flat, group, title, slug]) => {
+const TABLE = RAW_TABLE.map(([flat, group, title, slug, , displayNo]) => {
+  if (displayNo !== undefined) return [flat, group, displayNo, title, slug];
   groupCounters[group] = (groupCounters[group] || 0) + 1;
   return [flat, group, String(groupCounters[group]).padStart(2, '0'), title, slug];
 });
@@ -233,6 +240,8 @@ const order = (no) => byNo[no].flat;
 const groupOf = (no) => byNo[no].group;
 const listOf = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey);
 const groupOfNo = (no) => groupByKey[byNo[no].group];
+const categoryOf = (chapter) => chapter.group === 'agent-os' ? AGENT_OS_CAT : CAT;
+const readingNumber = (chapter) => categoryOf(chapter) === AGENT_OS_CAT ? chapter.groupNo : chapter.no;
 
 /* ---------- 重排前的旧 URL ----------
  * 重排把 64 篇的编号整体挪位，slug 不变、日期目录也不变（每组的日期保持原样），
@@ -311,6 +320,9 @@ const legacyRedirects = () =>
 module.exports = {
   SERIES,
   CAT,
+  AGENT_OS_CAT,
+  categoryOf,
+  readingNumber,
   GROUPS,
   groupByKey,
   TABLE,

@@ -4,7 +4,7 @@
  * 用法：node scripts/system-design/integrate.cjs
  *
  * 做的事：
- *   1. 生成专题页 categories/system-design/index.html
+ *   1. 生成软件系统设计手记与 Agent OS 设计的专题页
  *   2. 把专题入口同步进全站每一页的博客面板（文章页 + 分类页 + 归档 + 首页 + 关于）
  *   3. 首页加一张专题卡、篇数改成总数
  *   4. 归档页加专题小节与顶部品类链接
@@ -24,14 +24,18 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-source');
 
 const HERO = {
-  eyebrow: '软件系统设计手记',
-  title1: '架构不是画图，',
-  title2: '是在约束下做取舍。',
-  desc:
-    '八十三篇，从架构基础与真实案例，到分布式、微服务、领域驱动设计，再到 AI 时代的架构与分布式问题，最后是 Agent OS 这一层的运行时设计。每篇写清方案的代价、适用边界与失效现象。',
-  intro:
-    '八十三篇，从「架构是什么」一路写到「Agent 的上下文工程」。先打概念与度量的底子，再复盘真实系统的架构演进，然后把同一套框架搬到推理与 Agent 主导的 AI 时代。十一组并列，篇篇写清方案的代价、适用边界与失效现象。',
-  count: (n) => n,
+  [series.CAT]: {
+    title1: '架构不是画图，',
+    title2: '是在约束下做取舍。',
+    intro: '六十九篇，从架构基础与真实案例，到分布式系统、微服务、领域驱动设计，以及 AI 时代的架构与分布式问题。每篇写清方案的代价、适用边界与失效现象。',
+    start: '从「架构是什么」开始',
+  },
+  [series.AGENT_OS_CAT]: {
+    title1: 'Agent OS',
+    title2: '设计手记',
+    intro: '十六篇，讲如何设计一个能长期运行的 Agent。',
+    start: '从「Agent OS 总览」开始',
+  },
 };
 
 /* 归档页分组卡上的英文副标题，按组 key 取 */
@@ -65,7 +69,7 @@ const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replac
 /* portal.css 的版本号跟着首页走：写死在这里会随全站升级而过期，接一次线就把整站降回旧版本 */
 const PORTAL_CSS_V = read('index.html').match(/\/css\/portal\.css\?v=(\d+)/)[1];
 /* 归档页阅读路径的序号跟着专题清单里的位次走，写死会在专题重排后错位 */
-const ORDER = catalog.SERIES.findIndex((s) => s.cat === series.CAT) + 1;
+const PORTAL_JS_V = read('index.html').match(/\/js\/portal\.js\?v=(\d+)/)[1];
 
 /* 每篇的一句话：取源稿 front matter 里的 desc */
 function descOf(c) {
@@ -79,10 +83,20 @@ function descOf(c) {
 
 const built = series.CHAPTERS.filter((c) => fs.existsSync(path.join(ROOT, series.fileOf(c.no))));
 if (!built.length) throw new Error('一篇都还没生成');
-const total = built.length;
+const topics = [series.CAT, series.AGENT_OS_CAT].map((cat) => {
+  const chapters = built.filter((c) => series.categoryOf(c) === cat);
+  const groups = series.GROUPS.filter((g) => chapters.some((c) => c.group === g.key));
+  return { ...catalog.byCat[cat], chapters, groups, hero: HERO[cat] };
+});
+const manifest = JSON.parse(read('docs/article-manifest.json'));
+const existingDesignCount = manifest.filter((row) =>
+  row.series === series.CAT || row.series === series.AGENT_OS_CAT
+).length;
+const articleCount = manifest.length - existingDesignCount + built.length;
 
 /* ---------- 1. 专题页 ---------- */
-function buildCategoryPage() {
+function buildCategoryPage({ cat, name, chapters: entries, groups, hero }) {
+  const total = entries.length;
   const shell = read('2026/11/07/openclaw-01-overview/index.html');
   const sprite = shell.slice(
     shell.indexOf('<svg\n      class="icon-definitions"'),
@@ -94,19 +108,19 @@ function buildCategoryPage() {
   );
   const footer = shell.slice(shell.indexOf('<footer class="portal-footer">'));
 
-  const navItems = series.GROUPS.map(
+  const navItems = groups.map(
     (g) =>
-      `<a class="chapter-link" href="#${g.key}"><span>${g.no}</span>${g.name}<small>${String(
+      `<a class="chapter-link" href="#${g.key}"><span>${series.readingNumber(series.byNo[g.no])}</span>${g.name}<small>${String(
         series.listOf(g.key).length
       ).padStart(2, '0')}</small></a>`
   ).join('\n            ');
 
-  const chapters = series.GROUPS.map((g, gi) => {
+  const chapters = groups.map((g, gi) => {
     const items = series
       .listOf(g.key)
       .map(
         (c) => `              <li>
-                <a href="${series.urlOf(c.no)}"><span class="code-entry-number">${c.no}</span><span>${esc(
+                <a href="${series.urlOf(c.no)}"><span class="code-entry-number">${series.readingNumber(c)}</span><span>${esc(
           c.title
         )}</span><span class="code-entry-arrow" aria-hidden="true">↗</span></a>
               </li>`
@@ -131,7 +145,7 @@ ${items}
           </section>`;
   }).join('\n');
 
-  const others = catalog.SERIES.filter((o) => o.cat !== series.CAT)
+  const others = catalog.SERIES.filter((o) => o.cat !== cat)
     .map(
       (o) => `          <a href="/categories/${o.cat}/"
             ><small>${o.short}</small>
@@ -140,7 +154,7 @@ ${items}
     )
     .join('\n');
 
-  const first = built[0];
+  const first = entries[0];
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -148,21 +162,21 @@ ${items}
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>${series.SERIES} | LianJiFu'blogs</title>
-  <meta name="description" content="${esc(HERO.desc || HERO.intro)}">
+  <title>${name} | LianJiFu'blogs</title>
+  <meta name="description" content="${esc(hero.intro)}">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="${series.SERIES}">
+  <meta property="og:title" content="${name}">
   <meta property="og:site_name" content="LianJiFu'blogs">
-  <meta property="og:description" content="${esc(HERO.desc || HERO.intro)}">
+  <meta property="og:description" content="${esc(hero.intro)}">
   <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
-  <link rel="canonical" href="https://www.lianjifu.cn/categories/${series.CAT}/">
+  <link rel="canonical" href="https://www.lianjifu.cn/categories/${cat}/">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/security-series.css?v=1">
   <link rel="stylesheet" href="/css/agent-series.css?v=1">
   <link rel="stylesheet" href="/css/system-design-index.css?v=1">
-  <script src="/js/portal.js?v=7" defer></script>
+  <script src="/js/portal.js?v=${PORTAL_JS_V}" defer></script>
 </head>
-<body id="top" class="personal-series" data-series="${series.CAT}">${sprite}
+<body id="top" class="personal-series" data-series="${cat}">${sprite}
 ${header}
     <main id="main">
       <section class="hero agent-hero code-hero" aria-labelledby="code-title">
@@ -170,24 +184,24 @@ ${header}
           <i></i><i></i><i></i><span>DESIGN / ${total}</span>
         </div>
         <div class="content-width agent-hero-content">
-          <p class="hero-eyebrow"><span></span>${HERO.eyebrow}</p>
+          ${cat === series.CAT ? '<p class="hero-eyebrow"><span></span>' + name + '</p>' : ''}
           <h1 id="code-title">
-            ${HERO.title1}<br /><span>${HERO.title2}</span>
+            ${hero.title1}<br /><span>${hero.title2}</span>
           </h1>
           <p class="agent-intro">
-            ${HERO.intro}
+            ${hero.intro}
           </p>
           <div class="hero-actions">
             <a
               class="button button-primary"
               href="${series.urlOf(first.no)}"
-              >从「架构是什么」开始 <span aria-hidden="true">↗</span></a
+              >${hero.start} <span aria-hidden="true">↗</span></a
             ><a class="button button-text" href="#chapters"
               >查看阅读目录 <span aria-hidden="true">↓</span></a
             >
           </div>
           <p class="agent-count">
-            ${total} <span>篇文章</span><b>·</b>${String(series.GROUPS.length).padStart(2, '0')} <span>大分组</span>
+            ${total} <span>篇文章</span>${groups.length > 1 ? '<b>·</b>' + String(groups.length).padStart(2, '0') + ' <span>大分组</span>' : ''}
           </p>
         </div>
       </section>
@@ -202,7 +216,7 @@ ${header}
         </aside>
         <details class="code-picker">
           <summary>
-            选择分组 · <span id="current-chapter">${series.GROUPS[0].name}</span
+            选择分组 · <span id="current-chapter">${groups[0].name}</span
             ><span aria-hidden="true">⌄</span>
           </summary>
           <nav aria-label="移动分组导航">
@@ -215,7 +229,7 @@ ${chapters}
       </div>
       <section
         class="agent-related content-width"
-        aria-labelledby="related-title"
+        aria-labelledby="related-title"${cat === series.CAT ? '\n        id="agent-os"' : ''}
       >
         <div class="agent-section-heading">
           <div>
@@ -235,7 +249,9 @@ ${others}
 `;
 }
 
-write('categories/' + series.CAT + '/index.html', injectGate(buildCategoryPage(), series.CAT));
+for (const topic of topics) {
+  write('categories/' + topic.cat + '/index.html', injectGate(buildCategoryPage(topic), topic.cat));
+}
 
 /* ---------- 2. 全站博客面板：九个入口整块重建 ---------- */
 function syncPanel(file) {
@@ -283,21 +299,22 @@ panelFiles.forEach((f) => {
 console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
 
 /* ---------- 3. 首页 ---------- */
-{
+for (const { cat, name, short, dot, chapters } of topics) {
   let s = read('index.html');
+  const total = chapters.length;
   /* 本专题受密码保护：卡片要带拦截标记与锁图标，点击先弹密码框 */
-  const guarded = catalog.isProtected(series.CAT);
-  const card = `<a class="series-card" href="/categories/${series.CAT}/"${guarded ? ` data-protected-series-link="${series.CAT}"` : ''}
-            ><span class="series-symbol indigo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="4.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="10.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="16.2" width="16.8" height="3.6" rx="1.2"/></svg></span>
+  const guarded = catalog.isProtected(cat);
+  const card = `<a class="series-card" href="/categories/${cat}/"${guarded ? ` data-protected-series-link="${cat}"` : ''}
+            ><span class="series-symbol ${dot}" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.6" y="4.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="10.2" width="16.8" height="3.6" rx="1.2"/><rect x="3.6" y="16.2" width="16.8" height="3.6" rx="1.2"/></svg></span>
             <div class="series-body">
-              <h4>${series.SERIES}${guarded ? ' ' + catalog.LOCK_ICON : ''}</h4>
-              <p>${catalog.byCat[series.CAT].short}</p>
+              <h4>${name}${guarded ? ' ' + catalog.LOCK_ICON : ''}</h4>
+              <p>${short}</p>
             </div>
             <span class="series-count"
               >${String(total).padStart(2, '0')} 篇 <span aria-hidden="true">↗</span></span
             ></a
           >`;
-  const cardRe = new RegExp('<a class="series-card" href="/categories/' + series.CAT + '/"[\\s\\S]*?</a\\s*>');
+  const cardRe = new RegExp('<a class="series-card" href="/categories/' + cat + '/"[\\s\\S]*?</a\\s*>');
   if (cardRe.test(s)) {
     s = s.replace(cardRe, card);
   } else {
@@ -307,50 +324,45 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
     let m;
     while ((m = anchorRe.exec(s)) !== null) last = m;
     if (!last) throw new Error('首页找不到专题卡');
-    s = s.slice(0, last.index + last[0].length) + card + s.slice(last.index + last[0].length);
+    s = s.slice(0, last.index + last[0].length) + '\n          ' + card + s.slice(last.index + last[0].length);
   }
   {
-    const rows = JSON.parse(read('docs/article-manifest.json'));
-    const already = rows.filter((r) => r.series === series.CAT).length;
-    const total2 = rows.length - already + total;
-    s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total2 + ' 篇文章');
+    s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + articleCount + ' 篇文章');
     s = s.replace(/<h3>[^<]*条路径，持续探索。<\/h3>/, '<h3>' + TOPIC_COUNT_CN + '条路径，持续探索。</h3>');
   }
   write('index.html', s);
 }
 
 /* ---------- 4. 归档页 ---------- */
-{
+for (const { cat, name, chapters, groups, hero } of topics) {
   let s = read('archives/index.html');
-  const linkBody = `<a href="#series-${series.CAT}" class="topic-link"
-            ><span>${series.SERIES}</span><small>${String(total).padStart(2, '0')}</small></a
+  const total = chapters.length;
+  const order = catalog.SERIES.findIndex((topic) => topic.cat === cat) + 1;
+  const linkBody = `<a href="#series-${cat}" class="topic-link"
+            ><span>${name}</span><small>${String(total).padStart(2, '0')}</small></a
           >`;
-  if (!s.includes('#series-' + series.CAT)) {
+  const topicLink = new RegExp('<a href="#series-' + cat + '" class="topic-link"[\\s\\S]*?</a\\s*>', 'g');
+  if (topicLink.test(s)) {
+    s = s.replace(topicLink, linkBody);
+  } else {
     /* 桌面端与移动端各有一份品类链接，用同一个全局替换一次补齐 */
     const re = /(^([ \t]*)<a href="#series-platform" class="topic-link"\s*><span>[^<]*<\/span><small>\d+<\/small><\/a\s*>)/gm;
     if (!re.test(s)) throw new Error('归档页找不到品类链接锚点');
     s = s.replace(re, (_, whole, indent) => whole + '\n' + indent + linkBody);
   }
   {
-    const rows = JSON.parse(read('docs/article-manifest.json'));
-    const already = rows.filter((r) => r.series === series.CAT).length;
-    const total2 = rows.length - already + total;
     s = s.replace(
       /content="[^"]*、\d+ 篇文章：[^"]*"/,
-      'content="' + TOPIC_COUNT_CN + '大专题、' + total2 + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
+      'content="' + TOPIC_COUNT_CN + '大专题、' + articleCount + ' 篇文章：' + catalog.namesInOrder() + '的完整阅读目录。"'
     );
     s = s.replace(
       /<span>\d+ <small>个专题<\/small><\/span\s*>\s*<i><\/i><span>\d+ <small>篇文章<\/small>/,
-      '<span>' + String(TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + total2 + ' <small>篇文章</small>'
-    );
-    s = s.replace(
-      new RegExp('(<a href="#series-' + series.CAT + '" class="topic-link"\\s*><span>' + series.SERIES + '<\\/span><small>)\\d+(<\\/small>)', 'g'),
-      '$1' + String(total).padStart(2, '0') + '$2'
+      '<span>' + String(TOPIC_COUNT).padStart(2, '0') + ' <small>个专题</small></span\n            ><i></i><span>' + articleCount + ' <small>篇文章</small>'
     );
   }
   /* 分篇卡每次都重建 */
   {
-    const cards = series.GROUPS.map((g, gi) => {
+    const cards = groups.map((g, gi) => {
       const items = series
         .listOf(g.key)
         .map(
@@ -358,7 +370,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
               href="${series.urlOf(c.no)}"
               class="archive-item archive-item--table"
             >
-              <span class="archive-num">${c.no}</span>
+              <span class="archive-num">${series.readingNumber(c)}</span>
               <span class="archive-name">${esc(c.title)}</span>
               <span class="archive-item-desc">${esc(descOf(c))}</span>
               <span class="archive-arrow" aria-hidden="true">↗</span>
@@ -370,7 +382,7 @@ console.log('  博客面板：' + panelHits + ' 个页面对齐专题清单');
               <span class="archive-card-icon"></span>
               <div class="archive-card-info">
                 <div class="archive-card-title">
-                  <span>Group ${gi + 1} · ${g.name}</span>
+                  <span>${groups.length > 1 ? 'Group ' + (gi + 1) + ' · ' + g.name : '文章目录'}</span>
                   <span class="archive-card-sub">${GROUP_EN[g.key] || ''}</span>
                 </div>
                 <div class="archive-card-desc">${g.desc}</div>
@@ -382,16 +394,16 @@ ${items}
 
     const section = `        <section
           class="archive-series-section archive-series-section--system-design"
-          id="series-${series.CAT}"
-          aria-label="${series.SERIES}系列"
+          id="series-${cat}"
+          aria-label="${name}系列"
         >
           <header class="reading-section-head">
             <div>
-              <span class="section-index">${String(ORDER).padStart(2, '0')} / READING PATH</span>
-              <h2>${series.SERIES}</h2>
-              <p>架构不是画图，架构是在约束下做取舍。</p>
+              <span class="section-index">${String(order).padStart(2, '0')} / READING PATH</span>
+              <h2>${name}</h2>
+              <p>${cat === series.CAT ? '架构不是画图，架构是在约束下做取舍。' : hero.intro}</p>
             </div>
-            <a class="text-link" href="${series.urlOf(built[0].no)}"
+            <a class="text-link" href="${series.urlOf(chapters[0].no)}"
               >从这里开始 <span aria-hidden="true">↗</span></a
             >
           </header>
@@ -400,7 +412,9 @@ ${cards}
 `;
     /* 门禁会给这一段加上 protected-archive-section 与 data-protected-archive，
      * 定位时不能按整串类名匹配，否则找不到旧段就会把新段再追加一份。 */
-    const sectionRe = /        <section\n          class="archive-series-section archive-series-section--system-design[^"]*"/;
+    const sectionRe = new RegExp(
+      '        <section\\n          class="archive-series-section archive-series-section--system-design[^"]*"\\s+id="series-' + cat + '"'
+    );
     const hit = sectionRe.exec(s);
     const start = hit ? hit.index : -1;
     if (start >= 0) {
@@ -469,6 +483,9 @@ ${cards}
   console.log('  portal.css 版本号对齐首页 v=' + PORTAL_CSS_V + '（' + bumped + ' 个页面）');
 }
 
+const chapterByUrl = new Map(built.map((c) => [series.urlOf(c.no), c]));
+const isDesignEntry = (entry) => /<tag>(?:system-design|agent-os)<\/tag>|<category term="(?:system-design|agent-os)"\/>/.test(entry);
+
 /* ---------- 5. 搜索索引 ---------- */
 {
   let s = read('search.xml');
@@ -476,20 +493,22 @@ ${cards}
   const anchorUrl = '/2026/11/07/openclaw-01-overview/';
   let added = 0;
   /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则索引里留着死链 */
-  const liveTitle = new Map(built.map((c) => [series.urlOf(c.no), c.title]));
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /  <entry>\n(?:(?!  <\/entry>)[\s\S])*?  <\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
-    if (!block.includes('<category>软件系统设计手记</category>')) return block;
     const m = block.match(/<url>([^<]*)<\/url>/);
-    if (!m || !liveTitle.has(m[1])) return '';
-    /* 同一个 URL 下改了标题的旧条目要删掉，否则索引里两条指向同一篇 */
+    const chapter = m && chapterByUrl.get(m[1]);
+    if (!chapter) return isDesignEntry(block) ? '' : block;
     const t = block.match(/<title>([^<]*)<\/title>/);
-    return t && t[1] !== liveTitle.get(m[1]) ? '' : block;
+    if (t && t[1] !== chapter.title) return '';
+    const cat = series.categoryOf(chapter);
+    return block.replace(/<categories>[\s\S]*?<\/categories>/, '<categories><category>' + catalog.byCat[cat].name + '</category></categories>')
+      .replace(/<tag>(?:system-design|agent-os)<\/tag>/, '<tag>' + cat + '</tag>');
   });
   built.forEach((c) => {
     const desc = descOf(c);
     const title = c.title;
+    const cat = series.categoryOf(c);
     const re = new RegExp(
       '(<title>' + title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title>\\n    <url>' +
         series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</url>\\n    <content><!\\[CDATA\\[)[\\s\\S]*?(\\]\\]></content>)'
@@ -501,8 +520,8 @@ ${cards}
     <title>${title}</title>
     <url>${series.urlOf(c.no)}</url>
     <content><![CDATA[${desc}]]></content>
-    <categories><category>${series.SERIES}</category></categories>
-    <tags><tag>system-design</tag></tags>
+    <categories><category>${catalog.byCat[cat].name}</category></categories>
+    <tags><tag>${cat}</tag></tags>
   </entry>
 `;
       const at = s.indexOf(anchorUrl);
@@ -523,20 +542,24 @@ ${cards}
   const anchorUrl = '/2026/11/07/openclaw-01-overview/';
   let added = 0;
   /* 先删掉本专题已不存在的篇目（组被删或编号变了），否则订阅里留着死链 */
-  const liveTitle = new Map(built.map((c) => [series.urlOf(c.no), c.title]));
   /* 一条 entry 是一个整体，不能跨条目匹配，否则会连带删掉别的专题 */
   const entryBlock = /<entry>(?:(?!<\/entry>)[\s\S])*?<\/entry>\n/g;
   s = s.replace(entryBlock, (block) => {
-    if (!block.includes('<category term="软件系统设计手记"/>')) return block;
     const m = block.match(/<link href="http:\/\/lianjifu\.cn([^"]*)"/);
-    if (!m || !liveTitle.has(m[1])) return '';
-    /* 同一个 URL 下改了标题的旧条目要删掉，否则订阅里两条指向同一篇 */
+    const chapter = m && chapterByUrl.get(m[1]);
+    if (!chapter) return isDesignEntry(block) ? '' : block;
     const t = block.match(/<title>([^<]*)<\/title>/);
-    return t && t[1] !== liveTitle.get(m[1]) ? '' : block;
+    if (t && t[1] !== chapter.title) return '';
+    const cat = series.categoryOf(chapter);
+    return block.replace(
+      /<category term="[^"]*"\/>\s*<category term="(?:system-design|agent-os)"\/>/,
+      '<category term="' + catalog.byCat[cat].name + '"/><category term="' + cat + '"/>'
+    );
   });
   built.forEach((c) => {
     const desc = descOf(c);
     const title = c.title;
+    const cat = series.categoryOf(c);
     const re = new RegExp(
       '(<title>' + title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '</title><link href="http://lianjifu\\.cn' +
         series.urlOf(c.no).replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '"/><id>[^<]*</id><published>[^<]*</published><updated>[^<]*</updated><summary type="html">)[\\s\\S]*?(</summary>)'
@@ -548,7 +571,7 @@ ${cards}
         c.no
       )}"/><id>http://lianjifu.cn${series.urlOf(c.no)}</id><published>${series.dateOf(c.no)}T10:00:00.000Z</published><updated>${series.dateOf(
         c.no
-      )}T12:00:00.000Z</updated><summary type="html">${desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="system-design"/></entry>\n`;
+      )}T12:00:00.000Z</updated><summary type="html">${desc.replace(/&/g, '&amp;')}</summary><category term="${catalog.byCat[cat].name}"/><category term="${cat}"/></entry>\n`;
       const at = s.indexOf(anchorUrl);
       if (at < 0) throw new Error('atom.xml 找不到锚点');
       const start = s.lastIndexOf('<entry>', at);
@@ -580,7 +603,7 @@ ${cards}
   let dropped = 0;
   let rewritten = 0;
   rows.forEach((r) => {
-    if (r.series !== series.CAT) {
+    if (r.series !== series.CAT && r.series !== series.AGENT_OS_CAT) {
       kept.push(r);
       return;
     }
@@ -591,9 +614,11 @@ ${cards}
     }
     const url = series.urlOf(c.no);
     const file = series.fileOf(c.no);
-    if (r.url !== url || r.file !== file || r.title !== c.title || r.order !== c.flat) {
+    const cat = series.categoryOf(c);
+    const order = Number(series.readingNumber(c));
+    if (r.url !== url || r.file !== file || r.title !== c.title || r.order !== order || r.series !== cat) {
       rewritten += 1;
-      kept.push({ ...r, url, file, title: c.title, order: c.flat });
+      kept.push({ ...r, url, file, title: c.title, series: cat, order });
       return;
     }
     kept.push(r);
@@ -603,7 +628,7 @@ ${cards}
     console.log('  正文基准：删除 ' + dropped + ' 条，改写 ' + rewritten + ' 条');
   }
   const wired = new Set(
-    kept.filter((r) => r.series === series.CAT).map((r) => series.fileOf(String(r.order).padStart(2, '0')))
+    kept.map((r) => r.file)
   );
   const todo = built.filter((c) => !wired.has(series.fileOf(c.no))).map((c) => c.no);
   if (todo.length) {
@@ -611,8 +636,8 @@ ${cards}
       url: series.urlOf(no),
       file: series.fileOf(no),
       title: series.byNo[no].title,
-      series: series.CAT,
-      order: Number(no),
+      series: series.categoryOf(series.byNo[no]),
+      order: Number(series.readingNumber(series.byNo[no])),
       bodyHash: '',
       bodyLength: 0,
       headings: 0,
@@ -623,9 +648,12 @@ ${cards}
   }
   /* 本专题的行要连成一块并按新编号排好：重排把行号挪了位，不收拾就会散在各处 */
   {
-    const mine = kept.filter((r) => r.series === series.CAT).sort((a, b) => a.order - b.order);
-    const others = kept.filter((r) => r.series !== series.CAT);
-    const first = kept.findIndex((r) => r.series === series.CAT);
+    const isDesign = (r) => r.series === series.CAT || r.series === series.AGENT_OS_CAT;
+    const mine = [series.CAT, series.AGENT_OS_CAT].flatMap((cat) =>
+      kept.filter((r) => r.series === cat).sort((a, b) => a.order - b.order)
+    );
+    const others = kept.filter((r) => !isDesign(r));
+    const first = kept.findIndex(isDesign);
     const at = first < 0 ? others.length : others.slice(0, first).length;
     const sorted = others.slice(0, at).concat(mine, others.slice(at));
     if (JSON.stringify(sorted) !== JSON.stringify(kept)) {

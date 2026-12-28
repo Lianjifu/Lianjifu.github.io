@@ -22,5 +22,11 @@ window.PROTECTED_SERIES = {
     "salt": "08dd8193364415224739d2aa573660f9",
     "iterations": 120000,
     "hash": "53ed8325089d73af99c6929853cd7745ac1f96058daef9dbfafc5d0db0871ea6"
+  },
+  "agent-os": {
+    "name": "Agent OS 设计手记",
+    "salt": "782993d63e0aab7fd67159cfa87084cf",
+    "iterations": 120000,
+    "hash": "365793706d75b59ff4af04659ea8032de3fa258f89738eb84450f41c628ab8c3"
   }
 };

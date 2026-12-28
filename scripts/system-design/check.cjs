@@ -1,5 +1,5 @@
 'use strict';
-/* 「软件系统设计手记」专题的结构体检。
+/* 「软件系统设计手记」和「Agent OS 设计手记」的结构体检。
  *
  * 用法：node scripts/system-design/check.cjs
  *
@@ -14,6 +14,7 @@
 const fs = require('fs');
 const path = require('path');
 const series = require('./series.cjs');
+const { byCat } = require('../series-catalog.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const problems = [];
@@ -36,8 +37,18 @@ series.CHAPTERS.forEach((c) => {
   const s = fs.readFileSync(file, 'utf8');
 
   /* 1. 页面外壳 */
-  if (!s.includes('data-series="' + series.CAT + '"')) fail(c.no + ' 缺 data-series');
+  const cat = series.categoryOf(c);
+  if (!s.includes('data-series="' + cat + '"')) fail(c.no + ' 缺对应专题的 data-series');
+  const kicker = series.groupOfNo(c.no).name + ' ' + series.readingNumber(c) + ' ·';
+  if (!s.includes('<span class="article-kicker">' + kicker + '</span>')) fail(c.no + ' 文章篇号与清单不一致');
   if (!s.includes('article-pager')) fail(c.no + ' 缺上下篇导航');
+  const pager = s.match(/<nav class="article-pager"[\s\S]*?<\/nav>/)?.[0] || '';
+  const pagerLinks = [...pager.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  const readingOrder = series.CHAPTERS.filter((chapter) => series.categoryOf(chapter) === cat);
+  const index = readingOrder.indexOf(c);
+  const expectedLinks = [readingOrder[index - 1], readingOrder[index + 1]]
+    .filter(Boolean).map((chapter) => series.urlOf(chapter.no)).concat('/categories/' + cat + '/');
+  if (pagerLinks.join(' ') !== expectedLinks.join(' ')) fail(c.no + ' 专题翻页链接与清单不一致');
   if (!s.includes('reading-toc')) fail(c.no + ' 缺本文目录');
   if (s.includes('next-boot.js') || s.includes('local-search.js')) fail(c.no + ' 还挂着旧脚本');
   if (!s.includes('<div class="post-body')) fail(c.no + ' 缺 post-body');
@@ -63,7 +74,7 @@ series.CHAPTERS.forEach((c) => {
   });
   [...s.matchAll(/href="\/categories\/([^/"]+)\/"/g)].forEach((m) => {
     linkCount++;
-    if (m[1] !== series.CAT && !fs.existsSync(path.join(ROOT, 'categories', m[1], 'index.html'))) {
+    if (m[1] !== cat && !fs.existsSync(path.join(ROOT, 'categories', m[1], 'index.html'))) {
       fail(c.no + ' 专题链接指向不存在的分类页：' + m[1]);
     }
   });
@@ -98,14 +109,20 @@ series.CHAPTERS.forEach((c) => {
 });
 
 /* 6. 专题页与清单 */
-const catFile = path.join(ROOT, 'categories', series.CAT, 'index.html');
-if (!fs.existsSync(catFile)) {
-  fail('缺专题页：categories/' + series.CAT + '/index.html');
-} else {
+const counts = [];
+for (const cat of [series.CAT, series.AGENT_OS_CAT]) {
+  const catFile = path.join(ROOT, 'categories', cat, 'index.html');
+  if (!fs.existsSync(catFile)) {
+    fail('缺专题页：categories/' + cat + '/index.html');
+    continue;
+  }
   const s = fs.readFileSync(catFile, 'utf8');
-  series.CHAPTERS.forEach((c) => {
-    if (!s.includes(series.urlOf(c.no))) fail('专题页少了第 ' + c.no + ' 篇：' + c.title);
-  });
+  const entries = [...s.matchAll(/<a href="([^"]+)"><span class="code-entry-number">(\d+)<\/span>/g)]
+    .map((m) => m[2] + ' ' + m[1]);
+  const expected = series.CHAPTERS.filter((c) => series.categoryOf(c) === cat)
+    .map((c) => series.readingNumber(c) + ' ' + series.urlOf(c.no));
+  if (entries.join(' ') !== expected.join(' ')) fail(byCat[cat].name + '的目录篇目或顺序与清单不一致');
+  counts.push(byCat[cat].name + ' ' + entries.length + ' 篇');
 }
 
 if (problems.length) {
@@ -116,6 +133,6 @@ if (problems.length) {
 }
 
 console.log(
-  '软件系统设计手记：' + series.CHAPTERS.length + ' 篇，目录锚点 ' + tocCount +
+  counts.join('、') + '，目录锚点 ' + tocCount +
     '，站内链接 ' + linkCount + '，图 ' + imgCount + '，跨篇引用 ' + refCount + '，全部通过'
 );

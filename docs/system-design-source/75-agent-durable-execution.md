@@ -1,8 +1,8 @@
 ---
-title: Agent 的长任务与持久化执行架构
+title: 持久化执行：长任务恢复、等待与补偿
 desc: 长任务怎么在进程重启后接着跑：任务模型与状态机、持久化执行引擎、检查点与事件溯源、租约与围栏令牌、重试与幂等、人工审批挂起、取消与补偿、调度背压与动态规划。
 date: 2026-12-30
-section: AI 时代的 Agent OS 设计
+section: Agent OS 设计手记
 slug: agent-durable-execution
 ---
 
@@ -69,7 +69,7 @@ slug: agent-durable-execution
 
 右边一条是横切所有段的治理与可观测：链路追踪、指标、审计、成本归因与评估。
 
-三段分离带来一条硬约束：**Worker 的内存里不能有执行状态。** Worker 挂了，任务还在；Worker 重启，读一次状态库就能接着干。做不到这一条，后面的检查点、租约、围栏令牌全都没有意义，因为状态压根没离开过那个进程。
+Worker 可以缓存状态，恢复用到的执行位置、产物引用与外部调用记录必须有持久副本。本文采用两种恢复路径作为对照：解释器加载快照与增量事件，重放式引擎按事件历史重跑控制流。两种路径都需要明确哪些结果已经提交。
 
 ### 1.4 一次长任务的链路
 
@@ -241,19 +241,19 @@ RETRYING 也不能省。没有它，重试就是在 RUNNING 状态里直接再�
 
 ```python
 ALLOWED_TRANSITIONS = {
-    "created": ["queued", "cancelled"],
+    "created": ["queued", "cancelled", "timeout"],
     "queued": ["running", "cancelled", "timeout"],
     "running": ["waiting", "paused", "retrying",
                 "completed", "failed", "cancelled", "timeout"],
     "waiting": ["queued", "cancelled", "timeout"],
-    "paused": ["queued", "cancelled"],
+    "paused": ["queued", "cancelled", "timeout"],
     "retrying": ["queued", "failed", "cancelled", "timeout"],
 }
 ```
 
 三条约束：
 
-**只能由状态机改状态。** Worker 不允许直接写库改状态，只能发命令给状态机，由状态机校验转换合法性后落库。绕开状态机直接 UPDATE 的后果是：出现 running → completed 这种跳过了所有中间检查的脏路径，事后没人说得清它经过了哪些步骤。
+**只能由状态机改状态。** Worker 不允许直接写库改状态，只能发命令给状态机，由状态机校验转换合法性后落库。例如 running → completed 要同时验证必需节点和结果引用已提交，否则观察到完成状态的调用方仍可能取不到结果。
 
 **转换必须原子。** 一个事务里同时校验旧状态、写新状态、写事件、写检查点：
 
@@ -275,7 +275,7 @@ WHERE id = :task_id
 
 超时不是失败的一种，是独立的终态。区别在排查时很要紧：超时的任务大概率是「慢」而不是「错」，重新跑一次可能还是慢；失败的任务是「做不动」，重跑可能遇到同样的问题。
 
-同理，重试耗尽落到 FAILED，而单次超时要落到 TIMEOUT。把两者混成一个 FAILED，运维面板上就分不出「该加资源」还是「该改代码」。队列超时与重试窗口耗尽都落到 TIMEOUT 而不是 FAILED——前者说明任务没等到执行机会，后者说明这一轮重试预算用尽，两者的处置动作都是调整资源或重排，而不是改代码。
+单次 Activity 超时先记在该次 Attempt，按剩余预算与操作安全性决定是否重试。重试次数用尽可以落 FAILED；队列等待、重试窗口或 Task 截止时间用尽则按本文的策略落 TIMEOUT，并保留具体原因。
 
 ## 四、持久化执行引擎：执行不依赖进程
 
@@ -299,26 +299,26 @@ async def run_agent(task):
 async def run_agent(run_id):
     state = await state_store.load(run_id)
 
-    if not state.plan:
+    if "plan" not in state.completed_steps:
         state.plan = await planner.generate(state.input)
-        await checkpoint.save(state)
+        await checkpoint.commit_step(state, "plan")
 
-    if not state.tool_result:
+    if "execute_tools" not in state.completed_steps:
         state.tool_result = await execute_activity(
             run_id=run_id,
             activity="execute_tools",
             plan=state.plan,
         )
-        await checkpoint.save(state)
+        await checkpoint.commit_step(state, "execute_tools")
 
-    if not state.report:
+    if "report" not in state.completed_steps:
         state.report = await llm.generate(state.tool_result)
-        await checkpoint.save(state)
+        await checkpoint.commit_step(state, "report")
 
     return state.report
 ```
 
-看起来只是多了几行 `if not`，语义却变了：**每一步的产出都先落盘再进下一步**。进程在第二步崩了，恢复后从第二步开始；第一步的模型调用费用不会白花。
+这是显式检查点写法：每一步把结果和完成标记一起提交，空集合、空字符串等合法输出仍可复用。进程在第二步崩溃时，第一步已提交的结果可以直接使用，第二步则要根据调用记录决定是否重试或对账。
 
 生产环境还要在这段示意之外解决四件事：并发控制、原子提交、幂等、以及执行结果本身的不确定——外部系统到底成没成，本地不一定知道。这四件事分别由第五、七、八章处理。
 
@@ -337,25 +337,13 @@ async def run_agent(run_id):
 
 拆分之后，Workflow 侧不出现任何会因外部世界而变化的东西：没有直接的网络调用，没有直接的数据库查询，没有模型调用。所有这些都被封成 Activity，Activity 的结果持久化。
 
-这样在恢复或重放时，已完成的 Activity 直接复用结果，不重新调用模型。代价是 Workflow 代码要写得比直接调 API 啰嗦一点——每一步都得先问「这个 Activity 做过了吗」。
+事件历史已记录完成的 Activity，重放式引擎直接注入已记录结果。业务代码调用引擎的 Workflow API 即可，由引擎匹配历史记录。显式检查点方案则由编排代码读取已提交的完成标记。
 
 ### 4.3 确定性的边界
 
-Workflow 应当尽可能保持确定性，因为重放时可能把它再执行一遍。
+重放式引擎要求 Workflow 在同一份历史下产生一致的命令序列。时间、随机数、外部读结果与运行时配置都可能随重放改变。优先使用 SDK 提供的确定性时间或随机接口，外部查询封装成 Activity 并记录结果。以 Temporal Python SDK 为例，Workflow 可以用 `workflow.now()` 和 `workflow.random()`，Activity 才执行真实的网络或数据库调用。参见 [Temporal Workflow 概念](https://docs.temporal.io/workflows)与 [Temporal Python SDK](https://github.com/temporalio/sdk-python#workflow-code)。
 
-具体要盯住三类东西：当前时间、随机数、外部世界的读。它们的正确用法是**先在 Activity 里取一次，再把结果传给 Workflow**，而不是在 Workflow 里直接调：
-
-```python
-# 对：时间与随机数作为 Activity 结果持久化
-now = await execute_activity(run_id, "now")          # 落盘后复用
-nonce = await execute_activity(run_id, "random_token")
-
-# 错：重放时拿到的是另一个时间，条件判断会走岔
-if now.hour < 9: ...
-if random.random() > 0.5: ...
-```
-
-配置也一样：Workflow 读的是工作流版本里定死的配置，不是运行时的配置。配置变了就是新版本，新版本对老任务不生效。
+使用历史中已记录的配置版本继续运行。发布新版本时，保留旧版本的执行能力，或者通过引擎支持的版本迁移机制兼容正在运行的历史。
 
 ## 五、检查点：把执行位置钉进存储
 
@@ -459,7 +447,7 @@ Event 7 → Event 8 → Failure
 4. 比对已完成与待执行清单，确定从哪个 Activity 接着跑；
 5. 恢复执行并继续推进。
 
-第二步要处理一个细节：事件可能在快照写入的同时还在产生。恢复时先给执行加一把会话级锁，把新事件挡在外面，重放完再放开。否则重放会跟正在写入的事件撞车，重建出来的状态可能是错的。
+快照要记下最后纳入的事件序号。接管者先取得执行权，从该序号之后重放到一个明确的上界；重放期间到达的审批等事件可继续持久化，随后补读。提交下一次状态转换时校验读取的事件序号和围栏令牌；两者任一变化就重新读取，避免覆盖并发推进的历史。
 
 ## 六、事件溯源：事件是执行事实的权威
 
@@ -565,26 +553,29 @@ Outbox Dispatcher  →  Message Queue  →  Worker
 ### 7.2 心跳与租约
 
 ```python
-async def heartbeat(task_id, worker_id):
+async def heartbeat(task_id, worker_id, token):
     while True:
-        await lease_store.renew(
+        renewed = await lease_store.renew(
             task_id=task_id,
             worker_id=worker_id,
-            ttl=600,
+            fencing_token=token,
+            ttl=90,
         )
+        if not renewed:
+            raise LeaseLost(task_id)
         await asyncio.sleep(15)
 ```
 
 | 参数 | 示例值 | 定这个值的依据 |
 | --- | --- | --- |
 | 心跳间隔 | 15 秒 | 与调度器的 Worker 注册心跳同频 |
-| 租约有效期 | 600 秒 | Activity 超时的两倍，租约必须长于一次正常执行 |
-| 恢复扫描间隔 | 10 秒 | 租约失效后的最大额外延迟 |
+| 租约有效期 | 90 秒 | 允许多次续约失败，具体按延迟和接管目标定 |
+| 恢复扫描间隔 | 10 秒 | 扫描持续及时完成时，发现到期租约的额外上界 |
 | Activity 超时 | 300 秒 | 模型调用与工具调用的耗时差异很大，按任务类型配 |
 
-这四个值是一组，不能各自乱调。心跳间隔必须显著小于租约有效期，否则一次网络抖动就会被误判成宕机；租约有效期必须显著大于恢复扫描间隔，否则故障后要等很久才能被发现；租约有效期还必须显著大于 Activity 超时，否则一次还在正常执行的 Activity 会被判成失联并被重新调度。
+心跳续约和 Activity 执行要独立推进。90 秒的租约可以覆盖一个运行 300 秒的 Activity，只要它每次到期前续约成功。一旦租约已经过期，续约必须失败；Worker 停止后续操作，并尽力取消正在执行的调用。恢复扫描和重新入队也应各自监控积压。
 
-代价是：**故障发现的最坏延迟 = 租约有效期 + 扫描间隔**。上面这组配置是 610 秒。任务越短，越要压低这个值；任务以小时计，610 秒的发现延迟无所谓。
+按这组配置，最后一次成功续约后到扫描发现失效约为 90 至 100 秒，另计扫描排队、接管事务和重新调度的实际延迟。
 
 ### 7.3 网络分区与围栏令牌
 
@@ -618,7 +609,8 @@ SET status = :new_status,
 WHERE id = :task_id
   AND status = :expected_status
   AND version = :expected_version
-  AND fencing_token = :token;
+  AND fencing_token = :token
+  AND lease_expires_at > statement_timestamp();
 ```
 
 这道更新由状态机代为执行，Worker 只提交带围栏令牌的状态变更命令；命中零行时先分清是「令牌过期」还是「版本已被别人推进」，前者静默丢弃，后者重新读取再判断。
@@ -631,11 +623,7 @@ Worker B 接管后令牌变成 102，A 手里的 101 再也提交不上去——
 
 围栏令牌只能挡住**状态提交**，挡不住**已经发出的外部操作**。
 
-Worker A 已经发出了「创建工单」的请求，然后才被判定宕机。这时它手里的令牌失效了，但那张工单已经在工单系统里建好了。Worker B 接管后重新执行这一步，如果下游不认围栏令牌，就会再建一张。
-
-所以围栏令牌要一路传到底：调用外部系统时把令牌带过去，下游要么校验令牌、要么认幂等键。只在数据库里挡一道，挡不住真正花钱的那一步。
-
-这也是第八章幂等机制存在的原因——两道防线，一个挡状态重复，一个挡副作用重复。
+Worker A 已经发出创建工单的请求，租约到期前工单可能已经创建。Worker B 即使用更新的围栏令牌提交，下游也可能再创建一张。下游支持围栏时，可以用它拒绝过期所有者的写入；对同一逻辑操作去重，还需要下游接受稳定的业务幂等键，或有能确认结果的业务协议。
 
 ## 八、重试与幂等：重试不能变成重复下单
 
@@ -654,20 +642,22 @@ class RetryPolicy(BaseModel):
 退避公式：
 
 ```text
-T_n = min(T_max, T_0 × 2^(n-1)) + jitter
+T_cap(n) = min(T_max, T_0 × 2^(n-1))
+T_n = Uniform(0, T_cap(n))
 ```
 
-| 次序 | 等待 |
+| 重试次序 | 等待上界 |
 | --- | --- |
 | R1 | 1 秒 |
 | R2 | 2 秒 |
 | R3 | 4 秒 |
 | R4 | 8 秒 |
-| R5 | 16 秒（`max_attempts = 5`，到这一轮用尽） |
 
-表里没有随机抖动。生产环境必须加，原因是这样一个场景：下游服务刚恢复，上百个任务同时在第 4 次重试，退避值全是 8 秒，于是这批请求在同一秒涌过去，把刚恢复的下游再次打挂，然后进入下一轮循环。
+`max_attempts = 5` 包含首次执行，因此最多四次重试。
 
-加抖动有两种做法：全抖动（区间内均匀随机取）与装饰抖动（等比区间内随机取）。全抖动更能打散同时重试，改动也小。
+上表给出全抖动的取值上界。实际等待在零与上界之间抽样，避免这样一个场景：下游服务刚恢复，上百个任务同时在第 4 次重试，退避值全是 8 秒，于是这批请求在同一秒涌过去，把刚恢复的下游再次打挂，然后进入下一轮循环。
+
+定下一次执行时间时还要检查剩余重试窗口和任务截止时间。调度器负责保存并执行该时点，见分布式调度篇第九章。
 
 另外要注意 `non_retryable_errors`：参数校验失败、权限不足、业务规则冲突这三类重试一万次也是同样的结果，必须显式列出来不进重试队列。清单漏了一条，任务就会安静地耗尽所有重试次数才失败。
 
@@ -675,7 +665,7 @@ T_n = min(T_max, T_0 × 2^(n-1)) + jitter
 
 | 错误类型 | 是否重试 | 处理策略 |
 | --- | --- | --- |
-| 网络超时 | 是 | 指数退避 |
+| 网络超时 | 视操作而定 | 读请求退避重试，写请求使用下游幂等键或先核对结果 |
 | 模型限流 | 是 | 退避并降级模型 |
 | 模型服务端错误 | 是 | 重试或换模型 |
 | 参数校验失败 | 否 | 修正参数或重新规划 |
@@ -708,7 +698,7 @@ idempotency_key = f"{workflow_run_id}:{activity_id}:{operation_id}"
 ```sql
 CREATE TABLE activity_executions (
     id BIGSERIAL PRIMARY KEY,
-    idempotency_key VARCHAR(255) UNIQUE,
+    idempotency_key VARCHAR(255) NOT NULL UNIQUE,
     status VARCHAR(32) NOT NULL,
     result JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW()
@@ -748,12 +738,13 @@ CREATE TABLE activity_executions (
 用业务标识去下游查这次操作的结果
    ↓
 查得到  → 补写本地结果，标记成功
-查不到  →  再等一轮，超时才重试
+确认未执行 → 按当前权限与预算重试
+暂时查不到 → 保持 UNKNOWN，按期限继续核对
 ```
 
 所以执行记录的状态不能只有「成功/失败」，至少要有 RUNNING、UNKNOWN、SUCCEEDED、FAILED 四种。UNKNOWN 是唯一一个「需要额外动作才能定性」的状态。
 
-业务标识要能穿透到下游——比如创建工单时带上一个可查询的外部单号。下游不支持按业务标识查询，就只能退回到「重试 + 接受偶尔重复」或者「人工核对」，没有第三条路。
+创建工单时可以带上可查询的外部单号。下游若支持稳定幂等键，在其去重有效期内可重发同一个键。查询存在延迟或下游两种能力都缺失时，保留 UNKNOWN 并按策略转人工；查询暂时为空无法证明请求未执行。
 
 ## 九、人工审批与长等待
 
@@ -852,15 +843,14 @@ class TimeoutPolicy(BaseModel):
     task_timeout: int = 7200
     activity_timeout: int = 300
     queue_timeout: int = 600
-    heartbeat_timeout: int = 60
+    heartbeat_timeout: int = 90
     approval_timeout: int = 3600
     retry_window: int = 1800
 ```
 
-七级不是同一条收窄链，而是三组。外层兜底（工作流 86400 秒）必须大于内层之和（任务 7200 秒 + 队列 600 秒），而不是大于单项；同层里审批超时（3600 秒）必须小于任务超时（7200 秒），否则任务等审批时先被自己的任务超时掐断，也要小于工作流超时（86400 秒）；重试窗口（1800 秒）必须小于任务超时，否则一轮重试还没走完就被上层判超时。缺了外层，一个死循环的任务能一直挂着；缺了内层，一个卡死的模型调用能一直占着槽位。
+工作流截止时间约束全程，任务、审批和重试窗口按各自的起算点计时，单次调用使用自身上限与上层剩余时间的较小值。串行阶段用时间之和估算，包含并行分支时看关键路径。心跳超时用于判定执行权是否到期，独立于业务阶段超时。
 
-审批超时值得单独说：它默认配成一小时，长任务可以按小时调，但没人愿意等一整天。把它配成几小时甚至几分钟，同时在超时后转成「按默认策略继续执行」或「转人工工单」，比干等到超时更有用。
-
+必须审批的操作在审批到期后保持未授权，可以终止该步骤或转人工工单。只有策略事先明确允许的低风险分支才能自动继续。
 
 ### 10.2 取消传播
 
@@ -872,7 +862,7 @@ Parent Workflow  ── 取消请求 ──→  子任务 A / 子任务 B / 子�
                                  资源释放与状态收敛
 ```
 
-子任务收到信号后各自停在自己的安全点，然后回报终态；父任务等所有子任务都收敛后才转 CANCELLED。父任务先转、子任务还在跑，状态就不一致了。
+父任务先记录取消请求并禁止新动作。子任务在安全点停止并报告终态；超过取消宽限期的执行须撤销提交权，并登记待清理资源或未知外部结果。父任务在平台侧收敛后转 CANCELLED，待对账和补偿事项仍可独立追踪。
 
 
 ### 10.3 三种取消
@@ -1283,21 +1273,6 @@ Phase 4 里的三件事是一组：幂等、补偿、审批分别对付「重试
 
 ## 小结
 
-这一层要做的事可以收成一句话：**把执行当成一个要长期运行、随时可能被打断的系统来设计。**
+在设计评审中走一遍跨天审批场景。提交审批后释放 Worker，重启后能通过审批事件唤醒同一个 run，审批动作与持久化参数绑定。批准后如果创建工单的响应丢失，接管者先用业务键核对，补记已发生的结果。旧 Worker 恢复联网时，已过期的执行权无法覆盖当前状态。
 
-十句话压住它：
-
-1. 执行与状态分离，Worker 无状态化，状态独立持久化
-2. 编排与执行分离，工作流管控制流，Activity 管具体执行
-3. 控制面与数据面分离，调度系统不承担实际计算
-4. 计算与存储分离，大数据走引用不走消息
-5. 推理与持久化分离，模型输出产生即落盘，恢复时复用
-6. 等待与资源占用分离，等审批期间释放 Worker
-7. 重试与幂等结合，围栏令牌挡状态重复，幂等键挡副作用重复
-8. 快照与事件结合，兼顾恢复效率与执行历史
-9. 任务与资源治理结合，并发、Token、成本、时长都有上限
-10. 动态规划与确定性执行结合，模型可以改计划，改不了状态机
-
-最后一条最容易被越过。Agent 自主规划是这个系统的价值所在，但自主性必须被关在笼子里：计划可以变，状态机不能变；可以重新规划，不能绕过权限与预算。
-
-回过头看第一章那张分层图，这十句话对应的是图里的每一段——接入层保证异步语义，控制面保证状态一致，执行面保证无状态可替换，持久层保证事实不丢，横切的那一条保证这一切看得见、算得清、审得动。少了任何一段，长任务都会在某个时刻变成一个没人说得清发生了什么的长任务。
+这条链路把三种持久事实串在一起：检查点记录执行位置，事件历史记录状态如何推进，外部执行记录标明业务操作是否已有确定结果。分别保存它们，任务才有足够的信息在中断后继续做决定。

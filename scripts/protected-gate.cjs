@@ -4,12 +4,13 @@ const fs = require('fs');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
-const ASSET_VERSION = '9';
-const PROTECTED = ['ai-agent', 'agent-design', 'system-design', 'system-design-practice'];
+const ASSET_VERSION = '11';
+const PROTECTED = ['ai-agent', 'agent-design', 'system-design', 'agent-os', 'system-design-practice'];
 const ARCHIVE_SERIES = {
   'series-engineering': 'ai-agent',
   'series-agent-design': 'agent-design',
   'series-system-design': 'system-design',
+  'series-agent-os': 'agent-os',
   'series-system-design-practice': 'system-design-practice',
 };
 

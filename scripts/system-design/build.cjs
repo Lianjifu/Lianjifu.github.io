@@ -1,8 +1,8 @@
 'use strict';
-/* 从冻结的源稿生成「软件系统设计手记」专题的文章页。
+/* 从冻结的源稿生成「软件系统设计手记」和「Agent OS 设计手记」的文章页。
  *
  * 用法：
- *   node scripts/system-design/build.cjs          全部 64 篇
+ *   node scripts/system-design/build.cjs          两个专题的全部文章
  *   node scripts/system-design/build.cjs 12       只生成第 12 篇
  *
  * 输入：
@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { mdToHtml, rewriteRefs } = require('./md.cjs');
 const series = require('./series.cjs');
+const { byCat } = require('../series-catalog.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SRC_DIR = path.join(ROOT, 'docs/system-design-source');
@@ -151,6 +152,7 @@ function buildBody(src, flatNo) {
 function buildPage(chapter, body, toc, prev, next, desc) {
   const date = series.dateOf(chapter.no);
   const group = series.groupByKey[chapter.group];
+  const { cat, name } = byCat[series.categoryOf(chapter)];
   const shell = fs.readFileSync(SHELL, 'utf8');
   const sprite = shell.slice(
     shell.indexOf('<svg\n      class="icon-definitions"'),
@@ -173,11 +175,11 @@ function buildPage(chapter, body, toc, prev, next, desc) {
     (prev ? '<a href="' + prev.url + '"><small>← 上一篇</small><span>' + prev.title + '</span></a>' : '') +
     '</div><div>' +
     (next ? '<a href="' + next.url + '"><small>下一篇 →</small><span>' + next.title + '</span></a>' : '') +
-    '</div><a class="article-series-return" href="/categories/' + series.CAT + '/">返回' + series.SERIES + ' ↗</a></nav>';
+    '</div><a class="article-series-return" href="/categories/' + cat + '/">返回 ' + name + ' ↗</a></nav>';
 
   const url = 'https://www.lianjifu.cn' + series.urlOf(chapter.no);
-  const kicker = group.name + ' ' + chapter.no + ' ·';
-  const pageTitle = group.name + ' ' + chapter.no + ' · ' + chapter.title;
+  const kicker = group.name + ' ' + series.readingNumber(chapter) + ' ·';
+  const pageTitle = kicker + ' ' + chapter.title;
 
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -185,7 +187,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>${pageTitle} | ${series.SERIES}</title>
+  <title>${pageTitle} | ${name}</title>
   <meta name="description" content="${desc}">
   <meta property="og:type" content="article">
   <meta property="og:title" content="${pageTitle}">
@@ -197,7 +199,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <meta property="article:published_time" content="${date}T10:00:00.000Z">
   <meta property="article:modified_time" content="${date}T12:00:00.000Z">
   <meta property="article:author" content="JiFuLian">
-  <meta property="article:tag" content="system-design">
+  <meta property="article:tag" content="${cat}">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="${url}">
@@ -206,22 +208,22 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/system-design-series.css?v=1">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=2">
   <script src="/js/portal.js?v=${PORTAL_JS_V}" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
-<body id="top" class="page-post personal-article" data-series="${series.CAT}">${sprite}
+<body id="top" class="page-post personal-article" data-series="${cat}">${sprite}
 ${header}
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/${series.CAT}/">${series.SERIES}</a></div>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/${cat}/">${name}</a></div>
       <span class="article-kicker">${kicker}</span>
       <h1 class="post-title" itemprop="name headline">${chapter.title}</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="${date}T10:00:00+08:00">${date}</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/${series.CAT}/" itemprop="url" rel="index"><span itemprop="name">${series.SERIES}</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/${cat}/" itemprop="url" rel="index"><span itemprop="name">${name}</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -253,11 +255,15 @@ targets.forEach((chapter) => {
     const src = parseSource(text);
     const { body, toc } = buildBody(src, chapter.no);
     const i = series.CHAPTERS.findIndex((c) => c.no === chapter.no);
-    const prev = i > 0 ? { url: series.urlOf(series.CHAPTERS[i - 1].no), title: series.CHAPTERS[i - 1].title } : null;
-    const next =
-      i < series.CHAPTERS.length - 1
-        ? { url: series.urlOf(series.CHAPTERS[i + 1].no), title: series.CHAPTERS[i + 1].title }
-        : null;
+    const prevChapter = series.CHAPTERS[i - 1];
+    const nextChapter = series.CHAPTERS[i + 1];
+    const cat = series.categoryOf(chapter);
+    const prev = prevChapter && series.categoryOf(prevChapter) === cat
+      ? { url: series.urlOf(prevChapter.no), title: prevChapter.title }
+      : null;
+    const next = nextChapter && series.categoryOf(nextChapter) === cat
+      ? { url: series.urlOf(nextChapter.no), title: nextChapter.title }
+      : null;
     const page = buildPage(chapter, body, toc, prev, next, meta.desc || '');
     const outDir = path.join(ROOT, series.dirOf(chapter.no), series.slugOf(chapter.no));
     fs.mkdirSync(outDir, { recursive: true });

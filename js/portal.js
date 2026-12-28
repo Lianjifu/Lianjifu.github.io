@@ -32,7 +32,7 @@
   /* 受保护专题的门禁资源：博客面板里的受保护链接点击时先出密码框。
      版本号与 scripts/protected-gate.cjs 的 ASSET_VERSION 一致，
      由 scripts/verify-protected-gates.cjs 核对。 */
-  var PROTECTED_ASSET_VERSION = 9;
+  var PROTECTED_ASSET_VERSION = 11;
 
   function ensureProtectedAccess() {
     if (document.querySelector('script[src*="protected-access.js"]')) return;

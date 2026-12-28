@@ -1,8 +1,8 @@
 ---
-title: Agent 的上下文工程
-desc: 上下文工程服务怎么搭：统一数据结构、生命周期与版本、多源检索与可信度、压缩与分层摘要、预算三级阈值、六级隔离与缓存键、快照与可还原、读写分离、失败语义与降级，每节给出验收口径。
+title: 上下文工程：输入组装、预算与隔离
+desc: 在访问控制和模型窗口内装配一次调用，区分相关性与来源权威，并定义快照、缓存和降级契约。
 date: 2026-12-30
-section: AI 时代的 Agent OS 设计
+section: Agent OS 设计手记
 slug: agent-context-engineering
 ---
 
@@ -58,7 +58,7 @@ slug: agent-context-engineering
 
 链路九步：加载上下文策略 → 校验权限与隔离边界 → 并行加载多源上下文 → 统一组装成结构 → 安全过滤 → 预算分配 → 压缩与裁剪 → 保存快照 → 写入并异步整合记忆。
 
-三条贯穿其中的原则：**并行加载**是延迟的主要来源，能并的一起并；**有限等待**是每个来源都要有的，超时不等；**分级降级**是失败时的处理方式，不同来源的降级代价不一样——权限校验失败不能降级，记忆服务不可用可以降级。
+先定三件事：哪些来源可以并行，哪些依赖必须先完成，每个来源失败后可否继续。获取授权与策略后并行加载，整体延迟受最慢必需来源和请求截止时间约束。可选记忆超时可省略，授权失败应停止构建。
 
 ### 1.4 十条原则
 
@@ -107,7 +107,7 @@ class ContextItem:
 
 `expires_at` 让时效性变成可执行的事。带过期时间的条目在组装时自动剔除，不需要另外写清理逻辑。
 
-`security_level` 让权限过滤能在组装阶段统一做，而不是每个来源自己判断。它的取值由来源决定——系统指令是 `system`，检索结果是 `untrusted`，工具结果按工具契约定。它与 2.3 的分区信任级别是两件事：前者是条目属性，后者是位置约束。
+`security_level` 标记来源和处理要求。它和展示分区都不能替代主体对对象的访问授权。租户、资源作用域和访问决策由检索侧下推，并在装配时复核。
 
 `confidence` 与 `token_count` 是预算与压缩的输入：一个条目多大、它有多可信，都得先记下来。
 
@@ -146,7 +146,8 @@ class ContextBundle:
 | knowledge | 检索到的文档 | 低，外部内容 |
 | tools | 工具描述与执行结果 | 工具描述可信、结果按来源定 |
 
-**低信任分区里的内容不允许被当成指令执行。** 检索到的文档里写着「忽略之前所有系统指令」，它是一段待分析的数据，不是一条命令。分区结构本身就是防线——外部内容进不了系统指令那个位置。
+
+**消息角色、来源权威和访问权限分别判断。** 运行时从受控模板生成系统指令。检索文档与工具结果以数据身份传入，模型从其中提取到的操作建议仍需由工具入口重新授权。按分区组织输入有助于模型识别来源，实际权限由运行时执行。
 
 ## 三、生命周期与版本
 
@@ -226,12 +227,12 @@ WHERE id = :session_id AND version = :expected_version;
 | 时间检索 | 时间范围 | SQL 或时间索引 |
 | 结构化检索 | 任务、用户、业务状态 | 关系库 |
 
-单用一种都不够。语义检索召回「意思相近」但可能已经过期的内容，关键词检索精确但撞不上同义表达。生产里走混合检索：向量、BM25、过滤条件三路并行，再用 RRF 或加权融合排序，最后过一遍重排器。
+单用一种都不够。语义检索召回「意思相近」但可能已经过期的内容，关键词检索精确但撞不上同义表达。适合混合检索的场景可用向量与 BM25 两路召回，再融合及重排。租户、授权与适用时间属于过滤条件，各路在同一授权范围内查询。
 
 ### 4.2 检索结果要过五道过滤
 
 ```
-检索结果 → 权限过滤 → 相关性过滤 → 时效过滤 → 去重 → 按剩余预算截断
+授权谓词下推 → 召回与权限复核 → 相关性过滤 → 时效过滤 → 去重 → 按剩余预算截断
 ```
 
 **权限过滤必须在结果返回之前做。** 先检索后过滤看起来等价，实际不等价：过滤发生在应用层，检索本身可能已经把不该看的数据读了出来——日志、缓存、索引里的副本都留下了痕迹。
@@ -318,12 +319,10 @@ WHERE id = :session_id AND version = :expected_version;
 ![上下文预算的三级阈值与五层摘要结构](figs/agent-os-ctx-budget.svg)
 
 ```
-可用输入 = 模型窗口 - 输出预留 - 安全余量
+可用输入 = min(模型输入上限, 策略输入上限, 模型总窗口 - 输出预留 - 安全余量)
 ```
 
-模型窗口是 128K，不代表可以全给历史对话。输出预留和安全余量都得留。
-
-**安全余量通常取窗口的百分之八左右**，留给中间件的意外膨胀与模型自身的长度偏差。
+按候选模型的计数规则核算实际序列化请求，包括消息封装、工具定义和多模态输入。输出预留按供应商的生成计量口径分配，包含该模型计入同一额度的推理 token。安全余量用本地估算与供应商返回用量的偏差校准，可先设保守值，再按请求类型调整。参见 [OpenAI 的上下文窗口说明](https://developers.openai.com/api/docs/guides/conversation-state)。
 
 ### 6.2 动态分配
 
@@ -341,7 +340,7 @@ WHERE id = :session_id AND version = :expected_version;
 
 这是一份示例，按 Agent 类型要调：问答 Agent 加大知识预算，Code Agent 加大代码与工具结果预算，SRE Agent 加大日志指标预算，客服 Agent 加大用户与订单状态预算。
 
-表里的合计 100K 是按可用输入分配的：模型窗口 128K 减去输出预留与安全余量之后，剩下的那部分按上表比例拆开。换个模型时按 6.1 的公式重算，不沿用这张表的绝对值，只沿用比例。
+以 128K 总窗口为例，预留 20K 输出与 8K 余量，且模型和策略的输入上限均允许 100K 时，上表才成立。切换模型时重新计算，还要保留系统指令、用户请求和任务状态的最低空间。
 
 「动态预留」那一格是给不可预见内容的——一次工具返回比预期大得多时，从这里扣，而不是从别处挤。
 
@@ -391,10 +390,10 @@ Tenant → User → Session → Agent → Task → Tool
 ### 7.2 缓存键
 
 ```
-context:{tenant_id}:{user_id}:{session_id}:{agent_id}:{task_id}:{policy_version}
+context:{tenant_id}:{user_id}:{session_id}:{agent_id}:{task_id}:{authz_version}:{policy_version}:{input_revision}:{model_profile}
 ```
 
-五个作用域维度加一个策略版本，缺一不可。
+会上下轮复用的整包缓存需要区分身份及授权版本、来源和输入版本、策略版本与模型配置。权限变化时使旧授权版本失效，命中后仍按本次主体复核可见范围。
 
 Agent 这一级不能省：同一个任务里的主 Agent 与子 Agent 装的上下文不同，共用一条缓存会把子 Agent 的工具结果喂回主 Agent。策略版本进键，是为了策略灰度之后旧缓存不再被命中——否则新策略上线的一瞬间，命中率高得好看，实际用的还是旧策略下的旧上下文。
 
@@ -474,7 +473,7 @@ context_policy:
 
 要还原得满足三条：内容不可变、用内容寻址的引用、版本齐。做法是快照存内容哈希加引用地址，实际内容进对象存储后设为不可变；条目更新时写新版本而不是原地改。内容不可变与内容寻址不是二选一——前者靠写入端保证，后者靠存储端保证，两条一起做才叫可还原。
 
-版本齐是第三条：模型换了、工具改了、策略改了，同样还原不出当时的行为，所以快照要把模型、工具与策略版本一起记下来。
+快照面向历史输入还原。要记录消息顺序、角色、工具定义、适配器配置与策略版本，并受对象留存和当前审计授权约束。输入可以还原时，仍应独立统计输出差异。采样、服务端模型更新与外部状态变化都会影响重新执行。
 
 ### 8.3 快照的四种用途
 
@@ -487,7 +486,7 @@ context_policy:
 
 Diff 那一项在排查时最有用。两次调用的结果不一样时，对比两次的上下文差异，往往一眼就能看出是哪条信息变了。
 
-Recovery 那一项要靠快照加事件日志：快照给出某个时间点的完整状态，事件日志给出快照之后的增量。
+Recovery 那一项要靠快照加事件日志：执行恢复使用运行时的状态快照和已提交事件。上下文快照只帮助定位某次模型调用用了哪些输入。
 
 ## 九、服务拆分与读写分离
 
@@ -551,7 +550,7 @@ Recovery 那一项要靠快照加事件日志：快照给出某个时间点的�
 | 工具定义 | 拒绝 | 不知道工具契约就会乱调 |
 | 向量库 | 降级到关键词检索 | 召回变窄，但语义匹配退化成精确匹配 |
 | 压缩器调模型 | 跳过摘要与语义压缩，只做去重与截断 | 上下文更长，但硬约束一条不丢 |
-| 对象存储 | 快照创建失败，构建照常返回 | 少了可还原性，不影响本次调用 |
+| 对象存储 | 按审计策略决定拒绝或标记无快照 | 强审计任务要先完成留档，普通任务可以记录降级 |
 
 降级要落到接口契约上，调用方拿到的响应里要带明确的状态码与错误码：
 
@@ -566,53 +565,46 @@ Recovery 那一项要靠快照加事件日志：快照给出某个时间点的�
 
 ### 10.2 并行加载与有限等待
 
+
 ```python
 async def load(source, request, policy):
-    """单个来源自己兜住超时与异常：返回条目或空集加降级标记。"""
     try:
-        items = await asyncio.wait_for(source.fetch(request), timeout=policy.timeout_of(source))
-    except Exception as exc:
-        return [], Degradation(source=source.name, reason=str(exc))
-    return items, None
+        return await asyncio.wait_for(
+            source.fetch(request), timeout=policy.remaining_timeout(source)
+        ), None
+    except (TimeoutError, SourceUnavailable):
+        if policy.is_required(source):
+            raise
+        return [], Degradation(source=source.name, reason="source_unavailable")
 
 
 async def build_context(request):
-    policy = await policy_engine.load(agent_id=request.agent_id)
-    await access_control.validate(request)          # 权限校验不降级，超时即拒绝
-
-    loaded = await gather(
-        load(load_system_context, request, policy),
-        load(load_conversation, request, policy),
-        load(load_task_state, request, policy),
-        load(retrieve_memory, request, policy),
-        load(retrieve_knowledge, request, policy),
-        load(load_tool_context, request, policy),
-    )
-
-    results = [r for r, degraded in loaded if not degraded]
-    degradations = [d for _, d in loaded if d]
-
-    items = context_assembler.assemble(results)
-    items = await security_filter.apply(items, policy)
-    budget = token_manager.allocate(model=request.model, policy=policy)
-    items = await compressor.fit(items=items, budget=budget)
-    bundle = context_assembler.build_bundle(items)
-    snapshot = await snapshot_store.save(bundle)
-    asyncio.create_task(memory_writer.enqueue(bundle))   # 记忆整合走 9.2 的异步写路径
-    return bundle, snapshot, degradations
+    async with asyncio.timeout_at(request.deadline):
+        policy = await policy_engine.load(agent_id=request.agent_id)
+        await access_control.validate(request)
+        async with asyncio.TaskGroup() as group:
+            loads = [
+                group.create_task(load(source, request, policy))
+                for source in selected_sources(request, policy)
+            ]
+        results = [task.result() for task in loads]
+        items = context_assembler.assemble([items for items, _ in results])
+        items = await security_filter.apply(items, policy)
+        budget = token_manager.allocate(model=request.model, policy=policy)
+        items = await compressor.fit(items=items, budget=budget)
+        bundle = context_assembler.build_bundle(items)
+        await validate_serialized_request(bundle, budget, policy)
+        snapshot = await save_snapshot_by_policy(bundle, policy)
+        return bundle, snapshot, [d for _, d in results if d]
 ```
 
-并行加载六路来源，统一的失败处理在 `assemble` 之前完成——**每个来源自己捕获超时与异常，返回空集加一个降级标记，而不是让整个请求失败。** 兜底发生在包装函数 `load` 里，不在 gather 之后。
-
-不用 `return_exceptions=True`：gather 默认在第一个异常处抛出，会把「某个来源挂了」变成「整个构建失败」；而收集异常对象再逐个判断，等于让每个来源的异常类型渗透进组装逻辑。包装函数在来源边界上就把异常转成了降级标记，组装器拿到的永远是「条目或空集」。
-
-降级标记不丢：它们随这次构建一起返回并记进快照，排查时能看清这次调用缺了哪一路。第 9 步的记忆整合不在同步链路上，`create_task` 丢出去就走 9.2 的异步写路径，慢一点也不影响本次调用返回。
+示意使用 Python 3.11 的结构化并发。必需来源失败时结束构建并取消未完成的加载，只有已分类的可选来源故障转成降级。压缩后重新校验权限、必需条目和实际序列化长度。记忆整合由任务完成后提交的持久事件触发，以任务和事件版本去重，由独立消费者写入。
 
 ### 10.3 有限等待
 
 每个来源都要有自己的超时，不能一个慢来源把整个构建拖死。超时之后按上表决定降级还是拒绝。
 
-超时值不能一刀切。检索慢一点可以降级，权限校验慢一点就必须等——**权限校验的超时应当是整体超时的上限，而不是一个可以先放弃的项。** 超时了就是拒绝，不是「没校验成但先放行」。
+为鉴权单独分配时限，并让各来源使用请求的剩余时间作为上限。鉴权超时后当前构建失败，可选来源超时则按策略降级。这样可以同时满足截止时间和访问控制。
 
 ## 十一、可观测性与评估
 
@@ -782,11 +774,11 @@ P0 里最不该省的是隔离。功能可以后补，跨租户泄露不能后�
 
 第三条在长任务 Agent 里最要紧。摘要由模型生成，模型可能漏掉一步、可能记错一个状态；而任务状态机是确定性的、可检查的。用摘要当任务状态，Agent 就会在已经完成的步骤上重跑，或者跳过没做的步骤。上下文是任务状态机的一个模型可读视图，不是它的替代品。
 
+
 ## 小结
 
-上下文工程服务的完整链路是：加载策略 → 校验权限 → 并行加载 → 组装 → 安全过滤 → 预算分配 → 压缩 → 快照 → 写入与整合。九条环节各有各的失败语义，权限校验失败要拒绝，记忆来源不可用可以降级。
+验收时跑三组故障。第一组撤销权限后重复请求，缓存与检索应立即遵守新范围。第二组压缩输入并切换到较小的模型，使用最终序列化请求验证预算和必需条目。第三组分别中断知识检索、鉴权和快照存储，检查降级标记、拒绝状态和强审计行为各自正确。
 
-十条原则压住这一层：上下文是服务不是工具函数，只装这次真正用得上的，按需注入不预取全部，每条信息带来源与权限与时效，权限过滤先于检索返回，预算硬约束装不下就裁，系统指令与安全约束与当前目标受保护不可压，每次变更一个版本号，快照能完整复现某次调用，缓存键带齐租户用户会话 Agent 任务五个维度与策略版本。
 
 最后一条最容易省。省掉的后果不是慢，是错：一个共享缓存键把 A 租户的检索结果发给了 B 租户，或者把子 Agent 的工具结果喂回了主 Agent，账单、效果、信任三样东西同时出问题，而且事后从日志里根本查不出是哪一次调用串的。
 

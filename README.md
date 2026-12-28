@@ -10,7 +10,7 @@
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
 [![文章](https://img.shields.io/badge/文章-343-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
-[![专题](https://img.shields.io/badge/专题-12-f97316?style=flat-square)](https://lianjifu.cn/archives/)
+[![专题](https://img.shields.io/badge/专题-13-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
 
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 348 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 350 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -55,7 +55,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 348 篇文章、12 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 350 篇文章、13 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -69,7 +69,8 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
 | AI 智能体系统设计手记 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
-| 软件系统设计手记 | 81 | 十一组递进：架构基础与方法论、架构与模式、高可用与高并发、架构安全、京东/闲鱼/美团八个真实系统的架构演进复盘、分布式系统、微服务系统、领域驱动设计、AI 时代的架构设计、AI 时代的分布式系统、AI 时代的 Agent OS 设计（推理内核、工具系统、记忆与知识、上下文工程、任务执行、长任务与持久化执行架构、分布式任务调度系统、沙箱运行时、提示词平台、接入网关、模型网关、安全治理、观测与评估、协作与进化）；每篇从一个具体场景或评审现场开篇，再摊开原理、代价与验收口径 | [分组目录](https://lianjifu.cn/categories/system-design/) |
+| 软件系统设计手记 | 69 | 十组，从架构基础、高可用、安全与案例，读到分布式、微服务、领域驱动设计及 AI 时代的架构与分布式问题 | [专题目录](https://lianjifu.cn/categories/system-design/) |
+| Agent OS 设计手记 | 16 | 推理内核、工具、记忆与上下文、任务运行时、提示词平台、网关、安全、观测评估与多 Agent 协作 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台；正文按事故现场开篇，沿排查顺序展开 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
@@ -78,7 +79,7 @@
 - [关于我](https://lianjifu.cn/about/)：技术方向、项目经历和公开资料。
 - [博客目录](https://lianjifu.cn/archives/)：按专题和阅读顺序查看全部文章。
 
-十二个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序；卡片与面板上那句副标题也取自同一份清单。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再跑 `node scripts/sync-series-order.cjs` 即可四处同步，`node scripts/verify-series-order.js` 可以核对；新增专题时先跑该专题的 integrate 脚本。
+十三个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序；卡片与面板上那句副标题也取自同一份清单。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再跑 `node scripts/sync-series-order.cjs` 即可四处同步，`node scripts/verify-series-order.js` 可以核对；新增专题时先跑该专题的 integrate 脚本。
 
 ## ✦ 页面能力
 
@@ -138,8 +139,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── index.html                    # 首页
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
-├── categories/                   # 十二个专题入口
-├── 2026/                         # 348 篇文章页面
+├── categories/                   # 十三个专题入口
+├── 2026/                         # 350 篇文章页面
 │   ├── 05/21/                    # Claude Code 源码手记（28 篇）
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
@@ -149,7 +150,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 │   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
-│   ├── 12/23–12/30/              # 软件系统设计手记（83 篇）
+│   ├── 12/23–12/30/              # 软件系统设计手记（69 篇）与 Agent OS 设计（16 篇）
 │   └── 12/27–12/31/              # 系统设计实战手记（25 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
@@ -160,8 +161,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── docs/                         # 页面维护文档、系列约束、源稿和文章清单
 ├── scripts/                      # 生成器、正文基准重算、校验和浏览器检查脚本
 ├── output/playwright/            # 浏览器检查留存的截图
-├── search.xml                    # 旧搜索页面使用的搜索索引（348 条）
-├── atom.xml                      # Atom 订阅文件（348 条）
+├── search.xml                    # 旧搜索页面使用的搜索索引（332 条）
+├── atom.xml                      # Atom 订阅文件（350 条）
 ├── tags/                         # 旧标签页
 ├── _redirects                    # 专题重排前的旧 URL 跳转表（各旧路径下另有静态跳转页兜底）
 ├── CNAME                         # GitHub Pages 自定义域名
@@ -181,8 +182,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/hub-platform-series.md](./docs/hub-platform-series.md) | 企智搭 · 管理中枢产品设计手记二十二篇系列的业务段与模块段划分、术语口径与生成流水线 |
 | [docs/hub-platform-source-notes/README.md](./docs/hub-platform-source-notes/README.md) | 管理中枢专题的事实底稿：架构事实、「文档与代码不一致」清单与四个业务域的细节；写新篇目前先查这里 |
-| [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计手记八十三篇十一组的分组结构、编号换算与生成流水线 |
-| [docs/system-design-outline.md](./docs/system-design-outline.md) | 按知识地图重排的总纲：十一组八十三篇逐篇大纲、合并账目与验收规范 |
+| [docs/system-design-series.md](./docs/system-design-series.md) | 软件系统设计手记与 Agent OS 设计的篇目归属、编号与生成流水线 |
+| [docs/system-design-outline.md](./docs/system-design-outline.md) | 按知识地图重排的总纲：十一组八十五篇逐篇大纲、合并账目与验收规范 |
 | [docs/system-design-ai-parallel.md](./docs/system-design-ai-parallel.md) | 传统轴与 AI 轴的约束变更对照表 |
 | [docs/system-design-practice-series.md](./docs/system-design-practice-series.md) | 系统设计实战手记二十五篇的五层结构、编号换算与生成流水线 |
 | [docs/deepseek-harness-series.md](./docs/deepseek-harness-series.md) | DeepSeek Harness 源码手记二十三篇的篇目结构、交互台与生成流水线 |
