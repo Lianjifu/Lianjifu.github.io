@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>AI 时代的分布式系统 64 · Agent 的分布式状态 | 软件系统设计手记</title>
+  <title>AI 时代的分布式系统 27 · Agent 的分布式状态 | Agent OS 设计手记</title>
   <meta name="description" content="Agent 的状态分五类，一致性要求各不相同：会话与上下文怎么存、检查点落多细、恢复从哪一步接、长期记忆怎么并发写、外部副作用怎么记账。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="AI 时代的分布式系统 64 · Agent 的分布式状态">
+  <meta property="og:title" content="AI 时代的分布式系统 27 · Agent 的分布式状态">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-64-ai-dist-state/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="Agent 的状态分五类，一致性要求各不相同：会话与上下文怎么存、检查点落多细、恢复从哪一步接、长期记忆怎么并发写、外部副作用怎么记账。">
@@ -16,7 +16,7 @@
   <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
   <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
   <meta property="article:author" content="JiFuLian">
-  <meta property="article:tag" content="system-design">
+  <meta property="article:tag" content="agent-os">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-64-ai-dist-state/">
@@ -30,7 +30,7 @@
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
-<body id="top" class="page-post personal-article" data-series="system-design"><svg
+<body id="top" class="page-post personal-article" data-series="agent-os"><svg
       class="icon-definitions"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
@@ -203,12 +203,12 @@
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
-      <span class="article-kicker">AI 时代的分布式系统 64 ·</span>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-os/">Agent OS 设计手记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 27 ·</span>
       <h1 class="post-title" itemprop="name headline">Agent 的分布式状态</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-os/" itemprop="url" rel="index"><span itemprop="name">Agent OS 设计手记</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -457,7 +457,7 @@
 <p>有一个问题我到现在也没有统一答案：工具调用历史到底该和会话消息放在一起，还是单独一张审计表？放在一起省事，恢复时却很难区分「这是一次重放」还是「模型又发了一次新调用」。你们线上是怎么切这一刀的？状态管住了，剩下的问题是时间：一个 Agent 任务可能跑几分钟、几小时，中间要等人工审批、要能被取消、要能重试而不出事，这就要把执行组织成持久化的状态机与事件日志。</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-64-1-五类状态混在一个桶里-第一次故障就会付账">五类状态混在一个桶里，第一次故障就会付账</a><a class="reading-toc-link level-2" href="#sd-64-2-会话亲和换的是-kv-缓存-欠的是实例可用性">会话亲和换的是 KV 缓存，欠的是实例可用性</a><a class="reading-toc-link level-2" href="#sd-64-3-状态搬出去之后-每一步都多两次往返">状态搬出去之后，每一步都多两次往返</a><a class="reading-toc-link level-2" href="#sd-64-4-检查点落多细-是用恢复时间换每一步的写延迟">检查点落多细，是用恢复时间换每一步的写延迟</a><a class="reading-toc-link level-2" href="#sd-64-5-恢复只能到至少一次-恰好一次在工具侧">恢复只能到至少一次，恰好一次在工具侧</a><a class="reading-toc-link level-2" href="#sd-64-6-长期记忆的冲突不会报错-只会越用越偏">长期记忆的冲突不会报错，只会越用越偏</a><a class="reading-toc-link level-2" href="#sd-64-7-上下文塞不下时-三种做法都会丢东西">上下文塞不下时，三种做法都会丢东西</a><a class="reading-toc-link level-2" href="#sd-64-8-这些故障的共同点是都不抛异常">这些故障的共同点是都不抛异常</a><a class="reading-toc-link level-2" href="#sd-64-9-窄窗口里的问题-只能靠注入实验撑开">窄窗口里的问题，只能靠注入实验撑开</a><a class="reading-toc-link level-2" href="#sd-64-10-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-63-ai-dist-vector/"><small>← 上一篇</small><span>向量索引的分布式</span></a></div><div><a href="/2026/12/29/system-design-65-ai-dist-workflow/"><small>下一篇 →</small><span>长任务与可恢复的工作流</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-63-ai-dist-vector/"><small>← 上一篇</small><span>向量索引的分布式</span></a></div><div><a href="/2026/12/29/system-design-65-ai-dist-workflow/"><small>下一篇 →</small><span>长任务与可恢复的工作流</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

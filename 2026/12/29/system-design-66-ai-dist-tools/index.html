@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>AI 时代的分布式系统 66 · 工具调用的幂等与副作用 | 软件系统设计手记</title>
+  <title>AI 时代的分布式系统 29 · 工具调用的幂等与副作用 | Agent OS 设计手记</title>
   <meta name="description" content="模型会重试、换参数、并发发调用；工具侧靠幂等键、副作用分级、预占再确认和审计对账，把重复执行挡在业务外面。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="AI 时代的分布式系统 66 · 工具调用的幂等与副作用">
+  <meta property="og:title" content="AI 时代的分布式系统 29 · 工具调用的幂等与副作用">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-66-ai-dist-tools/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="模型会重试、换参数、并发发调用；工具侧靠幂等键、副作用分级、预占再确认和审计对账，把重复执行挡在业务外面。">
@@ -16,7 +16,7 @@
   <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
   <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
   <meta property="article:author" content="JiFuLian">
-  <meta property="article:tag" content="system-design">
+  <meta property="article:tag" content="agent-os">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-66-ai-dist-tools/">
@@ -30,7 +30,7 @@
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
-<body id="top" class="page-post personal-article" data-series="system-design"><svg
+<body id="top" class="page-post personal-article" data-series="agent-os"><svg
       class="icon-definitions"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
@@ -203,12 +203,12 @@
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
-      <span class="article-kicker">AI 时代的分布式系统 66 ·</span>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-os/">Agent OS 设计手记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 29 ·</span>
       <h1 class="post-title" itemprop="name headline">工具调用的幂等与副作用</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-os/" itemprop="url" rel="index"><span itemprop="name">Agent OS 设计手记</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -484,7 +484,7 @@
 <p>有个问题一直没想透：业务键的规范化到底该由谁负责？工具侧做，每个工具都要实现一遍；平台侧统一做，又不可能理解每个字段的业务语义。你们团队把这条线划在哪里？</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-66-1-模型不是确定的调用方-字节级的幂等假设失效">模型不是确定的调用方，字节级的幂等假设失效</a><a class="reading-toc-link level-2" href="#sd-66-2-幂等键绑定意图-不绑定字节">幂等键绑定意图，不绑定字节</a><a class="reading-toc-link level-2" href="#sd-66-3-副作用分级写进契约-没声明就按最严处理">副作用分级写进契约，没声明就按最严处理</a><a class="reading-toc-link level-2" href="#sd-66-4-参数是模型生成的-按不可信输入校验">参数是模型生成的，按不可信输入校验</a><a class="reading-toc-link level-2" href="#sd-66-5-不可逆操作拆成预占与确认">不可逆操作拆成预占与确认</a><a class="reading-toc-link level-2" href="#sd-66-6-没有事务边界-saga-与补偿怎么排">没有事务边界，saga 与补偿怎么排</a><a class="reading-toc-link level-2" href="#sd-66-7-幂等键管重复-不管冲突">幂等键管重复，不管冲突</a><a class="reading-toc-link level-2" href="#sd-66-8-重试放大成本-预算闸门要落在编排层">重试放大成本，预算闸门要落在编排层</a><a class="reading-toc-link level-2" href="#sd-66-9-审计与对账-没有对账的幂等是自我安慰">审计与对账：没有对账的幂等是自我安慰</a><a class="reading-toc-link level-2" href="#sd-66-10-失效形态与验证">失效形态与验证</a><a class="reading-toc-link level-2" href="#sd-66-11-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-65-ai-dist-workflow/"><small>← 上一篇</small><span>长任务与可恢复的工作流</span></a></div><div><a href="/2026/12/29/system-design-67-ai-dist-cache/"><small>下一篇 →</small><span>语义缓存、Prompt 缓存与 KV 缓存</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-65-ai-dist-workflow/"><small>← 上一篇</small><span>长任务与可恢复的工作流</span></a></div><div><a href="/2026/12/29/system-design-67-ai-dist-cache/"><small>下一篇 →</small><span>语义缓存、Prompt 缓存与 KV 缓存</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

@@ -14,7 +14,7 @@
  *   AI 时代的分布式系统 61–69 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
  *   Agent OS 设计手记 70–85  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
  *
- * 01–85 是源稿与 URL 的稳定编号。Agent OS 设计手记在站内独立显示为 00–15，00 为导读。
+ * 01–85 是源稿与 URL 的稳定编号。Agent OS 设计手记在站内独立显示为 00–32，00 为导读。
  * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  *
  * 重排前的 64 个 URL 由 LEGACY_* 记录，用于生成 _redirects。
@@ -82,7 +82,16 @@ const GROUPS = [
     desc: '拆之前的那一步：通用语言怎么建立、限界上下文怎么划、聚合的一致性边界怎么定、领域服务与领域事件怎么接、六边形与依赖倒置怎么落到代码，最后是上下文映射与模型演进。',
   },
   {
+    key: 'agent-os',
+    category: AGENT_OS_CAT,
+    name: 'Agent OS 设计手记',
+    no: '85',
+    date: '2026-12-30',
+    desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
+  },
+  {
     key: 'ai-arch',
+    category: AGENT_OS_CAT,
     name: 'AI 时代的架构设计',
     no: '53',
     date: '2026-12-28',
@@ -90,17 +99,11 @@ const GROUPS = [
   },
   {
     key: 'ai-dist',
+    category: AGENT_OS_CAT,
     name: 'AI 时代的分布式系统',
     no: '61',
     date: '2026-12-29',
     desc: '推理、向量索引与 Agent 状态把哪些分布式假设改掉了：GPU 调度与弹性、向量索引分片、会话与检查点、长任务与可恢复工作流、工具调用的幂等与副作用、三类缓存、链路追踪与评测信号，最后收在新八谬误上。',
-  },
-  {
-    key: 'agent-os',
-    name: 'Agent OS 设计手记',
-    no: '85',
-    date: '2026-12-30',
-    desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
   },
 ];
 
@@ -160,6 +163,22 @@ const RAW_TABLE = [
   [50, 'ddd', '分层、六边形与依赖倒置', 'ddd-architecture', 45],
   [51, 'ddd', '领域模型落到代码', 'ddd-model-in-code', 46],
   [52, 'ddd', '上下文映射与模型演进', 'ddd-context-map', 47],
+  [85, 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview', '新', '00'],
+  [70, 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning', 71],
+  [71, 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools', 72],
+  [72, 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge', 70],
+  [73, 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering', 81],
+  [78, 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt', 75],
+  [74, 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution', 73],
+  [77, 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox', 80],
+  [75, 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution', '新'],
+  [76, 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler', '新'],
+  [79, 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway', 74],
+  [80, 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway', 79],
+  [81, 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security', 76],
+  [82, 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability', 77],
+  [83, 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration', 78],
+  [84, 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus', '新'],
   [53, 'ai-arch', 'AI 时代的架构：变量变了', 'ai-arch-shift', 48],
   [54, 'ai-arch', 'AI 系统的目标与度量', 'ai-arch-goals', 49],
   [55, 'ai-arch', 'AI 系统的分层', 'ai-arch-layers', 50],
@@ -177,22 +196,6 @@ const RAW_TABLE = [
   [67, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache', 62],
   [68, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace', 63],
   [69, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies', 64],
-  [85, 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview', '新', '00'],
-  [70, 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning', 71],
-  [71, 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools', 72],
-  [72, 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge', 70],
-  [73, 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering', 81],
-  [78, 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt', 75],
-  [74, 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution', 73],
-  [77, 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox', 80],
-  [75, 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution', '新'],
-  [76, 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler', '新'],
-  [79, 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway', 74],
-  [80, 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway', 79],
-  [81, 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security', 76],
-  [82, 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability', 77],
-  [83, 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration', 78],
-  [84, 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus', '新'],
 ];
 
 const groupByKey = {};
@@ -240,8 +243,12 @@ const order = (no) => byNo[no].flat;
 const groupOf = (no) => byNo[no].group;
 const listOf = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey);
 const groupOfNo = (no) => groupByKey[byNo[no].group];
-const categoryOf = (chapter) => chapter.group === 'agent-os' ? AGENT_OS_CAT : CAT;
-const readingNumber = (chapter) => categoryOf(chapter) === AGENT_OS_CAT ? chapter.groupNo : chapter.no;
+const categoryOf = (chapter) => groupByKey[chapter.group].category || CAT;
+const agentOsNumbers = new Map(
+  CHAPTERS.filter((chapter) => categoryOf(chapter) === AGENT_OS_CAT)
+    .map((chapter, index) => [chapter.no, String(index).padStart(2, '0')])
+);
+const readingNumber = (chapter) => agentOsNumbers.get(chapter.no) ?? chapter.no;
 
 /* ---------- 重排前的旧 URL ----------
  * 重排把 64 篇的编号整体挪位，slug 不变、日期目录也不变（每组的日期保持原样），

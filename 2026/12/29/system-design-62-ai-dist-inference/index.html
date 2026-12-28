@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
   <meta name="theme-color" content="#0f172a">
-  <title>AI 时代的分布式系统 62 · 推理服务的分布式 | 软件系统设计手记</title>
+  <title>AI 时代的分布式系统 25 · 推理服务的分布式 | Agent OS 设计手记</title>
   <meta name="description" content="GPU 不能超卖、启动慢、显存即容量：调度单位为什么变成显存乘时间，批处理用多少延迟换利用率，prefill 与 decode 分离解决什么，以及扩缩容为什么总慢半拍。">
   <meta property="og:type" content="article">
-  <meta property="og:title" content="AI 时代的分布式系统 62 · 推理服务的分布式">
+  <meta property="og:title" content="AI 时代的分布式系统 25 · 推理服务的分布式">
   <meta property="og:url" content="https://www.lianjifu.cn/2026/12/29/system-design-62-ai-dist-inference/">
   <meta property="og:site_name" content="LianJiFu'blogs">
   <meta property="og:description" content="GPU 不能超卖、启动慢、显存即容量：调度单位为什么变成显存乘时间，批处理用多少延迟换利用率，prefill 与 decode 分离解决什么，以及扩缩容为什么总慢半拍。">
@@ -16,7 +16,7 @@
   <meta property="article:published_time" content="2026-12-29T10:00:00.000Z">
   <meta property="article:modified_time" content="2026-12-29T12:00:00.000Z">
   <meta property="article:author" content="JiFuLian">
-  <meta property="article:tag" content="system-design">
+  <meta property="article:tag" content="agent-os">
   <meta name="twitter:card" content="summary">
   <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
   <link rel="canonical" href="https://www.lianjifu.cn/2026/12/29/system-design-62-ai-dist-inference/">
@@ -30,7 +30,7 @@
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
 </head>
-<body id="top" class="page-post personal-article" data-series="system-design"><svg
+<body id="top" class="page-post personal-article" data-series="agent-os"><svg
       class="icon-definitions"
       xmlns="http://www.w3.org/2000/svg"
       aria-hidden="true"
@@ -203,12 +203,12 @@
 <main id="main">
   <article class="post-block" itemscope itemtype="https://schema.org/Article">
     <header class="post-header">
-      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
-      <span class="article-kicker">AI 时代的分布式系统 62 ·</span>
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-os/">Agent OS 设计手记</a></div>
+      <span class="article-kicker">AI 时代的分布式系统 25 ·</span>
       <h1 class="post-title" itemprop="name headline">推理服务的分布式</h1>
       <div class="post-meta">
         <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-29T10:00:00+08:00">2026-12-29</time></span>
-        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-os/" itemprop="url" rel="index"><span itemprop="name">Agent OS 设计手记</span></a></span></span>
       </div>
     </header>
     <div class="article-reading-layout">
@@ -452,7 +452,7 @@ max_queued_requests: 200    # 排队上限，超出就拒绝</code></pre>
 <p>你们线上把 TTFT 和 TPOT 分开监控了吗？上一次「生成到一半卡住」的投诉，最后定位到的是 prefill 插队、显存碎片，还是扩缩容滞后？</p>
 </div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-62-1-一-错误率为零-投诉却集中在-生成到一半卡住">一、错误率为零，投诉却集中在「生成到一半卡住」</a><a class="reading-toc-link level-2" href="#sd-62-2-二-约束-gpu-上四条约束同时成立-显存是硬边界">二、约束：GPU 上四条约束同时成立，显存是硬边界</a><a class="reading-toc-link level-2" href="#sd-62-3-三-调度单位-显存乘时间-不是核乘时间">三、调度单位：显存乘时间，不是核乘时间</a><a class="reading-toc-link level-2" href="#sd-62-4-四-批处理-利用率与延迟是同一个旋钮">四、批处理：利用率与延迟是同一个旋钮</a><a class="reading-toc-link level-2" href="#sd-62-5-五-prefill-与-decode-分离-两个阶段不该共用一个旋钮">五、prefill 与 decode 分离：两个阶段不该共用一个旋钮</a><a class="reading-toc-link level-2" href="#sd-62-6-六-弹性-按-token-吞吐估容量-冷启动决定扩缩容的形状">六、弹性：按 token 吞吐估容量，冷启动决定扩缩容的形状</a><a class="reading-toc-link level-2" href="#sd-62-7-七-多模型多租户-碎片-权重共享与抢占规则">七、多模型多租户：碎片、权重共享与抢占规则</a><a class="reading-toc-link level-2" href="#sd-62-8-八-跨区域-数据驻留优先于成本与容灾">八、跨区域：数据驻留优先于成本与容灾</a><a class="reading-toc-link level-2" href="#sd-62-9-九-失效形态-四种不报错-外加一种跨区域特有">九、失效形态：四种不报错，外加一种跨区域特有</a><a class="reading-toc-link level-2" href="#sd-62-10-十-验证-口径与四组注入实验">十、验证：口径与四组注入实验</a><a class="reading-toc-link level-2" href="#sd-62-11-小结">小结</a></nav></details></aside>
     </div>
-    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-61-ai-dist-overview/"><small>← 上一篇</small><span>AI 时代的分布式系统概览</span></a></div><div><a href="/2026/12/29/system-design-63-ai-dist-vector/"><small>下一篇 →</small><span>向量索引的分布式</span></a></div><a class="article-series-return" href="/categories/system-design/">返回软件系统设计手记 ↗</a></nav>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/29/system-design-61-ai-dist-overview/"><small>← 上一篇</small><span>AI 时代的分布式系统概览</span></a></div><div><a href="/2026/12/29/system-design-63-ai-dist-vector/"><small>下一篇 →</small><span>向量索引的分布式</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
   </article>
 </main>
 <footer class="portal-footer">

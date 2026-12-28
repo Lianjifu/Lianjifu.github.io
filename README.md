@@ -69,8 +69,8 @@
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
 | AI 智能体系统设计手记 | 18 | 问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
-| 软件系统设计手记 | 69 | 十组，从架构基础、高可用、安全与案例，读到分布式、微服务、领域驱动设计及 AI 时代的架构与分布式问题 | [专题目录](https://lianjifu.cn/categories/system-design/) |
-| Agent OS 设计手记 | 16 | 推理内核、工具、记忆与上下文、任务运行时、提示词平台、网关、安全、观测评估与多 Agent 协作 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
+| 软件系统设计手记 | 52 | 八组，从架构基础、高可用、安全与案例，读到分布式、微服务和领域驱动设计 | [专题目录](https://lianjifu.cn/categories/system-design/) |
+| Agent OS 设计手记 | 33 | Agent OS 主链路、AI 时代的架构设计、AI 时代的分布式系统 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台；正文按事故现场开篇，沿排查顺序展开 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
@@ -150,7 +150,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 │   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
-│   ├── 12/23–12/30/              # 软件系统设计手记（69 篇）与 Agent OS 设计（16 篇）
+│   ├── 12/23–12/30/              # 软件系统设计手记（52 篇）与 Agent OS 设计（33 篇）
 │   └── 12/27–12/31/              # 系统设计实战手记（25 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本
