@@ -113,7 +113,7 @@ const GROUPS = [
 const RAW_TABLE = [
   [1, 'arch', '架构的本质——定义、特征与边界', 'what-is-architecture', 1],
   [2, 'arch', '架构的目标——质量属性与设计权衡', 'architecture-goals', 2],
-  [3, 'arch', '架构的视角与核心要素', 'perspectives', 3],
+  [3, 'arch', '架构的视角——核心要素与架构建模', 'perspectives', 3],
   [4, 'arch', '架构的演进', 'evolution', 6],
   [5, 'arch', '服务化与容器化', 'service-architecture', 5],
   [6, 'arch', '架构师怎么学架构', 'learning-resources', 11],
