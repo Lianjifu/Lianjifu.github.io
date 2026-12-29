@@ -95,7 +95,7 @@ const GROUPS = [
     name: 'AI 时代的架构设计',
     no: '53',
     date: '2026-12-28',
-    desc: '推理成为系统里的一等公民之后：架构的目标与度量多了哪几维、系统怎么分层、模型层与上下文层怎么放、工具层怎么划权限边界，以及高可用与安全各自换成了什么问题。',
+    desc: '推理成为系统里的一等公民之后：质量属性与设计权衡多了哪几维、系统怎么分层、模型层与上下文层怎么放、工具层怎么划权限边界，以及高可用与安全各自换成了什么问题。',
   },
   {
     key: 'ai-dist',
@@ -111,8 +111,8 @@ const GROUPS = [
  * 行顺序决定各组的阅读顺序，稳定编号继续用于源稿、URL 和锚点。
  */
 const RAW_TABLE = [
-  [1, 'arch', '架构是什么：本质、特点与边界', 'what-is-architecture', 1],
-  [2, 'arch', '架构的目标与度量', 'architecture-goals', 2],
+  [1, 'arch', '架构的本质——定义、特征与边界', 'what-is-architecture', 1],
+  [2, 'arch', '架构的目标——质量属性与设计权衡', 'architecture-goals', 2],
   [3, 'arch', '架构的视角与核心要素', 'perspectives', 3],
   [4, 'arch', '架构的演进', 'evolution', 6],
   [5, 'arch', '服务化与容器化', 'service-architecture', 5],
