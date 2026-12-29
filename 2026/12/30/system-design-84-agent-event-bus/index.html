@@ -297,13 +297,11 @@
   <tbody>
       <tr><td>同步 RPC</td><td>实时查询、即时校验、短时操作</td></tr>
       <tr><td>异步命令</td><td>指定某个服务执行某个动作</td></tr>
-      <tr><td>Event Bus</td><td>业务事实广播、异步协作</td></tr>
-      <tr><td>Workflow Engine</td><td>长任务编排与状态推进</td></tr>
-      <tr><td>Task Scheduler</td><td>任务排队与资源调度</td></tr>
       <tr><td>Streaming</td><td>Token 流、实时进度、交互输出</td></tr>
       <tr><td>Artifact Service</td><td>大对象与执行产物传递</td></tr>
   </tbody>
 </table>
+<p>事件总线、工作流引擎和任务调度器在 1.4 已经出现过：前两个是事实与流程的承载者，第三个是资源分配的承载者。选哪种交互方式，看要传的是事实、意图还是大对象——事实走事件，意图走命令与编排，大对象走产物引用。</p>
 <p>事件、命令、查询三者的语义也要分开。</p>
 <table>
   <thead>
@@ -336,15 +334,45 @@
       <tr><td>治理与恢复层</td><td>重试、死信、重放、权限、审计与观测</td><td>失败事件 → 恢复结果</td><td>失败被隔离，恢复动作可追溯</td></tr>
   </tbody>
 </table>
-<p>图中的 Outbox 是生产服务数据库里的待发布记录，Relay 负责把它送到 Broker。消费侧用 Inbox 记录已经处理过的事件。图中的重试与死信是订阅级恢复路径：通知订阅出故障时，评估订阅照常推进。</p>
+<p>图中的 Outbox 是生产服务数据库里的待发布记录，发布层只是读取并转发它；消费侧用 Inbox 记录已经处理过的事件。图中的重试与死信是订阅级恢复路径：通知订阅出故障时，评估订阅照常推进。</p>
+<p>治理与恢复层在图上是独立一段，但它提供的是能力而不是调用顺序：授权、审计与观测由各层在各自时机调用。</p>
 
-<h3 id="sd-84-2-2-贯穿各层的两件事">2.2 贯穿各层的两件事</h3>
+<h3 id="sd-84-2-2-核心组件与职责">2.2 核心组件与职责</h3>
+
+<p>五层落到具体组件上是这样一套清单。列出来是为了让「谁负责什么」没有解释空间。</p>
+<table>
+  <thead>
+    <tr><th scope="col">组件</th><th scope="col">职责</th><th scope="col">归哪层</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Event Producer</td><td>生成并记录业务事件</td><td>生产层</td></tr>
+      <tr><td>Event Envelope</td><td>统一事件信封的字段与命名约束</td><td>生产层</td></tr>
+      <tr><td>Outbox</td><td>保证业务状态与发布意图原子提交</td><td>可靠发布层</td></tr>
+      <tr><td>Event Relay</td><td>把待发布事件可靠送到 Broker</td><td>可靠发布层</td></tr>
+      <tr><td>Schema Registry</td><td>管理事件契约、版本与兼容性规则</td><td>可靠发布层</td></tr>
+      <tr><td>Event Broker</td><td>事件持久化与传输</td><td>传输层</td></tr>
+      <tr><td>Topic</td><td>事件分类与逻辑通道</td><td>传输层</td></tr>
+      <tr><td>Partition</td><td>并行处理与局部顺序保证</td><td>传输层</td></tr>
+      <tr><td>Subscription</td><td>事件订阅与消费规则</td><td>传输层</td></tr>
+      <tr><td>Consumer Group</td><td>消费者水平扩展与进度隔离</td><td>传输层</td></tr>
+      <tr><td>Inbox</td><td>记录事件处理状态，防止重复生效</td><td>消费层</td></tr>
+      <tr><td>External Action</td><td>跨系统动作的待执行记录与回执</td><td>消费层</td></tr>
+      <tr><td>Retry Manager</td><td>重试策略、退避与预算</td><td>治理与恢复层</td></tr>
+      <tr><td>Dead Letter Queue</td><td>隔离无法正常处理的事件</td><td>治理与恢复层</td></tr>
+      <tr><td>Replay Manager</td><td>历史重放与投影重建</td><td>治理与恢复层</td></tr>
+      <tr><td>Event Governance</td><td>事件权限、契约与生命周期</td><td>治理与恢复层</td></tr>
+  </tbody>
+</table>
+<p>Outbox 的数据落在生产服务自己的库里，发布层只是读它并转发，这一点 2.1 已经说明；组件表按「谁负责这个组件的运行」归层，所以列在可靠发布层。</p>
+<p>控制面与数据面要分开：Schema Registry、Subscription 管理、Replay Manager 属于控制面，负责契约与配置；Broker 的数据传输与消费处理属于数据面，负责吞吐。两者混在一起，治理操作会挤占消息传输的资源。</p>
+
+<h3 id="sd-84-2-3-贯穿各层的两件事">2.3 贯穿各层的两件事</h3>
 
 <p><strong>契约登记。</strong> 事件名、载荷版本、所有者、生产者与消费者列表、兼容规则、分区键与保留期登记在同一处。生产者和消费者之间不留隐式依赖。</p>
 <p><strong>租户与权限。</strong> 从可信身份派生的租户范围贯穿发布、路由、订阅、消费和重放。共享一条 Topic 不等于共享了租户边界，中间件缺少访问控制时，要用受控订阅服务或独立通道补上。</p>
 <p>观测与审计同样贯穿各层，但它的作用不是记录，是回答问题：这条事件现在走到哪一段了。</p>
 
-<h3 id="sd-84-2-3-拆分的依据">2.3 拆分的依据</h3>
+<h3 id="sd-84-2-4-拆分的依据">2.4 拆分的依据</h3>
 
 <p>按职责、状态所有权和故障边界三条来切。</p>
 <p>职责上，生产层回答「发生了什么」，发布层回答「怎么把它送出去」，传输层回答「送到谁手上」，消费层回答「在我这里意味着什么」。四者混在一起，就没法单独替换中间件。</p>
@@ -366,12 +394,12 @@
       <tr><td>2 写入 Outbox</td><td>生产服务（同一事务）</td><td>待发布行</td><td>事务回滚，事件与状态一起消失</td></tr>
       <tr><td>3 领取待发布记录</td><td>Relay</td><td>领取租约</td><td>租约到期后被别的 Relay 领取</td></tr>
       <tr><td>4 校验契约并发布</td><td>Relay</td><td>发布回执</td><td>用同一事件标识重试</td></tr>
-      <tr><td>5 持久化</td><td>Broker</td><td>分区位置</td><td>Broker 不可用则 Outbox 保留重试</td></tr>
+      <tr><td>5 Broker 持久化</td><td>Broker</td><td>分区位置</td><td>Broker 不可用则 Outbox 保留重试</td></tr>
       <tr><td>6 分区与路由</td><td>Broker</td><td>订阅投递</td><td>订阅从自己的游标继续读</td></tr>
-      <tr><td>7 幂等校验与业务更新</td><td>消费者</td><td>Inbox 行与业务行</td><td>事务回滚，等待重投</td></tr>
-      <tr><td>8 确认消费</td><td>消费者</td><td>消费位置</td><td>重复投递命中 Inbox</td></tr>
-      <tr><td>9 外部动作执行</td><td>动作执行器</td><td>动作记录与幂等键</td><td>查回执再决定重试</td></tr>
-      <tr><td>10 回执对账</td><td>动作执行器</td><td>对账结论</td><td>结果未知转人工</td></tr>
+      <tr><td>7 Inbox 幂等校验</td><td>消费者</td><td>Inbox 行</td><td>事务回滚，等待重投</td></tr>
+      <tr><td>8 更新业务状态</td><td>消费者</td><td>业务行或动作意图</td><td>事务回滚，等待重投</td></tr>
+      <tr><td>9 确认消费</td><td>消费者</td><td>消费位置</td><td>重复投递命中 Inbox</td></tr>
+      <tr><td>10 外部动作与对账</td><td>动作执行器</td><td>动作记录、幂等键与回执</td><td>查回执再决定重试，结果未知转人工</td></tr>
   </tbody>
 </table>
 <p>第 5 步和第 7 步之间隔着一整段不确定时间：事件在 Broker 里，消费者可能宕机、可能网络不通、可能正在处理别的事件。这段间隔里的任何一次重投，都会回到第 7 步的幂等校验。</p>
@@ -394,7 +422,8 @@
 
 <h3 id="sd-84-3-3-最窄的那道缝">3.3 最窄的那道缝</h3>
 
-<p>链路里最危险的一道缝在第 5 步和第 4 步之间：Broker 已经持久化，Relay 还没来得及标记已发布，进程就退出了。这个时刻只看 Outbox 无法判断消息是否已经到达 Broker，因此必须允许重复发布。</p>
+<p>链路里最危险的一道缝，在第 5 步之后、Relay 标记 Outbox 已发布之前：Broker 已经持久化，Relay 还没来得及回写标记，进程就退出了。这个时刻只看 Outbox 无法判断消息是否已经到达 Broker，因此必须允许重复发布。</p>
+<p>第 4 步与第 5 步之间同理：Relay 已经把消息发出但没收到确认，重试时用的是同一个事件标识，Broker 侧可能存了两份。</p>
 <p>允许重复之后，幂等消费就不是可选优化，而是必需条件。</p>
 
 <h2 id="sd-84-4-四-事件契约-信封-命名与版本演进">四、事件契约：信封、命名与版本演进</h2>
@@ -418,6 +447,7 @@
   "data": {
     "task_id": "task_001",
     "result_ref": "artifact_001",
+    "result_version": 8,
     "status": "completed"
   }
 }</code></pre>
@@ -430,6 +460,7 @@
       <tr><td><code>type</code></td><td>事件类型，消费者据此过滤</td></tr>
       <tr><td><code>subject</code></td><td>关联的业务对象，配合版本核对状态推进</td></tr>
       <tr><td><code>time</code></td><td>事件发生时间，用于诊断延迟</td></tr>
+      <tr><td><code>datacontenttype</code></td><td>载荷的媒体类型，告诉消费端按什么格式解析</td></tr>
       <tr><td><code>dataschema</code></td><td>业务载荷的契约地址</td></tr>
       <tr><td><code>tenantid</code></td><td>租户边界</td></tr>
       <tr><td><code>correlationid</code></td><td>串起同一次业务请求</td></tr>
@@ -444,19 +475,20 @@
 
 <table>
   <thead>
-    <tr><th scope="col">标识</th><th scope="col">解决的问题</th></tr>
+    <tr><th scope="col">标识</th><th scope="col">解决的问题</th><th scope="col">放在哪</th></tr>
   </thead>
   <tbody>
-      <tr><td>Event ID</td><td>判断是否为同一条事件</td></tr>
-      <tr><td>Correlation ID</td><td>关联同一次业务请求</td></tr>
-      <tr><td>Causation ID</td><td>追踪直接因果关系</td></tr>
-      <tr><td>Aggregate ID</td><td>定位业务聚合</td></tr>
-      <tr><td>Aggregate Version</td><td>判断状态版本</td></tr>
-      <tr><td>Idempotency Key</td><td>防止业务操作重复生效</td></tr>
-      <tr><td>Trace ID</td><td>关联分布式调用链</td></tr>
-      <tr><td>Replay ID</td><td>标识一次历史重放批次</td></tr>
+      <tr><td>Event ID</td><td>判断是否为同一条事件</td><td>信封的 <code>id</code>，与 <code>source</code> 一起构成身份</td></tr>
+      <tr><td>Correlation ID</td><td>关联同一次业务请求</td><td>信封的 <code>correlationid</code></td></tr>
+      <tr><td>Causation ID</td><td>追踪直接因果关系</td><td>信封的 <code>causationid</code></td></tr>
+      <tr><td>Aggregate ID</td><td>定位业务聚合</td><td>信封的 <code>subject</code>（业务对象路径）</td></tr>
+      <tr><td>Aggregate Version</td><td>判断状态版本</td><td>信封的 <code>aggregateversion</code></td></tr>
+      <tr><td>Idempotency Key</td><td>防止业务操作重复生效</td><td>外部动作表与业务键，不在信封里</td></tr>
+      <tr><td>Trace ID</td><td>关联分布式调用链</td><td>追踪上下文头，随协议传播</td></tr>
+      <tr><td>Replay ID</td><td>标识一次历史重放批次</td><td>重放订阅的 Inbox 记录与重放任务</td></tr>
   </tbody>
 </table>
+<p>信封放不下的两类标识，各有各的位置：业务幂等键属于业务动作，不属于事件本身——同一条事件在不同订阅里触发的动作不同，键自然不同；追踪标识走传输协议，不进载荷。信封里的字段用小写连写（<code>tenantid</code>），是 CloudEvents 扩展属性的命名约束，业务库里仍写 <code>tenant_id</code>，两者指同一个值。</p>
 <p>同一条任务完成事件被重复投递时，消费者靠 <code>source + id</code> 去重。但如果生产者因为业务重试生成了两条不同 ID、语义相同的事件，只靠 Event ID 就挡不住了。通知发送、退款提交、工单创建这类外部动作，需要各自的业务幂等键：</p>
 <pre><code class="language-text">notification:tenant_001:task_001:result_v8:email</code></pre>
 <p>事件去重解决重复投递，业务幂等解决重复生效。两个都要有。</p>
@@ -483,6 +515,10 @@
       <tr><td><code>memory.record.created</code></td><td>记忆已创建</td></tr>
       <tr><td><code>evaluation.run.completed</code></td><td>评估已完成</td></tr>
       <tr><td><code>artifact.object.created</code></td><td>产物已创建</td></tr>
+      <tr><td><code>approval.request.created</code></td><td>审批已发起</td></tr>
+      <tr><td><code>approval.request.revoked</code></td><td>审批已撤回</td></tr>
+      <tr><td><code>human.task.intervened</code></td><td>人工已介入或补充信息</td></tr>
+      <tr><td><code>human.task.timeout</code></td><td>人工处理已超时</td></tr>
   </tbody>
 </table>
 <p>会影响订阅判断的语义由负责该聚合的团队维护。名字一旦发布就是别人的依赖。</p>
@@ -496,7 +532,7 @@
   schema: task-completed-v1.json
   compatibility: backward
   partition_key: [tenantid, task_id]
-  retention: 7d
+  retention: 30d
   classification: internal
   consumers:
     - workflow-service
@@ -505,7 +541,26 @@
     - evaluation-service</code></pre>
 <p>注册中心维护事件名称与业务语义、事件所有者、Schema 与版本、生产者与消费者、兼容性规则、分区键策略、数据分类与保留策略、订阅授权、契约测试样例。</p>
 
-<h3 id="sd-84-4-5-版本演进">4.5 版本演进</h3>
+<h3 id="sd-84-4-5-兼容性怎么落地">4.5 兼容性怎么落地</h3>
+
+<p>规则写在文档里没有用，要落到三处工具上。</p>
+<p><strong>Schema 校验器。</strong> 生产端写入前用当前版本的 Schema 校验载荷，校验不过就不让写 Outbox；消费端按订阅声明的版本解析，解析失败按契约异常处理，不当成临时故障去重试。</p>
+<p><strong>契约测试样例。</strong> 每个事件类型维护一组样例载荷，覆盖正常路径与边界情况。消费者拿样例做解析测试，生产者拿样例做兼容测试，样例变了就重跑。</p>
+<p><strong>破坏性变更在流水线里拦。</strong> 生产者提交契约变更时，拿新契约跑一遍所有已登记消费者的样例；只要有消费者解析失败，就拦住这次发布，不靠人肉记得去问每个消费方。</p>
+<table>
+  <thead>
+    <tr><th scope="col">变更</th><th scope="col">谁来拦</th><th scope="col">拦不住的后果</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>新增必填字段</td><td>消费者样例解析</td><td>老消费者收到事件直接进死信</td></tr>
+      <tr><td>删除字段</td><td>消费者样例解析</td><td>老消费者读到空值或抛错</td></tr>
+      <tr><td>改字段类型</td><td>消费者样例解析</td><td>反序列化失败</td></tr>
+      <tr><td>改字段语义</td><td>契约评审与样例断言</td><td>数据不报错但结论全错，最危险</td></tr>
+  </tbody>
+</table>
+<p>最后一行拦不住：语义变更在类型上完全兼容，只能靠评审和断言发现。所以字段含义写进契约描述，评审时对着看。</p>
+
+<h3 id="sd-84-4-6-版本演进">4.6 版本演进</h3>
 
 <table>
   <thead>
@@ -566,6 +621,7 @@ INSERT INTO event_outbox (
 );
 
 COMMIT;</code></pre>
+<p>这段 SQL 省略了行数检查：上面那条条件更新影响行数为 0，说明状态已经被别人改过或者版本对不上，这时必须中止事件写入，按命令幂等规则返回当前结果，不能继续往 Outbox 里写一条没有对应状态变化的事件。</p>
 <p>Outbox 至少要能查询到 <code>event_id</code>、<code>partition_key</code>、<code>aggregate_version</code>、<code>payload</code>、<code>status</code>、<code>next_attempt_at</code> 和领取租约。生产侧重试时用同一个业务命令键判断任务是否已经提交。Relay 多副本运行时用租约或行锁领取，租约到期被接管者发送的仍是原事件身份，所以消费端去重依然必要。</p>
 
 <h3 id="sd-84-5-3-outbox-状态机">5.3 Outbox 状态机</h3>
@@ -628,27 +684,72 @@ COMMIT;</code></pre>
 </table>
 <p>监控要覆盖积压的数量与年龄。数据库还在接受业务写入、Broker 暂时不可用时，Outbox 会持续变大。超过存储或时延预算后，按业务等级降低可推迟请求的进入速率，同时给已提交的核心事件保留重试资源。</p>
 
+<h3 id="sd-84-5-6-控制面-api-与生产端-sdk">5.6 控制面 API 与生产端 SDK</h3>
+
+<p>控制面管契约、订阅、治理与重放配置，接口本身不该承载消息吞吐。</p>
+<table>
+  <thead>
+    <tr><th scope="col">接口</th><th scope="col">用途</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>POST /event-schemas</code></td><td>注册事件契约</td></tr>
+      <tr><td><code>GET /event-schemas/{type}</code></td><td>查询事件契约与版本</td></tr>
+      <tr><td><code>POST /event-schemas/{type}/deprecate</code></td><td>标记废弃，停止接受新订阅</td></tr>
+      <tr><td><code>POST /event-schemas/{type}/retire</code></td><td>下线契约，清理订阅与保留期</td></tr>
+      <tr><td><code>POST /subscriptions</code></td><td>创建订阅</td></tr>
+      <tr><td><code>PUT /subscriptions/{id}</code></td><td>更新订阅（重试、并发、过滤）</td></tr>
+      <tr><td><code>POST /subscriptions/{id}/pause</code> / <code>resume</code></td><td>暂停与恢复订阅</td></tr>
+      <tr><td><code>POST /subscriptions/{id}/authorize</code></td><td>授予或收回租户范围的订阅权限</td></tr>
+      <tr><td><code>GET /subscriptions/{id}/lag</code></td><td>查询消费积压</td></tr>
+      <tr><td><code>GET /dead-letters</code></td><td>查询死信</td></tr>
+      <tr><td><code>POST /dead-letters/{id}/retry</code></td><td>重投死信</td></tr>
+      <tr><td><code>POST /replay-jobs</code></td><td>创建重放任务</td></tr>
+      <tr><td><code>GET /replay-jobs/{id}</code></td><td>查询重放进度</td></tr>
+      <tr><td><code>POST /replay-jobs/{id}/pause</code> / <code>cancel</code></td><td>暂停与取消重放</td></tr>
+  </tbody>
+</table>
+<p>控制面写的是配置与元数据，数据面跑的是消息流。高吞吐的事件不能绕道控制面数据库或管理 API。</p>
+<p>生产端 SDK 的价值是让「写事件」变成业务事务的一部分，而不是一段容易被忘记的调用：</p>
+<pre><code class="language-python">with database.transaction() as tx:
+    task.complete(
+        result_ref="artifact_001",
+        expected_version=7
+    )
+    task_repository.save(tx, task)
+    event_bus.record_event(
+        tx=tx,
+        event=TaskCompleted(
+            task_id=task.id,
+            result_ref="artifact_001",
+            aggregate_version=task.version
+        )
+    )</code></pre>
+<p>SDK 应当自动处理：事件标识生成、租户上下文注入、关联与因果标识的传递、追踪上下文传播、契约校验、分区键计算、Outbox 写入。业务代码只提供业务字段。</p>
+<p>有几点不能交给 SDK 兜底：事件标识必须在第一次生成时固定，重试与重放都沿用同一个，否则幂等失效；契约校验要在写入前失败，不能等到消费端才发现不兼容；分区键要由事件的聚合标识推导，不能让调用方随手填。</p>
+
 <h2 id="sd-84-6-六-路由与顺序-主题-订阅组与聚合版本">六、路由与顺序：主题、订阅组与聚合版本</h2>
 
 <h3 id="sd-84-6-1-按业务域与服务等级划分通道">6.1 按业务域与服务等级划分通道</h3>
 
 <table>
   <thead>
-    <tr><th scope="col">Topic</th><th scope="col">事件范围</th><th scope="col">优先级</th></tr>
+    <tr><th scope="col">Topic</th><th scope="col">事件范围</th><th scope="col">优先级</th><th scope="col">建议保留期</th></tr>
   </thead>
   <tbody>
-      <tr><td><code>agent.task.lifecycle</code></td><td>任务生命周期</td><td>P0</td></tr>
-      <tr><td><code>workflow.lifecycle</code></td><td>工作流状态变化</td><td>P0</td></tr>
-      <tr><td><code>approval.lifecycle</code></td><td>人工审批事件</td><td>P0</td></tr>
-      <tr><td><code>agent.execution</code></td><td>Agent 执行过程</td><td>P1</td></tr>
-      <tr><td><code>memory.lifecycle</code></td><td>记忆变更</td><td>P1</td></tr>
-      <tr><td><code>artifact.lifecycle</code></td><td>产物变更</td><td>P1</td></tr>
-      <tr><td><code>evaluation.lifecycle</code></td><td>评估结果</td><td>P1</td></tr>
-      <tr><td><code>agent.usage</code></td><td>Token、成本与资源用量</td><td>P1</td></tr>
-      <tr><td><code>agent.telemetry</code></td><td>高频运行遥测</td><td>P2</td></tr>
+      <tr><td><code>agent.task.lifecycle</code></td><td>任务生命周期</td><td>P0</td><td>30 天</td></tr>
+      <tr><td><code>workflow.lifecycle</code></td><td>工作流状态变化</td><td>P0</td><td>30 天</td></tr>
+      <tr><td><code>approval.lifecycle</code></td><td>人工审批事件</td><td>P0</td><td>90 天</td></tr>
+      <tr><td><code>agent.execution</code></td><td>Agent 执行过程与进度</td><td>P2</td><td>1 天</td></tr>
+      <tr><td><code>memory.lifecycle</code></td><td>记忆变更</td><td>P1</td><td>7 天</td></tr>
+      <tr><td><code>artifact.lifecycle</code></td><td>产物变更</td><td>P1</td><td>7 天</td></tr>
+      <tr><td><code>evaluation.lifecycle</code></td><td>评估结果</td><td>P1</td><td>30 天</td></tr>
+      <tr><td><code>agent.usage</code></td><td>Token、成本与资源用量</td><td>P1</td><td>90 天</td></tr>
+      <tr><td><code>agent.telemetry</code></td><td>高频运行遥测</td><td>P3</td><td>1 小时</td></tr>
   </tbody>
 </table>
+<p>保留期是起点值，按业务约定调整。两条约束跟着它走：审批与用量事件留得久，是因为对账与计费要回看；遥测留得短，是因为它量大而价值随时间衰减。</p>
 <p>核心业务事件、高频遥测与可丢弃的进度事件，在可靠性、吞吐、保留期和延迟要求上差异明显，不建议放进同一个 Topic。进度流与 Token 增量可以由网关单独承载，按连接和游标管理。</p>
+<p>保留期同时框定了重放窗口：能重放的历史只能是保留期内的历史。要回看更早的事实，得另建归档或冷备，而不是把保留期无限拉长。</p>
 
 <h3 id="sd-84-6-2-订阅与消费组">6.2 订阅与消费组</h3>
 
@@ -704,8 +805,8 @@ COMMIT;</code></pre>
       <tr><td>6</td><td>过期事件，丢弃</td></tr>
       <tr><td>7</td><td>重复或已应用，丢弃</td></tr>
       <tr><td>8</td><td>正常推进</td></tr>
-      <tr><td>9</td><td>检查是否存在版本缺口</td></tr>
-      <tr><td>10</td><td>暂存、补拉或重建</td></tr>
+      <tr><td>9</td><td>版本缺口，暂存等前置版本</td></tr>
+      <tr><td>10</td><td>版本缺口，跨度更大，补拉或重建</td></tr>
   </tbody>
 </table>
 <p>这套规则适用于需要连续版本的完整状态投影。如果订阅只接收部分事件类型，版本不连续是正常现象，不能直接当成消息丢失。</p>
@@ -735,6 +836,7 @@ COMMIT;</code></pre>
 COMMIT
 ACK</code></pre>
 <p>Inbox 记录与本地业务更新必须在同一个事务里。如果 Inbox 已提交而业务更新还没提交就出了故障，后来的重投会被误判成已处理。</p>
+<p>去重记录不能随便过期。它的保留期至少要覆盖「事件保留期 + 最大重试窗口 + 重放窗口」，否则一条早已消费完的事件，隔了很久被重放或重投时，Inbox 里已经没有它的记录，消费侧会把它当成新事件再做一遍。去重记录过期这件事本身要有监控：过期太早会让重复生效，过期太晚会让表无限膨胀，清理策略按分区和订阅分批做。</p>
 <table>
   <thead>
     <tr><th scope="col">字段</th><th scope="col">说明</th></tr>
@@ -764,10 +866,10 @@ ACK</code></pre>
       <tr><td>本地事务提交成功</td><td>是</td></tr>
       <tr><td>外部动作意图已持久化</td><td>是</td></tr>
       <tr><td>事件已可靠暂存等待补齐</td><td>是</td></tr>
-      <tr><td>死信已可靠持久化</td><td>是</td></tr>
+      <tr><td>死信已可靠持久化（且按订阅的顺序要求暂停了该业务键或分区）</td><td>是</td></tr>
   </tbody>
 </table>
-<p>确认消费意味着这��订阅已经完成本阶段责任，或者已经把后续责任可靠地转移给了别的持久化机制。对基于 Offset 的 Broker，提交消费位置时还要保证之前的消息都已完成或可靠转移，不能跨过仍在处理中的消息。</p>
+<p>确认消费意味着这个订阅已经完成本阶段责任，或者已经把后续责任可靠地转移给了别的持久化机制。要求严格顺序的订阅不能靠「丢进死信再继续」来跳过失败事件：这时要连带暂停同一个业务键或分区的后续消费，等修复或补齐之后再推进，详见 8.5。对基于 Offset 的 Broker，提交消费位置时还要保证之前的消息都已完成或可靠转移，不能跨过仍在处理中的消息。</p>
 
 <h3 id="sd-84-7-4-外部副作用单独管理">7.4 外部副作用单独管理</h3>
 
@@ -797,10 +899,33 @@ ACK</code></pre>
 </table>
 <p>退款、支付、工单提交这类不能随意重复执行的动作，必须明确处理「执行结果未知」这个状态。网络超时不等于业务执行失败。</p>
 
+<h3 id="sd-84-7-5-消费端-sdk-把幂等做成默认行为">7.5 消费端 SDK：把幂等做成默认行为</h3>
+
+<p>幂等这件事只要靠人记得写，就一定会有人漏。消费端 SDK 的作用是把 Inbox 去重、事务边界、确认时机和失败分类变成框架的默认行为。</p>
+<pre><code class="language-python">@event_bus.subscribe(
+    event_type="agent.task.completed",
+    subscription="evaluation-task-completed"
+)
+def handle_task_completed(event, tx):
+    evaluation_service.create_run(
+        tx=tx,
+        task_id=event.data["task_id"],
+        result_ref=event.data["result_ref"],
+        idempotency_key=business_key(
+            tenant=event.tenant_id,
+            task=event.data["task_id"],
+            version=event.data["result_version"]
+        )
+    )</code></pre>
+<p>SDK 负责：反序列化与契约版本匹配、Inbox 去重、事务开启与提交、消费确认、失败分类与重试编排、死信投递、追踪上下文传播、指标采集、重放上下文标记。</p>
+<p>业务代码只写事件对应的领域逻辑，不碰去重、确认和重试。</p>
+<p>有两处不能交给 SDK。一是业务幂等键：信封里没有这个字段，同一条事件在不同订阅触发的动作不同，键自然也不同，所以要由业务按自己的规则生成，SDK 只负责把它带到动作表里。二是跨聚合的因果条件，比如工作流要校验等待点与版本是否匹配，SDK 不知道当前等待点是什么。</p>
+
 <h2 id="sd-84-8-八-失败分类-重试与死信">八、失败分类、重试与死信</h2>
 
 <h3 id="sd-84-8-1-不是所有失败都该重试">8.1 不是所有失败都该重试</h3>
 
+<p>这一节讲的是订阅投递的重试：失败的是「消费这一步」。外部动作的重试是另一套规则，见 7.4——结果未知时必须先查回执，不能直接重发，否则同一个退款可能被执行两次。</p>
 <table>
   <thead>
     <tr><th scope="col">失败类型</th><th scope="col">判定</th><th scope="col">处理策略</th></tr>
@@ -822,27 +947,28 @@ ACK</code></pre>
 
 <p>下游故障期间，消费者持续高频重试只会把故障放大。</p>
 <p>\[ D_n = \min(D_{max}, D_0 \times 2^n) + J \]</p>
-<p>其中 \(D_0\) 是初始间隔，\(D_{max}\) 是退避上限，\(n\) 是重试次数，\(J\) 是随机抖动。</p>
+<p>其中 \(D_0\) 是初始间隔，\(D_{max}\) 是退避上限，\(n\) 是已经重试过的次数（从 0 起算），\(J\) 是随机抖动。</p>
 <table>
   <thead>
-    <tr><th scope="col">重试次数</th><th scope="col">基础等待</th></tr>
+    <tr><th scope="col">第几次重试</th><th scope="col">n</th><th scope="col">基础等待</th></tr>
   </thead>
   <tbody>
-      <tr><td>1</td><td>1 秒</td></tr>
-      <tr><td>2</td><td>2 秒</td></tr>
-      <tr><td>4</td><td>4 秒</td></tr>
-      <tr><td>8</td><td>8 秒</td></tr>
-      <tr><td>16</td><td>16 秒</td></tr>
-      <tr><td>32</td><td>32 秒</td></tr>
-      <tr><td>64</td><td>64 秒</td></tr>
-      <tr><td>128</td><td>128 秒</td></tr>
+      <tr><td>1</td><td>0</td><td>1 秒</td></tr>
+      <tr><td>2</td><td>1</td><td>2 秒</td></tr>
+      <tr><td>3</td><td>2</td><td>4 秒</td></tr>
+      <tr><td>4</td><td>3</td><td>8 秒</td></tr>
+      <tr><td>5</td><td>4</td><td>16 秒</td></tr>
+      <tr><td>6</td><td>5</td><td>32 秒</td></tr>
+      <tr><td>7</td><td>6</td><td>64 秒</td></tr>
+      <tr><td>8</td><td>7</td><td>128 秒</td></tr>
   </tbody>
 </table>
-<p>实际间隔还要结合事件等级、业务有效期和下游恢复能力确定。</p>
+<p>订阅配置里的 <code>max_attempts: 8</code> 就是这张表的八次，<code>max_delay: 5m</code> 是单次等待的上限，累计退避窗口约四分钟。实际间隔还要结合事件等级、业务有效期和下游恢复能力确定。</p>
 
 <h3 id="sd-84-8-3-重试队列">8.3 重试队列</h3>
 
-<p>不要在消费者线程里长时间等待重试，把失败事件转移到独立的延迟重试机制。订阅消费者提交消费位置后，失败事件进入重试存储，由延迟调度器按下次执行时间重新投递。超过预算的进入死信，人工分析后按授权重投。</p>
+<p>不要在消费者线程里长时间等待重试，把失败事件转移到独立的延迟重试机制。失败的事件不推进消费位置：它进入重试存储，由延迟调度器按下次执行时间重新投递；超过预算的进入死信，人工分析后按授权重投。</p>
+<p>这里的要点和 7.3 的确认边界是同一件事：确认消费的前提是「处理完了」或「后续责任已经可靠转移」。把失败事件转交重试存储就是一种可靠转移，所以可以确认；但绝不能一边把失败事件丢进重试队列、一边把消费位置推过去，那等于告诉 Broker 这条已经处理完了。</p>
 <p>重试事件要保留原始事件身份、原始订阅、重试次数、首次与最近失败时间、失败分类、下次执行时间、业务截止时间。</p>
 
 <h3 id="sd-84-8-4-死信队列">8.4 死信队列</h3>
@@ -880,6 +1006,26 @@ ACK</code></pre>
 </table>
 <p>优先实现按业务键隔离故障，避免一个任务阻塞整条分区。</p>
 
+<h3 id="sd-84-8-6-事件的生命周期-从设计到下线">8.6 事件的生命周期：从设计到下线</h3>
+
+<p>事件不是发出去就完了，它有完整的一生，每一段都要有人负责。</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">做什么</th><th scope="col">负责人</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>契约设计</td><td>定义语义、字段、版本与分区键</td><td>事件所有者</td></tr>
+      <tr><td>注册与兼容验证</td><td>登记契约，跑样例与兼容性检查</td><td>注册中心</td></tr>
+      <tr><td>授权</td><td>确定哪些租户、哪些订阅可以发布与消费</td><td>治理</td></tr>
+      <tr><td>发布与消费</td><td>生产、投递、处理、观测</td><td>生产者与消费者</td></tr>
+      <tr><td>版本演进</td><td>双版本并行、消费者迁移、水位核对</td><td>事件所有者</td></tr>
+      <tr><td>废弃与下线</td><td>停止生产、等存量消费完、清理订阅</td><td>事件所有者与治理</td></tr>
+  </tbody>
+</table>
+<p>下线要有顺序，不能一刀切停掉生产。先在契约上标记废弃，让订阅方知道不再有新事件；再停止新事件的生产；等已发布的事件被消费完；最后清理订阅与保留期内的历史。</p>
+<p>跳过「等存量消费完」这一步，直接停生产，结果是最后一批事件被消费者当成异常处理。跳过「标记废弃」这一步，消费者会在某天突然收到一个没人认领的类型。</p>
+<p>保留期到期后的历史事件怎么办，也要提前定：需要长期回读的转归档存储，需要随时能查的另建冷备；只有派生视图需要的，保留期到了直接让投影重建，不必留着原始事件。</p>
+
 <h2 id="sd-84-9-九-历史重放-三种机制与副作用隔离">九、历史重放：三种机制与副作用隔离</h2>
 
 <h3 id="sd-84-9-1-为什么需要重放">9.1 为什么需要重放</h3>
@@ -899,6 +1045,8 @@ ACK</code></pre>
   </tbody>
 </table>
 <p>三者不能混为一谈。用 Event Bus 实现历史重放，不等于所有业务都要改成事件溯源。任务状态、审批状态和工作流状态仍然由各自的业务数据库作为权威来源。</p>
+<p>事件溯源要额外付出的代价，要算清楚再决定要不要上：状态由事件回放得出，查询当前状态要先回放或维护快照；事件模式一旦定下很难改，因为历史事件是不可变的；每条状态变更都要落成事件，写放大比更新一行状态大得多；排查问题只能看事件流，不能直接查表。</p>
+<p>所以它只适合两类业务：状态本身就是一串事实的流水（账户交易、订单履约），以及需要完整还原「当时到底发生了什么」的场景。Agent OS 里绝大多数状态用普通数据库加事件通知就够了，把状态本身做成事件溯源，通常是把简单的事情复杂化。</p>
 
 <h3 id="sd-84-9-3-三种重放模式">9.3 三种重放模式</h3>
 
@@ -951,6 +1099,28 @@ ACK</code></pre>
 <p>重放会产生额外流量，需要独立消费组、独立资源配额与速率限制、时间范围限制、租户范围限制、暂停与恢复能力、进度检查点。实时订阅延迟超过阈值时，自动降低或暂停重放速率。</p>
 <p>重放的限额和正常订阅分开算，优先保障审批恢复这类有时效的事件。</p>
 
+<h3 id="sd-84-9-7-事件平台的数据模型与所有权">9.7 事件平台的数据模型与所有权</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">数据对象</th><th scope="col">归谁持有</th><th scope="col">说明</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Task / Workflow / Approval 状态</td><td>各业务服务</td><td>权威来源，不归总线</td></tr>
+      <tr><td>Event Outbox</td><td>各生产服务</td><td>与业务状态同库同事务</td></tr>
+      <tr><td>Event Schema</td><td>契约注册中心</td><td>事件类型、版本、兼容规则、样例</td></tr>
+      <tr><td>Subscription</td><td>总线控制面</td><td>事件类型过滤、消费组、重试、并发</td></tr>
+      <tr><td>Broker Log</td><td>消息中间件</td><td>按保留期可回读</td></tr>
+      <tr><td>Consumer Inbox</td><td>各消费服务</td><td>与本地业务更新同事务</td></tr>
+      <tr><td>Retry Record</td><td>消费服务或统一重试服务</td><td>重试次数、分类、下次执行时间</td></tr>
+      <tr><td>Dead Letter</td><td>治理体系</td><td>隔离的事件与失败上下文</td></tr>
+      <tr><td>Replay Job</td><td>重放管理器</td><td>范围、速率、目标订阅、进度</td></tr>
+      <tr><td>External Action</td><td>消费服务（待执行记录）与对应业务执行服务（执行器）</td><td>业务幂等键、执行状态、回执</td></tr>
+  </tbody>
+</table>
+<p>一条规矩：Outbox 和 Inbox 尽量与对应的业务数据放在同一个事务边界里、同一个库里。不该为了集中管理就把所有服务的 Inbox 塞进一个独立数据库——那样一来，每个消费服务的本地事务又要跨库一次，跨服务事务一致性的老问题又回来了。</p>
+<p>集中管理的是元数据与治理数据（契约、订阅、死信、重放任务），不是业务状态。</p>
+
 <h2 id="sd-84-10-十-典型链路-审批恢复-子任务汇聚与自我迭代">十、典型链路：审批恢复、子任务汇聚与自我迭代</h2>
 
 <h3 id="sd-84-10-1-审批通过到任务恢复">10.1 审批通过到任务恢复</h3>
@@ -989,6 +1159,27 @@ ACK</code></pre>
 <p>事件驱动也能支撑 Agent 的自我迭代。</p>
 <pre><code>Agent 执行 → 任务完成事件 → 质量评估 → 评估完成事件 → 问题分析 → 改进候选生成 → 离线验证 → 人工或策略审批 → 版本发布</code></pre>
 <p>事件让评估、改进和发布三段解耦。但决策权仍在独立的评估、治理与发布系统手里，评估事件不等于生产版本发布命令。</p>
+<p>这条链路上每个环节的失败也有固定去处：评估跑不动是评估订阅的重试与死信；问题分析缺样本，是采样与归因的问题；候选方案没通过离线评估，流程就停在这里，不进入发布；发布后线上指标变差，走回滚，而不是靠人工盯着线上指标再判断。</p>
+<p>自我迭代允许改的是策略、模板与检索配置，不允许改的是授权边界、审批流程和业务规则。这条线划清楚，自动化才敢放开。</p>
+
+<h3 id="sd-84-10-4-人在环上的事件">10.4 人在环上的事件</h3>
+
+<p>人工介入也是事件，但它的语义比机器动作更微妙：它有主体、有有效期、可以被撤回，也可能被后来的动作推翻。</p>
+<table>
+  <thead>
+    <tr><th scope="col">事件</th><th scope="col">含义</th><th scope="col">消费方要检查什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><code>approval.request.created</code></td><td>已发起审批，等待处理</td><td>审批人身份、范围、有效期</td></tr>
+      <tr><td><code>approval.request.approved</code></td><td>审批通过</td><td>审批单、等待版本、是否已过期</td></tr>
+      <tr><td><code>approval.request.rejected</code></td><td>审批被拒</td><td>拒绝理由是否要求重新规划</td></tr>
+      <tr><td><code>approval.request.revoked</code></td><td>审批被撤回</td><td>动作是否已执行，是否需要补偿</td></tr>
+      <tr><td><code>human.task.intervened</code></td><td>人工接管或补充了信息</td><td>补充内容的权限与时效</td></tr>
+      <tr><td><code>human.task.timeout</code></td><td>人工处理超时</td><td>按策略转交、转自动或转失败</td></tr>
+  </tbody>
+</table>
+<p>两类约定要写进契约：审批通过之后又被撤回时，下游要能识别「同一个审批单先通过后撤回」，而不是把两条事件当成两件独立的事；人工补充的信息同样要带来源和权限，模型把它读进上下文时，来源标记不能丢。</p>
+<p>人工介入的事件不享受机器事件的「至少一次」自由。审批结果重复投递由 Inbox 拦截，但审批被撤回这种顺序敏感的事实，要靠状态条件更新来保证后到的旧结论不能覆盖新状态。</p>
 
 <h2 id="sd-84-11-十一-治理与容量-隔离-分级-估算与观测">十一、治理与容量：隔离、分级、估算与观测</h2>
 
@@ -1031,6 +1222,10 @@ ACK</code></pre>
   "status": "completed"
 }</code></pre>
 <p>大对象交给产物服务，消费者按自身权限获取。这能降低 Broker 存储成本、网络传输成本、消费处理开销与重复存储，也减少历史事件里的敏感信息暴露。产物保留期要和订阅延迟、重放策略对齐，否则会出现历史事件还在、引用对象已经读不到的情况。</p>
+<p>载荷小不等于安全。剩下那几个字段同样要看三件事。</p>
+<p><strong>脱敏。</strong> 契约里登记哪些字段可以明文出现、哪些必须脱敏或只能放引用；消费端按自己的权限还原敏感部分。脱敏规则跟着契约版本走，改了规则要重新评估历史事件里存的是什么。</p>
+<p><strong>传输与存储加密。</strong> Broker 链路按租户或数据分级启用加密，副本与磁盘同样受保护。跨可用区复制和归档文件也算在内，只在客户端加密而在服务端留明文，等于没做。</p>
+<p><strong>签名与完整性。</strong> 对跨组织、跨信任域传递的事件，载荷要带签名，消费端验签之后再处理；签名密钥要有轮换路径，否则事件发布方一旦换密钥，历史事件的验签就断了。</p>
 
 <h3 id="sd-84-11-3-事件分级与资源隔离">11.3 事件分级与资源隔离</h3>
 
@@ -1039,13 +1234,14 @@ ACK</code></pre>
     <tr><th scope="col">等级</th><th scope="col">事件类型</th><th scope="col">丢失容忍</th><th scope="col">处理策略</th></tr>
   </thead>
   <tbody>
-      <tr><td>P0</td><td>审批、任务终态、工作流恢复</td><td>不允许主动丢弃</td><td>持久化、优先保障</td></tr>
-      <tr><td>P1</td><td>记忆、评估、产物事件</td><td>低</td><td>异步可靠处理</td></tr>
+      <tr><td>P0</td><td>审批、任务生命周期、工作流恢复</td><td>不允许主动丢弃</td><td>持久化、优先保障</td></tr>
+      <tr><td>P1</td><td>记忆、评估、产物与用量事件</td><td>低</td><td>异步可靠处理</td></tr>
       <tr><td>P2</td><td>执行进度、运行状态</td><td>允许合并</td><td>限频与合并</td></tr>
       <tr><td>P3</td><td>高频调试与遥测</td><td>按契约允许采样</td><td>采样与降级</td></tr>
   </tbody>
 </table>
 <p>P0 与 P3 不该竞争同一套没有隔离的消费资源。</p>
+<p>这四级与 6.1 的 Topic 优先级是同一套口径：P0 对应任务、审批与工作流生命周期，P1 对应记忆、评估、产物与用量，P2 对应执行过程与进度，P3 对应高频遥测。分级的用途是分配资源与放弃策略，不是标签。</p>
 
 <h3 id="sd-84-11-4-背压与积压恢复">11.4 背压与积压恢复</h3>
 
@@ -1078,13 +1274,14 @@ ACK</code></pre>
       <tr><td>平均写入吞吐</td><td>\(Q = N \times R\)</td></tr>
       <tr><td>峰值吞吐</td><td>\(Q_{peak} = N \times R \times P\)</td></tr>
       <tr><td>原始写入带宽</td><td>\(B = Q \times S\)</td></tr>
-      <tr><td>事件存储容量</td><td>\(C = Q \times S \times T \times K\)</td></tr>
+      <tr><td>事件存储容量</td><td>\(C_{store} = Q \times S \times T \times K\)</td></tr>
       <tr><td>消费侧读取带宽</td><td>\(B_{read} = Q \times S \times F\)</td></tr>
   </tbody>
 </table>
-<p>按 10,000 个活跃 Agent、每个每秒 0.5 条、平均每条 2 KB、峰值三倍、平均四个订阅、保留七天、三副本估算：平均吞吐 5,000 条每秒，峰值 15,000 条每秒，原始写入约 10 MB/s，订阅读取约 40 MB/s，十进制存储约 18.14 TB。</p>
+<p>按 10,000 个活跃 Agent、每个每秒 0.5 条、平均每条 2 KB、峰值三倍、平均四个订阅、保留七天、三副本估算：平均吞吐 5,000 条每秒，峰值 15,000 条每秒，原始写入约 10 MB/s，订阅读取约 40 MB/s，原始存储约 18.14 TB（按 1 KB = 1000 B 折算；若按 1 KB = 1024 B，约 16.9 TiB）。</p>
 <p>这是基础估算。实际部署还要加上消息头与协议开销、压缩比例、索引与元数据、重试与死信存储、历史重放流量、分区热点、副本同步流量、节点故障后的剩余容量与存储水位。</p>
 <p>事件吞吐量不能只按 Agent 数量估，每个 Agent 的执行频率与事件放大倍数同样重要。</p>
+<p>还要算两项分区相关的：分区数决定消费并行度上限，一个热点分区跑不满集群；单分区的吞吐上限决定了每个分区能承载多大流量，超过就要按业务键再拆。扇出对存储的影响容易被忽略——每个消费组各自保留一份消费进度与中间状态，扇出从 4 涨到 8，治理侧的存储与运维成本也跟着涨。</p>
 
 <h3 id="sd-84-11-6-中间件选型">11.6 中间件选型</h3>
 
@@ -1120,11 +1317,47 @@ ACK</code></pre>
       <tr><td><code>retry_count</code> / <code>dlq_count</code> / <code>dlq_oldest_age</code></td><td>重试与死信</td></tr>
       <tr><td><code>replay_progress</code></td><td>重放进度</td></tr>
       <tr><td><code>external_action_unknown</code></td><td>外部动作结果未知的数量</td></tr>
+      <tr><td><code>approval_wait_duration</code></td><td>审批等待时长，人工介入的瓶颈度量</td></tr>
+      <tr><td><code>human_timeout_rate</code></td><td>人工处理超时的比例</td></tr>
   </tbody>
 </table>
-<p>延迟按四段分开统计：发布延迟是 Broker 确认减业务提交；排队延迟是消费开始减 Broker 接收；处理延迟是消费提交减消费开始；端到端延迟是消费提交减业务提交；外部动作延迟是外部回执减业务提交。</p>
+<p>延迟按五段分开统计：发布延迟是 Broker 确认减业务提交；排队延迟是消费开始减 Broker 接收；处理延迟是消费提交减消费开始；端到端延迟是消费提交减业务提交；外部动作延迟是外部回执减业务提交。</p>
 <p>分开统计的意义在于定位：发布延迟高是 Relay 或 Broker 的事，排队延迟高是消费能力不足，处理延迟高是消费者自身慢。</p>
 <p>P50、P95、P99 分开报，并按租户、Topic、订阅、事件类型、消费组、事件等级、正常与重放分别聚合。</p>
+
+<h3 id="sd-84-11-8-slo-与告警">11.8 SLO 与告警</h3>
+
+<p>没有目标值的指标只能用来事后解释，事先得定下服务承诺。下面是示例值，实际数字靠压测和业务约定确定。</p>
+<table>
+  <thead>
+    <tr><th scope="col">服务等级</th><th scope="col">指标</th><th scope="col">示例目标</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>P0</td><td>事件发布延迟 P99</td><td>不超过 1 秒</td></tr>
+      <tr><td>P0</td><td>工作流恢复延迟 P99</td><td>不超过 3 秒</td></tr>
+      <tr><td>P1</td><td>普通事件消费延迟 P99</td><td>不超过 10 秒</td></tr>
+      <tr><td>P2</td><td>进度事件延迟 P99</td><td>不超过 30 秒</td></tr>
+      <tr><td>核心事件</td><td>已提交事件的可恢复性</td><td>满足约定的持久化与故障模型</td></tr>
+      <tr><td>外部动作</td><td>重复生效率</td><td>以业务幂等验收为准</td></tr>
+  </tbody>
+</table>
+<p>告警要能对应到动作，写清「谁在什么时候做什么」。</p>
+<table>
+  <thead>
+    <tr><th scope="col">告警条件</th><th scope="col">自动处理</th><th scope="col">人工介入</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Outbox 持续积压</td><td>检查并恢复 Relay</td><td>长期发布失败</td></tr>
+      <tr><td>消费延迟升高</td><td>扩容或限制并发</td><td>容量确实不足</td></tr>
+      <tr><td>重试率异常</td><td>降低并发，退避拉长</td><td>下游持续故障</td></tr>
+      <tr><td>死信持续增长</td><td>隔离异常订阅</td><td>契约或业务错误</td></tr>
+      <tr><td>重复率升高</td><td>检查重投与确认机制</td><td>幂等链路异常</td></tr>
+      <tr><td>外部动作结果未知</td><td>自动对账</td><td>无法确认结果</td></tr>
+      <tr><td>重放影响实时流量</td><td>暂停重放</td><td>容量规划调整</td></tr>
+  </tbody>
+</table>
+<p>两类告警要分开：可恢复的走自动处理，不可恢复的走人工。混在一起的结果是自动处理把不该自动处理的事情处理掉了。</p>
+<p>错误预算用消费延迟的达标率来算：P0 事件的延迟目标定得越严，留给故障的额度越少，超了预算就该停下来做稳定性工作，而不是继续发版。</p>
 
 <h2 id="sd-84-12-十二-生产级验收标准">十二、生产级验收标准</h2>
 
@@ -1158,7 +1391,7 @@ ACK</code></pre>
       <tr><td>重放历史任务事件</td><td>成功重建目标投影</td></tr>
       <tr><td>重放期间实时事件持续进入</td><td>实时消费不受明显影响</td></tr>
       <tr><td>重放任务中途退出</td><td>可从检查点恢复</td></tr>
-      <tr><td>重放历史通知事件</td><td>不产生真实重复通知</td></tr>
+      <tr><td>重放历史通知事件</td><td>不产生任何通知，重放中副作用默认关闭</td></tr>
       <tr><td>重放历史退款事件</td><td>不触发真实退款</td></tr>
       <tr><td>重放跨租户数据</td><td>拒绝并记录审计</td></tr>
       <tr><td>重放产物引用已过期</td><td>明确记录不可恢复范围</td></tr>
@@ -1173,12 +1406,13 @@ ACK</code></pre>
     <tr><th scope="col">阶段</th><th scope="col">目标</th><th scope="col">建设内容</th></tr>
   </thead>
   <tbody>
-      <tr><td>一、可靠事件闭环</td><td>事件不因常见进程故障丢失，并支持重复消费</td><td>统一信封、基础 Topic、事务 Outbox、Relay、Consumer SDK、Inbox 幂等、基础重试、死信队列、基础监控</td></tr>
+      <tr><td>一、可靠事件闭环</td><td>事件不因常见进程故障丢失，并支持重复消费</td><td>统一信封、基础 Topic、事务 Outbox、Relay、契约校验（按样例）、Producer SDK、Consumer SDK、Inbox 幂等、基础重试、死信队列、基础监控</td></tr>
       <tr><td>二、工作流事件驱动</td><td>支撑 Agent OS 核心业务协作</td><td>审批事件、工作流恢复、子任务汇聚、聚合版本控制、业务幂等键、外部动作管理、回执对账、按键顺序、租户订阅授权</td></tr>
-      <tr><td>三、历史重放与治理</td><td>支撑生产故障恢复与系统演进</td><td>契约注册中心、Schema 兼容性校验、订阅管理控制面、Replay Manager、历史投影重建、死信管理平台、重放权限与审计</td></tr>
+      <tr><td>三、历史重放与治理</td><td>支撑生产故障恢复与系统演进</td><td>契约注册中心、版本兼容治理与流水线拦截、订阅管理控制面、Replay Manager、历史投影重建、死信管理平台、重放权限与审计</td></tr>
       <tr><td>四、高吞吐与平台化</td><td>支撑大规模多租户运行</td><td>CDC 发布、分区容量治理、消费者自动扩缩容、动态背压、租户资源配额、多级事件优先级、跨可用区容灾、事件归档、重放资源隔离</td></tr>
   </tbody>
 </table>
+<p>第一阶段就要有契约校验，否则第一条不兼容的事件会直接暴露在消费端。阶段一没有契约注册中心，靠一个版本的 Schema 加样例就够；阶段三补上注册中心与版本治理，处理跨服务的演进。</p>
 <p>第一阶段的验收场景是一条完整的闭环：任务完成 → Outbox 发布 → Broker 持久化 → 消费者处理 → 业务结果提交 → 消费确认。第二阶段才把审批恢复和多个独立订阅接进来。第三阶段开放历史重放，第四阶段才谈规模化。</p>
 
 <h2 id="sd-84-13-小结">小结</h2>
@@ -1207,8 +1441,24 @@ ACK
       ↓
 外部动作执行与回执对账</code></pre>
 <p>设计重点不是让每条消息在物理层面只传一次，而是让重复投递、服务退出、网络超时、事件乱序和历史重放发生时，业务状态仍然正确，并且每个处理阶段都有明确的恢复边界。</p>
+<p>八个问题拿去对照自己的系统：</p>
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">该由谁答上来</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>业务状态和待发布事件，是不是同一个事务？</td><td>生产服务</td></tr>
+      <tr><td>Relay 重发时用的是同一个事件标识吗？</td><td>可靠发布层</td></tr>
+      <tr><td>Broker 已经收下、Outbox 还没标记时崩溃，会怎样？</td><td>允许重复发布 + 消费端幂等</td></tr>
+      <tr><td>重复投递一条事件，消费端会做什么？</td><td>Inbox 去重</td></tr>
+      <tr><td>消费事务提交了，外部动作发出去了吗？</td><td>外部动作表 + 回执对账</td></tr>
+      <tr><td>结果未知的外部调用，是重试还是先查回执？</td><td>先查回执</td></tr>
+      <tr><td>同一业务事实被两个事件触发，重试防得住吗？</td><td>业务幂等键</td></tr>
+      <tr><td>历史事件重放，会不会真的发通知、退款？</td><td>隔离订阅 + 副作用开关</td></tr>
+  </tbody>
+</table>
 <p>总线解决跨服务的事实传递，工作流引擎解决流程推进，调度器解决执行资源分配。三者一起构成 Agent OS 异步任务执行体系的地基。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-84-1-一-事件总线要解决什么">一、事件总线要解决什么</a><a class="reading-toc-link level-3" href="#sd-84-1-1-同步直连下游会带来什么">1.1 同步直连下游会带来什么</a><a class="reading-toc-link level-3" href="#sd-84-1-2-三个不等式">1.2 三个不等式</a><a class="reading-toc-link level-3" href="#sd-84-1-3-交付语义不是副作用语义">1.3 交付语义不是副作用语义</a><a class="reading-toc-link level-3" href="#sd-84-1-4-与其它子系统的分工">1.4 与其它子系统的分工</a><a class="reading-toc-link level-3" href="#sd-84-1-5-交互方式按语义选">1.5 交互方式按语义选</a><a class="reading-toc-link level-2" href="#sd-84-2-二-总体架构-五层分层">二、总体架构：五层分层</a><a class="reading-toc-link level-3" href="#sd-84-2-1-五层职责与成功判据">2.1 五层职责与成功判据</a><a class="reading-toc-link level-3" href="#sd-84-2-2-贯穿各层的两件事">2.2 贯穿各层的两件事</a><a class="reading-toc-link level-3" href="#sd-84-2-3-拆分的依据">2.3 拆分的依据</a><a class="reading-toc-link level-2" href="#sd-84-3-三-主链路-一条事件走完全程">三、主链路：一条事件走完全程</a><a class="reading-toc-link level-3" href="#sd-84-3-1-十步与各自的恢复点">3.1 十步与各自的恢复点</a><a class="reading-toc-link level-3" href="#sd-84-3-2-四个承诺边界">3.2 四个承诺边界</a><a class="reading-toc-link level-3" href="#sd-84-3-3-最窄的那道缝">3.3 最窄的那道缝</a><a class="reading-toc-link level-2" href="#sd-84-4-四-事件契约-信封-命名与版本演进">四、事件契约：信封、命名与版本演进</a><a class="reading-toc-link level-3" href="#sd-84-4-1-统一事件信封">4.1 统一事件信封</a><a class="reading-toc-link level-3" href="#sd-84-4-2-事件身份与业务幂等是两件事">4.2 事件身份与业务幂等是两件事</a><a class="reading-toc-link level-3" href="#sd-84-4-3-命名规范">4.3 命名规范</a><a class="reading-toc-link level-3" href="#sd-84-4-4-契约注册中心">4.4 契约注册中心</a><a class="reading-toc-link level-3" href="#sd-84-4-5-版本演进">4.5 版本演进</a><a class="reading-toc-link level-2" href="#sd-84-5-五-可靠发布-outbox-relay-与确认边界">五、可靠发布：Outbox、Relay 与确认边界</a><a class="reading-toc-link level-3" href="#sd-84-5-1-双写问题">5.1 双写问题</a><a class="reading-toc-link level-3" href="#sd-84-5-2-事务-outbox">5.2 事务 Outbox</a><a class="reading-toc-link level-3" href="#sd-84-5-3-outbox-状态机">5.3 Outbox 状态机</a><a class="reading-toc-link level-3" href="#sd-84-5-4-relay-的两种实现">5.4 Relay 的两种实现</a><a class="reading-toc-link level-3" href="#sd-84-5-5-发布确认与故障恢复">5.5 发布确认与故障恢复</a><a class="reading-toc-link level-2" href="#sd-84-6-六-路由与顺序-主题-订阅组与聚合版本">六、路由与顺序：主题、订阅组与聚合版本</a><a class="reading-toc-link level-3" href="#sd-84-6-1-按业务域与服务等级划分通道">6.1 按业务域与服务等级划分通道</a><a class="reading-toc-link level-3" href="#sd-84-6-2-订阅与消费组">6.2 订阅与消费组</a><a class="reading-toc-link level-3" href="#sd-84-6-3-分区键">6.3 分区键</a><a class="reading-toc-link level-3" href="#sd-84-6-4-聚合版本与顺序校验">6.4 聚合版本与顺序校验</a><a class="reading-toc-link level-3" href="#sd-84-6-5-跨聚合的因果关系">6.5 跨聚合的因果关系</a><a class="reading-toc-link level-2" href="#sd-84-7-七-幂等消费-inbox-确认与外部副作用">七、幂等消费：Inbox、确认与外部副作用</a><a class="reading-toc-link level-3" href="#sd-84-7-1-重复从哪来">7.1 重复从哪来</a><a class="reading-toc-link level-3" href="#sd-84-7-2-inbox-模式">7.2 Inbox 模式</a><a class="reading-toc-link level-3" href="#sd-84-7-3-确认边界">7.3 确认边界</a><a class="reading-toc-link level-3" href="#sd-84-7-4-外部副作用单独管理">7.4 外部副作用单独管理</a><a class="reading-toc-link level-2" href="#sd-84-8-八-失败分类-重试与死信">八、失败分类、重试与死信</a><a class="reading-toc-link level-3" href="#sd-84-8-1-不是所有失败都该重试">8.1 不是所有失败都该重试</a><a class="reading-toc-link level-3" href="#sd-84-8-2-指数退避与抖动">8.2 指数退避与抖动</a><a class="reading-toc-link level-3" href="#sd-84-8-3-重试队列">8.3 重试队列</a><a class="reading-toc-link level-3" href="#sd-84-8-4-死信队列">8.4 死信队列</a><a class="reading-toc-link level-3" href="#sd-84-8-5-顺序订阅里的失败">8.5 顺序订阅里的失败</a><a class="reading-toc-link level-2" href="#sd-84-9-九-历史重放-三种机制与副作用隔离">九、历史重放：三种机制与副作用隔离</a><a class="reading-toc-link level-3" href="#sd-84-9-1-为什么需要重放">9.1 为什么需要重放</a><a class="reading-toc-link level-3" href="#sd-84-9-2-三种历史数据机制">9.2 三种历史数据机制</a><a class="reading-toc-link level-3" href="#sd-84-9-3-三种重放模式">9.3 三种重放模式</a><a class="reading-toc-link level-3" href="#sd-84-9-4-重放架构">9.4 重放架构</a><a class="reading-toc-link level-3" href="#sd-84-9-5-副作用隔离">9.5 副作用隔离</a><a class="reading-toc-link level-3" href="#sd-84-9-6-与实时流量协调">9.6 与实时流量协调</a><a class="reading-toc-link level-2" href="#sd-84-10-十-典型链路-审批恢复-子任务汇聚与自我迭代">十、典型链路：审批恢复、子任务汇聚与自我迭代</a><a class="reading-toc-link level-3" href="#sd-84-10-1-审批通过到任务恢复">10.1 审批通过到任务恢复</a><a class="reading-toc-link level-3" href="#sd-84-10-2-子任务结果汇聚">10.2 子任务结果汇聚</a><a class="reading-toc-link level-3" href="#sd-84-10-3-自我迭代闭环">10.3 自我迭代闭环</a><a class="reading-toc-link level-2" href="#sd-84-11-十一-治理与容量-隔离-分级-估算与观测">十一、治理与容量：隔离、分级、估算与观测</a><a class="reading-toc-link level-3" href="#sd-84-11-1-多租户隔离">11.1 多租户隔离</a><a class="reading-toc-link level-3" href="#sd-84-11-2-事件数据最小化">11.2 事件数据最小化</a><a class="reading-toc-link level-3" href="#sd-84-11-3-事件分级与资源隔离">11.3 事件分级与资源隔离</a><a class="reading-toc-link level-3" href="#sd-84-11-4-背压与积压恢复">11.4 背压与积压恢复</a><a class="reading-toc-link level-3" href="#sd-84-11-5-容量估算">11.5 容量估算</a><a class="reading-toc-link level-3" href="#sd-84-11-6-中间件选型">11.6 中间件选型</a><a class="reading-toc-link level-3" href="#sd-84-11-7-指标与延迟口径">11.7 指标与延迟口径</a><a class="reading-toc-link level-2" href="#sd-84-12-十二-生产级验收标准">十二、生产级验收标准</a><a class="reading-toc-link level-3" href="#sd-84-12-1-可靠性与一致性验收">12.1 可靠性与一致性验收</a><a class="reading-toc-link level-3" href="#sd-84-12-2-重放与性能验收">12.2 重放与性能验收</a><a class="reading-toc-link level-3" href="#sd-84-12-3-分阶段建设路线">12.3 分阶段建设路线</a><a class="reading-toc-link level-2" href="#sd-84-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-84-1-一-事件总线要解决什么">一、事件总线要解决什么</a><a class="reading-toc-link level-3" href="#sd-84-1-1-同步直连下游会带来什么">1.1 同步直连下游会带来什么</a><a class="reading-toc-link level-3" href="#sd-84-1-2-三个不等式">1.2 三个不等式</a><a class="reading-toc-link level-3" href="#sd-84-1-3-交付语义不是副作用语义">1.3 交付语义不是副作用语义</a><a class="reading-toc-link level-3" href="#sd-84-1-4-与其它子系统的分工">1.4 与其它子系统的分工</a><a class="reading-toc-link level-3" href="#sd-84-1-5-交互方式按语义选">1.5 交互方式按语义选</a><a class="reading-toc-link level-2" href="#sd-84-2-二-总体架构-五层分层">二、总体架构：五层分层</a><a class="reading-toc-link level-3" href="#sd-84-2-1-五层职责与成功判据">2.1 五层职责与成功判据</a><a class="reading-toc-link level-3" href="#sd-84-2-2-核心组件与职责">2.2 核心组件与职责</a><a class="reading-toc-link level-3" href="#sd-84-2-3-贯穿各层的两件事">2.3 贯穿各层的两件事</a><a class="reading-toc-link level-3" href="#sd-84-2-4-拆分的依据">2.4 拆分的依据</a><a class="reading-toc-link level-2" href="#sd-84-3-三-主链路-一条事件走完全程">三、主链路：一条事件走完全程</a><a class="reading-toc-link level-3" href="#sd-84-3-1-十步与各自的恢复点">3.1 十步与各自的恢复点</a><a class="reading-toc-link level-3" href="#sd-84-3-2-四个承诺边界">3.2 四个承诺边界</a><a class="reading-toc-link level-3" href="#sd-84-3-3-最窄的那道缝">3.3 最窄的那道缝</a><a class="reading-toc-link level-2" href="#sd-84-4-四-事件契约-信封-命名与版本演进">四、事件契约：信封、命名与版本演进</a><a class="reading-toc-link level-3" href="#sd-84-4-1-统一事件信封">4.1 统一事件信封</a><a class="reading-toc-link level-3" href="#sd-84-4-2-事件身份与业务幂等是两件事">4.2 事件身份与业务幂等是两件事</a><a class="reading-toc-link level-3" href="#sd-84-4-3-命名规范">4.3 命名规范</a><a class="reading-toc-link level-3" href="#sd-84-4-4-契约注册中心">4.4 契约注册中心</a><a class="reading-toc-link level-3" href="#sd-84-4-5-兼容性怎么落地">4.5 兼容性怎么落地</a><a class="reading-toc-link level-3" href="#sd-84-4-6-版本演进">4.6 版本演进</a><a class="reading-toc-link level-2" href="#sd-84-5-五-可靠发布-outbox-relay-与确认边界">五、可靠发布：Outbox、Relay 与确认边界</a><a class="reading-toc-link level-3" href="#sd-84-5-1-双写问题">5.1 双写问题</a><a class="reading-toc-link level-3" href="#sd-84-5-2-事务-outbox">5.2 事务 Outbox</a><a class="reading-toc-link level-3" href="#sd-84-5-3-outbox-状态机">5.3 Outbox 状态机</a><a class="reading-toc-link level-3" href="#sd-84-5-4-relay-的两种实现">5.4 Relay 的两种实现</a><a class="reading-toc-link level-3" href="#sd-84-5-5-发布确认与故障恢复">5.5 发布确认与故障恢复</a><a class="reading-toc-link level-3" href="#sd-84-5-6-控制面-api-与生产端-sdk">5.6 控制面 API 与生产端 SDK</a><a class="reading-toc-link level-2" href="#sd-84-6-六-路由与顺序-主题-订阅组与聚合版本">六、路由与顺序：主题、订阅组与聚合版本</a><a class="reading-toc-link level-3" href="#sd-84-6-1-按业务域与服务等级划分通道">6.1 按业务域与服务等级划分通道</a><a class="reading-toc-link level-3" href="#sd-84-6-2-订阅与消费组">6.2 订阅与消费组</a><a class="reading-toc-link level-3" href="#sd-84-6-3-分区键">6.3 分区键</a><a class="reading-toc-link level-3" href="#sd-84-6-4-聚合版本与顺序校验">6.4 聚合版本与顺序校验</a><a class="reading-toc-link level-3" href="#sd-84-6-5-跨聚合的因果关系">6.5 跨聚合的因果关系</a><a class="reading-toc-link level-2" href="#sd-84-7-七-幂等消费-inbox-确认与外部副作用">七、幂等消费：Inbox、确认与外部副作用</a><a class="reading-toc-link level-3" href="#sd-84-7-1-重复从哪来">7.1 重复从哪来</a><a class="reading-toc-link level-3" href="#sd-84-7-2-inbox-模式">7.2 Inbox 模式</a><a class="reading-toc-link level-3" href="#sd-84-7-3-确认边界">7.3 确认边界</a><a class="reading-toc-link level-3" href="#sd-84-7-4-外部副作用单独管理">7.4 外部副作用单独管理</a><a class="reading-toc-link level-3" href="#sd-84-7-5-消费端-sdk-把幂等做成默认行为">7.5 消费端 SDK：把幂等做成默认行为</a><a class="reading-toc-link level-2" href="#sd-84-8-八-失败分类-重试与死信">八、失败分类、重试与死信</a><a class="reading-toc-link level-3" href="#sd-84-8-1-不是所有失败都该重试">8.1 不是所有失败都该重试</a><a class="reading-toc-link level-3" href="#sd-84-8-2-指数退避与抖动">8.2 指数退避与抖动</a><a class="reading-toc-link level-3" href="#sd-84-8-3-重试队列">8.3 重试队列</a><a class="reading-toc-link level-3" href="#sd-84-8-4-死信队列">8.4 死信队列</a><a class="reading-toc-link level-3" href="#sd-84-8-5-顺序订阅里的失败">8.5 顺序订阅里的失败</a><a class="reading-toc-link level-3" href="#sd-84-8-6-事件的生命周期-从设计到下线">8.6 事件的生命周期：从设计到下线</a><a class="reading-toc-link level-2" href="#sd-84-9-九-历史重放-三种机制与副作用隔离">九、历史重放：三种机制与副作用隔离</a><a class="reading-toc-link level-3" href="#sd-84-9-1-为什么需要重放">9.1 为什么需要重放</a><a class="reading-toc-link level-3" href="#sd-84-9-2-三种历史数据机制">9.2 三种历史数据机制</a><a class="reading-toc-link level-3" href="#sd-84-9-3-三种重放模式">9.3 三种重放模式</a><a class="reading-toc-link level-3" href="#sd-84-9-4-重放架构">9.4 重放架构</a><a class="reading-toc-link level-3" href="#sd-84-9-5-副作用隔离">9.5 副作用隔离</a><a class="reading-toc-link level-3" href="#sd-84-9-6-与实时流量协调">9.6 与实时流量协调</a><a class="reading-toc-link level-3" href="#sd-84-9-7-事件平台的数据模型与所有权">9.7 事件平台的数据模型与所有权</a><a class="reading-toc-link level-2" href="#sd-84-10-十-典型链路-审批恢复-子任务汇聚与自我迭代">十、典型链路：审批恢复、子任务汇聚与自我迭代</a><a class="reading-toc-link level-3" href="#sd-84-10-1-审批通过到任务恢复">10.1 审批通过到任务恢复</a><a class="reading-toc-link level-3" href="#sd-84-10-2-子任务结果汇聚">10.2 子任务结果汇聚</a><a class="reading-toc-link level-3" href="#sd-84-10-3-自我迭代闭环">10.3 自我迭代闭环</a><a class="reading-toc-link level-3" href="#sd-84-10-4-人在环上的事件">10.4 人在环上的事件</a><a class="reading-toc-link level-2" href="#sd-84-11-十一-治理与容量-隔离-分级-估算与观测">十一、治理与容量：隔离、分级、估算与观测</a><a class="reading-toc-link level-3" href="#sd-84-11-1-多租户隔离">11.1 多租户隔离</a><a class="reading-toc-link level-3" href="#sd-84-11-2-事件数据最小化">11.2 事件数据最小化</a><a class="reading-toc-link level-3" href="#sd-84-11-3-事件分级与资源隔离">11.3 事件分级与资源隔离</a><a class="reading-toc-link level-3" href="#sd-84-11-4-背压与积压恢复">11.4 背压与积压恢复</a><a class="reading-toc-link level-3" href="#sd-84-11-5-容量估算">11.5 容量估算</a><a class="reading-toc-link level-3" href="#sd-84-11-6-中间件选型">11.6 中间件选型</a><a class="reading-toc-link level-3" href="#sd-84-11-7-指标与延迟口径">11.7 指标与延迟口径</a><a class="reading-toc-link level-3" href="#sd-84-11-8-slo-与告警">11.8 SLO 与告警</a><a class="reading-toc-link level-2" href="#sd-84-12-十二-生产级验收标准">十二、生产级验收标准</a><a class="reading-toc-link level-3" href="#sd-84-12-1-可靠性与一致性验收">12.1 可靠性与一致性验收</a><a class="reading-toc-link level-3" href="#sd-84-12-2-重放与性能验收">12.2 重放与性能验收</a><a class="reading-toc-link level-3" href="#sd-84-12-3-分阶段建设路线">12.3 分阶段建设路线</a><a class="reading-toc-link level-2" href="#sd-84-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-83-agent-collaboration/"><small>← 上一篇</small><span>多 Agent 协作：任务分解、结果聚合与能力演进</span></a></div><div><a href="/2026/12/28/system-design-53-ai-arch-shift/"><small>下一篇 →</small><span>AI 时代的架构：变量变了</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
   </article>

@@ -540,7 +540,7 @@ Agent 不该拥有超出当前用户与任务范围的操作权限。有效权�
 
 ### 8.2 事件总线
 
-事件总线分发已经发生的事实：RunCreated、TaskCompleted、ToolExecutionCompleted、ApprovalRequested、ApprovalGranted、ApprovalRejected、ArtifactCreated、RunFailed。
+事件总线分发已经发生的事实：`agent.task.completed`、`approval.request.approved`、`approval.request.rejected`、`artifact.object.created`、`evaluation.run.completed`、`workflow.instance.resumed`。事件名统一按「领域.聚合.动作」命名，描述已经发生的事实。
 
 | 对比维度 | Command | Event |
 | --- | --- | --- |
