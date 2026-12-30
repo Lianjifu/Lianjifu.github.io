@@ -30,7 +30,7 @@ const GROUPS = [
     name: '架构基础与方法论',
     no: '01',
     date: '2026-12-23',
-    desc: '架构是什么、它的本质与特点、拿什么尺子量、用哪些视角看、怎么随业务演进、怎么把需求变成结构、怎么服务化，以及架构师怎么学架构。',
+    desc: '架构是什么、它的本质与特点、拿什么尺子量、用哪些视角看、怎么随业务演进、怎么把需求变成结构、怎么服务化与容器化，以及架构师怎么学架构。',
   },
   {
     key: 'mode',
@@ -119,7 +119,7 @@ const RAW_TABLE = [
   [6, 'arch', '架构的决策——技术选型、约束与权衡', 'architecture-decision', '新'],
   [7, 'arch', '架构的评估——质量度量与架构风险', 'architecture-evaluation', '新'],
   [8, 'arch', '架构的服务化——服务拆分与边界设计', 'service-architecture', 7],
-  [9, 'arch', '架构的容器化——容器运行时与编排', 'container-architecture', '新'],
+  [9, 'arch', '架构的容器化——运行环境与交付体系', 'container-architecture', '新'],
   [10, 'arch', '架构师怎么学架构', 'learning-resources', 9],
   [11, 'mode', '架构模式全景与选型', 'patterns', 10],
   [12, 'mode', '分层与分隔', 'layering', 11],
