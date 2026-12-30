@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>架构基础与方法论 09 · 架构的容器化——容器运行时与编排 | 软件系统设计手记</title>
+  <meta name="description" content="容器把交付变成不可变单元，编排把运行变成声明式期望：镜像与隔离取舍、reconcile 循环、自愈的真实故障形态、Serverless 的容量模型与 Mesh 的收口边界。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="架构基础与方法论 09 · 架构的容器化——容器运行时与编排">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/23/system-design-09-container-architecture/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="容器把交付变成不可变单元，编排把运行变成声明式期望：镜像与隔离取舍、reconcile 循环、自愈的真实故障形态、Serverless 的容量模型与 Mesh 的收口边界。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-23T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-23T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="system-design">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/23/system-design-09-container-architecture/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=2">
+  <script src="/js/portal.js?v=10" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="system-design"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/agent-os/" data-protected-series-link="agent-os"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Agent OS 设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从推理内核到运行时与治理</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/system-design/">软件系统设计手记</a></div>
+      <span class="article-kicker">架构基础与方法论 09 ·</span>
+      <h1 class="post-title" itemprop="name headline">架构的容器化——容器运行时与编排</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-23T10:00:00+08:00">2026-12-23</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/system-design/" itemprop="url" rel="index"><span itemprop="name">软件系统设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>同一个 war 包，开发环境跑得好好的，上了生产报缺依赖。查下来不是代码问题，是服务器上没有某个版本的依赖库，而那台机器三个月前有人手工装过一次。</p>
+  <p>「在我这能跑」这句话背后是一整套没有被记录下来的环境知识。容器要解决的就是这件事：把应用连同依赖封装成一个可移植、可重复、不可变的单元，让开发、测试、生产跑的是同一个镜像。</p>
+  <p>但容器只解决了一半。镜像保证了「跑起来的东西是同一个」，没有保证「它一直在跑」「它跑在哪台机器上」「它坏了谁来接手」。这另一半是编排的事。</p>
+</blockquote>
+
+<h2 id="sd-09-1-一-容器解决交付一致-编排解决运行一致">一、容器解决交付一致，编排解决运行一致</h2>
+
+<h3 id="sd-09-1-1-容器解决交付一致性">1.1 容器解决交付一致性</h3>
+
+<p>容器的价值可以归结成一句：把应用和依赖封装成一个可移植、可重复、不可变的单元。开发、测试、生产跑同一个镜像，「在我这能跑」这个经典问题被消掉了。</p>
+<p>容器相比虚拟机的差别在隔离层次：VM 需要硬件虚拟化，承载客户操作系统和内核；容器共享宿主机内核，靠 namespace 与 cgroup 隔离。开销低一个量级，启动是秒级而不是分钟级。代价是隔离强度低于虚拟机——一个内核漏洞的影响面是节点上所有容器。容器适合跑可信代码，不适合跑不可信代码：把租户代码塞进同一节点的不同容器不构成安全隔离。</p>
+<figure class="sd-figure"><img src="/images/system-design/07-svc-container-vs-vm.svg" alt="容器与虚拟机的隔离层次对比——左边容器共享宿主内核，右边虚拟机各自承载客户操作系统" loading="lazy"><figcaption>容器与虚拟机的隔离层次对比——左边容器共享宿主内核，右边虚拟机各自承载客户操作系统</figcaption></figure>
+<p>这张图解释的是上面那句「隔离强度下降」的机制：左边每个容器只多了一层 namespace/cgroup 与容器运行时，没有自己的内核；右边每个虚拟机都带着一整套客户操作系统和内核。少一层内核换来的是秒级启动和更高的部署密度，代价是内核漏洞的爆炸半径从一台虚拟机扩大到整个节点。</p>
+
+<h3 id="sd-09-1-2-kubernetes-解决运行一致性">1.2 Kubernetes 解决运行一致性</h3>
+
+<p>Kubernetes 提供的东西分成两组。一组是能力：声明式 API、reconcile 循环、自愈、调度、服务发现、水平伸缩、滚动更新。另一组是下沉的基础设施功能：配置管理、负载均衡、健康检查由平台接管，应用不用实现。</p>
+<figure class="sd-figure"><img src="/images/system-design/svc-container-k8s.svg" alt="三段形态对照：无容器时应用直接装在服务器上，容器化后应用与依赖被打包进镜像，Kubernetes 下应用被编成 Pod 交给控制器" loading="lazy"><figcaption>三段形态对照：无容器时应用直接装在服务器上，容器化后应用与依赖被打包进镜像，Kubernetes 下应用被编成 Pod 交给控制器</figcaption></figure>
+<p>这张图把两条线的交点画了出来：无容器时负载均衡要指向具体服务器，应用更新靠人工登机器；容器化之后负载均衡可以指向一组容器，但谁来决定容器跑在哪台机器、坏了谁来替换、镜像怎么发布，仍然没有答案；到了 Kubernetes，Ingress Controller 与 Pod 之间多出来的那一层，就是「编排」这个动作本身。</p>
+<p>自愈机制的秘密全在 reconcile 循环里：</p>
+<figure class="sd-figure"><img src="/images/system-design/svc-k8s-reconcile-cycle.svg" alt="Kubernetes 的 reconcile 回路——期望状态、实际状态、比对差距、施加修正、重新观察，循环直到两者相等" loading="lazy"><figcaption>Kubernetes 的 reconcile 回路——期望状态、实际状态、比对差距、施加修正、重新观察，循环直到两者相等</figcaption></figure>
+<p>你声明 <code>replicas: 3</code>。Kubernetes 不执行一次性的「创建三个」，而是在控制器里跑一个持续的循环：观察实际状态 → 与期望状态做 diff → 执行修正 → 再观察。实际只有 2 个就补一个，有 4 个就删掉多余的；Pod 崩了，于是被重新拉起。滚动更新同理：声明新镜像，控制器一批一批替换，过程中始终保持期望副本数。</p>
+
+<h3 id="sd-09-1-3-自愈带来的真实故障形态">1.3 自愈带来的真实故障形态</h3>
+
+<p>reconcile 的另一面是：它会自动地、持续地执行你写错的东西。「Pod 被反复重建」是容器环境里最常见的故障表象，至少有四种根因完全不同的形态：<code>CrashLoopBackOff</code> 是容器起来就退出（配置缺失、依赖连不上）；<code>OOMKilled</code> 是内存超过 limit 被内核杀掉（查内存泄漏与 limit 设定）；<code>Pending</code> 是调度不上去（资源不足、亲和性冲突、镜像拉不下来）；第四种是探针误杀——容器活着却被判定不健康而重启，因为 liveness 阈值比正常停顿还短。</p>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>先看 Pod 状态里的 <code>Reason</code> 和 <code>Last State</code>，再动手。探针调松、加内存、重启节点，都可能是在掩盖问题。第四种尤其隐蔽：应用完全健康，是探针标准比它能承受的停顿更苛刻，于是编排器一直在杀一个没问题的进程——自愈机制本身成了故障源。</p>
+</aside>
+<p>滚动更新的代价也要算进账：发布期间新旧版本并存，两版接口必须兼容，否则回滚都回不去。集群资源紧张且 <code>maxUnavailable</code> 配 0 时滚动会卡住，表现为发布流水线长时间挂起。回滚的前提是旧镜像还在仓库里。</p>
+<p>怎么验证这套东西真的成立？做一次真实演练：直接在集群里删掉一个 Pod，看请求是否无感（前提是至少两个副本，上游有重试与连接池兜底）。再把 liveness 阈值调到比正常 GC 停顿还短，看服务是否开始无故障自伤——这能验出健康检查是保护还是误伤。</p>
+<p>编排这条线的边界是它只管运行，不管协作：容器与 Kubernetes 能保证 Pod 一直活着、负载一直有人接，但服务之间怎么说话、错了怎么退、事务怎么收，它一概不管。编排解决的是「别让单元随便死」，没解决「单元之间别互相弄死」。</p>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>K8s 下沉了服务发现、配置管理、负载均衡、健康检查等基础设施功能；但它不接管服务之间的治理。超时、重试、熔断、灰度、mTLS 如果还写在每个服务的代码里，就会成为几十处重复且容易不一致的配置——Service Mesh 接的就是这个缺口。而当服务能被平台托管时，治理边界会继续外移，走向 Serverless。</p>
+</aside>
+<p>沿着这个缺口往外推有两条路：一条把机器和运行时整体交给平台（Serverless），一条把治理逻辑从应用代码里收口到平台侧的 Sidecar（Service Mesh）。</p>
+
+<h2 id="sd-09-2-二-serverless-交出去的是机器-不是协作">二、Serverless 交出去的是机器，不是协作</h2>
+
+<p>Serverless 不是「没有服务器」，而是服务器的存在被平台隐藏了。你交出代码和配置，平台负责机器、扩缩容、运行时和补丁，你只为请求付费。</p>
+<p>适用边界可以收敛成四个判断：流量是否不可预测（突发型负载按量计费最划算，稳定负载往往比预留实例贵）、是否事件驱动（异步任务、定时任务是主场）、单次执行是否足够短（长任务受执行时长上限约束）、能否接受平台内的调试方式（不能 SSH 进机器、不能本地复现实例）。</p>
+<p>容量模型是 Serverless 最容易算错的地方：</p>
+<figure class="sd-figure"><img src="/images/system-design/svc-serverless-capacity.svg" alt="Serverless 的容量推算链——峰值 QPS 落到单实例并发，再落到平台总并发上限，超出就是排队" loading="lazy"><figcaption>Serverless 的容量推算链——峰值 QPS 落到单实例并发，再落到平台总并发上限，超出就是排队</figcaption></figure>
+<p>平台总并发上限 = 实例数 × 单实例并发，这是硬顶。一个「单实例同时处理 10 个请求」的函数，平台给 100 个实例，总并发就是 1000；再来 1000 QPS 的突发，排队 500 个请求，P99 直接被拉到秒级。所以容量必须按并发推算，不能按 QPS 算。</p>
+<table>
+  <thead>
+    <tr><th scope="col">口径</th><th scope="col">期望</th><th scope="col">失效现象</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>冷启动延迟</td><td>低于调用方自己的超时预算</td><td>第一个请求特别慢，用户侧表现为「点进去卡一下」</td></tr>
+      <tr><td>平台并发上限</td><td>按实例数 × 单实例并发推算的容量留有余量</td><td>P99 飙升但不报错，队列在平台侧</td></tr>
+      <tr><td>单次执行时长</td><td>长任务能拆成多次执行</td><td>任务执行到一半消失，日志里只剩半个 trace</td></tr>
+      <tr><td>配额与突发限制</td><td>突发流量有明确上限</td><td>收到 429，被平台限流而不是被自己的熔断器挡下</td></tr>
+      <tr><td>账单</td><td>同等负载下不高于预留实例</td><td>冷启动与重试放大调用次数，账单反而高于常驻</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--note"><p class="sd-callout-label">说明</p>
+<p>Serverless 最容易被忽视的坑是并发限制。每个实例同时只能处理 N 个请求，平台的总并发上限是实例数 × N。流量突增而冷启动又慢时，你拿到的不是弹性而是排队——请求堆积在平台侧，表现为 P99 延迟飙升而不是报错。</p>
+</aside>
+<p>可观测与调试的短板同样具体：实例生命周期短、不可登录、日志靠平台聚合、失败原因常常只有一个 HTTP 状态码。所以在 Serverless 上，可观测性投入必须比常驻服务更重，而不是更轻。</p>
+<p>Serverless 换掉的是机器的责任，不是协作的责任：超时、重试、mTLS 仍然是每个服务代码里的事，函数之间的调用一样会超时、一样需要幂等。</p>
+
+<h2 id="sd-09-3-三-service-mesh-把治理从代码里收口">三、Service Mesh 把治理从代码里收口</h2>
+
+<p>Service Mesh 的做法是：把服务共用且与环境相关的内容剥离到每个服务旁边的 Sidecar 进程里。服务与平台因此充分解耦，服务本身变轻、启动更及时。治理逻辑在独立进程里实现，天然支持多语言——不同语言的服务能用同一套 mTLS 和重试策略。</p>
+<p>它提供三样东西：服务间 mTLS（加密加身份）、流量治理（超时、重试、熔断、限流、灰度路由、故障注入）、以及流量可观测（每个服务的请求量、成功率、延迟分布）。</p>
+<figure class="sd-figure"><img src="/images/system-design/svc-mesh-hop.svg" alt="一次跨服务调用在 Mesh 下多出的转发——每一跳都多一次用户态收发" loading="lazy"><figcaption>一次跨服务调用在 Mesh 下多出的转发——每一跳都多一次用户态收发</figcaption></figure>
+<p>这张时序图画的是 Mesh 引入的那部分开销：客户端到 Sidecar、Sidecar 到服务，各是一次额外的用户态收发。一条七跳的链路，Mesh 侧就要多做十四次收发。这些开销落在 P99 上，是可以量的。</p>
+<table>
+  <thead>
+    <tr><th scope="col">要量什么</th><th scope="col">合格线</th><th scope="col">越界后是什么样子</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Sidecar 引入的 P99 增量</td><td>单跳 &lt; 5ms @ 5000 QPS</td><td>七跳累计吃掉 30ms 以上，占掉 200ms 预算的一大半</td></tr>
+      <tr><td>策略下发延迟</td><td>改了限流阈值，30s 内全网生效</td><td>控制面不可达时旧配置继续生效，「改了不生效」</td></tr>
+      <tr><td>mTLS 证书轮转</td><td>轮转期间握手失败率为 0</td><td>证书到期当天批量出现连接重置与 503</td></tr>
+      <tr><td>Sidecar 注入与就绪</td><td>Pod readiness 在 5s 内转 true</td><td>Pod 一直 not ready，服务注册上了却不接流量</td></tr>
+      <tr><td>配置一致性</td><td>同一策略在所有服务上的定义只有一份</td><td>几十个服务各写各的超时值，改一处要改几十处</td></tr>
+  </tbody>
+</table>
+<p>代价也清楚：</p>
+<ul>
+<li>多一跳延迟。Sidecar 是额外的进程与转发点，每一跳增加一次用户态收发，七跳调用链的累计延迟不可忽略；应用日志与代理日志还分属两个进程、两套时钟。</li>
+<li>控制面复杂度上升。多了一套 CRD、一套控制面、一套独立的升级节奏，代理的版本兼容与配置下发延迟都要有人管。</li>
+<li>排障链路更长。应用日志在 A 进程，代理日志在 B 进程，链路指标在控制面，多了三处对照。</li>
+<li>学习成本。要理解 Sidecar 注入、xDS 配置下发与证书轮转，否则出问题时只能干瞪眼。</li>
+</ul>
+<aside class="sd-callout sd-callout--tip"><p class="sd-callout-label">提示</p>
+<p>先算一笔账再决定要不要 Mesh。把一条典型请求路径上每一跳的超时、重试、熔断、限流配置列出来，统计有多少条重复定义、多少条互相不一致。不一致的比例高，Mesh 的统一治理才成立；配置本就集中在一处、彼此一致时，Mesh 只是凭空多加一层跳数。</p>
+</aside>
+<p>Mesh 的边界是它只收口流量，不收口业务。重试、熔断、灰度这类流量策略能收口，但跨服务的数据一致性、契约演进、业务补偿它一概管不了——那些仍然在服务自己的代码里。</p>
+
+<h2 id="sd-09-4-四-两个决策分开做-怎么分-怎么承载">四、两个决策分开做：怎么分，怎么承载</h2>
+
+<p>所有架构选型都容易滑向「哪个技术更先进」。这问题没有技术含量，只有两个决策要分开做：服务怎么分（模块化单体、SOA、微服务，取决于发布协调成本和团队并行度）与部署怎么承载（虚拟机、自建 K8s、云托管、Serverless，取决于运维承载能力和流量形态）。两个决策正交，微服务跑云托管、模块化单体跑自建 K8s，也成立。</p>
+<p>选型决策的起点只有一个问题：不拆会痛到什么程度。用三个可观察的量回答——一个月内因联合发布被阻塞的次数、一次发布从提交到生效的时长、线上故障中定位超 30 分钟的占比。三个都低就别拆，先把模块化单体和流水线做扎实，收益来得更快。</p>
+
+<h3 id="sd-09-4-1-方案对照">4.1 方案对照</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">方案</th><th scope="col">适合什么情况</th><th scope="col">前提条件（不满足就换）</th><th scope="col">典型失效信号</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>模块化单体</strong></td><td>团队十人以内，变更频率中等</td><td>按业务领域分模块，禁止跨模块访问对方的表</td><td>出现谁都敢改的大公共层，重构没人敢动</td></tr>
+      <tr><td><strong>SOA / ESB</strong></td><td>需对接异构遗留系统，有独立集成团队</td><td>有平台团队维护总线、服务目录与契约</td><td>总线成为单点，变更阻塞所有接入方</td></tr>
+      <tr><td><strong>微服务</strong></td><td>多团队并行开发、发布频繁，子域需独立伸缩</td><td>每服务有 owner；有 CI/CD、链路追踪与治理</td><td>变更仍横跨多服务，联调与事务成本压过收益</td></tr>
+      <tr><td><strong>自建 Kubernetes</strong></td><td>需多集群、多环境或强合规隔离</td><td>有平台团队负责升级、证书、存储</td><td>集群升级被拖期，控制面成新故障域</td></tr>
+      <tr><td><strong>云托管（容器 / 应用托管）</strong></td><td>想拿一致性与弹性，但不想自己养集群</td><td>能接受厂商 API 与运维模型约束</td><td>出现多云诉求时被锁定，深度定制受限</td></tr>
+      <tr><td><strong>Serverless</strong></td><td>流量不可预测、事件驱动、执行短小</td><td>「负载四问」全为是，能接受平台内调试</td><td>冷启动叠加并发上限致 P99 飙升，账单高于预留</td></tr>
+  </tbody>
+</table>
+<p>这张表的用法是「先查前提条件，再看失效信号」，不是「按顺序往上选」。没有专职平台团队的公司，自建 Kubernetes 的收益通常抵不过运维债——集群本身会变成新的故障域、新的待升级组件、新的证书到期事件。云托管牺牲一部分控制权，换掉的是一整类运维负担；没有平台能力时，这笔交换是划算的。</p>
+
+<h3 id="sd-09-4-2-选型时最容易混的四个问题">4.2 选型时最容易混的四个问题</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">误区</th><th scope="col">为什么错</th><th scope="col">代价</th></tr>
+  </thead>
+  <tbody>
+      <tr><td><strong>微服务是解药</strong></td><td>微服务解决发布与组织耦合，不是性能问题</td><td>付了分布式的全部成本，换来更慢更难调试的服务</td></tr>
+      <tr><td><strong>按技术层拆服务</strong></td><td>拆后一次业务变更仍要改多个服务，耦合原封不动</td><td>只多了网络延迟与故障面，没有解耦收益</td></tr>
+      <tr><td><strong>上了 K8s 就等于云原生</strong></td><td>云原生还包含声明式、弹性、不可变基础设施、持续交付</td><td>在 K8s 上跑 war 包，得到的是集群运维负担</td></tr>
+      <tr><td><strong>没有平台能力就上 K8s</strong></td><td>集群需要有人负责升级、证书、存储与插件</td><td>把能跑的系统换成有集群故障域的系统</td></tr>
+  </tbody>
+</table>
+<aside class="sd-callout sd-callout--warn"><p class="sd-callout-label">注意</p>
+<p>这四条里最贵的两个是「按技术层拆服务」和「没有平台能力就上 K8s」。前者让你付了分布式的全部代价却没拿到解耦收益，后者让你把能跑的系统变成有集群故障域的系统。都能避免，前提是承认「不做」也是技术选型。</p>
+</aside>
+<p>两个决策各自有各自的失效边界：服务怎么分这一侧，边界是团队并行度与可观测性就绪度；部署怎么承载这一侧，边界是有没有人长期负责。两者都不满足条件时，正确的动作是先补条件，而不是换方案。</p>
+
+<h2 id="sd-09-5-小结">小结</h2>
+
+<p>容器化这条线解决的是交付一致与运行一致：容器把应用连同依赖封装成不可变单元，编排把运行变成持续向期望状态收敛的循环；代价是隔离强度下降，以及自愈被写错时自愈机制本身成为故障源。Serverless 与 Service Mesh 是把责任继续外推的两种方式，各有明确的边界和账单。</p>
+<p>服务化那条线解决的是系统由哪些可独立演进的单元组成，它与容器编排正交但互为前提。两条线各自成立，合在一起才是一次完整的演进。</p>
+<p>回到开头那个缺依赖的 war 包：容器把它变成了一个可复现的镜像；那么下一个问题——这个镜像跑在哪台机器上、坏了谁来接手、发布还需要几个人参与——要靠编排和平台能力来回答，而不是靠换一个更轻的运行时。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-09-1-一-容器解决交付一致-编排解决运行一致">一、容器解决交付一致，编排解决运行一致</a><a class="reading-toc-link level-3" href="#sd-09-1-1-容器解决交付一致性">1.1 容器解决交付一致性</a><a class="reading-toc-link level-3" href="#sd-09-1-2-kubernetes-解决运行一致性">1.2 Kubernetes 解决运行一致性</a><a class="reading-toc-link level-3" href="#sd-09-1-3-自愈带来的真实故障形态">1.3 自愈带来的真实故障形态</a><a class="reading-toc-link level-2" href="#sd-09-2-二-serverless-交出去的是机器-不是协作">二、Serverless 交出去的是机器，不是协作</a><a class="reading-toc-link level-2" href="#sd-09-3-三-service-mesh-把治理从代码里收口">三、Service Mesh 把治理从代码里收口</a><a class="reading-toc-link level-2" href="#sd-09-4-四-两个决策分开做-怎么分-怎么承载">四、两个决策分开做：怎么分，怎么承载</a><a class="reading-toc-link level-3" href="#sd-09-4-1-方案对照">4.1 方案对照</a><a class="reading-toc-link level-3" href="#sd-09-4-2-选型时最容易混的四个问题">4.2 选型时最容易混的四个问题</a><a class="reading-toc-link level-2" href="#sd-09-5-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/23/system-design-08-service-architecture/"><small>← 上一篇</small><span>架构的服务化——服务拆分与边界设计</span></a></div><div><a href="/2026/12/23/system-design-10-learning-resources/"><small>下一篇 →</small><span>架构师怎么学架构</span></a></div><a class="article-series-return" href="/categories/system-design/">返回 软件系统设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
