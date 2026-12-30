@@ -123,7 +123,7 @@ const RAW_TABLE = [
   [10, 'arch', '架构的治理——技术债务与持续演进', 'architecture-governance', 10],
   [11, 'arch', '架构师的能力——知识体系与能力模型', 'architect-capability', 11],
   [12, 'arch', '架构师的成长——学习方法与实践路径', 'architect-growth', 12],
-  [13, 'arch', '架构师怎么学架构', 'learning-resources', 12],
+  [13, 'arch', '架构师怎么学架构——知识体系、案例分析与实践方法', 'learning-resources', 12],
   [14, 'mode', '架构模式全景与选型', 'patterns', 13],
   [15, 'mode', '分层与分隔', 'layering', 14],
   [16, 'mode', '集群、冗余与单元化', 'cluster-redundancy-cell', 15],
