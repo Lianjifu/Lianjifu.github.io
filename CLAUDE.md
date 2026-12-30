@@ -2,7 +2,7 @@
 
 ## 项目概览
 
-这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 348 篇文章、12 个专题：智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、DeepSeek Harness 源码手记（23）、企智搭 · 管理中枢产品设计手记（22）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、软件系统设计手记（83）、系统设计实战手记（25）。
+这是部署到 [lianjifu.cn](https://lianjifu.cn) 的个人技术博客静态输出仓库。站点由 Hexo 生成，当前页面包含 351 篇文章、12 个专题：智能安全运营产品设计手记（31）、智能系统运维产品设计手记（27）、OpenClaw 源码手记（10）、Claude Code 源码手记（28）、DeepSeek Harness 源码手记（23）、企智搭 · 管理中枢产品设计手记（22）、企智搭 · 数字伙伴产品设计手记（35）、企智搭 · 智能中台产品设计手记（41）、AI 编程工程实践手记（5）、AI 智能体系统设计手记（18）、软件系统设计手记（86）、系统设计实战手记（25）。
 
 本仓库不包含 Hexo 源文和构建配置，不要在这里运行生成命令或引入应用依赖。Markdown、模板和 `_config.yml` 位于独立的 Hexo 源仓库；这里的 HTML、CSS、JavaScript 与资源是可部署产物，并包含已同步的页面定制。
 
@@ -46,7 +46,7 @@ python3 -m http.server 4000 --bind 127.0.0.1
 node scripts/sync-series-order.cjs         # 按专题清单重排全站四处界面（博客面板、探索其他专题、首页专题卡、归档页）
 
 # 正文基准
-node scripts/verify-articles.cjs           # 348 篇正文哈希与页面外壳
+node scripts/verify-articles.cjs           # 351 篇正文哈希与页面外壳
 node scripts/verify-links.cjs              # 全站站内链接与锚点是否都指向真实位置
 node scripts/verify-projects.cjs           # 首页项目卡与「关于我」实践清单是否同一批项目、同一句话；关于我页的十二个专题链接与名称
 node scripts/about/build.cjs               # 生成「关于我」页面
@@ -128,7 +128,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `verify-links.cjs` | 输出「全站链接与锚点全部有效」：站内路径与 `#fragment` 都能落到真实文件与真实 id |
 | `verify-projects.cjs` | 输出「两处的项目名称、描述与仓库地址全部一致；关于我页的十二个专题链接与名称也对得上」：首页项目卡与「关于我」实践清单逐条对齐，关于我页覆盖十二个专题且名称与 `series-catalog.cjs` 一致 |
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与独立成篇全部通过」；正文不得出现跨章节引用或同系列篇目链接；front matter 里 slug / section 与篇目表不一致只提醒 |
-| `system-design/check.cjs` | 输出「软件系统设计手记：83 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
+| `system-design/check.cjs` | 输出「软件系统设计手记 53 篇、Agent OS 设计手记 33 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
 | `system-design-practice/check.cjs` | 输出「25 篇，两类文体与独立成篇检查全部通过」：方法论与独立系统设计各守六段结构，图示、篇幅、锚点、目录与页面外壳完整，不允许跨篇引用或同系列篇目链接；图示不设固定数量 |
 | `system-design-practice/audit-prose.cjs` | AI 味、同篇重复、跨篇重复、段首同构全为 0 |
@@ -179,7 +179,7 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/observable-security-series.md`：智能安全运营产品设计手记三十一篇的篇目结构、四段推演链、生成流水线与去 AI 味规范。
 - `docs/agent-design-series.md`：AI 智能体系统设计手记十八篇系列的五组分篇与四段推演链、生成流水线与术语口径；去 AI 味词汇表与格式规范见 `docs/agent-design-writing-spec.md`。
 - `docs/digital-partner-series.md`：「企智搭 · 数字伙伴产品设计手记」三十三篇系列的定位、篇目结构、生成流水线与术语口径。
-- `docs/system-design-series.md`：「软件系统设计手记」八十三篇十一组的分组结构、编号换算与生成流水线；另有 [总纲](docs/system-design-outline.md) 与 [传统轴/AI 轴对照表](docs/system-design-ai-parallel.md)。
+- `docs/system-design-series.md`：「软件系统设计手记」八十六篇十一组的分组结构、编号换算与生成流水线；另有 [总纲](docs/system-design-outline.md) 与 [传统轴/AI 轴对照表](docs/system-design-ai-parallel.md)。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的两类文体（三篇方法论 + 二十二篇独立系统设计）、五个主题分组与生成流水线；写作规范见 `docs/system-design-practice-writing-spec.md`。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。

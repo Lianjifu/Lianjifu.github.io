@@ -596,7 +596,7 @@ const isDesignEntry = (entry) => /<tag>(?:system-design|agent-os)<\/tag>|<catego
   series.LEGACY_MAP.forEach(([oldNo, slug, newNo]) => {
     const c = series.byNo[String(newNo).padStart(2, '0')];
     if (!c || c.slug !== slug) return; /* 退役的旧篇目不认领，它的内容在别的新篇目里 */
-    legacyByFile.set(series.legacyUrlOf(oldNo, slug).replace(/^\//, '') + 'index.html', c);
+    legacyByFile.set(series.legacyUrlOf(oldNo, slug, newNo).replace(/^\//, '') + 'index.html', c);
   });
 
   const kept = [];
