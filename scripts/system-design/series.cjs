@@ -30,7 +30,7 @@ const GROUPS = [
     name: '架构基础与方法论',
     no: '01',
     date: '2026-12-23',
-    desc: '架构是什么、它的本质与特点、拿什么尺子量、用哪些视角看、怎么随业务演进、怎么把需求变成结构、怎么服务化与容器化，以及架构师学架构。',
+    desc: '架构是什么、它的本质与特点、拿什么尺子量、用哪些视角看、怎么随业务演进、怎么把需求变成结构、怎么服务化与容器化、怎么治理，以及架构师的能力与成长路径。',
   },
   {
     key: 'mode',
@@ -123,7 +123,6 @@ const RAW_TABLE = [
   [10, 'arch', '架构的治理——技术债务与持续演进', 'architecture-governance', 10],
   [11, 'arch', '架构师的能力——知识体系与能力模型', 'architect-capability', 11],
   [12, 'arch', '架构师的成长——学习方法与实践路径', 'architect-growth', 12],
-  [13, 'arch', '架构师学架构——知识体系、案例分析与实践方法', 'learning-resources', 12],
   [14, 'mode', '架构模式全景与选型', 'patterns', 13],
   [15, 'mode', '分层与分隔', 'layering', 14],
   [16, 'mode', '集群、冗余与单元化', 'cluster-redundancy-cell', 15],
@@ -269,7 +268,6 @@ const readingNumber = (chapter) => agentOsNumbers.get(chapter.no) ?? chapter.no;
 const ANCIENT = [
   [4, 'layering', 10],
   [6, 'evolution', 4],
-  [11, 'learning-resources', 8],
   [12, 'case-overview', 19],
   [13, 'case-jd-detail', 20],
   [14, 'case-xy-search', 21],
@@ -336,7 +334,6 @@ const ANCIENT = [
   [80, 'agent-sandbox', 79],
   [81, 'agent-context-engineering', 75],
   [5, 'service-architecture', 7],
-  [6, 'learning-resources', 8],
   [7, 'patterns', 9],
   [8, 'layering', 10],
   [9, 'cluster-redundancy-cell', 11],
@@ -416,7 +413,6 @@ const ANCIENT = [
   [83, 'agent-collaboration', 85],
   [84, 'agent-event-bus', 86],
   [85, 'agent-os-overview', 87],  [6, 'service-architecture', 7],
-  [7, 'learning-resources', 8],
   [8, 'patterns', 9],
   [9, 'layering', 10],
   [10, 'cluster-redundancy-cell', 11],
@@ -496,7 +492,6 @@ const ANCIENT = [
   [84, 'agent-collaboration', 85],
   [85, 'agent-event-bus', 86],
   [86, 'agent-os-overview', 87],
-  [8, 'learning-resources', 8],
   [9, 'patterns', 9],
   [10, 'layering', 10],
   [11, 'cluster-redundancy-cell', 11],
@@ -576,7 +571,6 @@ const ANCIENT = [
   [69, 'ai-dist-cache', 69],
   [70, 'ai-dist-trace', 70],
   [71, 'ai-dist-fallacies', 71],
-  [9, 'learning-resources', 8],
   [10, 'patterns', 9],
   [11, 'layering', 10],
   [12, 'cluster-redundancy-cell', 11],
@@ -657,7 +651,6 @@ const ANCIENT = [
   [71, 'ai-dist-trace', 70],
   [72, 'ai-dist-fallacies', 71],
 /* 本轮把《架构师的能力》插到 11：11 及之后的篇目整体后移一位 */
-  [10, 'learning-resources', 8],
   [11, 'patterns', 9],
   [12, 'layering', 10],
   [13, 'cluster-redundancy-cell', 11],
@@ -831,6 +824,12 @@ const LEGACY_MAP = (() => {
   const rows = RAW_TABLE.filter((r) => r[4] !== '新').map(([no, , , slug, from]) => [Number(from), slug, no]);
   /* 二、更早轮次里发布过的编号 */
   ANCIENT.forEach(([oldNo, slug, flat]) => rows.push([oldNo, slug, flatAfter(flat)]));
+  /* 《架构师学架构》已并入《架构师的能力》与《架构师的成长》，旧链接一律指向成长篇。 */
+  rows.push(
+    [6, 'learning-resources', 12], [7, 'learning-resources', 12], [8, 'learning-resources', 12],
+    [9, 'learning-resources', 12], [10, 'learning-resources', 12], [11, 'learning-resources', 12],
+    [12, 'learning-resources', 12], [13, 'learning-resources', 12]
+  );
   /* 旧号 08、09、10 三篇（高并发三板斧、高可用设计、架构安全）在重排中拆解并入新篇，
    * 内容进了 11–16，这里指向各自主题最接近的一篇。 */
   rows.push([8, 'concurrency', flatAfter(14)], [9, 'availability', flatAfter(15)], [10, 'security', flatAfter(17)]);
