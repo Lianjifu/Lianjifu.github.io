@@ -241,14 +241,6 @@ const flatOf = (groupKey, groupNo) =>
 const flatOfGroup = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey).map((c) => c.flat);
 
 const dateOf = (no) => byNo[no].date;
-const slugOf = (no) => 'system-design-' + byNo[no].no + '-' + byNo[no].slug;
-const dirOf = (no) => dateOf(no).replace(/-/g, '/');
-const urlOf = (no) => '/' + dirOf(no) + '/' + slugOf(no) + '/';
-const fileOf = (no) => dirOf(no) + '/' + slugOf(no) + '/index.html';
-const order = (no) => byNo[no].flat;
-const groupOf = (no) => byNo[no].group;
-const listOf = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey);
-const groupOfNo = (no) => groupByKey[byNo[no].group];
 const categoryOf = (chapter) => groupByKey[chapter.group].category || CAT;
 const agentOsNumbers = new Map(
   CHAPTERS.filter((chapter) => categoryOf(chapter) === AGENT_OS_CAT)
@@ -256,6 +248,21 @@ const agentOsNumbers = new Map(
 );
 const readingNumber = (chapter) => agentOsNumbers.get(chapter.no) ?? chapter.no;
 
+/* URL 里的目录名：软件系统设计手记用 system-design-<篇号>-<slug>，
+ * Agent OS 专题用 agent-os-<站内显示号>-<slug>，显示号是 00–32，与页面上看到的一致。 */
+const slugOf = (no) => {
+  const c = byNo[no];
+  return categoryOf(c) === AGENT_OS_CAT
+    ? 'agent-os-' + readingNumber(c) + '-' + c.slug
+    : 'system-design-' + c.no + '-' + c.slug;
+};
+const dirOf = (no) => dateOf(no).replace(/-/g, '/');
+const urlOf = (no) => '/' + dirOf(no) + '/' + slugOf(no) + '/';
+const fileOf = (no) => dirOf(no) + '/' + slugOf(no) + '/index.html';
+const order = (no) => byNo[no].flat;
+const groupOf = (no) => byNo[no].group;
+const listOf = (groupKey) => CHAPTERS.filter((c) => c.group === groupKey);
+const groupOfNo = (no) => groupByKey[byNo[no].group];
 /* ---------- 重排前的旧 URL ----------
  * 编号调过好几轮。这一版把《架构的设计——从需求分析到架构落地》插到 05，05 及之后的
  * 篇目整体后移一位；slug 与日期目录不变，变的只有 URL 里的篇号。旧链接来自搜索结果、
@@ -852,7 +859,10 @@ const LEGACY_MAP = (() => {
     [81, 'agent-observability', flatAfter(84)],
     [82, 'agent-collaboration', flatAfter(85)]
   );
-  return rows.sort((a, b) => a[0] - b[0]);
+  /* Agent OS 专题的 URL 整套换过（system-design-NN-* 改成 agent-os-00…32-*），
+   * 它的旧路径不留跳转页，直接清掉；只有软件系统设计手记的旧编号要留住。 */
+  const kept = rows.filter(([, , newNo]) => categoryOf(byNo[String(newNo).padStart(2, '0')]) !== AGENT_OS_CAT);
+  return kept.sort((a, b) => a[0] - b[0]);
 })();
 
 /* 重排前的旧标题，只记原「架构设计基础」组这十一篇——改名与拆解都发生在这一组，

@@ -2,18 +2,18 @@
 
 ## 重构已完成
 
-这套源稿共**九十二篇**，按「架构与系统设计」知识地图重排过一轮：原来的一组架构设计基础拆成「架构基础与方法论」「架构与模式」「高可用与高并发」「架构安全」四组，中间补上地图上有而旧版没有的知识点（集群与冗余、自动化与自愈、限流降级熔断、负载均衡与故障转移、容灾与备份、数据保护层），AI 两组保持独立。
+这套源稿共**九十一篇**，按「架构与系统设计」知识地图重排过一轮：原来的一组架构设计基础拆成「架构基础与方法论」「架构与模式」「高可用与高并发」「架构安全」四组，中间补上地图上有而旧版没有的知识点（集群与冗余、自动化与自愈、限流降级熔断、负载均衡与故障转移、容灾与备份、数据保护层），AI 两组保持独立。
 
 重排过程中的方案与契约留在三份文档里：
 
-- [system-design-outline.md](system-design-outline.md)：总纲、十一组九十二篇逐篇大纲、合并账目、执行顺序、验收规范。
+- [system-design-outline.md](system-design-outline.md)：总纲、十一组九十一篇逐篇大纲、合并账目、执行顺序、验收规范。
 - [system-design-ai-parallel.md](system-design-ai-parallel.md)：传统轴与 AI 轴的约束变更对照表。
 
 重排把六十四篇的编号整体挪了位，slug 与日期目录不变。旧 URL 留了跳转：每个旧路径下有一张静态跳转页（`meta refresh` + canonical），仓库根目录另有一份 `_redirects` 给原生支持它的托管用。生成脚本是 `node scripts/system-design/gen-redirects.cjs`。
 
 ## 这个系列是什么
 
-「软件系统设计手记」收录 01–59（13 号已退役），共五十八篇、八组。[Agent OS 设计手记](/categories/agent-os/)收录 00–32，共三十三篇、三组。两个专题共享源稿目录和渲染脚本。Agent OS 专题的主分组沿用源稿编号 77–92，后两个分组沿用 60–76。源稿文件名、文章 URL 和正文锚点使用稳定编号。
+「软件系统设计手记」收录 01–59（13 号已退役），共五十八篇、八组。[Agent OS 设计手记](/categories/agent-os/)收录 00–32，共三十三篇、三组。两个专题共享源稿目录和渲染脚本。Agent OS 专题的主分组沿用源稿编号 77–92，后两个分组沿用 60–76。源稿文件名与正文锚点使用稳定编号；文章 URL 两套各用各的：软件系统设计手记是 `system-design-<篇号>-<slug>`，Agent OS 专题是 `agent-os-<站内显示号>-<slug>`（00–32，与页面上看到的号一致），旧路径不留跳转页。
 
 | 分组或专题 | 篇数 | 篇号 | 回答什么 |
 | --- | ---: | --- | --- |
@@ -63,7 +63,7 @@
 
 ## 源稿
 
-源稿冻结在 `docs/system-design-source/`，九十二个 Markdown，文件名即全站编号加 slug（`35-distributed-transaction.md`）。插图在 `images/system-design/`，文件名全局唯一；新增插图用 `node scripts/system-design/check-svg.cjs <文件>` 体检几何（文本是否超出画布或方框、同一行文本是否重叠）。
+源稿冻结在 `docs/system-design-source/`，九十一个 Markdown，文件名即全站编号加 slug（`35-distributed-transaction.md`）。插图在 `images/system-design/`，文件名全局唯一；新增插图用 `node scripts/system-design/check-svg.cjs <文件>` 体检几何（文本是否超出画布或方框、同一行文本是否重叠）。
 
 源稿是干净的 Markdown，正文只有三种自造元素：
 

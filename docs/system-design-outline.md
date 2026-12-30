@@ -194,7 +194,7 @@ AI 组独立，但读者不该因此找不到 AI 内容。落位按两轴组织�
 
 ## 八、编号与 URL
 
-全站编号 01–92 按第二节的组序连续（13 号退役，编号留空），slug 沿用原篇并为新篇拟新 slug。旧 URL 的跳转由 `scripts/system-design/gen-redirects.cjs` 生成：每个旧路径下一张静态跳转页，根目录另有一份 `_redirects` 给原生支持它的托管用。GitHub Pages 不解析 `_redirects`，真正兜底的是那 649 张静态页。
+全站编号 01–92 按第二节的组序连续（13 号退役，编号留空），slug 沿用原篇并为新篇拟新 slug。URL 前缀分两套：软件系统设计手记是 `system-design-<篇号>-<slug>`，Agent OS 专题是 `agent-os-<站内显示号>-<slug>`（00–32）。旧 URL 的跳转由 `scripts/system-design/gen-redirects.cjs` 生成：每个旧路径下一张静态跳转页，根目录另有一份 `_redirects` 给原生支持它的托管用；Agent OS 专题 2026-12-31 整套换过 URL，旧路径不留跳转页、直接清掉，真正兜底的是那 375 张静态页。
 
 重排的理由是目录顺序与地图分支一一对应；不重排的代价是组内顺序与叶节点对不齐。
 
