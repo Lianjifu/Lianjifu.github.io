@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=2">
+  <meta name="theme-color" content="#0f172a">
+  <title>Agent OS 设计手记 01 · 推理内核：任务建模、动作验证与终止 | Agent OS 设计手记</title>
+  <meta name="description" content="从任务建模到动作验证，说明何时直接回答、何时规划执行，以及如何依据证据、预算和状态结束推理。">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Agent OS 设计手记 01 · 推理内核：任务建模、动作验证与终止">
+  <meta property="og:url" content="https://www.lianjifu.cn/2026/12/30/system-design-75-agent-reasoning/">
+  <meta property="og:site_name" content="LianJiFu'blogs">
+  <meta property="og:description" content="从任务建模到动作验证，说明何时直接回答、何时规划执行，以及如何依据证据、预算和状态结束推理。">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <meta property="article:published_time" content="2026-12-30T10:00:00.000Z">
+  <meta property="article:modified_time" content="2026-12-30T12:00:00.000Z">
+  <meta property="article:author" content="JiFuLian">
+  <meta property="article:tag" content="agent-os">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:image" content="http://lianjifu.cn/uploads/avatar.png">
+  <link rel="canonical" href="https://www.lianjifu.cn/2026/12/30/system-design-75-agent-reasoning/">
+  <link rel="alternate" href="/atom.xml" title="LianJiFu'blogs" type="application/atom+xml">
+  <link rel="preconnect" href="https://cdn.jsdelivr.net">
+  <link rel="stylesheet" href="/css/2026.css?v=2">
+  <link rel="stylesheet" href="/css/portal.css?v=19">
+  <link rel="stylesheet" href="/css/article.css?v=8">
+  <link rel="stylesheet" href="/css/system-design-series.css?v=2">
+  <script src="/js/portal.js?v=10" defer></script>
+  <script src="/js/article-reader.js?v=3" defer></script>
+  <script src="/js/article-diagrams.js?v=13" defer></script>
+</head>
+<body id="top" class="page-post personal-article" data-series="agent-os"><svg
+      class="icon-definitions"
+      xmlns="http://www.w3.org/2000/svg"
+      aria-hidden="true"
+    >
+      <symbol id="i-arrow" viewBox="0 0 24 24">
+        <path d="M4 12h15m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="i-external" viewBox="0 0 24 24">
+        <path d="M6 18 18 6M6 6h12v12" />
+      </symbol>
+      <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></symbol>
+      <symbol id="i-github" viewBox="0 0 24 24">
+        <path
+          d="M9 19c-4 1-4-2-6-2m12 5v-4c0-1-.3-1.8-1-2.3 3-.3 6-1.5 6-6.7a5.2 5.2 0 0 0-1.4-3.6c.2-.8.6-2.5-.2-3.4 0 0-1.1-.3-3.7 1.4a13 13 0 0 0-6.7 0C5.4 1.7 4.3 2 4.3 2c-.8.9-.4 2.6-.2 3.4A5.2 5.2 0 0 0 2.7 9c0 5.2 3 6.4 6 6.7-.7.5-1 1.3-1 2.3v4"
+        />
+      </symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24">
+        <rect x="3.5" y="5.5" width="17" height="15" rx="2.5" />
+        <path d="M8 3v4M16 3v4M3.5 10.5h17" />
+      </symbol>
+      <symbol id="i-folder" viewBox="0 0 24 24">
+        <path
+          d="M3.5 6.6a2 2 0 0 1 2-2h3.3a2 2 0 0 1 1.5.7l1.3 1.7h6.9a2 2 0 0 1 2 2v8.4a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"
+        />
+      </symbol>
+    </svg>
+<header class="portal-header" id="site-header">
+      <div class="nav-shell">
+        <a class="wordmark" href="/" aria-label="JiFu Lian 首页"
+          ><span class="brand-glyph" aria-hidden="true"><img src="/images/jifu-mark.svg" alt="" /></span
+          ><span>JiFu Lian<span class="wordmark-dot">.</span></span></a
+        >
+        <button
+          class="mobile-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="primary-nav"
+          aria-label="打开导航菜单"
+        >
+          <span></span><span></span>
+        </button>
+        <nav class="primary-nav" id="primary-nav" aria-label="主导航">
+          <a class="nav-link" href="/">首页</a>
+          <a class="nav-link" href="/about/">关于我</a>
+          <a class="nav-link" href="/#projects">项目</a>
+          <details class="blog-disclosure">
+            <summary class="nav-link is-current" aria-current="page">
+              博客
+              <svg class="icon" aria-hidden="true"><use href="#i-down" /></svg>
+            </summary>
+            <div class="blog-panel">
+              <div class="blog-panel-heading">
+                <span class="eyebrow">THE WRITING ROOM</span
+                ><a href="/archives/"
+                  >全部文章 <span aria-hidden="true">↗</span></a
+                >
+              </div>
+              <div class="blog-panel-grid">
+                <a href="/categories/observable-security/"
+                  ><span class="series-dot amber"></span
+                  ><span
+                    ><strong>智能安全运营产品设计手记</strong
+                    ><small>感知、研判与响应</small></span
+                  ></a
+                >
+                <a href="/categories/observable-ops/"
+                  ><span class="series-dot teal"></span
+                  ><span
+                    ><strong>智能系统运维产品设计手记</strong
+                    ><small>故障诊断与自动化执行</small></span
+                  ></a
+                >
+                <a href="/categories/openclaw/"
+                  ><span class="series-dot rose"></span
+                  ><span
+                    ><strong>OpenClaw 源码手记</strong
+                    ><small>个人 AI 网关的完整链路</small></span
+                  ></a
+                >
+                <a href="/categories/claude-code/"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Claude Code 源码手记</strong
+                    ><small>Agent 源码与运行机制</small></span
+                  ></a
+                >
+                <a href="/categories/deepseek-harness/"
+                  ><span class="series-dot rust"></span
+                  ><span
+                    ><strong>DeepSeek Harness 源码手记</strong
+                    ><small>从插件内核拆到跨进程契约</small></span
+                  ></a
+                >
+                <a href="/categories/hub-platform/"
+                  ><span class="series-dot gold"></span
+                  ><span
+                    ><strong>企智搭 · 管理中枢产品设计手记</strong
+                    ><small>企业级 AI 网关的治理控制面</small></span
+                  ></a
+                >
+                <a href="/categories/digital-partner/"
+                  ><span class="series-dot clay"></span
+                  ><span
+                    ><strong>企智搭 · 数字伙伴产品设计手记</strong
+                    ><small>企业级数字员工平台的岗位化设计</small></span
+                  ></a
+                >
+                <a href="/categories/agent-platform/"
+                  ><span class="series-dot moss"></span
+                  ><span
+                    ><strong>企智搭 · 智能中台产品设计手记</strong
+                    ><small>企业级智能体中台的工程化实现</small></span
+                  ></a
+                >
+                <a href="/categories/ai-agent/" data-protected-series-link="ai-agent"
+                  ><span class="series-dot violet"></span
+                  ><span
+                    ><strong>AI 编程工程实践手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从个人交付到数字员工平台</small></span
+                  ></a
+                >
+                <a href="/categories/agent-design/" data-protected-series-link="agent-design"
+                  ><span class="series-dot slate"></span
+                  ><span
+                    ><strong>AI 智能体系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>十八类 Agent 的系统设计</small></span
+                  ></a
+                >
+                <a href="/categories/system-design/" data-protected-series-link="system-design"
+                  ><span class="series-dot indigo"></span
+                  ><span
+                    ><strong>软件系统设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>架构基础、DDD、AI 时代与微服务</small></span
+                  ></a
+                >
+                <a href="/categories/agent-os/" data-protected-series-link="agent-os"
+                  ><span class="series-dot blue"></span
+                  ><span
+                    ><strong>Agent OS 设计手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>从推理内核到运行时与治理</small></span
+                  ></a
+                >
+                <a href="/categories/system-design-practice/" data-protected-series-link="system-design-practice"
+                  ><span class="series-dot cyan"></span
+                  ><span
+                    ><strong>系统设计实战手记 <svg class="series-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9" rx="2.2"></rect><path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7"></path></svg></strong
+                    ><small>二十五道系统设计题，从需求走到兜底</small></span
+                  ></a
+                >
+              </div>
+              <a class="blog-panel-footer" href="/archives/"
+                >浏览全部专题
+                <svg class="icon" aria-hidden="true">
+                  <use href="#i-arrow" /></svg
+              ></a>
+            </div>
+          </details>
+          <a class="nav-link" href="/#notes">札记</a>
+          <a
+            class="nav-github"
+            href="https://github.com/Lianjifu"
+            target="_blank"
+            rel="noopener noreferrer"
+            ><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg>
+            GitHub <span aria-hidden="true">↗</span></a
+          >
+        </nav>
+      </div>
+    </header>
+<main id="main">
+  <article class="post-block" itemscope itemtype="https://schema.org/Article">
+    <header class="post-header">
+      <div class="article-breadcrumb"><a href="/archives/">博客</a><span>/</span><a href="/categories/agent-os/">Agent OS 设计手记</a></div>
+      <span class="article-kicker">Agent OS 设计手记 01 ·</span>
+      <h1 class="post-title" itemprop="name headline">推理内核：任务建模、动作验证与终止</h1>
+      <div class="post-meta">
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-calendar" /></svg></span><span class="post-meta-item-text">发表于</span><time datetime="2026-12-30T10:00:00+08:00">2026-12-30</time></span>
+        <span class="post-meta-item"><span class="post-meta-item-icon"><svg class="icon meta-icon" aria-hidden="true"><use href="#i-folder" /></svg></span><span class="post-meta-item-text">分类于</span><span itemprop="about" itemscope itemtype="http://schema.org/Thing"><a href="/categories/agent-os/" itemprop="url" rel="index"><span itemprop="name">Agent OS 设计手记</span></a></span></span>
+      </div>
+    </header>
+    <div class="article-reading-layout">
+      <div class="post-body" itemprop="articleBody">
+<blockquote>
+  <p>设想一个运维分析 Agent。任务是把订单服务近期的异常原因查清楚。它查了指标、翻了日志、跑了几次工具调用，然后开始重复第三次查同一段日志——参数一个字不差。每一次查询都成功返回，工具侧没有任何报错，任务却永远走不到「生成报告」那一步。</p>
+  <p>这类故障的特征是：没有错误、没有超时、没有红灯。每一层单独看都正常——模型在正常推理，工具在正常返回，接口在正常响应。坏掉的是推理循环本身：步数没有上限，重复动作没有被识别，任务没有可判定的完成条件。</p>
+  <p>先用任务契约定义什么叫「查清楚」，再选推理模式。模型每轮提出动作，运行时校验权限和预算，执行后回填证据。最后用开头的重复查询检验引擎能否发现无进展，并给出可解释的停止原因。</p>
+</blockquote>
+
+<h2 id="sd-75-1-一-推理引擎的全景-agent-os-的大脑">一、推理引擎的全景：Agent OS 的大脑</h2>
+
+<p>先把边界划清楚。推理引擎最常见的失败，不是不会推理，而是把不该它管的事管了。</p>
+
+<h3 id="sd-75-1-1-谁决定下一步-谁执行">1.1 谁决定下一步，谁执行</h3>
+
+<p>一个 Agent OS 里，有五套东西容易混在一起。混在一起的后果是每一次改动都要动全部代码，而每一步的失败都难以定位。</p>
+<table>
+  <thead>
+    <tr><th scope="col">模块</th><th scope="col">核心职责</th><th scope="col">不该做的事</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>提示工程</td><td>怎么组织模型输入</td><td>不决定下一步做什么</td></tr>
+      <tr><td>推理引擎</td><td>决定下一步做什么</td><td>不执行动作，不管理会话</td></tr>
+      <tr><td>工具框架</td><td>提供可调用的能力</td><td>不做任务级决策</td></tr>
+      <tr><td>记忆与知识</td><td>提供历史与事实</td><td>不决定何时检索</td></tr>
+      <tr><td>执行运行时</td><td>实际执行与状态管理</td><td>不做决策，但裁决模型的动作</td></tr>
+  </tbody>
+</table>
+<p>最后一行是关键：执行运行时不是「执行引擎的下游」，它是模型输出的裁决者。模型提议动作，运行时校验并执行；权限、幂等、副作用判定都在运行时那一侧，模型说什么不算数。</p>
+<p>再往上一层还有协作引擎，负责多个 Agent 之间的分工，不在本篇范围内。</p>
+
+<h3 id="sd-75-1-2-分层结构">1.2 分层结构</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-layers.svg" alt="推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文装配、结果评估、可观测性与治理四件事横切每层" loading="lazy"><figcaption>推理引擎的分层：接入层、推理引擎、执行层、能力层四层主结构，上下文装配、结果评估、可观测性与治理四件事横切每层</figcaption></figure>
+<p>自上而下四层。接入层收下目标与约束，不把对话历史直接当任务目标；推理引擎是本篇的主体，内部展开成任务理解、策略路由、推理模式、结构化决策四块；执行层把动作变成真实副作用；能力层是记忆、工具与模型网关这三样被调用的东西。</p>
+<p>右边那条竖带是横切四件事：上下文装配、结果评估、可观测性、治理与权限。它们不属于任何一层，每层都要过。</p>
+<p>最底下那条红色的闸门带是这一篇的骨架：<strong>所有推理路径共享同一组闸门</strong>——步数上限、Token 预算、墙钟上限、重试与重规划上限、无进展检测。换模式不换闸门，否则复杂度只是从一处挪到另一处。</p>
+
+<h3 id="sd-75-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</h3>
+
+<p>理解 → 装配 → 路由 → 决策 → 执行 → 观察 → 评估 → 终止。</p>
+<p>八个阶段不是一条直线。评估不通过会回到路由换模式，观察推翻假设会回到决策重新规划。真正重要的是每一个阶段之间的<strong>交接物</strong>是什么：</p>
+<table>
+  <thead>
+    <tr><th scope="col">阶段</th><th scope="col">交接物</th><th scope="col">谁来验</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>理解</td><td>结构化任务模型</td><td>目标与约束是否齐</td></tr>
+      <tr><td>装配</td><td>分区后的上下文</td><td>预算与分区</td></tr>
+      <tr><td>路由</td><td>推理模式与模型</td><td>复杂度判据</td></tr>
+      <tr><td>决策</td><td>结构化决策对象</td><td>Schema 与权限</td></tr>
+      <tr><td>执行</td><td>动作与观察</td><td>执行时的真实身份</td></tr>
+      <tr><td>观察</td><td>工具返回与执行结果</td><td>返回结构与内容是否可信</td></tr>
+      <tr><td>评估</td><td>结论与证据</td><td>规则与判定标准</td></tr>
+      <tr><td>终止</td><td>终止原因</td><td>完成条件与闸门</td></tr>
+  </tbody>
+</table>
+<p>一个决策步从读取当前任务状态开始，到记录本轮动作、拒绝原因或执行结果为止。模型调用只负责接收上下文并生成输出，一个决策步里可能因输出解析失败而多调用一次模型。任务运行可以包含多个决策步，中间可以挂起等待。预算分别记录步数、模型调用次数和 Token 用量，因此步内重试也会计入调用和 Token 预算。</p>
+<p>每一阶段的交接物都要能被下一阶段验证，不能是「模型觉得可以了」。这是把概率性推理变成可执行流程的第一道闸。</p>
+
+<h3 id="sd-75-1-4-从概率推理到稳定执行">1.4 从概率推理到稳定执行</h3>
+
+<p>模型的输出是概率性的：同一段上下文跑两次，决策可能不同。要在这之上做出一套稳定的任务执行能力，靠的不是让模型更准，而是四层工程约束：</p>
+<p><strong>决策结构化</strong>——不让模型输出自然语言再拿去解析，而是要求结构化对象，解析失败就重试或降级。</p>
+<p><strong>状态显式</strong>——引擎维护独立的任务状态，不依赖对话历史推断「现在到哪一步了」。</p>
+<p><strong>预算硬约束</strong>——步数、Token、时间、重试、重规划各有上限，超限即终止并说明原因。</p>
+<p><strong>验证外置</strong>——结论由规则、确定性计算与独立评估判定，不交给同一段上下文里的模型自评。</p>
+<p>这四层缺一层，系统就会在某一类任务上表现得「大部分时候挺好，偶尔发疯」。发疯的那部分往往不是模型的问题，是这四层里少了一层的直接后果。</p>
+
+<h2 id="sd-75-2-二-任务理解与目标建模">二、任务理解与目标建模</h2>
+
+<p>推理引擎不该把用户输入直接当成执行目标。用户说的是「帮我看看订单服务最近为啥慢」，这句话里没有时间范围、没有完成标准、没有边界。直接拿去执行，得到的是一个「大概查了一下」的结果。</p>
+
+<h3 id="sd-75-2-1-任务模型">2.1 任务模型</h3>
+
+<p>任务契约把「查清楚」拆成可记录、可验收的条件。假设任务在 10:30 UTC 发起，排查范围就固定为当天 10:00 到 10:30 的生产订单服务。示例采用左闭右开区间，查询包含起点，排除终点。</p>
+<pre><code class="language-json">{
+  "task_id": "task_001",
+  "goal": "解释生产订单服务的延迟升高",
+  "scope": {
+    "service": "order-service",
+    "environment": "production",
+    "start_at": "2026-12-30T10:00:00Z",
+    "end_at": "2026-12-30T10:30:00Z",
+    "access": "read_only"
+  },
+  "budget": { "max_steps": 15, "timeout_seconds": 120 },
+  "expected_output": {
+    "fields": ["finding", "confidence_status", "evidence_refs", "gaps"]
+  },
+  "completion_criteria": [
+    "用指标确认异常时段与受影响的请求范围",
+    "记录主要假设的验证结果并引用证据",
+    "无法确认根因时标记 inconclusive 并说明证据缺口"
+  ]
+}</code></pre>
+<p><strong>范围、预算和输出契约。</strong> 范围限定可查的服务、环境和时间。预算限定本次运行能消耗的资源，受平台上限约束。输出契约规定报告要包含哪些字段，完成条件规定这些字段应由什么证据支撑。若异常本身也无法验证，运行时可以交付注明缺口的部分报告，并记录相应的停止原因。</p>
+<p>验收时，先检查工具返回的观察能支持哪条结论。例如，P95 表示约 95% 的样本耗时低于或等于这个值。订单服务的 P95 从 180 ms 升到 1.4 s，说明这段时间尾部延迟升高。同期日志中的数据库连接池等待告警提供了一个待验证的解释。</p>
+<p>要判断连接等待是否解释了这批慢请求，就把慢请求的追踪记录与异常时间窗对齐，检查耗时是否集中在获取数据库连接，并对照未受影响请求的同一阶段。通过来源、时间窗和请求范围校验的追踪记录，可以引用为相应结论的证据。报告写清它能解释哪些请求，连接池为何出现等待仍可列为待查项。</p>
+
+<h3 id="sd-75-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</h3>
+
+<p>明确任务边界，避免模型跑偏；为终止条件提供依据；为结果评估提供标准；把输出契约固定下来，前后不再各说各话；支持任务状态持久化，支持中断后恢复与重新执行。</p>
+<p>第五件尤其重要。任务模型是状态机的初值，也是恢复时的依据——恢复不是把上下文倒回去，是按任务模型重新校验当前该做什么。</p>
+
+<h2 id="sd-75-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</h2>
+
+<p>图中列出五种生产策略：直接回答、ReAct、规划执行、反思和树状推理。已有充分证据、无需访问外部状态的任务可直接回答。反思通常作为校验步骤组合使用。动态重规划处理运行中发生的前提变化，可叠加到需要多步执行的策略上。</p>
+<figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-modes.svg" alt="五种推理模式的适用条件与代价：直接回答、ReAct、规划执行、反思、树状推理" loading="lazy"><figcaption>五种推理模式的适用条件与代价：直接回答、ReAct、规划执行、反思、树状推理</figcaption></figure>
+
+<h3 id="sd-75-3-1-react-边想边做">3.1 ReAct：边想边做</h3>
+
+<p><a href="https://arxiv.org/abs/2210.03629" target="_blank" rel="noopener noreferrer">ReAct 论文</a>把推理、动作和环境观察交替组织。下面保留这三个阶段，由运行时统一校验动作、管理预算、判定完成。</p>
+<pre><code class="language-python">async def react_loop(task, state):
+    while budget.can_start_step(task, state):
+        decision = await reasoner.decide(state, deadline=task.deadline)
+        state.record_step(decision)
+
+        if decision.action == "finish":
+            verdict = await evaluator.check(
+                task.completion_criteria, state.evidence, decision.result
+            )
+            if verdict.accepted:
+                return {"status": "succeeded", "result": decision.result}
+            state.add_observation(verdict.missing_evidence)
+        else:
+            observation = await dispatcher.validate_and_dispatch(
+                decision, task=task, state=state
+            )
+            if observation.requires_wait:
+                return {"status": "waiting", "reason": observation.reason}
+            state.add_observation(observation)
+            evidence = verifier.extract(task, observation)
+            state.add_evidence(evidence)
+
+        if progress.no_new_evidence(state):
+            return {"status": "stopped", "reason": "no_progress"}
+
+    return {"status": "stopped", "reason": budget.exhausted_limit(task, state)}</code></pre>
+<p>示例中的证据校验器检查观察的来源、范围和数据完整性，验收器则在收到完成提议后，检查累积证据能否支持报告。下面是这个循环常见的六种失效。</p>
+<table>
+  <thead>
+    <tr><th scope="col">失效</th><th scope="col">表现</th><th scope="col">对策</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>陷入死循环</td><td>同一个动作反复出现</td><td>动作指纹去重</td></tr>
+      <tr><td>重复调用</td><td>同参数连续调同一个工具</td><td>同上，但要结合结果判断</td></tr>
+      <tr><td>参数错误</td><td>工具反复返回参数错误</td><td>Schema 校验前置</td></tr>
+      <tr><td>上下文膨胀</td><td>每轮都带上全部历史</td><td>压缩与裁剪</td></tr>
+      <tr><td>成本失控</td><td>步数与 token 双涨</td><td>预算闸门</td></tr>
+      <tr><td>无进展</td><td>动作在变，但结论没靠近</td><td>无进展检测</td></tr>
+  </tbody>
+</table>
+<p>六种对策里，最后一种最容易被忽略。重复动作检测只看指纹，但「查了指标、查了日志、再查一次指标」不是重复动作，可是它离结论并没有更近一步。判断有没有进展，要看的是「这一轮之后，离完成标准更近了没有」，不是「动作是不是一样」。</p>
+
+<h3 id="sd-75-3-2-plan-and-execute-先拆后做">3.2 Plan-and-Execute：先拆后做</h3>
+
+<p>任务步骤多、依赖关系明确时，用有向无环图（DAG）表达计划。每个节点是一项子任务，依赖边从前置任务指向后续任务。沿依赖方向走不能回到起点，调度器就能按拓扑序安排任务，让每项前置工作先完成。</p>
+<pre><code class="language-json">{
+  "plan_id": "plan_001",
+  "goal": "分析服务异常原因",
+  "tasks": [
+    { "id": "task_1", "description": "获取服务基础信息",
+      "dependencies": [], "status": "pending" },
+    { "id": "task_2", "description": "分析异常日志",
+      "dependencies": ["task_1"], "status": "pending" },
+    { "id": "task_3", "description": "分析监控指标",
+      "dependencies": ["task_1"], "status": "pending" },
+    { "id": "task_4", "description": "生成综合分析报告",
+      "dependencies": ["task_2", "task_3"], "status": "pending" }
+  ]
+}</code></pre>
+<p>示例里，指标查询和日志查询都依赖服务信息。服务信息就绪后，两项查询可以在工具额度和资源允许时并行，报告要等两支结果齐备。</p>
+<p>组件有六个：Planner 生成计划，Plan Validator 校验计划合法性，Task Scheduler 按依赖调度，Executor 执行子任务，Result Aggregator 聚合结果，Replanner 调整计划。</p>
+<p>工程上五条要点：用 DAG 表达依赖；用拓扑排序定执行顺序；无依赖冲突的任务并行；失败任务重试或重新规划；计划带版本并支持检查点。</p>
+<p>最后一条最容易被漏。计划本身是会变的——执行到一半发现任务拆错了，计划要能换版本。换版本时已完成的任务不能重跑，所以计划里必须记着每个子任务的执行状态与产出，而不是只记顺序。</p>
+
+<h3 id="sd-75-3-3-reflection-再判一次">3.3 Reflection：再判一次</h3>
+
+<p>生成结果之后再评估一次，不通过就带着问题重新生成。</p>
+<p>评估维度六个：目标完成度、事实准确性、结果完整性、证据充分性、格式规范性、约束满足程度。</p>
+<pre><code class="language-json">{
+  "passed": false,
+  "score": 0.72,
+  "issues": ["缺少关键指标数据", "结论缺乏日志证据"],
+  "suggestions": ["补充相关时间范围内的指标数据"]
+}</code></pre>
+<p>工程实现用多层验证，一层比一层贵，也一层比一层准：</p>
+<ol>
+<li><strong>规则校验</strong>——格式、字段、类型。最便宜，挡住最多的低级错误。</li>
+<li><strong>确定性验证</strong>——数据一致性、计算结果。可复现，不依赖模型。</li>
+<li><strong>模型评判</strong>——语义质量与任务完成度。</li>
+<li><strong>人工评审</strong>——高价值或无法自动判断的任务。</li>
+</ol>
+<p>不能只靠模型自我反思。模型评判与生成用的是同一段上下文时，它倾向于认可自己的输出；把评判换成一次独立调用、换一份上下文、甚至换一个小模型，评判结果才有意义。</p>
+
+<h3 id="sd-75-3-4-动态重规划-计划还能不能继续">3.4 动态重规划：计划还能不能继续</h3>
+
+<p>执行过程中出现这五种情况，就该调整剩余计划：外部数据不可用、子任务执行失败、新证据推翻原有假设、用户目标变化、原计划无法继续执行。</p>
+<table>
+  <thead>
+    <tr><th scope="col">策略</th><th scope="col">适用场景</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>Retry</td><td>临时执行失败</td></tr>
+      <tr><td>Replace</td><td>替换失败的子任务</td></tr>
+      <tr><td>Append</td><td>增加新的任务</td></tr>
+      <tr><td>Skip</td><td>跳过非必要任务</td></tr>
+      <tr><td>Replan</td><td>重新生成剩余计划</td></tr>
+      <tr><td>Escalate</td><td>转交人工处理</td></tr>
+  </tbody>
+</table>
+<p>原则只有一条：<strong>保留已完成任务及其有效结果，优先做局部重规划，避免全量重新执行</strong>。全量重规划看着干净，代价是已经跑过的昂贵步骤全白跑，而且新计划很可能重新拆出同样的子任务。</p>
+
+<h3 id="sd-75-3-5-tree-of-thoughts-多想几条路">3.5 Tree of Thoughts：多想几条路</h3>
+
+<p>生成多个候选方案，评估、剪枝、再往下搜。适合多方案设计、多假设根因分析。</p>
+<p>代价是 token 与延迟都成倍上升，而且候选方案的评价标准难设计——评估本身要再调一次模型。生产环境要限制搜索深度、分支数与总预算，否则一个「多想想」的需求能烧掉整天的额度。</p>
+<p>绝大多数线上任务用不上它。它的价值在少数需要穷举假设的场景，且必须能说清「为什么这个场景值得多花十倍成本」。</p>
+
+<h2 id="sd-75-4-四-策略路由-不同任务不该用同一种模式">四、策略路由：不同任务不该用同一种模式</h2>
+
+<p>让简单问答走一遍完整的规划—执行—反思循环，是最常见的浪费。</p>
+<table>
+  <thead>
+    <tr><th scope="col">任务类型</th><th scope="col">推理模式</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>简单知识问答</td><td>直接回答</td></tr>
+      <tr><td>单工具查询</td><td>单次工具调用</td></tr>
+      <tr><td>动态多步任务</td><td>ReAct</td></tr>
+      <tr><td>复杂且步骤确定的任务</td><td>Plan-and-Execute</td></tr>
+      <tr><td>高质量内容生成</td><td>Reflection</td></tr>
+      <tr><td>多方案分析</td><td>Tree of Thoughts</td></tr>
+      <tr><td>复杂综合任务</td><td>混合模式</td></tr>
+  </tbody>
+</table>
+<p>路由要走两步：先判断任务类型，再评估复杂度。判据六项——目标数量、是否需要外部工具、有无多步依赖、是否需要动态获取信息、不确定性高低、是否需要结果验证。</p>
+<pre><code class="language-python">class StrategyRouter:
+    async def route(self, task, context):
+        assessment = await self.classifier.evaluate(task, context)
+
+        if assessment.is_simple:
+            return ReasoningStrategy.DIRECT
+
+        if assessment.requires_planning:
+            return ReasoningStrategy.PLAN_EXECUTE
+
+        if assessment.requires_verification:
+            return ReasoningStrategy.REFLECTION
+
+        if assessment.requires_tools:
+            return ReasoningStrategy.REACT
+
+        return ReasoningStrategy.DIRECT</code></pre>
+<p>五套模式里，树状推理不进这个路由器——它成本太高，只能由人显式指定。复杂综合任务走混合：以 Plan-and-Execute 为主干定步骤，在关键节点插一次 Reflection 做质量校验。混合模式不新增一套闸门，两段共用同一组预算。</p>
+<p>工程上建议规则与模型分类结合。规则先过一遍——「没有工具调用」「没有多步依赖」这类判据用规则判更准、更快、更省钱；规则判不出来时再调模型做分类。纯模型分类要多一次调用，还要承担分类本身出错的风险。</p>
+
+<h2 id="sd-75-5-五-结构化决策输出">五、结构化决策输出</h2>
+
+<p>生产级推理引擎不能让模型输出一段自然语言，再靠正则或另一个模型去解析「它想干什么」。那等于把决策的正确性押在字符串匹配上。</p>
+
+<h3 id="sd-75-5-1-动作类型与决策结构">5.1 动作类型与决策结构</h3>
+
+<pre><code class="language-json">{
+  "action": "tool_call",
+  "tool_name": "query_service_metrics",
+  "arguments": {
+    "service": "order-service",
+    "environment": "production",
+    "start_at": "2026-12-30T10:00:00Z",
+    "end_at": "2026-12-30T10:30:00Z"
+  },
+  "reason": "需要获取异常期间的服务指标",
+  "expected_result": "服务指标时间序列"
+}</code></pre>
+<p>动作类型是枚举，不是自由文本：</p>
+<pre><code class="language-python">class ActionType(str, Enum):
+    TOOL_CALL = "tool_call"
+    CREATE_PLAN = "create_plan"
+    REPLAN = "replan"
+    FINISH = "finish"
+    RETRY = "retry"
+    ASK_USER = "ask_user"
+    ESCALATE = "escalate"
+    FAIL = "fail"</code></pre>
+<p>这八个动作构成这里的运行时契约，扩展动作时也要同时定义合法状态、预算消耗和可恢复性。<code>ASK_USER</code> 与 <code>ESCALATE</code> 必须分开：前者是任务本身需要人给信息，后者是任务做不下去需要人接手，两者的重试策略、状态终态与计费方式都不一样。</p>
+
+<h3 id="sd-75-5-2-模型提议-运行时验证">5.2 模型提议，运行时验证</h3>
+
+<p>决策先经过结构和动作校验，再由运行时派发和回填观察。以指标查询为例，JSON Schema 规定服务、环境和时间字段是否必填、接受什么类型与取值。参数通过结构校验后，运行时再检查查询是否落在任务范围内，以及执行身份当前能否读取生产订单服务的指标。</p>
+<table>
+  <thead>
+    <tr><th scope="col">校验项</th><th scope="col">指标查询要检查什么</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>结构</td><td>动作为 <code>tool_call</code>，起止时间可解析，字段齐全</td></tr>
+      <tr><td>业务范围</td><td>起点早于终点，查询窗口落在任务授权的诊断范围内</td></tr>
+      <tr><td>授权</td><td>执行身份当下具有生产订单服务的指标读取权限</td></tr>
+      <tr><td>状态</td><td>当前任务可派发动作，查询使用当前有效的任务范围</td></tr>
+      <tr><td>预算</td><td>还有可用步数和执行时间，工具超时不超过剩余时间</td></tr>
+  </tbody>
+</table>
+<p>运行时根据当前状态和授权裁决动作，决策中的 <code>reason</code> 供追踪。解析失败可在预算内重新请求结构化输出。权限被拒绝时，只有获得有效授权或选择权限范围内的其他证据才有继续的依据。工具返回成功后，仍要检查数据覆盖的实际时段、样本完整性与来源。空结果也应区分「覆盖完整但没有匹配记录」和「数据缺失或查询失败」。</p>
+
+<h2 id="sd-75-6-六-循环控制-步数-预算与终止">六、循环控制：步数、预算与终止</h2>
+
+<p>Agent 系统最容易出问题的就是推理循环失控。</p>
+
+<h3 id="sd-75-6-1-六种失控形态">6.1 六种失控形态</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">问题</th><th scope="col">表现</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>无限循环</td><td>无限推理与工具调用</td></tr>
+      <tr><td>重复动作</td><td>重复执行相同动作</td></tr>
+      <tr><td>目标漂移</td><td>偏离原始任务目标</td></tr>
+      <tr><td>无进展</td><td>多轮执行没有有效进展</td></tr>
+      <tr><td>上下文溢出</td><td>上下文超过模型窗口</td></tr>
+      <tr><td>成本爆炸</td><td>Token 消耗持续增长</td></tr>
+  </tbody>
+</table>
+
+<h3 id="sd-75-6-2-预算与重复动作检测">6.2 预算与重复动作检测</h3>
+
+<pre><code class="language-python">class ReasoningBudget(BaseModel):
+    max_steps: int = 20
+    max_tokens: int = 50000
+    max_duration_seconds: int = 120
+    max_retries: int = 3
+    max_replans: int = 2</code></pre>
+<p>五个上限各管一件事。步数管轮数，Token 管成本，墙钟管延迟，重试管单点失败，重规划管「换个想法再来」的次数——最后一个最容易被设成无限，因为重规划看起来是「更努力」，不像是「绕圈」。</p>
+<p>重复动作检测对工具名与规范化参数生成指纹：</p>
+<pre><code class="language-python">def action_fingerprint(tool, arguments):
+    payload = json.dumps(arguments, sort_keys=True)
+    return hashlib.sha256(f"{tool}:{payload}".encode()).hexdigest()</code></pre>
+<p>用指纹识别等价查询后，还要比较返回结果。固定时间窗内若有效样本相同，即使请求 ID 更新，证据也没有增加。进展检测继续检查本轮是否补上证据缺口、验证了假设，或推进了必要子任务。</p>
+<p>对获准的实时轮询，记录最新样本时间或数据游标，并预设间隔、次数和截止时间。收到新样本后，先检查它能否满足等待条件，再决定是否继续评估。</p>
+
+<h3 id="sd-75-6-3-终止条件">6.3 终止条件</h3>
+
+<p>任务运行结束时，状态表示是否完成，原因说明为何结束。等待用户补充信息只暂停执行，任务保留可恢复状态。下表给出订单排查中的判定示例。</p>
+<table>
+  <thead>
+    <tr><th scope="col">结果</th><th scope="col">订单服务排查中的触发条件</th><th scope="col">记录或交付</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>完成</td><td>异常已确认，报告通过任务契约的证据验收</td><td>结论、依据及尚未验证的问题</td></tr>
+      <tr><td>等待</td><td>需要用户提供可共享的追踪样本</td><td>等待项、恢复条件和检查点</td></tr>
+      <tr><td>无进展</td><td>连续达到无进展阈值，固定时间窗的查询没有补齐缺失证据</td><td>已验证的事实和未覆盖的证据</td></tr>
+      <tr><td>预算耗尽</td><td>截止时间或任一预算上限已到</td><td>触发的限额、部分结果</td></tr>
+      <tr><td>不可恢复失败</td><td>必需数据源不可用，可用路径均无法满足验收</td><td>导致失败的依赖及已保留的证据</td></tr>
+  </tbody>
+</table>
+<p>例如，指标确认了异常，追踪样本支持「连接等待解释了这批慢请求」，报告可通过验收，同时把连接池耗尽的原因标为待确认。如果连续查询没有得到可关联的样本，就按无进展退出，保留已确认的延迟异常。若仍有未验证的假设，可在剩余预算内换一条调查路径，动作应指向明确的证据缺口。</p>
+
+<h2 id="sd-75-7-七-推理状态-引擎内部的任务状态机">七、推理状态：引擎内部的任务状态机</h2>
+
+<p>推理引擎维护独立的任务状态，记录已经查过的时间窗、收到的证据和剩余预算。任务中断后，运行时先从这些记录确定下一步，再组装本轮上下文。</p>
+<pre><code class="language-python">class ReasoningState(BaseModel):
+    task_id: str
+    goal: str
+    strategy: str
+    current_step: int = 0
+    max_steps: int = 20
+    plan: list[dict] = []
+    observations: list[dict] = []
+    completed_tasks: list[str] = []
+    failed_tasks: list[str] = []
+    token_used: int = 0
+    retry_count: int = 0
+    status: str = "running"</code></pre>
+<p>状态机规定当前状态允许接收哪些事件，以及事件发生后进入什么状态。例如，「评估中」收到验收通过事件才进入「完成」，「等待中」收到补充样本后回到「推理中」。等待状态需要持久化恢复条件。完成、停止、失败和已移交可以作为本次运行的终态，继续调查时由运行时根据策略开启新运行。</p>
+<p>存储按访问特征分：运行时状态与短期缓存进 Redis；任务计划、执行状态与检查点进 PostgreSQL；大规模执行结果与报告进对象存储；链路追踪用 OpenTelemetry；推理统计与分析进列式存储。</p>
+<p>检查点落多细是一个取舍。落太粗，恢复时要重跑多步；落太细，写检查点的开销超过执行本身。经验值是「一个不可逆动作之前」和「每个决策之后」各落一次。</p>
+
+<h2 id="sd-75-8-八-推理上下文-推理引擎要什么">八、推理上下文：推理引擎要什么</h2>
+
+<p>每一轮推理都要重新组装上下文，也就是这次调用实际读到的输入。例如，运行时保存完整的查询记录与证据引用，本轮模型只接收和当前决策相关的日志摘要。这样既能按原范围恢复任务，也能控制单次调用的输入量。</p>
+<p>本篇只讲<strong>推理引擎对上下文的要求</strong>——每轮需要哪些内容、按什么顺序、什么绝对不能丢。上下文的统一数据结构、多源加载、权限隔离、快照还原这些运行时机制，是上下文服务的职责，本篇不展开。</p>
+
+<h3 id="sd-75-8-1-推理引擎要的十段">8.1 推理引擎要的十段</h3>
+
+<p>十段：系统提示、用户目标、任务约束、当前计划、当前任务、可用工具、相关知识、历史观察、执行摘要、输出格式。</p>
+<p>推理引擎对它们的要求有一条硬规则：<strong>原始任务目标永不裁。</strong> 目标被裁掉，后面所有推理都失去锚点，哪怕其余九段都装得再好。</p>
+<p>其余九段按优先级取舍：保留当前任务相关数据；保留关键执行结果；压缩历史工具调用结果；删除无效与重复的观察；按相关性检索历史记忆；大型工具结果落库，只在上下文里传摘要与引用。</p>
+<p>每轮组装时优先为任务目标、关键约束和验收条件留出空间。历史观察可以压成摘要，但证据引用应保留来源、时间窗和样本标识，供评估时回查。</p>
+
+<h3 id="sd-75-8-2-推理侧看到的预算">8.2 推理侧看到的预算</h3>
+
+<figure class="sd-figure"><img src="/images/system-design/agent-os-reasoning-context.svg" alt="推理上下文的预算分配：系统提示、任务目标与计划、工具结果、知识与历史、输出预留各占多少" loading="lazy"><figcaption>推理上下文的预算分配：系统提示、任务目标与计划、工具结果、知识与历史、输出预留各占多少</figcaption></figure>
+<p>32K 窗口的一个示例分配：系统提示 4K，任务目标与计划 5K，工具执行结果 10K，知识与历史上下文 8K，输出预留 5K。</p>
+<p>工具执行结果占得最多，是因为它最长也最不可压缩——一次日志查询返回几千 token 很常见。压缩的收益在这里最大：日志原样塞进上下文会占掉预算，还淹没有效信息；压成「关键行 + 时间范围 + 结论」能省掉六七成。</p>
+<p>输出预留不能省。压得太紧，模型会在写到一半时被截断，产出半截 JSON 那种失败比多花一点 token 糟糕得多。</p>
+<p>这是推理引擎站在调用方视角看到的分配。真正执行分配的是上下文服务，它按预算与窗口规则统一下发，推理引擎只负责提出「这一轮我需要哪几段、哪几段不能缺」。</p>
+
+<h2 id="sd-75-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</h2>
+
+<table>
+  <thead>
+    <tr><th scope="col">推理阶段</th><th scope="col">模型选择</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>意图识别</td><td>轻量模型</td></tr>
+      <tr><td>任务分类</td><td>轻量模型</td></tr>
+      <tr><td>复杂任务规划</td><td>高能力推理模型</td></tr>
+      <tr><td>工具选择</td><td>支持 Tool Calling 的模型</td></tr>
+      <tr><td>结果摘要</td><td>轻量模型</td></tr>
+      <tr><td>根因分析</td><td>高能力推理模型</td></tr>
+      <tr><td>结果评估</td><td>规则引擎 + 模型评判</td></tr>
+  </tbody>
+</table>
+<p>六条路由策略：按任务复杂度、按模型能力、按成本预算、按延迟要求、按模型历史成功率，模型失败时降级或切换。</p>
+<p>原则是简单的用小模型，复杂的用大模型。整条链都用最高配的模型，账单会翻几倍，而意图识别、任务分类、结果摘要这三步的输出质量并不会因为模型更大而变好。</p>
+
+<h2 id="sd-75-10-十-评估与可观测">十、评估与可观测</h2>
+
+<h3 id="sd-75-10-1-指标">10.1 指标</h3>
+
+<table>
+  <thead>
+    <tr><th scope="col">指标</th><th scope="col">含义</th></tr>
+  </thead>
+  <tbody>
+      <tr><td>任务完成率</td><td>达到完成标准的比例</td></tr>
+      <tr><td>规划合理性</td><td>计划与目标的匹配度</td></tr>
+      <tr><td>工具选择准确率</td><td>选对工具的比例</td></tr>
+      <tr><td>参数正确率</td><td>工具参数正确的比例</td></tr>
+      <tr><td>重规划成功率</td><td>重规划后能收敛的比例</td></tr>
+      <tr><td>平均步数</td><td>完成任务用了几步</td></tr>
+      <tr><td>Token 消耗</td><td>单任务的上下文与输出用量</td></tr>
+      <tr><td>端到端延迟</td><td>从请求到完成的耗时</td></tr>
+      <tr><td>单任务成本</td><td>折算下来的钱</td></tr>
+      <tr><td>循环异常率</td><td>触发循环保护的比例</td></tr>
+  </tbody>
+</table>
+<p>前五个测质量，中间四个测成本，最后一个测稳定性。<strong>循环异常率是最该盯的</strong>：它突然升高，说明模型的行为分布变了——可能提示词改了，也可能模型升级了，而这两件事都不该让线上突然多出一堆循环。</p>
+
+<h3 id="sd-75-10-2-评估体系">10.2 评估体系</h3>
+
+<p>三层：离线评估（金标数据集、回归测试、策略对比）、在线评估（完成率、用户反馈、成本与延迟）、自动化评估（规则、模型评判、证据校验）。</p>
+<p>每个测试用例要包含：用户任务、初始上下文、可用工具、预期目标、必要执行步骤、预期结果、评价标准。</p>
+<p>有一条容易写错：<strong>不应强制要求每次走完全相同的执行路径</strong>。推理引擎的价值就在于路径可以变，评估要盯目标完成度与过程合理性，而不是步骤序列的逐字匹配。</p>
+<p>可以用三条回归用例验收订单排查：给出能关联到慢请求的追踪样本时，报告必须引用证据；重复返回同一固定时间窗的结果时，运行应在无进展阈值内停止；实时轮询获得满足等待条件的新样本时，应继续评估。三条用例分别验证证据充分性、停止条件和轮询恢复条件。</p>
+
+<h3 id="sd-75-10-3-追踪与遥测">10.3 追踪与遥测</h3>
+
+<p>一次推理任务的追踪链路：意图理解 → 策略路由 → 规划 → 每个推理步（上下文装配、模型调用、工具执行）→ 结果评估 → 最终响应。</p>
+<p>关键遥测字段：任务与会话标识、追踪标识、推理模式、模型名、步数、工具名、输入与输出 token、执行延迟、重试与重规划次数、评估分、任务终态。</p>
+<p><strong>记录运行时能核实的证据。</strong> 追踪保留动作类型、校验结论、证据引用和终止原因。诊断时据此重建已经发生的动作，评估时用任务标准判定结果。</p>
+<p>平台选型：OpenTelemetry 收链路、指标与日志；PostgreSQL 存任务与计划状态；列式存储做过程分析与聚合统计；Grafana 展示运行指标与趋势。</p>
+
+<h2 id="sd-75-11-小结">小结</h2>
+
+<p>推理引擎的骨架是那条八阶段链。它和记忆与知识管理一样，是 Agent OS 的运行时底座——一个管「现在知道什么」，一个管「现在该做什么」。</p>
+<p>生产级推理引擎的核心不是提高模型的推理能力，而是用任务规划、结构化决策、状态管理、验证反馈、动态重规划与预算控制，把模型的概率性推理变成稳定、可控、可评估的任务执行。</p>
+<p>六个问题拿去对照自己的系统：</p>
+<p>推理能力怎么实现？答：任务理解与目标建模、模式选择、上下文装配、结构化决策、工具调用与反馈、结果验证与重规划、终止条件与预算控制，缺一环就会在某类任务上反复出问题。</p>
+<p>ReAct 和规划执行有什么区别？答：前者逐步决策、路径动态、灵活性高但并行要额外设计；后者先规划后执行、路径相对明确、基于依赖图容易并行，但规划和执行两段开销都更大。</p>
+<p>怎么解决无限循环？答：步数、Token 与时间三重预算，重复动作检测，连续无进展检测，工具重试上限，明确的终止条件，超限后降级或转人工。</p>
+<p>怎么提升推理准确率？答：明确目标与完成标准，优化上下文与召回，用结构化决策输出，规划带依赖校验，工具参数做校验，结论基于证据验证，加反思与重规划，再建离线评估与回归门禁。</p>
+<p>怎么实现动态规划？答：拆成结构化依赖图，按依赖调度，收集执行结果与异常，判断当前计划是否仍有效，保留已完成任务，对剩余任务局部重规划，新计划再过合法性与预算校验。</p>
+<p>怎么控制推理成本？答：简单任务直接回答，按复杂度选模式，按阶段选模型，压缩历史上下文，缓存可复用结果，减少重复调用，任务级 Token 预算，持续统计单任务成本。</p>
+<p>用开头的故障验收：连续返回同一时间窗、同一内容的诊断结果时，引擎应识别无进展。显式授权的有界轮询收到新样本时仍应继续。若工具全部成功但缺少必要证据，任务应报告缺口，完成率也应据此统计。平均步数上涨时，按任务类型、策略版本和终止原因拆开看，再定位是路由变化、工具重试还是评估标准收紧。</p>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-75-1-一-推理引擎的全景-agent-os-的大脑">一、推理引擎的全景：Agent OS 的大脑</a><a class="reading-toc-link level-3" href="#sd-75-1-1-谁决定下一步-谁执行">1.1 谁决定下一步，谁执行</a><a class="reading-toc-link level-3" href="#sd-75-1-2-分层结构">1.2 分层结构</a><a class="reading-toc-link level-3" href="#sd-75-1-3-一轮推理的八个阶段">1.3 一轮推理的八个阶段</a><a class="reading-toc-link level-3" href="#sd-75-1-4-从概率推理到稳定执行">1.4 从概率推理到稳定执行</a><a class="reading-toc-link level-2" href="#sd-75-2-二-任务理解与目标建模">二、任务理解与目标建模</a><a class="reading-toc-link level-3" href="#sd-75-2-1-任务模型">2.1 任务模型</a><a class="reading-toc-link level-3" href="#sd-75-2-2-目标建模换来的五件事">2.2 目标建模换来的五件事</a><a class="reading-toc-link level-2" href="#sd-75-3-三-推理模式-五套算法与各自的失效形态">三、推理模式：五套算法与各自的失效形态</a><a class="reading-toc-link level-3" href="#sd-75-3-1-react-边想边做">3.1 ReAct：边想边做</a><a class="reading-toc-link level-3" href="#sd-75-3-2-plan-and-execute-先拆后做">3.2 Plan-and-Execute：先拆后做</a><a class="reading-toc-link level-3" href="#sd-75-3-3-reflection-再判一次">3.3 Reflection：再判一次</a><a class="reading-toc-link level-3" href="#sd-75-3-4-动态重规划-计划还能不能继续">3.4 动态重规划：计划还能不能继续</a><a class="reading-toc-link level-3" href="#sd-75-3-5-tree-of-thoughts-多想几条路">3.5 Tree of Thoughts：多想几条路</a><a class="reading-toc-link level-2" href="#sd-75-4-四-策略路由-不同任务不该用同一种模式">四、策略路由：不同任务不该用同一种模式</a><a class="reading-toc-link level-2" href="#sd-75-5-五-结构化决策输出">五、结构化决策输出</a><a class="reading-toc-link level-3" href="#sd-75-5-1-动作类型与决策结构">5.1 动作类型与决策结构</a><a class="reading-toc-link level-3" href="#sd-75-5-2-模型提议-运行时验证">5.2 模型提议，运行时验证</a><a class="reading-toc-link level-2" href="#sd-75-6-六-循环控制-步数-预算与终止">六、循环控制：步数、预算与终止</a><a class="reading-toc-link level-3" href="#sd-75-6-1-六种失控形态">6.1 六种失控形态</a><a class="reading-toc-link level-3" href="#sd-75-6-2-预算与重复动作检测">6.2 预算与重复动作检测</a><a class="reading-toc-link level-3" href="#sd-75-6-3-终止条件">6.3 终止条件</a><a class="reading-toc-link level-2" href="#sd-75-7-七-推理状态-引擎内部的任务状态机">七、推理状态：引擎内部的任务状态机</a><a class="reading-toc-link level-2" href="#sd-75-8-八-推理上下文-推理引擎要什么">八、推理上下文：推理引擎要什么</a><a class="reading-toc-link level-3" href="#sd-75-8-1-推理引擎要的十段">8.1 推理引擎要的十段</a><a class="reading-toc-link level-3" href="#sd-75-8-2-推理侧看到的预算">8.2 推理侧看到的预算</a><a class="reading-toc-link level-2" href="#sd-75-9-九-模型路由-不同阶段用不同模型">九、模型路由：不同阶段用不同模型</a><a class="reading-toc-link level-2" href="#sd-75-10-十-评估与可观测">十、评估与可观测</a><a class="reading-toc-link level-3" href="#sd-75-10-1-指标">10.1 指标</a><a class="reading-toc-link level-3" href="#sd-75-10-2-评估体系">10.2 评估体系</a><a class="reading-toc-link level-3" href="#sd-75-10-3-追踪与遥测">10.3 追踪与遥测</a><a class="reading-toc-link level-2" href="#sd-75-11-小结">小结</a></nav></details></aside>
+    </div>
+    <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/system-design-90-agent-os-overview/"><small>← 上一篇</small><span>Agent OS 总览：架构分层与任务全链路</span></a></div><div><a href="/2026/12/30/system-design-76-agent-tools/"><small>下一篇 →</small><span>工具系统：能力发现、授权与调用</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
+  </article>
+</main>
+<footer class="portal-footer">
+      <div class="content-width">
+        <div class="footer-main">
+          <div>
+            <span class="eyebrow">THE EXPLORATION CONTINUES</span>
+            <h2>问题可以很复杂，<br />交流不必有距离<span>。</span></h2>
+          </div>
+          <div class="footer-connect">
+            <p>
+              有不同的看法，或遇到了相似的问题？<br />欢迎带着具体问题来交流。
+            </p>
+            <a
+              href="https://github.com/Lianjifu"
+              target="_blank"
+              rel="noopener noreferrer"
+              >在 GitHub 找到我
+              <svg class="icon" aria-hidden="true">
+                <use href="#i-external" /></svg
+            ></a>
+          </div>
+        </div>
+        <div class="footer-bottom">
+          <a class="footer-signature" href="#top">JiFu Lian.</a
+          ><span>© 2026 JiFu Lian · 保持好奇，保持创造。</span>
+          <div>
+            <a href="/about/">关于我</a><a href="/atom.xml">RSS 订阅</a
+            ><a href="#top" aria-label="回到顶部">回到顶部 ↑</a>
+          </div>
+        </div>
+      </div>
+    </footer><script src="/js/article-diagrams.js?v=13" defer></script></body>
+</html>
