@@ -183,8 +183,7 @@ ${header}
         <div class="agent-orbits" aria-hidden="true">
           <i></i><i></i><i></i><span>DESIGN / ${total}</span>
         </div>
-        <div class="content-width agent-hero-content">
-          ${cat === series.CAT ? '<p class="hero-eyebrow"><span></span>' + name + '</p>' : ''}
+        <div class="content-width agent-hero-content">${cat === series.CAT ? '\n          <p class="hero-eyebrow"><span></span>' + name + '</p>' : ''}
           <h1 id="code-title">
             ${hero.title1}<br /><span>${hero.title2}</span>
           </h1>

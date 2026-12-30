@@ -36,7 +36,7 @@ async(page)=>{
  if(practice!==5)failures.push({issue:'practice items',practice});
  if(stats!==3)failures.push({issue:'hero stats',stats});
 
- if(guarded!==4)failures.push({issue:'guarded series links',guarded});
+ if(guarded!==5)failures.push({issue:'guarded series links',guarded});
  if(locks!==guarded)failures.push({issue:'lock icons',locks});
  if(!dialogShown)failures.push({issue:'password dialog not shown'});
  if(!stayed)failures.push({issue:'navigation happened before unlock'});
