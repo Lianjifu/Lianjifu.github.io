@@ -149,7 +149,17 @@ function buildBody(src, flatNo) {
 
 /* ---------- 组装整页 ---------- */
 
+/* 只有正文里带容量估算器的篇章才挂这两个资源 */
+const CALC_MARK = 'sd-calc';
+
 function buildPage(chapter, body, toc, prev, next, desc) {
+  const withCalc = body.includes(CALC_MARK);
+  const extraAssets = withCalc
+    ? '  <link rel="stylesheet" href="/css/system-design-calc.css?v=1">\n'
+    : '';
+  const extraScripts = withCalc
+    ? '  <script src="/js/system-design-calc.js?v=1" defer></script>\n'
+    : '';
   const date = series.dateOf(chapter.no);
   const group = series.groupByKey[chapter.group];
   const { cat, name } = byCat[series.categoryOf(chapter)];
@@ -209,10 +219,10 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
   <link rel="stylesheet" href="/css/system-design-series.css?v=2">
-  <script src="/js/portal.js?v=${PORTAL_JS_V}" defer></script>
+${extraAssets}  <script src="/js/portal.js?v=${PORTAL_JS_V}" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
-</head>
+${extraScripts}</head>
 <body id="top" class="page-post personal-article" data-series="${cat}">${sprite}
 ${header}
 <main id="main">

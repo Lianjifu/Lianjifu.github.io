@@ -98,14 +98,41 @@ targets.forEach((c) => {
 
   /* 3. 章数与小结 */
   const h2 = lines.filter((l) => /^##\s+/.test(l)).map((l) => l.replace(/^##\s+/, '').trim());
-  const chapterNumbers = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二', '十三'];
+  /* 末章可以叫「小结」，也可以叫「N、总结」，N 要等于章数对应的中文数字 */
+  const CN_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  const cnNum = (n) => {
+    if (n < 10) return CN_DIGITS[n];
+    if (n === 10) return '十';
+    if (n < 20) return '十' + (n % 10 ? CN_DIGITS[n % 10] : '');
+    return CN_DIGITS[Math.floor(n / 10)] + '十' + (n % 10 ? CN_DIGITS[n % 10] : '');
+  };
   const finalHeading = h2[h2.length - 1];
-  const chapterNumber = chapterNumbers[h2.length];
-  if (finalHeading !== '小结' && (!chapterNumber || finalHeading !== chapterNumber + '、总结')) {
+  const chapterNumber = cnNum(h2.length);
+  if (finalHeading !== '小结' && finalHeading !== chapterNumber + '、总结') {
     fail(tag + '：最后一章应为「小结」或按章数编号的「总结」，实际为「' + finalHeading + '」');
   }
   if (h2.length < 7 || h2.length > 13) warn(tag + '：章数 ' + h2.length + '，不在 7–13 之间');
   if (!/^>\s/.test(lines.find((l) => l.trim()) || '')) fail(tag + '：正文开头不是导读引用块');
+
+  /* 3b. 提示块必须成对：:::key 打开、::: 关闭，缺一个就会把后面的章节吞进提示块 */
+  let openCallout = 0;
+  let calloutDepth = 0;
+  lines.forEach((l, i) => {
+    if (/^:::\s*[\w-]+\s*$/.test(l)) {
+      calloutDepth++;
+      openCallout++;
+      return;
+    }
+    if (/^:::\s*$/.test(l)) {
+      calloutDepth--;
+      if (calloutDepth < 0) {
+        fail(tag + '：第 ' + (i + 1) + ' 行有多余的「:::」');
+        calloutDepth = 0;
+      }
+      return;
+    }
+  });
+  if (calloutDepth > 0) fail(tag + '：有 ' + calloutDepth + ' 个提示块没有闭合');
 
   /* 4. 插图 */
   const figs = [];
