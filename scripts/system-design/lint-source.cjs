@@ -9,7 +9,7 @@
  *   1. 源稿在，front matter 的 title 与篇目表一致，desc 不为空；slug / section / date 不一致只提醒
  *      （构建用的是篇目表与分组日期，front matter 里这三个字段不参与渲染）
  *   2. 没有 `#` 与 `####` 标题（构建器只认 `##` 与 `###`）
- *   3. 章数以 `## 小结` 收尾，章数在 7–13 之间
+ *   3. 以「小结」或按章数编号的「总结」收尾，章数在 7–13 之间
  *   4. 插图在 images/system-design/ 里真实存在
  *   5. 独立成篇：正文不得出现「组名第 NN 篇」或裸的「第 NN 篇」这类跨章节引用
  *   6. 独立成篇：Markdown 链接只允许外链，不得指向同系列篇目（slug.html）
@@ -98,7 +98,12 @@ targets.forEach((c) => {
 
   /* 3. 章数与小结 */
   const h2 = lines.filter((l) => /^##\s+/.test(l)).map((l) => l.replace(/^##\s+/, '').trim());
-  if (h2[h2.length - 1] !== '小结') fail(tag + '：最后一章不是「小结」，而是「' + h2[h2.length - 1] + '」');
+  const chapterNumbers = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二', '十三'];
+  const finalHeading = h2[h2.length - 1];
+  const chapterNumber = chapterNumbers[h2.length];
+  if (finalHeading !== '小结' && (!chapterNumber || finalHeading !== chapterNumber + '、总结')) {
+    fail(tag + '：最后一章应为「小结」或按章数编号的「总结」，实际为「' + finalHeading + '」');
+  }
   if (h2.length < 7 || h2.length > 13) warn(tag + '：章数 ' + h2.length + '，不在 7–13 之间');
   if (!/^>\s/.test(lines.find((l) => l.trim()) || '')) fail(tag + '：正文开头不是导读引用块');
 

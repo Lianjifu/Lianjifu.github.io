@@ -9,7 +9,7 @@
 - [system-design-outline.md](system-design-outline.md)：总纲、十一组九十一篇逐篇大纲、合并账目、执行顺序、验收规范。
 - [system-design-ai-parallel.md](system-design-ai-parallel.md)：传统轴与 AI 轴的约束变更对照表。
 
-重排把六十四篇的编号整体挪了位，slug 与日期目录不变。旧 URL 留了跳转：每个旧路径下有一张静态跳转页（`meta refresh` + canonical），仓库根目录另有一份 `_redirects` 给原生支持它的托管用。生成脚本是 `node scripts/system-design/gen-redirects.cjs`。
+重排把六十四篇的编号整体挪了位，slug 与日期目录不变。仍保留兼容的旧 URL 采用静态跳转页（`meta refresh` + canonical），并同步到仓库根目录的 `_redirects`。「架构基础与方法论」01–12 已退役旧路径与旧章节别名，只使用现行文章地址和目录锚点。生成脚本是 `node scripts/system-design/gen-redirects.cjs`。
 
 ## 这个系列是什么
 

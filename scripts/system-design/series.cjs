@@ -885,12 +885,14 @@ const LEGACY_TITLES = {
 const legacyUrlOf = (oldNo, slug, newNo) =>
   '/' + dateOf(String(newNo).padStart(2, '0')).replace(/-/g, '/') + '/system-design-' + String(oldNo).padStart(2, '0') + '-' + slug + '/';
 
-/* 旧 URL → 新 URL，URL 不变的条目不进表 */
+/* 旧 URL → 新 URL；排除现行地址和已退役的「架构基础与方法论」兼容入口。 */
 const legacyRedirects = () =>
-  LEGACY_MAP.map(([oldNo, slug, newNo]) => ({
-    from: legacyUrlOf(oldNo, slug, newNo),
-    to: urlOf(String(newNo).padStart(2, '0')),
-  })).filter((r) => r.from !== r.to);
+  LEGACY_MAP.filter(([, , newNo]) => byNo[String(newNo).padStart(2, '0')]?.group !== 'arch')
+    .map(([oldNo, slug, newNo]) => ({
+      from: legacyUrlOf(oldNo, slug, newNo),
+      to: urlOf(String(newNo).padStart(2, '0')),
+    }))
+    .filter((r) => r.from !== r.to);
 
 module.exports = {
   SERIES,
