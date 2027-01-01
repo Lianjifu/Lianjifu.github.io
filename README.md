@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-341-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-343-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-13-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 341 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 343 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -55,7 +55,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 341 篇文章、13 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 343 篇文章、13 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -70,7 +70,7 @@
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
 | AI 智能体系统设计手记 | 21 | 方法论、通用架构与架构模式三篇总纲，加问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
 | 软件系统设计手记 | 58 | 八组，从架构基础、高可用、安全与案例，读到分布式、微服务和领域驱动设计 | [专题目录](https://lianjifu.cn/categories/system-design/) |
-| Agent OS 设计手记 | 16 | Agent OS 的推理、执行、接入、治理与协作 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
+| Agent OS 设计手记 | 17 | Agent OS 的推理、执行、接入、治理与协作 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台；正文按事故现场开篇，沿排查顺序展开 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
 
 完整阅读入口：
@@ -150,7 +150,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 │   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
-│   ├── 12/23–12/30/              # 软件系统设计手记（58 篇）与 Agent OS 设计手记（16 篇）
+│   ├── 12/23–12/30/              # 软件系统设计手记（58 篇）与 Agent OS 设计手记（17 篇）
 │   └── 12/27–12/31/              # 系统设计实战手记（25 篇）
 ├── css/                          # 公共、专题和文章样式
 ├── js/                           # 导航、动效、目录和图示脚本

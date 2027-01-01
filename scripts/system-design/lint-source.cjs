@@ -109,7 +109,9 @@ targets.forEach((c) => {
   };
   const finalHeading = h2[h2.length - 1];
   const chapterNumber = cnNum(h2.length);
-  if (finalHeading !== '小结' && finalHeading !== chapterNumber + '、总结') {
+  /* 末章可以带副标题：「十、总结：Agent OS 到底应该设计什么」也认 */
+  const isSummary = (s) => s === '小结' || s === chapterNumber + '、总结' || s.startsWith(chapterNumber + '、总结：');
+  if (!isSummary(finalHeading)) {
     fail(tag + '：最后一章应为「小结」或按章数编号的「总结」，实际为「' + finalHeading + '」');
   }
   if (h2.length < 7 || h2.length > 13) warn(tag + '：章数 ' + h2.length + '，不在 7–13 之间');

@@ -33,8 +33,8 @@ const HERO = {
   [series.AGENT_OS_CAT]: {
     title1: 'Agent OS',
     title2: '设计手记',
-    intro: '从推理内核与工具系统，读到任务执行、网关、安全治理与多 Agent 协作。',
-    start: '从「Agent OS 总览」开始',
+    intro: '先立系统边界，再从推理内核与工具系统，读到任务执行、网关、安全治理与多 Agent 协作。',
+    start: '从「Agent OS 系统边界与核心职责」开始',
   },
 };
 
@@ -49,6 +49,7 @@ const GROUP_EN = {
   ms: 'Microservices',
   ddd: 'Domain-Driven Design',
   'agent-os': 'Agent OS Design',
+  'agent-os-method': 'Design Method',
 };
 
 /* ---------- 工具 ---------- */

@@ -10,12 +10,12 @@
  *   分布式系统       31–43   单机假设失效之后多出来的那批问题
  *   微服务系统       44–50   拆完之后：耦合、契约、南北向入口与异步出口
  *   领域驱动设计     51–57   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
- *   Agent OS 设计手记 00–15  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
+ *   Agent OS 设计手记 00–16  两组：设计方法论（系统边界与核心职责）+ 六层底座（内核与能力、执行与运行时、平台资产、接入、治理、协作与进化）
  *
  * 01–59 是「软件系统设计手记」源稿与 URL 的稳定编号（13 号退役）。
- * Agent OS 设计手记的十六篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–15，
+ * Agent OS 设计手记的十七篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–16，
  * 键写成 `agent-os-<显示号>`（如 `agent-os-00`），与软件系统设计手记的 01–15 不冲突。
- * 00 为导读。
+ * 00 是「设计方法论」组的第一篇《Agent OS 系统边界与核心职责》，01 是总览。
  * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  */
 
@@ -81,10 +81,18 @@ const GROUPS = [
     desc: '拆之前的那一步：通用语言怎么建立、限界上下文怎么划、聚合的一致性边界怎么定、领域服务与领域事件怎么接、六边形与依赖倒置怎么落到代码，最后是上下文映射与模型演进。',
   },
   {
+    key: 'agent-os-method',
+    category: AGENT_OS_CAT,
+    name: '设计方法论',
+    no: 'agent-os-00',
+    date: '2027-01-01',
+    desc: '先立边界：Agent OS 该管什么、不该管什么，职责怎么划分、能力怎么归属、建设分几步走。',
+  },
+  {
     key: 'agent-os',
     category: AGENT_OS_CAT,
     name: 'Agent OS 设计手记',
-    no: 'agent-os-00',
+    no: 'agent-os-01',
     date: '2026-12-30',
     desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
   },
@@ -92,7 +100,7 @@ const GROUPS = [
 
 /* [稳定编号, 组 key, 标题, slug]
  * 行顺序决定各组的阅读顺序，稳定编号继续用于源稿、URL 和锚点。
- * Agent OS 设计手记的十六篇不用稳定编号：第一列直接写 `agent-os-<显示号>`，
+ * Agent OS 设计手记的十七篇不用稳定编号：第一列直接写 `agent-os-<显示号>`，
  * 源稿文件名就是 `agent-os-<显示号>-<slug>.md`，与 URL 里的目录名一致。
  */
 const RAW_TABLE = [
@@ -154,22 +162,23 @@ const RAW_TABLE = [
   [57, 'ddd', '分层、六边形与依赖倒置', 'ddd-architecture'],
   [58, 'ddd', '领域模型落到代码', 'ddd-model-in-code'],
   [59, 'ddd', '上下文映射与模型演进', 'ddd-context-map'],
-  ['agent-os-00', 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview'],
-  ['agent-os-01', 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning'],
-  ['agent-os-02', 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools'],
-  ['agent-os-03', 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge'],
-  ['agent-os-04', 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering'],
-  ['agent-os-05', 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt'],
-  ['agent-os-06', 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution'],
-  ['agent-os-07', 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox'],
-  ['agent-os-08', 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution'],
-  ['agent-os-09', 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler'],
-  ['agent-os-10', 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway'],
-  ['agent-os-11', 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway'],
-  ['agent-os-12', 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security'],
-  ['agent-os-13', 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
-  ['agent-os-14', 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
-  ['agent-os-15', 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
+  ['agent-os-00', 'agent-os-method', 'Agent OS 系统边界与核心职责', 'agent-os-boundary'],
+  ['agent-os-01', 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview'],
+  ['agent-os-02', 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning'],
+  ['agent-os-03', 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools'],
+  ['agent-os-04', 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge'],
+  ['agent-os-05', 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering'],
+  ['agent-os-06', 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt'],
+  ['agent-os-07', 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution'],
+  ['agent-os-08', 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox'],
+  ['agent-os-09', 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution'],
+  ['agent-os-10', 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler'],
+  ['agent-os-11', 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway'],
+  ['agent-os-12', 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway'],
+  ['agent-os-13', 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security'],
+  ['agent-os-14', 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
+  ['agent-os-15', 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
+  ['agent-os-16', 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
 ];
 
 const groupByKey = {};
@@ -215,14 +224,14 @@ const agentOsNumbers = new Map(
 );
 const readingNumber = (chapter) => agentOsNumbers.get(chapter.no) ?? chapter.no;
 
-/* 正文锚点前缀（`sd-<前缀>-<章>-<节>-<标题>`）：Agent OS 设计手记的十六篇用显示号
- * 00–15，与源稿文件名和页面上看到的号一致；其余篇目用稳定编号。 */
+/* 正文锚点前缀（`sd-<前缀>-<章>-<节>-<标题>`）：Agent OS 设计手记的十七篇用显示号
+ * 00–16，与源稿文件名和页面上看到的号一致；其余篇目用稳定编号。 */
 CHAPTERS.forEach((c) => {
-  c.anchor = c.group === 'agent-os' ? agentOsNumbers.get(c.no) : c.no;
+  c.anchor = categoryOf(c) === AGENT_OS_CAT ? agentOsNumbers.get(c.no) : c.no;
 });
 
 /* URL 里的目录名：软件系统设计手记用 system-design-<篇号>-<slug>，
- * Agent OS 设计手记用 agent-os-<显示号>-<slug>，显示号是 00–15，与页面上看到的一致。 */
+ * Agent OS 设计手记用 agent-os-<显示号>-<slug>，显示号是 00–16，与页面上看到的一致。 */
 const slugOf = (no) => {
   const c = byNo[no];
   return categoryOf(c) === AGENT_OS_CAT
