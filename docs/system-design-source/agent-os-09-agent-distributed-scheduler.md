@@ -13,7 +13,6 @@ slug: agent-distributed-scheduler
 > 更麻烦的是失败。调度器自己会宕机，消息可能重复投递也可能丢，Worker 可能网络分区还在执行而调度器以为它死了。分布式调度的难点不在正常情况下怎么分配，而在异常情况下怎么保持系统正确。
 >
 > 分布式任务调度系统解决的就是这些：把 Agent 产生的任务，可靠、公平、可控地放到合适的 Worker 上。这一篇讲它的整体结构与每个部件的边界。
----
 
 ## 一、分布式任务调度的全景
 
@@ -83,11 +82,13 @@ Result Aggregator
 
 **队列层**把任务生产与 Worker 消费解耦。按优先级分高、中、低三条，按任务类型分模型、工具、计算三类——六条逻辑队列。
 
+类型轴只覆盖这三类，是有取舍的：Agent 任务、沙箱任务、GPU 任务各有专门的资源通道，不进这三条类型队列。Agent 任务的编排状态由持久化执行层托管，它要的是「有人来领」，不是「进某个类型队列排队」；沙箱任务要独占一个隔离环境，生命周期由沙箱运行时管；GPU 任务是离散设备资源，通常按整卡分配，放进通用队列只能靠字段区分。把这三类塞进通用队列，调度时还得在队列里再做一次特殊判断，等于把类型判断做了两遍；给它们各留一条专用通道，代价是多几份配置，收益是各自的约束不被别的任务稀释。
+
 **执行层**是六类 Worker Pool：Agent Worker 跑编排与推理，模型 Worker 跑模型调用，工具 Worker 跑外部调用，沙箱 Worker 跑不可信代码，CPU Worker 跑普通计算，GPU Worker 跑训练与推理。
 
 **基础设施层**是 PostgreSQL、Redis、Kafka、Prometheus、对象存储与 Kubernetes。
 
-右边一条是横切的调度治理：链路追踪、调度指标、审计与配额策略。
+右边一条是横切的调度治理：链路追踪、调度指标、公平性度量、审计日志、配额策略与权限校验。
 
 这里要强调一句：**上面是逻辑架构，不是部署架构。** 生产环境里调度层这八个部件完全可以先做成一个 Scheduler 进程里的八个模块，等吞吐真的成为瓶颈再拆。八个微服务意味着八份部署、八套监控和八条跨进程链路，换来的只是「拆得好看」。
 
@@ -124,7 +125,7 @@ Result Aggregator
 
 ## 二、任务模型与统一调度协议
 
-### 2.1 七类进入 Worker Pool 的任务
+### 2.1 七类任务，六类直接进入 Worker Pool
 
 不同 Agent、工具、模型、沙箱产生的任务，必须用同一套调度协议描述，否则调度器就得为每种任务写一套分支。
 
@@ -138,7 +139,7 @@ Result Aggregator
 | GPU 任务 | 显存与算力 | GPU Worker |
 | 工作流任务 | 依赖编排 | 不直接进 Worker Pool，由工作流引擎展开成具体任务 |
 
-分类型不是为了分类本身，是为了分流：进入 Worker Pool 的七类任务资源特征完全不同，混在一个池子里，长任务会把短任务堵死。
+分类型不是为了分类本身，是为了分流：直接进入 Worker Pool 的六类任务资源特征完全不同，混在一个池子里，长任务会把短任务堵死。工作流任务不进池子，它由工作流引擎展开成上面六类里的具体任务，再交给调度器分发。
 
 ### 2.2 任务数据结构
 
@@ -176,7 +177,8 @@ class DistributedTask(BaseModel):
 
 - `task_type` 决定进哪条队列、找哪类节点
 - `priority` 决定同租户内的先后
-- `required_resources` 与 `constraints` 决定能不能落到某个节点上
+- `required_resources` 决定这个节点放不放得下
+- `constraints` 决定这个节点合不合格
 
 `input_ref` 与 `input` 并存是有意的：大批量数据走引用，小参数直接内联。调度器不需要看内容，但投递时得知道内容在哪。
 
@@ -202,9 +204,9 @@ class DistributedTask(BaseModel):
 CREATED → ADMITTED → QUEUED → SCHEDULED → DISPATCHED → RUNNING
                                                        ├─→ COMPLETED
                                                        ├─→ FAILED
-                                                       ├─→ RETRY_WAIT
+                                                       ├─→ RETRYING
                                                        ├─→ CANCELLED
-                                                       └─→ TIMEOUT
+                                                       └─→ TIMED_OUT
 ```
 
 中间四个状态必须分开，它们是失败处理差异最大的地方：
@@ -217,6 +219,8 @@ CREATED → ADMITTED → QUEUED → SCHEDULED → DISPATCHED → RUNNING
 | RUNNING | Worker 已确认开始执行 | 按重试策略走 |
 
 最常见的错误是把 QUEUED 与 SCHEDULED 合成一个。合成之后「资源已预留但还没投递」这个状态就消失了，一旦投递失败，预留的资源没人认领也没人释放，池子会慢慢被幽灵预留吃光。
+
+这十一个状态是**调度器视角**：它描述的是一条任务在调度链路上走到了哪一步，比任务本身的状态细。任务本身的状态是 created / queued / running / waiting / paused / retrying / completed / failed / cancelled / timed_out 这一套；两套的对应关系是：调度器的 CREATED、ADMITTED、QUEUED 都落在任务的 queued 之前，SCHEDULED 与 DISPATCHED 对应任务的 queued 与 running 之间，RETRYING 与任务同名，RUNNING 之后与任务状态同名。调度器多了 ADMITTED、SCHEDULED、DISPATCHED 这三格，是为了把「准入通过」「资源已预留」「已投递未确认」这三段分开记——它们各自有独立的失败处理，合进一个状态就没有地方记失败。
 
 ## 三、Worker 注册、健康与故障检测
 
@@ -270,7 +274,7 @@ async def worker_heartbeat(worker_id):
 
 心跳要带负载，不只是「我还活着」。只发存活信号的注册表，调度器只能按类型轮询分配；带上负载与可用槽位，调度器才有得选。
 
-心跳 15 秒一次、租约 60 秒到期时，三次心跳丢失后，第四次会遇到到期边界。按续约延迟分布留出余量，并明确 Worker 注册心跳与单任务续租各用什么记录。
+心跳 15 秒一次、租约 90 秒到期时，连续丢失五次心跳后，第六次会撞在到期边界上。按续约延迟分布留出余量，并明确 Worker 注册心跳与单任务续租各用什么记录。
 
 ### 3.3 健康与容量是两个维度
 
@@ -311,7 +315,7 @@ Worker A ──心跳──→ Registry
 
 ### 4.1 为什么不把所有任务放进一个队列
 
-一个 FIFO 队列在三种情况下必然崩：
+一个 FIFO 队列在三种情况下会明显劣化：
 
 **长任务堵死短任务。** 一个跑十分钟的计算任务排在前面，后面所有模型调用都在等。
 
@@ -347,6 +351,17 @@ Pool Pool Pool
 
 物理上分三条优先级队列（高、中、低），而 5.1 讲的是五档业务优先级，两者不是一一对应：Critical 与 High 进高优队列，Normal 进中优队列，Low 与 Background 进低优队列。分三条而不是分五条，是因为队列是物理分区——每条都要一个消费组与一组 Worker Pool，分太细会让大多数池长期空转。
 
+物理队列的名字统一用 `agent.task.` 单数前缀，一眼能看出装的是什么：
+
+| 物理队列 | 装什么 |
+| --- | --- |
+| agent.task.high / agent.task.normal / agent.task.background | 三档优先级的任务 |
+| agent.task.model / agent.task.tool / agent.task.compute | 三类资源特征的任务 |
+| agent.task.retry | 到期才重投的任务 |
+| agent.task.dead-letter | 重试耗尽、进人工排查的任务 |
+
+Agent、沙箱、GPU 的专用队列不在表内。
+
 ```text
 tenant-A
  ├── high
@@ -361,6 +376,8 @@ tenant-B
 ```
 
 **第二级是物理消息队列**，负责可靠投递与消费者协调。逻辑队列与物理队列之间靠路由规则映射：调度器决定任务进哪条逻辑队列，投递器决定它落到哪个物理 topic 或队列。
+
+上表里的名字就是这一层的落点：三条优先级队列承载第一级逻辑队列的任务类型轴与优先级轴，路由规则把两者合成一个物理队列名。上面的 tenant-A / tenant-B 示例里，tenant-B 的 critical 与 high 都落到 agent.task.high，tenant-B 的 background 落到 agent.task.background——逻辑上分开的两档，物理上共用一条队列。
 
 分成两级的原因是策略与传输要解耦。调度策略变了（改成按租户权重分），只要改路由规则，物理队列不用动；物理队列换了（Kafka 换成 Redis Streams），逻辑队列与策略不用动。
 
@@ -382,7 +399,7 @@ tenant-B
 ```python
 async def dispatch_task(task, assignment):
     await queue.publish(
-        topic="agent.tasks.compute",
+        topic="agent.task.compute",
         message={
             "task_id": task.task_id,
             "tenant_id": task.tenant_id,
@@ -453,7 +470,7 @@ class PriorityQueue:
         self.heap = []
 
     def push(self, task):
-        heapq.heappush(self.heap, (-task.priority_score, task.created_at, task.task_id, task))
+        heapq.heappush(self.heap, (-task.priority, task.created_at, task.task_id, task))
 
     def pop(self):
         if not self.heap:
@@ -613,6 +630,7 @@ class ConcurrencyConfig:
     WORKER_LIMIT = 20
     LLM_PROVIDER_LIMIT = 200
     TOOL_LIMIT = 100
+    SANDBOX_LIMIT = 50
 ```
 
 这些值要走配置中心，不能写死在代码里。写死的后果是：线上要临时收紧某个租户的并发时，只能改代码重新发布。
@@ -713,15 +731,15 @@ Filter Worker Candidates
 Score(w) = λ1×CPU(w) + λ2×MEM(w) + λ3×GPU(w) + λ4×Queue(w)
 ```
 
-各项归一化后再比较。CPU、内存与 GPU 用已分配或已预留资源估算稳定容量，实时使用率和队列长度可作为拥塞信号。下面的例子只给 CPU 与内存各 0.5 的权重：
+各项归一化后再比较。主口径只有一种：CPU、内存与 GPU 都用「已分配或已预留资源占该节点容量的比例」来算，它反映稳态占用，不受采样抖动影响。实时使用率与队列长度只作拥塞修正项，不进主项——这两项噪声大，混进主项会让同一批节点每分钟排一次不同的序。下面的例子只给 CPU 与内存各 0.5 的权重，按主口径计算：
 
-| Worker | CPU 使用率 | 内存使用率 | 评分 |
+| Worker | CPU 占用率 | 内存占用率 | 评分 |
 | --- | --- | --- | --- |
 | Worker A | 80% | 70% | 0.75 |
 | Worker B | 35% | 40% | 0.375 |
 | Worker C | 55% | 30% | 0.425 |
 
-选 B。
+选 B。表里的占用率指已分配或已预留资源占容量的比例，不是瞬时采样值。
 
 前提是「可行」已经筛过了。先硬过滤再评分，顺序反了就会出现「平均负载最低的节点没有 GPU」这种荒谬结果。
 
@@ -792,6 +810,22 @@ def select_worker(workers):
 二选一比遍历全部节点选最优便宜得多，效果却接近最优——在节点数很多时，这个差别决定调度器自身会不会成为瓶颈。
 
 组合建议：普通 Worker 用二选一，GPU Worker 用资源感知调度，有状态任务用一致性哈希，多租户场景在以上之外再叠一层公平调度。
+
+### 7.7 任务亲和
+
+亲和是软约束，硬约束优先。硬约束是能力标签、区域、隔离环境这类「不满足就不能跑」的条件；亲和是「尽量落在某类节点上」——能落在缓存热的那台就别落在另一台，能和上下游同节点就别跨网络。两者冲突时先满足硬约束：一条 GPU 任务与一台缓存热的 CPU 节点之间没有选择余地，只能用 GPU 节点，缓存热不热是下一轮调度才考虑的事。
+
+粒度有三种，代价从低到高：
+
+| 亲和粒度 | 落到哪 | 代价 |
+| --- | --- | --- |
+| 按任务类型 | 同类任务进同一批节点 | 最低，池子本身就是按类型分的 |
+| 按租户 | 同一租户的任务尽量落在同一节点组 | 中，要维护租户到节点组的映射 |
+| 按缓存键 | 同一份数据的后续任务落到存了它的节点 | 最高，键的分布决定命中率，命中率随数据变动而变 |
+
+反亲和是同一件事的另一面：同一租户的大批量任务要尽量摊开，不能都堆在一台机器上，否则那台先被打挂，其余任务跟着一起排队。生产上常用「按租户反亲和 + 按数据键亲和」的组合——租户维度保证一个租户压不垮单节点，数据键维度保证依赖本地缓存的任务还能命中。
+
+亲和也有代价：它会让负载分布变差，统计上最闲的节点不再是候选，命中率低的节点会一直空着。所以亲和要配一个上限和一个兜底——连续几次找不到满足亲和的节点，就退回普通选择，把空闲资源用起来。
 
 ## 八、DAG 依赖调度
 
@@ -905,7 +939,7 @@ Delay_actual = Uniform(0, Delay(n))
 | 6 | 32 秒 |
 | 7 | 60 秒（触顶） |
 
-D_0 取 1 秒、D_max 取 60 秒，与持久化执行那一层的退避参数用同一组值。本篇讲的是**调度侧的重新入队时机**——错误分类与退避次数的判定归持久化执行那一层，两层各管一半，才不会一个失败在两层各重试三轮。
+D_0 取 1 秒、D_max 取 60 秒。调度侧只管**重新入队的时机**：失败之后按退避公式算出该等多久，把这个时点交给延迟队列，到期再回原队列。错误分类与退避次数的判定归执行层，两层各管一半，才不会一个失败在两层各重试三轮。
 
 抖动是必须的。全部任务在同一毫秒重试，下游刚恢复就被打回去，恢复周期被无限拉长。
 
@@ -914,7 +948,7 @@ D_0 取 1 秒、D_max 取 60 秒，与持久化执行那一层的退避参数用
 超过最大重试次数的任务转入死信队列：
 
 ```text
-agent.tasks.normal → Worker → Failed
+agent.task.normal → Worker → Failed
                             → Retry 1 → Retry 2 → Retry 3
                             → DLQ → 人工排查 / 修复 / 重新投递
 ```
@@ -976,7 +1010,7 @@ UPDATE task_runs
 SET
     status = 'scheduled',
     worker_id = :worker_id,
-    lease_expires_at = NOW() + INTERVAL '60 seconds',
+    lease_expires_at = NOW() + INTERVAL '90 seconds',
     fencing_token = fencing_token + 1
 WHERE id = :task_id
   AND status = 'queued'
@@ -991,6 +1025,7 @@ RETURNING *;
 SELECT id
 FROM task_runs
 WHERE status = 'queued'
+  AND (not_before IS NULL OR not_before <= now())
 ORDER BY priority DESC, created_at ASC, id ASC
 LIMIT 100
 FOR UPDATE SKIP LOCKED;
@@ -1004,7 +1039,7 @@ FOR UPDATE SKIP LOCKED;
 async def renew_lease(task_id, worker_id, token):
     return await db.execute("""
         UPDATE task_runs
-        SET lease_expires_at = NOW() + INTERVAL '60 seconds'
+        SET lease_expires_at = NOW() + INTERVAL '90 seconds'
         WHERE id = :task_id
           AND worker_id = :worker_id
           AND fencing_token = :token
@@ -1017,7 +1052,13 @@ async def renew_lease(task_id, worker_id, token):
 
 恢复扫描以数据库确认的到期时间为准，通过条件更新标记旧尝试失效并撤销其提交权。外部调用可能仍在进行：对有副作用且结果未知的操作先交持久化执行层核对。释放调度配额与实际停止进程是两件事，执行节点还要靠本地槽位限制和回收流程避免超配。
 
-分片上的调度权控制哪个调度器可分配任务；任务上的执行租约控制哪个 Worker 可提交。这两种权力应分别记录和续期。任务分配与对应的投递记录同事务提交，避免接管后只查到归属却找不到待发送的消息。
+这里有两种租约，别混成一种：**执行权租约**挂在任务上，记在 task_leases 表，控制哪个 Worker 能提交这次执行，随任务流转、随接管换人；**调度分片权**挂在分片上，记在 scheduler_leases 表，控制哪个调度器能给这个分片分配任务，随分片重平衡流转。两者的有效期、续期周期与失效后果都不同：执行租约失效的后果是任务被接管，分片权失效的后果是整个分片被另一个调度器接过去。两种权力分别记录、分别续期。任务分配与对应的投递记录同事务提交，避免接管后只查到归属却找不到待发送的消息。
+
+把这三个节奏放在同一条时间轴上，接管的全过程就清楚了：
+
+![租约与接管的时间轴：心跳 15 秒、租约 90 秒、恢复扫描 10 秒三个节奏，以及 Worker B 网络分区后租约到期、Worker A 接管、B 回来提交被围栏令牌挡下的全过程](figs/agent-os-sched-lease-timeline.svg)
+
+图里最该记住的是那条红色虚线：网络分区之后，旧 Worker 并没有停止执行，它只是失去了续约的能力。系统靠租约到期判定它不再持有执行权，靠围栏令牌判定它提交的任何状态都不再有效。两个机制缺一不可——没有租约就没人知道该接管，没有围栏令牌，接管之后新旧两个 Worker 就会同时写状态。
 
 ### 10.4 两种集群模式
 
@@ -1053,6 +1094,8 @@ Scheduler Cluster
 按租户分片而不是按任务分片，是因为租户是公平性与配额的边界。按任务分片，同一租户的任务会散落到不同调度器，租户级配额就不好统计了。
 
 分片带来的四个问题：分片再平衡、热点租户、Worker 跨分片执行、调度器故障后的分片接管。
+
+分片的归属由调度分片权租约记录，迁移或调度器故障之后按这张表重新划定。执行权租约管不到这一层：调度器失去某个分片，不代表它手上正在执行的任务也失效。
 
 热点租户是最麻烦的一个：某个租户的任务量占了全系统的三成，它的那个分片就是全系统的瓶颈，而其他分片闲着。缓解办法是给分片设权重调度而不是严格轮流，或者对热点租户单独扩一个调度器。
 
@@ -1136,12 +1179,12 @@ Worker Pool: 10 个执行槽位
 
 | 表 | 作用 |
 | --- | --- |
-| task_runs | 任务基本信息与调度执行实例 |
-| task_queue_entries | 待调度任务索引 |
+| task_runs | 任务基本信息与调度执行实例，入队即改它的 status |
 | task_attempts | 任务执行尝试 |
 | workers | Worker 注册信息 |
 | worker_resources | Worker 资源状态 |
-| worker_leases | Worker 租约 |
+| task_leases | 执行权租约，挂在任务上，控制谁能提交这次执行 |
+| scheduler_leases | 调度分片权，挂在分片上，控制谁能分配任务 |
 | tenant_quotas | 租户资源配额 |
 | resource_reservations | 资源预留 |
 | task_dependencies | DAG 依赖关系 |
@@ -1150,8 +1193,10 @@ Worker Pool: 10 个执行槽位
 | dispatch_events | 任务分发事件 |
 | dead_letter_tasks | 死信任务 |
 
+排队状态只有一个真相：任务在不在队列里，看 `task_runs.status` 就够了，不要另建一张「待调度任务索引」表。两份记录迟早会不一致，调度器拿着旧的那份，就会把一个已经终态的任务重新发出去。
+
 ```sql
-CREATE TABLE tasks (
+CREATE TABLE task_runs (
     id UUID PRIMARY KEY,
 
     tenant_id UUID NOT NULL,
@@ -1182,11 +1227,14 @@ CREATE TABLE tasks (
     max_retries INT DEFAULT 3,
 
     deadline TIMESTAMPTZ,
+    not_before TIMESTAMPTZ,
 
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 ```
+
+`not_before` 是延后重排的落点：资源匹配失败、依赖未就绪这类「现在做不了」的任务，写回 `queued` 的同时把最早可调度时刻记在这里，批量领取时按它过滤。
 
 索引设计：
 
@@ -1194,7 +1242,7 @@ CREATE TABLE tasks (
 CREATE INDEX idx_tasks_tenant_status ON task_runs(tenant_id, status);
 CREATE INDEX idx_tasks_priority       ON task_runs(status, priority DESC, created_at ASC);
 CREATE INDEX idx_workers_status       ON workers(status);
-CREATE INDEX idx_leases_expiration    ON worker_leases(expires_at);
+CREATE INDEX idx_leases_expiration    ON task_leases(lease_expires_at);
 ```
 
 第一条索引服务「这个租户有多少在跑」，第二条服务「取下一批可调度任务」。所有调度器都盯着同一条全局索引，是热点所在——分区调度能缓解这一点。
@@ -1216,19 +1264,19 @@ async def schedule():
     if not task:
         return
     if not await admission.still_eligible(task):
-        await task_queue.defer(task)
+        await task_store.defer(task)
         return
 
     # 4. 依赖检查
     if not await dependency_service.is_ready(task):
-        await task_queue.defer(task)
+        await task_store.defer(task)
         return
 
     # 5. 资源匹配：硬过滤
     workers = await worker_registry.get_healthy_workers(task.task_type)
     candidates = resource_matcher.filter(task, workers)
     if not candidates:
-        await task_queue.defer(task)
+        await task_store.defer(task)
         return
 
     # 6. 负载均衡
@@ -1253,6 +1301,8 @@ async def schedule():
 ```
 
 资源预留成功、归属提交失败时，立即释放预留。进程在两个步骤之间崩溃时，由过期扫描回收；状态与资源位于同一个事务库时，可以用一个事务完成预留、任务归属和待发事件。
+
+延后（defer）不是丢回队列就不管它：任务被写回 `queued`，同时把最早可调度时刻记进 `not_before`。批量领取按 `not_before` 过滤，延后的任务不会被下一轮立刻再取出来——否则一个没有 GPU 的任务会在每一轮匹配里都失败一次，把调度循环空转。
 
 ### 12.3 故障场景
 
@@ -1395,6 +1445,19 @@ Phase 2 里最不该省的是公平调度。多租户产品上线第一天就会
 
 ## 小结
 
+这一篇的主线是三句话：归属只能有一个权威；先分公平再分优先级；异常路径决定这套调度可不可信。
+
 用三个场景验证调度设计。两个调度器同时争用最后一个执行槽位时，只提交一份有效预留。任务分配已提交但分发器崩溃后，重启能补投，重复消息无法取得第二次执行权。一个租户持续积压时，检查其他租户的排队时间和实际资源份额是否仍在设计目标内。
+
+上线前对着下面几条自查，任何一条答不上来，调度层就还差一层：
+
+- 两个调度器同时看到同一个任务，最终会提交两份归属吗？归属写入与投递记录在同一个事务里吗？
+- 预留成功但投递失败，那份预留多久会被回收？谁盯着过期预留的堆积？
+- Worker 失联后多久被接管？接管延迟的告警阈值定在哪，超过多久算异常？
+- 旧 Worker 恢复联网后，它的提交会被挡下来吗？靠围栏令牌，还是靠幂等？
+- 亲和和负载均衡冲突时先满足哪一个？连续几次找不到满足亲和的节点，兜底规则是什么？
+- 重试任务回到原队列时，会不会插到正常任务前面抢资源？
+- 排队状态是不是只有一个来源？有没有第二张索引表在制造第二份真相？
+- 一个租户把池子占满时，是靠配额挡住，还是靠公平调度稀释？
 
 排队年龄、过期预留数量和失效租约的接管延迟能揭示吞吐数字掩盖的积压。扩容或增加调度分片之前，先按这些信号定位瓶颈属于资源容量、分发链路还是下游限流。

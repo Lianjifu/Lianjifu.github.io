@@ -13,7 +13,7 @@
 
 ## 这个系列是什么
 
-「软件系统设计手记」收录 01–59（13 号已退役），共五十八篇、八组。[Agent OS 设计手记](/categories/agent-os/)收录 00–32，共三十三篇、三组。两个专题共享源稿目录和渲染脚本。Agent OS 专题的主分组沿用源稿编号 77–92，后两个分组沿用 60–76。源稿文件名与正文锚点使用稳定编号；文章 URL 两套各用各的：软件系统设计手记是 `system-design-<篇号>-<slug>`，Agent OS 专题是 `agent-os-<站内显示号>-<slug>`（00–32，与页面上看到的号一致），旧路径不留跳转页。
+「软件系统设计手记」收录 01–59（13 号已退役），共五十八篇、八组。[Agent OS 设计手记](/categories/agent-os/)收录 00–32，共三十三篇、三组。两个专题共享源稿目录和渲染脚本。Agent OS 专题的主分组单独编号 00–15，源稿文件名与正文锚点都用这个号；后两个分组沿用 60–76。软件系统设计手记与后两个分组的源稿文件名与正文锚点使用稳定编号；文章 URL 两套各用各的：软件系统设计手记是 `system-design-<篇号>-<slug>`，Agent OS 专题是 `agent-os-<站内显示号>-<slug>`（00–32，与页面上看到的号一致），旧路径不留跳转页。
 
 | 分组或专题 | 篇数 | 篇号 | 回答什么 |
 | --- | ---: | --- | --- |
@@ -43,7 +43,7 @@
 
 - **15 事件驱动。** 先看五层结构与一条事件的十步主链路，再拆事件契约、可靠发布、幂等消费、失败恢复与历史重放。
 
-完整篇目和旧源稿编号见[总纲](system-design-outline.md#agent-os-设计手记0015十六篇)。
+完整篇目见[总纲](system-design-outline.md#agent-os-设计手记0015十六篇)。
 
 ### 待补章节
 
@@ -63,7 +63,7 @@
 
 ## 源稿
 
-源稿冻结在 `docs/system-design-source/`，九十一个 Markdown，文件名即全站编号加 slug（`35-distributed-transaction.md`）。插图在 `images/system-design/`，文件名全局唯一；新增插图用 `node scripts/system-design/check-svg.cjs <文件>` 体检几何（文本是否超出画布或方框、同一行文本是否重叠）。
+源稿冻结在 `docs/system-design-source/`，九十一个 Markdown，文件名即编号加 slug（`35-distributed-transaction.md`；Agent OS 设计手记是 `agent-os-00-agent-os-overview.md`）。插图在 `images/system-design/`，文件名全局唯一；新增插图用 `node scripts/system-design/check-svg.cjs <文件>` 体检几何（文本是否超出画布或方框、同一行文本是否重叠）。
 
 源稿是干净的 Markdown，正文只有三种自造元素：
 
@@ -78,6 +78,7 @@
 ```bash
 node scripts/system-design/build.cjs          # 从源稿生成全部文章页
 node scripts/system-design/build.cjs 33       # 只重生成第 33 篇
+node scripts/system-design/build.cjs agent-os-00   # 只重生成 Agent OS 设计手记的第 00 篇
 node scripts/system-design/lint-source.cjs    # 源稿体检：front matter、标题层级、插图、独立成篇
 node scripts/system-design/check-svg.cjs      # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/system-design/check.cjs          # 结构体检：锚点、链接、图、独立成篇
@@ -86,7 +87,7 @@ node scripts/system-design/gen-redirects.cjs  # 旧 URL 的跳转页与 _redirec
 node scripts/update-manifest.cjs --write       # 改正文后重算基准
 ```
 
-`build.cjs` 读源稿 → 解析 `##` 与 `###` 两级标题 → 生成锚点 id（`sd-<篇号>-<序号>-<标题 slug>`）与目录 → 套全站文章页外壳。`integrate.cjs` 是幂等的，重复跑不会重复插入。
+`build.cjs` 读源稿 → 解析 `##` 与 `###` 两级标题 → 生成锚点 id（`sd-<篇号>-<序号>-<标题 slug>`，Agent OS 设计手记的篇号是显示号 00–15）与目录 → 套全站文章页外壳。`integrate.cjs` 是幂等的，重复跑不会重复插入。
 
 改专题名或顺序：`scripts/series-catalog.cjs` 是全站十二个专题的唯一事实源，改完重跑 integrate 脚本，再用 `node scripts/verify-series-order.js` 核对首页专题卡、博客面板、归档品类链接与阅读路径、专题页「探索其他专题」四处是否一致。
 

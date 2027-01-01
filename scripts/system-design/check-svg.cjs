@@ -185,7 +185,7 @@ const files = args.length
   ? args.map((a) => path.resolve(a))
   : fs.readdirSync(DIR).filter((f) => f.endsWith('.svg')).map((f) => path.join(DIR, f));
 
-/* XML 合法性：标签配对 + 文本里的裸尖括号与裸 &。
+/* XML 合法性：标签配对 + 同一标签里重复的属性 + 文本里的裸尖括号与裸 &。
  * 浏览器遇到不合法 XML 会整张拒绝渲染，页面上留一片空白。 */
 const checkXml = (file) => {
   const source = fs.readFileSync(file, 'utf8');
@@ -199,9 +199,16 @@ const checkXml = (file) => {
       if (open !== m[1]) {
         return 'XML 不合法：标签 </' + m[1] + '> 与 <' + open + '> 不配对';
       }
-    } else if (!m[3]) {
-      stack.push(m[1]);
+      continue;
     }
+    /* 同一个属性写了两遍（多半是 text-anchor 之类被手写时重复）：XML 解析器直接报
+     * 「Attribute redefined」，整张图不显示，而几何检查看不出任何问题。 */
+    const names = [...m[2].matchAll(/([\w:-]+)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map((a) => a[1]);
+    const dup = [...new Set(names.filter((n) => names.filter((x) => x === n).length > 1))];
+    if (dup.length) {
+      return 'XML 不合法：<' + m[1] + '> 的属性 ' + dup.join('、') + ' 重复';
+    }
+    if (!m[3]) stack.push(m[1]);
   }
   if (stack.length) return 'XML 不合法：未闭合的标签 <' + stack[stack.length - 1] + '>';
   const text = source.replace(/<[^<>]*>/g, '');

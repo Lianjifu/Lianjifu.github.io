@@ -219,11 +219,10 @@
   <p>根子不在模型，也不在工具，而在于执行过程没有落盘。推理与工具调用被当成了一次普通的函数调用——进程在，就都在；进程一死，全没了。</p>
   <p>长任务与持久化执行架构解决的就是这件事：把推理、工具调用、调度、审批这些过程，转换成可持久化、可恢复、可重试、可控制的状态。这一篇讲它的整体结构，以及每个部件的边界。</p>
 </blockquote>
-<hr>
 
-<h2 id="sd-82-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</h2>
+<h2 id="sd-08-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</h2>
 
-<h3 id="sd-82-1-1-它管什么-不管什么">1.1 它管什么，不管什么</h3>
+<h3 id="sd-08-1-1-它管什么-不管什么">1.1 它管什么，不管什么</h3>
 
 <p>一次 Agent 调用的正常路径并不复杂：拿到目标，规划几步，调几次工具，出个结论。难的是它跑不完。故障排查要几十分钟，批量分析要几小时，等到人工审批可能跨过一天，中途还会碰上 Worker 宕机、调度器重启、网络分区、下游限流。</p>
 <p>所以这一层管的是<strong>执行被打断之后仍然正确</strong>这件事，边界可以划得很清楚：</p>
@@ -242,7 +241,7 @@
 </table>
 <p>左边这些有一个共同点：它们都假设「执行会在任意一点被掐断」。正常路径的假设是「这一步会成功」，而持久化路径的假设是「这一步可能没成功，但系统必须知道它到底成没成」。</p>
 
-<h3 id="sd-82-1-2-十二项设计目标">1.2 十二项设计目标</h3>
+<h3 id="sd-08-1-2-十二项设计目标">1.2 十二项设计目标</h3>
 
 <table>
   <thead>
@@ -263,9 +262,10 @@
       <tr><td>Observability</td><td>全链路执行追踪</td><td>出问题只能靠猜</td></tr>
   </tbody>
 </table>
-<p>最后一项经常被放到最后做，但它恰恰是前十一项能不能运维起来的前提。持久化执行最怕的不是失败，而是失败了却不知道失败在第几步、当时装的是什么、那次调用花了多少钱。</p>
+<p>这十二项不是一堆并列能力，分四组看：Durable Execution、Checkpoint、Resume、Retry、Idempotency、Compensation 六项管执行可靠性——进程怎么死、状态怎么不丢、重复执行怎么被挡住；Long-running Task、Scheduling 两项管长任务特性——任务能挂几天、能异步等外部输入；Concurrency 一项管资源与并发；Human-in-the-loop、Cancellation 两项管人机协同——等人来的时候不占资源、不想等时能停；Observability 一项管治理，是前十一项能不能运维起来的前提。</p>
+<p>持久化执行最怕的不是失败，而是失败了却不知道失败在第几步、当时装的是什么、那次调用花了多少钱。</p>
 
-<h3 id="sd-82-1-3-分层结构">1.3 分层结构</h3>
+<h3 id="sd-08-1-3-分层结构">1.3 分层结构</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-durable-layers.svg" alt="长任务与持久化执行的分层：接入层、控制面、执行面与持久层四段，以及横切的治理与可观测" loading="lazy"><figcaption>长任务与持久化执行的分层：接入层、控制面、执行面与持久层四段，以及横切的治理与可观测</figcaption></figure>
 <p>四段，自上而下。</p>
@@ -276,7 +276,7 @@
 <p>右边一条是横切所有段的治理与可观测：链路追踪、指标、审计、成本归因与评估。</p>
 <p>Worker 可以缓存状态，恢复用到的执行位置、产物引用与外部调用记录必须有持久副本。本文采用两种恢复路径作为对照：解释器加载快照与增量事件，重放式引擎按事件历史重跑控制流。两种路径都需要明确哪些结果已经提交。</p>
 
-<h3 id="sd-82-1-4-一次长任务的链路">1.4 一次长任务的链路</h3>
+<h3 id="sd-08-1-4-一次长任务的链路">1.4 一次长任务的链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-durable-chain.svg" alt="一次长任务的完整链路：提交、编排、执行、等待与恢复、回传五段" loading="lazy"><figcaption>一次长任务的完整链路：提交、编排、执行、等待与恢复、回传五段</figcaption></figure>
 <p>链路五段。</p>
@@ -284,10 +284,11 @@
 <p><strong>编排</strong>：工作流引擎把目标拆成带依赖的子任务，落成执行计划，调度器按依赖就绪情况分发给 Worker。</p>
 <p><strong>执行</strong>：Worker 领取任务并建立租约，跑 Activity（一次具体的模型调用或工具调用），每完成一个 Activity 就写检查点。</p>
 <p><strong>等待与恢复</strong>：这是长任务独有的段落。任务可能因为等待审批、等待子任务、等待定时器而进入 WAITING，Worker 与算力当场释放；也可能因为 Worker 宕机而由别的 Worker 接管，从检查点接着跑。两件事在任务状态上看起来相似——都不在执行——但唤醒来源完全不同：一个是外部事件，一个是租约失效。</p>
+<p>三类等待源的落地方式不一样。人工审批靠审批服务把审批结果作为事件投递过来；子任务完成靠执行面的结果回传事件带出依赖就绪；定时等待没有外部系统，得靠自己记：定时点作为一等事件写进事件日志，记录到期时刻与到期后要做的事，由控制面按到期扫描唤醒。定时器的状态因此不能只放在任何进程的内存里——进程一死，那个时间点就永远等不到。写入事件日志还带来一个好处：恢复时能看出这个任务当时在等什么、等了多久、有没有过期。</p>
 <p><strong>回传</strong>：执行结果以事件与产物的形式落库，进度通过 SSE 推给订阅方。调用方随时可以拿 job_id 查当前状态、当前步骤、已完成的节点清单。</p>
 <p>这条链路上最容易被忽略的是「等待与恢复」这一段里的分叉：等待是<strong>主动挂起</strong>，恢复是<strong>被动重放</strong>。前者要有人或某个事件来唤醒，后者要有人确认旧 Worker 真的不会再写状态——这就是围栏令牌存在的理由。</p>
 
-<h3 id="sd-82-1-5-五条原则">1.5 五条原则</h3>
+<h3 id="sd-08-1-5-五条原则">1.5 五条原则</h3>
 
 <p><strong>执行与状态分离。</strong> Worker 无状态化，状态独立持久化。</p>
 <p><strong>编排与执行分离。</strong> 工作流负责控制流，Activity 负责具体执行。LLM 推理、外部 API 调用这些不确定的操作必须封装成 Activity，把结果持久化，而不是直接写进工作流逻辑。</p>
@@ -296,9 +297,9 @@
 <p><strong>推理与持久化分离。</strong> 模型输出是非确定性结果，一旦产生就当作事实持久化，恢复时直接复用而不是重新推理。</p>
 <p>第五条容易被质疑：为什么不干脆重新推理一次？因为推理代价高，结果也不稳定。同一份上下文重新推理，可能给出不同结论，恢复出来的任务与中断前已经不是一件事了。</p>
 
-<h2 id="sd-82-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</h2>
+<h2 id="sd-08-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</h2>
 
-<h3 id="sd-82-2-1-六个层级">2.1 六个层级</h3>
+<h3 id="sd-08-2-1-六个层级">2.1 六个层级</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-durable-task.svg" alt="任务的六个层级：Job、Workflow、Workflow Run、Task、Activity 与 Attempt" loading="lazy"><figcaption>任务的六个层级：Job、Workflow、Workflow Run、Task、Activity 与 Attempt</figcaption></figure>
 <p>一次 Agent 调用不是一个任务，而是六层。</p>
@@ -315,7 +316,7 @@
       <tr><td>Attempt</td><td>Activity 的一次执行尝试</td><td>第 2 次重试</td></tr>
   </tbody>
 </table>
-<p>分层不是为了术语整齐，是为了让重试与恢复有明确的粒度。日志检索失败要重试，重试的是 Activity 的一次 Attempt；根因推理失败要重试，重试的是整个 Task 的某个节点。粒度选错，重试就会连着已经成功的步骤一起重来。</p>
+<p>分层不是为了术语整齐，是为了让重试与恢复有明确的粒度。日志检索失败要重试，重试的是 Activity 的一次 Attempt；根因推理失败要重试，重试的是整个 Task。粒度选错，重试就会连着已经成功的步骤一起重来。</p>
 <p>一次故障排查展开成的样子：</p>
 <pre><code class="language-text">Job: 生产环境故障排查
  └─ Workflow Run
@@ -325,11 +326,11 @@
      ├─ Task: 日志分析
      │   ├─ Activity: 检索日志
      │   └─ Activity: 异常聚类
-     ├─ Task: 事件溯源
+     ├─ Task: 事件链回溯
      ├─ Task: 根因推理
      └─ Task: 生成分析报告</code></pre>
 
-<h3 id="sd-82-2-2-task-数据结构">2.2 Task 数据结构</h3>
+<h3 id="sd-08-2-2-task-数据结构">2.2 Task 数据结构</h3>
 
 <pre><code class="language-python">class AgentTask(BaseModel):
     task_id: str
@@ -372,7 +373,7 @@
 <li><code>lease_expires_at</code> Worker 租约的到期时间，故障接管的依据</li>
 </ul>
 
-<h3 id="sd-82-2-3-不要越级调用">2.3 不要越级调用</h3>
+<h3 id="sd-08-2-3-不要越级调用">2.3 不要越级调用</h3>
 
 <p>最常见的模型错误是把 Job 当成 Task 用：提交一个任务，里面直接调工具、调模型、拼结果。</p>
 <p>这么写在小任务上没问题，长任务上会出三个错：</p>
@@ -381,9 +382,9 @@
 <p><strong>取消不彻底。</strong> 取消 Job 时不知道该停在哪一步，工具调用停不下来，沙箱还在烧钱。</p>
 <p>正确的做法是两层拆开：Job 是业务边界，Task 是调度边界，Activity 是执行边界。三层各自能独立失败、独立重试、独立取消。</p>
 
-<h2 id="sd-82-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</h2>
+<h2 id="sd-08-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</h2>
 
-<h3 id="sd-82-3-1-十个状态">3.1 十个状态</h3>
+<h3 id="sd-08-3-1-十个状态">3.1 十个状态</h3>
 
 <pre><code class="language-python">class TaskStatus(str, Enum):
     CREATED = "created"
@@ -397,7 +398,7 @@
     COMPLETED = "completed"
     FAILED = "failed"
     CANCELLED = "cancelled"
-    TIMEOUT = "timeout"</code></pre>
+    TIMED_OUT = "timed_out"</code></pre>
 <p>其中三个中间态撑起了长任务：</p>
 <ul>
 <li><strong>WAITING</strong>：任务本身没问题，在等外部事件——等审批、等子任务完成、等定时器</li>
@@ -405,7 +406,7 @@
 <li><strong>RETRYING</strong>：刚失败过，等退避时间到了重排</li>
 </ul>
 
-<h3 id="sd-82-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</h3>
+<h3 id="sd-08-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</h3>
 
 <p>三者看起来都是「没在跑」，行为却完全不同。</p>
 <table>
@@ -413,24 +414,24 @@
     <tr><th scope="col">状态</th><th scope="col">谁能让它结束</th><th scope="col">需要什么才能继续</th><th scope="col">等待期间占资源吗</th></tr>
   </thead>
   <tbody>
-      <tr><td>WAITING</td><td>系统</td><td>外部事件或信号</td><td>不占</td></tr>
+      <tr><td>WAITING</td><td>外部事件（人工审批、子任务完成、定时器到期）</td><td>对应的事件或信号</td><td>不占</td></tr>
       <tr><td>PAUSED</td><td>人</td><td>显式恢复指令</td><td>不占</td></tr>
-      <tr><td>RETRYING</td><td>系统</td><td>退避计时器到期</td><td>不占</td></tr>
+      <tr><td>RETRYING</td><td>退避计时器</td><td>退避时间到</td><td>不占</td></tr>
   </tbody>
 </table>
 <p>把 WAITING 和 PAUSED 合成一个状态是最常见的省事做法，代价是：任务挂起后没法区分是「在等审批」还是「有人按了暂停」，恢复时的逻辑就得写成一大坨 if。审批场景下这尤其致命——审批通过的信号到了，任务却因为状态是 PAUSED 而没人理它。</p>
 <p>RETRYING 也不能省。没有它，重试就是在 RUNNING 状态里直接再跑一遍，监控上看不出这个任务正在退避，容量统计也全乱。</p>
 
-<h3 id="sd-82-3-3-转换表与原子性">3.3 转换表与原子性</h3>
+<h3 id="sd-08-3-3-转换表与原子性">3.3 转换表与原子性</h3>
 
 <pre><code class="language-python">ALLOWED_TRANSITIONS = {
-    "created": ["queued", "cancelled", "timeout"],
-    "queued": ["running", "cancelled", "timeout"],
+    "created": ["queued", "cancelled", "timed_out"],
+    "queued": ["running", "cancelled", "timed_out"],
     "running": ["waiting", "paused", "retrying",
-                "completed", "failed", "cancelled", "timeout"],
-    "waiting": ["queued", "cancelled", "timeout"],
-    "paused": ["queued", "cancelled", "timeout"],
-    "retrying": ["queued", "failed", "cancelled", "timeout"],
+                "completed", "failed", "cancelled", "timed_out"],
+    "waiting": ["queued", "cancelled", "timed_out"],
+    "paused": ["queued", "cancelled", "timed_out"],
+    "retrying": ["queued", "failed", "cancelled", "timed_out"],
 }</code></pre>
 <p>三条约束：</p>
 <p><strong>只能由状态机改状态。</strong> Worker 不允许直接写库改状态，只能发命令给状态机，由状态机校验转换合法性后落库。例如 running → completed 要同时验证必需节点和结果引用已提交，否则观察到完成状态的调用方仍可能取不到结果。</p>
@@ -443,16 +444,16 @@ WHERE id = :task_id
   AND status = :expected_status
   AND version = :expected_version;</code></pre>
 <p>更新行数为零说明有人抢先改了状态，这次转换作废，重新读取再判断。</p>
-<p><strong>终态不可回退。</strong> COMPLETED、FAILED、CANCELLED、TIMEOUT 是终态，从终态回到 RUNNING 不是「恢复」，是「重跑」，必须显式发起一次新的 run，而不是把旧任务改回去。</p>
+<p><strong>终态不可回退。</strong> COMPLETED、FAILED、CANCELLED、TIMED_OUT 是终态，从终态回到 RUNNING 不是「恢复」，是「重跑」，必须显式发起一次新的 run，而不是把旧任务改回去。</p>
 
-<h3 id="sd-82-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</h3>
+<h3 id="sd-08-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</h3>
 
 <p>超时不是失败的一种，是独立的终态。区别在排查时很要紧：超时的任务大概率是「慢」而不是「错」，重新跑一次可能还是慢；失败的任务是「做不动」，重跑可能遇到同样的问题。</p>
-<p>单次 Activity 超时先记在该次 Attempt，按剩余预算与操作安全性决定是否重试。重试次数用尽可以落 FAILED；队列等待、重试窗口或 Task 截止时间用尽则按本文的策略落 TIMEOUT，并保留具体原因。</p>
+<p>单次 Activity 超时先记在该次 Attempt，按剩余预算与操作安全性决定是否重试。重试次数用尽可以落 FAILED；队列等待、重试窗口或 Task 截止时间用尽则按本文的策略落 TIMED_OUT，并保留具体原因。</p>
 
-<h2 id="sd-82-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</h2>
+<h2 id="sd-08-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</h2>
 
-<h3 id="sd-82-4-1-两种模式">4.1 两种模式</h3>
+<h3 id="sd-08-4-1-两种模式">4.1 两种模式</h3>
 
 <p>传统写法：</p>
 <pre><code class="language-python">async def run_agent(task):
@@ -483,9 +484,9 @@ WHERE id = :task_id
 
     return state.report</code></pre>
 <p>这是显式检查点写法：每一步把结果和完成标记一起提交，空集合、空字符串等合法输出仍可复用。进程在第二步崩溃时，第一步已提交的结果可以直接使用，第二步则要根据调用记录决定是否重试或对账。</p>
-<p>生产环境还要在这段示意之外解决四件事：并发控制、原子提交、幂等、以及执行结果本身的不确定——外部系统到底成没成，本地不一定知道。这四件事分别由第五、七、八章处理。</p>
+<p>生产环境还要在这段示意之外解决四件事：并发控制、原子提交、幂等、以及执行结果本身的不确定——外部系统到底成没成，本地不一定知道。这四件事分别由 3.3 的原子转换、8.3 的幂等键、8.5 的结果核对与 10.7 的并发维度处理。</p>
 
-<h3 id="sd-82-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</h3>
+<h3 id="sd-08-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</h3>
 
 <p>把「编排」和「执行」分开，是持久化执行的地基。</p>
 <table>
@@ -504,21 +505,22 @@ WHERE id = :task_id
 <p>拆分之后，Workflow 侧不出现任何会因外部世界而变化的东西：没有直接的网络调用，没有直接的数据库查询，没有模型调用。所有这些都被封成 Activity，Activity 的结果持久化。</p>
 <p>事件历史已记录完成的 Activity，重放式引擎直接注入已记录结果。业务代码调用引擎的 Workflow API 即可，由引擎匹配历史记录。显式检查点方案则由编排代码读取已提交的完成标记。</p>
 
-<h3 id="sd-82-4-3-确定性的边界">4.3 确定性的边界</h3>
+<h3 id="sd-08-4-3-确定性的边界">4.3 确定性的边界</h3>
 
 <p>重放式引擎要求 Workflow 在同一份历史下产生一致的命令序列。时间、随机数、外部读结果与运行时配置都可能随重放改变。优先使用 SDK 提供的确定性时间或随机接口，外部查询封装成 Activity 并记录结果。以 Temporal Python SDK 为例，Workflow 可以用 <code>workflow.now()</code> 和 <code>workflow.random()</code>，Activity 才执行真实的网络或数据库调用。参见 <a href="https://docs.temporal.io/workflows" target="_blank" rel="noopener noreferrer">Temporal Workflow 概念</a>与 <a href="https://github.com/temporalio/sdk-python#workflow-code" target="_blank" rel="noopener noreferrer">Temporal Python SDK</a>。</p>
 <p>使用历史中已记录的配置版本继续运行。发布新版本时，保留旧版本的执行能力，或者通过引擎支持的版本迁移机制兼容正在运行的历史。</p>
+<p>这里要分清两个词：重放是重建状态，不产生新的外部副作用；重试是重新发起一次执行，会。恢复走的是重放——已完成的 Activity 直接注入历史结果，不重新调用外部系统；重试走的是重新执行。两者不可互换：把恢复写成重试，代价是每次恢复都可能重复一次发邮件、一次扣款、一次创建工单。</p>
 
-<h2 id="sd-82-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</h2>
+<h2 id="sd-08-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</h2>
 
-<h3 id="sd-82-5-1-为什么需要检查点">5.1 为什么需要检查点</h3>
+<h3 id="sd-08-5-1-为什么需要检查点">5.1 为什么需要检查点</h3>
 
 <p>假设一个任务有 100 个 Activity，执行到第 80 个时 Worker 宕机。</p>
 <p>没有检查点：第 80 个 Activity 失败，第 1 到 79 个全部重做。假设每个 Activity 一次模型调用、每次三十秒、每次四毛钱，重做一次就是四十分钟、三十来块，还不算工具调用的副作用。</p>
 <p>有检查点：从最后一个已落盘的检查点恢复——按每个 Activity 写一次检查点的策略，那就是第 79 个，只处理尚未提交的第 80 个。</p>
 <p>检查点的价值不在于「恢复快」，而在于<strong>恢复的起点是确定的</strong>。没有检查点，恢复逻辑得靠猜——猜到哪一步做完了、哪些结果还能用。猜错了就是重复副作用。</p>
 
-<h3 id="sd-82-5-2-检查点存什么">5.2 检查点存什么</h3>
+<h3 id="sd-08-5-2-检查点存什么">5.2 检查点存什么</h3>
 
 <pre><code class="language-python">class AgentCheckpoint(BaseModel):
     checkpoint_id: str
@@ -554,7 +556,7 @@ WHERE id = :task_id
 </ul>
 <p>只存引用不存内容这一条要守住：检查点写得越胖，写它的代价越大，而写检查点的动作往往紧跟在关键 Activity 之后——它自己就可能成为延迟瓶颈。</p>
 
-<h3 id="sd-82-5-3-什么时候写">5.3 什么时候写</h3>
+<h3 id="sd-08-5-3-什么时候写">5.3 什么时候写</h3>
 
 <table>
   <thead>
@@ -575,7 +577,7 @@ WHERE id = :task_id
 <p>「关键外部操作之前」记执行意图、「之后」记执行结果，这两条看着多余，实际是排查重复副作用时唯一能自证清白的材料。只有结果没有意图，就说不清这次操作是谁发起的；只有意图没有结果，就说不清它成没成。</p>
 <p>最后一行同样重要：每个内存变量变化都存一次全量快照，会把存储和 IO 拖垮。检查点的触发要挑在<strong>有外部可见影响</strong>的节点上。</p>
 
-<h3 id="sd-82-5-4-四种检查点方案">5.4 四种检查点方案</h3>
+<h3 id="sd-08-5-4-四种检查点方案">5.4 四种检查点方案</h3>
 
 <table>
   <thead>
@@ -600,7 +602,7 @@ Event 4 → Event 5 → Event 6
 Event 7 → Event 8 → Failure</code></pre>
 <p>恢复时读最近的有效检查点，把之后的事件重放一遍，状态就回来了。事件同时也是审计材料，一次任务从头到尾发生过什么，读事件就够了。</p>
 
-<h3 id="sd-82-5-5-恢复的五步">5.5 恢复的五步</h3>
+<h3 id="sd-08-5-5-恢复的五步">5.5 恢复的五步</h3>
 
 <ol>
 <li>加载最近一个有效检查点；</li>
@@ -611,9 +613,16 @@ Event 7 → Event 8 → Failure</code></pre>
 </ol>
 <p>快照要记下最后纳入的事件序号。接管者先取得执行权，从该序号之后重放到一个明确的上界；重放期间到达的审批等事件可继续持久化，随后补读。提交下一次状态转换时校验读取的事件序号和围栏令牌；两者任一变化就重新读取，避免覆盖并发推进的历史。</p>
 
-<h2 id="sd-82-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</h2>
+<h3 id="sd-08-5-6-两条恢复路径">5.6 两条恢复路径</h3>
 
-<h3 id="sd-82-6-1-事件模型">6.1 事件模型</h3>
+<figure class="sd-figure"><img src="/images/system-design/agent-os-durable-replay.svg" alt="两条恢复路径：左边是检查点恢复（加载最近有效快照 → 重放快照之后的事件 → 继续执行），右边是事件溯源重放（事件 1 … n → 重演控制流 → 注入已记录结果 → 继续执行），中间虚线标出重放与重试的边界，边界之外只剩幂等键一道防线" loading="lazy"><figcaption>两条恢复路径：左边是检查点恢复（加载最近有效快照 → 重放快照之后的事件 → 继续执行），右边是事件溯源重放（事件 1 … n → 重演控制流 → 注入已记录结果 → 继续执行），中间虚线标出重放与重试的边界，边界之外只剩幂等键一道防线</figcaption></figure>
+<p>同一件事有两种做法，取决于引擎把状态存在哪儿。</p>
+<p><strong>检查点恢复</strong>读最近一个有效快照，把快照之后的事件按序重放，状态回到崩溃前的那一步。快照之间的间隔越长，要重放的事件越多，恢复越慢。<strong>事件溯源重放</strong>不读快照，从第一个事件开始重演控制流；重演到某个 Activity 时，引擎把历史里已记录的结果注入进去，不再调用外部系统。重演的范围更大，但历史同时就是完整的执行记录，审计与回放读的是同一份数据。</p>
+<p>图中间那道虚线是两条路径共同的边界：一条走重放，一条走重试。恢复路径上混进重试，就意味着重新发起了一次执行，副作用可能再来一遍。虚线右侧挂着的红框是这条边界之外唯一能用的防线——非确定性副作用靠幂等键挡住，而幂等键必须由确定性输入派生；边界怎么划见 4.3，键怎么派生见 8.3。</p>
+
+<h2 id="sd-08-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</h2>
+
+<h3 id="sd-08-6-1-事件模型">6.1 事件模型</h3>
 
 <pre><code class="language-python">class ExecutionEvent(BaseModel):
     event_id: str
@@ -649,12 +658,12 @@ Event 7 → Event 8 → Failure</code></pre>
 </table>
 <p><code>sequence</code> 在同一个 run 内严格递增，恢复与重放都靠它定序。</p>
 
-<h3 id="sd-82-6-2-事件日志的六种用途">6.2 事件日志的六种用途</h3>
+<h3 id="sd-08-6-2-事件日志的六种用途">6.2 事件日志的六种用途</h3>
 
-<p>状态重建只是其中一种。事件日志同时支撑：完整执行历史、故障定位与审计、Agent 行为分析、任务回放、执行成本统计。</p>
+<p>状态重建只是其中一种。事件日志支撑六件事：状态重建、完整执行历史、故障定位与审计、Agent 行为分析、任务回放、执行成本统计。</p>
 <p>成本统计这一项常被忽略但很有用：把每个事件里的 token 用量、模型名、工具耗时累加起来，就能算出「这个 Job 花了多少钱」。成本按事件归因，比按请求归因准得多——一次请求里可能有三段执行，各段的成本天差地别。</p>
 
-<h3 id="sd-82-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</h3>
+<h3 id="sd-08-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</h3>
 
 <table>
   <thead>
@@ -670,7 +679,7 @@ Event 7 → Event 8 → Failure</code></pre>
 <p>两者不能互相替代。拿日志系统当执行状态的唯一来源，遇到日志采样、日志过期、日志丢失时，任务就恢复不回来了；拿事件存储当监控系统，则会被里面那些「每一步都记一笔」的噪音淹掉。</p>
 <p>工程上常见的错误是只建了其中一套，然后指望它干两件事。可靠的做法是分开建：事件存储保证不丢，监控系统保证够用。</p>
 
-<h3 id="sd-82-6-4-事务性发件箱">6.4 事务性发件箱</h3>
+<h3 id="sd-08-6-4-事务性发件箱">6.4 事务性发件箱</h3>
 
 <p>有一个经典问题：</p>
 <pre><code class="language-text">数据库更新成功  →  消息发送失败  →  任务无法继续执行</code></pre>
@@ -686,9 +695,9 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
 <p>事件与状态在同一个事务里落库，不会出现「状态变了但事件丢了」。发件箱由独立的投递器扫描，把未投递的事件发到消息队列，投递成功后标记。</p>
 <p>代价是投递可能重复——事务提交了但投递器还没来得及标记就崩了，重启后会再发一次。所以消息消费者必须幂等，这不是可选项。</p>
 
-<h2 id="sd-82-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</h2>
+<h2 id="sd-08-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</h2>
 
-<h3 id="sd-82-7-1-恢复链路">7.1 恢复链路</h3>
+<h3 id="sd-08-7-1-恢复链路">7.1 恢复链路</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-durable-recovery.svg" alt="Worker 故障后的接管链路：租约失效、重新调度、检查点恢复与围栏校验" loading="lazy"><figcaption>Worker 故障后的接管链路：租约失效、重新调度、检查点恢复与围栏校验</figcaption></figure>
 <p>七步：</p>
@@ -703,7 +712,7 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
 </ol>
 <p>第五步是唯一的触发点。调度器不靠「Worker 挂了」这个事件——它根本收不到——而靠租约到期这个事实。</p>
 
-<h3 id="sd-82-7-2-心跳与租约">7.2 心跳与租约</h3>
+<h3 id="sd-08-7-2-心跳与租约">7.2 心跳与租约</h3>
 
 <pre><code class="language-python">async def heartbeat(task_id, worker_id, token):
     while True:
@@ -730,7 +739,7 @@ Outbox Dispatcher  →  Message Queue  →  Worker</code></pre>
 <p>心跳续约和 Activity 执行要独立推进。90 秒的租约可以覆盖一个运行 300 秒的 Activity，只要它每次到期前续约成功。一旦租约已经过期，续约必须失败；Worker 停止后续操作，并尽力取消正在执行的调用。恢复扫描和重新入队也应各自监控积压。</p>
 <p>按这组配置，最后一次成功续约后到扫描发现失效约为 90 至 100 秒，另计扫描排队、接管事务和重新调度的实际延迟。</p>
 
-<h3 id="sd-82-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</h3>
+<h3 id="sd-08-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</h3>
 
 <p>只看心跳会漏掉一种情况：网络分区。</p>
 <pre><code class="language-text">1. Worker A 与调度中心断开连接
@@ -759,14 +768,14 @@ WHERE id = :task_id
 <p>Worker B 接管后令牌变成 102，A 手里的 101 再也提交不上去——它的更新会命中零行，被静默丢弃。</p>
 <p>围栏令牌比「检查 worker_id 还是不是我」更可靠。Worker A 拿着自己的 worker_id 去提交，数据库一看 worker_id 没变，照样放行；令牌则是每次接管都会变的。</p>
 
-<h3 id="sd-82-7-4-重复执行窗口">7.4 重复执行窗口</h3>
+<h3 id="sd-08-7-4-重复执行窗口">7.4 重复执行窗口</h3>
 
 <p>围栏令牌只能挡住<strong>状态提交</strong>，挡不住<strong>已经发出的外部操作</strong>。</p>
 <p>Worker A 已经发出创建工单的请求，租约到期前工单可能已经创建。Worker B 即使用更新的围栏令牌提交，下游也可能再创建一张。下游支持围栏时，可以用它拒绝过期所有者的写入；对同一逻辑操作去重，还需要下游接受稳定的业务幂等键，或有能确认结果的业务协议。</p>
 
-<h2 id="sd-82-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</h2>
+<h2 id="sd-08-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</h2>
 
-<h3 id="sd-82-8-1-退避与抖动">8.1 退避与抖动</h3>
+<h3 id="sd-08-8-1-退避与抖动">8.1 退避与抖动</h3>
 
 <pre><code class="language-python">class RetryPolicy(BaseModel):
     max_attempts: int = 5
@@ -791,10 +800,10 @@ T_n = Uniform(0, T_cap(n))</code></pre>
 </table>
 <p><code>max_attempts = 5</code> 包含首次执行，因此最多四次重试。</p>
 <p>上表给出全抖动的取值上界。实际等待在零与上界之间抽样，避免这样一个场景：下游服务刚恢复，上百个任务同时在第 4 次重试，退避值全是 8 秒，于是这批请求在同一秒涌过去，把刚恢复的下游再次打挂，然后进入下一轮循环。</p>
-<p>定下一次执行时间时还要检查剩余重试窗口和任务截止时间。调度器负责保存并执行该时点，见分布式调度篇第九章。</p>
+<p>定下一次执行时间时还要检查剩余重试窗口和任务截止时间：退避时刻不能落在重试窗口之外，也不能晚于任务截止时间。这个时点由调度器保存并负责到点执行——延迟队列具体怎么落地本篇不展开，只要求这一层把时点交给一个可靠的计时器：计时器的状态不能只放在某个进程的内存里，进程重启之后，到点的任务仍然要被重新入队。</p>
 <p>另外要注意 <code>non_retryable_errors</code>：参数校验失败、权限不足、业务规则冲突这三类重试一万次也是同样的结果，必须显式列出来不进重试队列。清单漏了一条，任务就会安静地耗尽所有重试次数才失败。</p>
 
-<h3 id="sd-82-8-2-错误分类">8.2 错误分类</h3>
+<h3 id="sd-08-8-2-错误分类">8.2 错误分类</h3>
 
 <table>
   <thead>
@@ -813,7 +822,7 @@ T_n = Uniform(0, T_cap(n))</code></pre>
 </table>
 <p>这张表和退避策略是两件事：表决定<strong>能不能重试</strong>，策略决定<strong>隔多久重试</strong>。把两者混在一个配置里，最常见的后果是把「参数错了」也配成退避重试，于是任务安静地失败五次，而错误原因一直没人看。</p>
 
-<h3 id="sd-82-8-3-幂等键与执行记录">8.3 幂等键与执行记录</h3>
+<h3 id="sd-08-8-3-幂等键与执行记录">8.3 幂等键与执行记录</h3>
 
 <p>Agent 最容易出问题的动作是带副作用的调用：</p>
 <pre><code class="language-text">Agent 创建工单  →  外部系统创建成功  →  Worker 尚未保存结果时宕机
@@ -821,6 +830,7 @@ T_n = Uniform(0, T_cap(n))</code></pre>
 <p>解法是给每个逻辑操作一个稳定的幂等键：</p>
 <pre><code class="language-python">idempotency_key = f"{workflow_run_id}:{activity_id}:{operation_id}"</code></pre>
 <p>三个部分分别对应：哪一次运行、哪个 Activity、Activity 里的第几个逻辑操作。同一个逻辑操作的所有重试必须用同一个键——重试时如果重新生成键，幂等就失效了。</p>
+<p>这三个部分都得是确定性输入。<code>workflow_run_id</code> 与 <code>activity_id</code> 来自状态，天然确定；<code>operation_id</code> 必须是 Activity 内部按固定顺序数出来的序号，不能用随机数或当前时间。重放一次会重新走一遍同样的控制流，只有序号是确定的，重建出来的键才和当初那次一样；键一变，下游就认不出这是同一件事，幂等与围栏两道防线一起失效。</p>
 <p>执行记录表：</p>
 <pre><code class="language-sql">CREATE TABLE activity_executions (
     id BIGSERIAL PRIMARY KEY,
@@ -829,9 +839,9 @@ T_n = Uniform(0, T_cap(n))</code></pre>
     result JSONB,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );</code></pre>
-<p>执行流程是三步：拿到幂等键先查执行记录；已 SUCCEEDED 就直接返回已有结果，RUNNING 或 UNKNOWN 先按 8.5 的办法核对下游；确认为未执行才执行，但执行记录要先以 RUNNING 落库再调外部调用，落 SUCCEEDED 后再回传结果。唯一约束在这里兜底——两个 Worker 同时插入同一条记录时，其中一个会被数据库拒绝，它拿到的正是「已经有人在做这件事」的信号，不需要再发一次请求。</p>
+<p>执行流程是三步：拿到幂等键先查执行记录；已 COMPLETED 就直接返回已有结果，RUNNING 或 UNKNOWN 先按 8.5 的办法核对下游；确认为未执行才执行，但执行记录要先以 RUNNING 落库再调外部调用，落 COMPLETED 后再回传结果。唯一约束在这里兜底——两个 Worker 同时插入同一条记录时，其中一个会被数据库拒绝，它拿到的正是「已经有人在做这件事」的信号，不需要再发一次请求。</p>
 
-<h3 id="sd-82-8-4-三种执行语义">8.4 三种执行语义</h3>
+<h3 id="sd-08-8-4-三种执行语义">8.4 三种执行语义</h3>
 
 <table>
   <thead>
@@ -847,7 +857,7 @@ T_n = Uniform(0, T_cap(n))</code></pre>
 <p><strong>At-least-once 调度 + 幂等执行 + 结果核对</strong>，在业务层面实现「有效的一次」。</p>
 <p>调度层不去追求不重复——网络分区时没人能保证不重复，也不该为此阻塞交付。重复交给执行层的幂等键消化，不确定交给结果核对消化。</p>
 
-<h3 id="sd-82-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</h3>
+<h3 id="sd-08-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</h3>
 
 <p>最难处理的是这一种：外部系统<strong>已经成功</strong>，但本地没收到响应。</p>
 <pre><code class="language-text">调用外部系统  →  外部系统执行成功  →  响应在网络上丢了
@@ -860,12 +870,12 @@ T_n = Uniform(0, T_cap(n))</code></pre>
 查得到  → 补写本地结果，标记成功
 确认未执行 → 按当前权限与预算重试
 暂时查不到 → 保持 UNKNOWN，按期限继续核对</code></pre>
-<p>所以执行记录的状态不能只有「成功/失败」，至少要有 RUNNING、UNKNOWN、SUCCEEDED、FAILED 四种。UNKNOWN 是唯一一个「需要额外动作才能定性」的状态。</p>
+<p>所以执行记录的状态不能只有「成功/失败」，至少要有 RUNNING、UNKNOWN、COMPLETED、FAILED 四种。UNKNOWN 是唯一一个「需要额外动作才能定性」的状态。</p>
 <p>创建工单时可以带上可查询的外部单号。下游若支持稳定幂等键，在其去重有效期内可重发同一个键。查询存在延迟或下游两种能力都缺失时，保留 UNKNOWN 并按策略转人工；查询暂时为空无法证明请求未执行。</p>
 
-<h2 id="sd-82-9-九-人工审批与长等待">九、人工审批与长等待</h2>
+<h2 id="sd-08-9-九-人工审批与长等待">九、人工审批与长等待</h2>
 
-<h3 id="sd-82-9-1-等待的八步">9.1 等待的八步</h3>
+<h3 id="sd-08-9-1-等待的八步">9.1 等待的八步</h3>
 
 <pre><code class="language-text">Agent 生成执行计划
   → 识别需要人工确认的操作
@@ -877,7 +887,7 @@ T_n = Uniform(0, T_cap(n))</code></pre>
   → 恢复任务继续执行</code></pre>
 <p>第五步是关键。等待期间如果继续占着 Worker，一个等待审批的任务就把一个执行槽位占住了。几十个任务排队等审批，可以把整个执行池占满，而它们一个字节的数据都没在算。</p>
 
-<h3 id="sd-82-9-2-审批模型">9.2 审批模型</h3>
+<h3 id="sd-08-9-2-审批模型">9.2 审批模型</h3>
 
 <pre><code class="language-python">class ApprovalRequest(BaseModel):
     approval_id: str
@@ -895,7 +905,7 @@ T_n = Uniform(0, T_cap(n))</code></pre>
     created_at: datetime</code></pre>
 <p><code>action_payload</code> 要存<strong>完整</strong>的待执行动作与参数，不能只存一个描述。审批人看到的是参数，批的是参数，执行时也必须执行同一份参数——中途被人改过参数再执行，审批就名存实亡。稳妥做法是把参数算一个哈希写进审批单，执行前先比对哈希。</p>
 
-<h3 id="sd-82-9-3-挂起与唤醒">9.3 挂起与唤醒</h3>
+<h3 id="sd-08-9-3-挂起与唤醒">9.3 挂起与唤醒</h3>
 
 <pre><code class="language-python">async def wait_for_approval(state):
     approval = await approval_service.create(
@@ -919,7 +929,7 @@ async def on_approval_received(event):
     )</code></pre>
 <p>唤醒靠事件，不靠轮询。轮询意味着每个挂起的任务都要定时去问一遍审批状态，任务一多，轮询本身的负载就不可忽略了。</p>
 
-<h3 id="sd-82-9-4-审批事件的四道校验">9.4 审批事件的四道校验</h3>
+<h3 id="sd-08-9-4-审批事件的四道校验">9.4 审批事件的四道校验</h3>
 
 <p>审批事件是从外部来的，不能想当然地信：</p>
 <ul>
@@ -930,9 +940,9 @@ async def on_approval_received(event):
 </ul>
 <p>最后一条最容易被漏。攻击者拿到一个合法的审批事件，替换成另一个动作再投进来，任务就会执行没被审过的操作。审批是整条链路上唯一由人参与的环节，它一旦可篡改，整条链路的可信度就没了。</p>
 
-<h2 id="sd-82-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</h2>
+<h2 id="sd-08-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</h2>
 
-<h3 id="sd-82-10-1-七级超时">10.1 七级超时</h3>
+<h3 id="sd-08-10-1-七级超时">10.1 七级超时</h3>
 
 <table>
   <thead>
@@ -959,7 +969,7 @@ async def on_approval_received(event):
 <p>工作流截止时间约束全程，任务、审批和重试窗口按各自的起算点计时，单次调用使用自身上限与上层剩余时间的较小值。串行阶段用时间之和估算，包含并行分支时看关键路径。心跳超时用于判定执行权是否到期，独立于业务阶段超时。</p>
 <p>必须审批的操作在审批到期后保持未授权，可以终止该步骤或转人工工单。只有策略事先明确允许的低风险分支才能自动继续。</p>
 
-<h3 id="sd-82-10-2-取消传播">10.2 取消传播</h3>
+<h3 id="sd-08-10-2-取消传播">10.2 取消传播</h3>
 
 <p>父任务取消后，取消信号要向下传播：</p>
 <pre><code class="language-text">Parent Workflow  ── 取消请求 ──→  子任务 A / 子任务 B / 子任务 C
@@ -967,7 +977,7 @@ async def on_approval_received(event):
                                  资源释放与状态收敛</code></pre>
 <p>父任务先记录取消请求并禁止新动作。子任务在安全点停止并报告终态；超过取消宽限期的执行须撤销提交权，并登记待清理资源或未知外部结果。父任务在平台侧收敛后转 CANCELLED，待对账和补偿事项仍可独立追踪。</p>
 
-<h3 id="sd-82-10-3-三种取消">10.3 三种取消</h3>
+<h3 id="sd-08-10-3-三种取消">10.3 三种取消</h3>
 
 <table>
   <thead>
@@ -982,7 +992,7 @@ async def on_approval_received(event):
 <p>强制取消用起来最直接，但它会在任意位置掐断——如果这时候正在写文件或正在调用外部系统，就留下半个状态。沙箱里跑的是模型生成的代码，强制杀进程是常规操作；跑的是业务逻辑时，就得用协作式取消。</p>
 <p>无论哪种取消，<strong>已经发生的外部操作不会自动撤销</strong>。取消一个创建过工单的任务，工单还在。这正是补偿机制要解决的。</p>
 
-<h3 id="sd-82-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</h3>
+<h3 id="sd-08-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</h3>
 
 <table>
   <thead>
@@ -992,17 +1002,17 @@ async def on_approval_received(event):
       <tr><td>agent.task.high</td><td>高优先级业务任务</td></tr>
       <tr><td>agent.task.normal</td><td>普通任务</td></tr>
       <tr><td>agent.task.background</td><td>后台与可延迟任务</td></tr>
-      <tr><td>agent.activity.llm</td><td>模型调用</td></tr>
-      <tr><td>agent.activity.tool</td><td>工具调用</td></tr>
-      <tr><td>agent.activity.compute</td><td>计算任务</td></tr>
-      <tr><td>agent.activity.sandbox</td><td>沙箱任务</td></tr>
+      <tr><td>agent.task.model</td><td>模型调用</td></tr>
+      <tr><td>agent.task.tool</td><td>工具调用</td></tr>
+      <tr><td>agent.task.compute</td><td>计算任务</td></tr>
+      <tr><td>agent.task.sandbox</td><td>沙箱任务</td></tr>
       <tr><td>agent.task.retry</td><td>重试任务</td></tr>
       <tr><td>agent.task.dead-letter</td><td>死信</td></tr>
   </tbody>
 </table>
 <p>不同类型用独立的 Worker Pool。理由很实际：一个跑数据分析的计算任务可能占住核十分钟，如果它和模型调用共用一个池，这一池里的模型调用就全在排队。反过来，用九个池意味着资源利用不均——某类任务空闲时另一类在排队。池的数量与容量要按各类的实际流量配，不是按类型数配。</p>
 
-<h3 id="sd-82-10-5-优先级与老化">10.5 优先级与老化</h3>
+<h3 id="sd-08-10-5-优先级与老化">10.5 优先级与老化</h3>
 
 <pre><code class="language-python">class TaskPriority(IntEnum):
     CRITICAL = 100
@@ -1013,7 +1023,7 @@ async def on_approval_received(event):
 <p>纯优先级调度有个副作用：低优先级的任务可能一直排不上，尤其在高优先级任务源源不断的时候。所以要加<strong>老化</strong>——任务在队列里每等一分钟，有效优先级加一，等待足够久之后，它会自己升到能插队的级别。</p>
 <p>老化参数决定了两件事：低优先级任务最多等多久，以及高优先级任务的插队特权有多强。两者是对冲的，老化太快等于没有优先级。</p>
 
-<h3 id="sd-82-10-6-背压">10.6 背压</h3>
+<h3 id="sd-08-10-6-背压">10.6 背压</h3>
 
 <p>当下游处理不过来时，不该无限地创建任务：</p>
 <pre><code class="language-text">生产速度 &gt; 消费速度
@@ -1029,7 +1039,7 @@ async def on_approval_received(event):
 <p>这七种作用点不同：令牌桶与信号量限制速率，队列容量上限限制积压深度，准入控制在入口就拒绝，熔断在下游已经不可用时快速失败，负载丢弃在系统过载时牺牲一部分请求保主体。</p>
 <p>背压要落在<strong>入口</strong>而不是出口。等到队列积压到内存爆掉再处理，丢掉的就不只是流量了，还有已经排队的执行状态。</p>
 
-<h3 id="sd-82-10-7-并发的八个维度">10.7 并发的八个维度</h3>
+<h3 id="sd-08-10-7-并发的八个维度">10.7 并发的八个维度</h3>
 
 <table>
   <thead>
@@ -1059,7 +1069,7 @@ async def on_approval_received(event):
     compute_slots: int = 500</code></pre>
 <p>租户这一维最容易被漏。少了它，一个租户的批量任务能吃光全局配额，其他租户全部排队。多租户产品的第一道公平性保障就是租户并发上限。</p>
 
-<h3 id="sd-82-10-8-saga-补偿">10.8 Saga 补偿</h3>
+<h3 id="sd-08-10-8-saga-补偿">10.8 Saga 补偿</h3>
 
 <p>Agent 跨多个业务系统执行操作时，没有单个数据库事务能覆盖全部，只能用 Saga：</p>
 <pre><code class="language-text">T1: 创建业务工单
@@ -1088,14 +1098,15 @@ async def execute_saga(steps):
         for step, result in reversed(completed):
             await compensate(step, result)
         raise</code></pre>
+<p>什么时候该上 Saga，什么时候不该：同一个数据库里的多个写操作不要用 Saga，本地事务成本低得多，还有隔离性；操作跨多个系统、每一步都能给出对应的补偿动作，才轮到 Saga。Saga 的代价是只保证最终一致，不保证隔离性——中间状态对外可见，下游可能已经看到「工单已创建」，而补偿还没开始跑。</p>
 <p>三个容易漏的点：</p>
 <p><strong>补偿步骤本身也要持久化。</strong> 补偿失败时不能从头再补偿一遍——那可能撤掉不该撤的东西。补偿的进度同样要落库。</p>
 <p><strong>补偿要支持重试与幂等。</strong> 补偿是对外部系统的写操作，同样可能重复。</p>
 <p><strong>不可逆操作不能假设能回滚。</strong> 发出去的短信、已经扣的款、已经通知到人的工单。要么在设计阶段就把它们放到 Saga 的最后一步，要么为它们准备人工介入的口子，而不是假设所有操作都能回滚。</p>
 
-<h2 id="sd-82-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</h2>
+<h2 id="sd-08-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</h2>
 
-<h3 id="sd-82-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</h3>
+<h3 id="sd-08-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</h3>
 
 <table>
   <thead>
@@ -1112,7 +1123,7 @@ async def execute_saga(steps):
 <p>长任务里上下文会持续增长。几十万条日志的检索结果如果全塞进对话，下一次模型调用就超窗了；就算压进窗口，每次都要重新发送，费用也跟着涨。</p>
 <p>所以执行历史要完整保留，而模型上下文按当前步骤动态组装。前者是事实，后者是投喂。</p>
 
-<h3 id="sd-82-11-2-上下文快照与重建">11.2 上下文快照与重建</h3>
+<h3 id="sd-08-11-2-上下文快照与重建">11.2 上下文快照与重建</h3>
 
 <pre><code class="language-python">class ContextSnapshot(BaseModel):
     goal: str
@@ -1134,7 +1145,7 @@ Memory Service├─→ Context Rebuilder ─→ Agent Runtime
 Artifact Store┘</code></pre>
 <p>重建器做三件事：把状态恢复出来，按当前步骤筛选相关信息，按预算压缩。<code>completed_results</code> 存的是引用不是内容——真正要用的结果从产物存储里取。</p>
 
-<h3 id="sd-82-11-3-数据引用-数算分离">11.3 数据引用：数算分离</h3>
+<h3 id="sd-08-11-3-数据引用-数算分离">11.3 数据引用：数算分离</h3>
 
 <p>任务消息里不该塞大数据：</p>
 <pre><code class="language-json">{
@@ -1150,7 +1161,7 @@ Artifact Store┘</code></pre>
 <p>这么做换来七件事：Worker 无状态化、大数据量任务能跑、计算节点能弹性扩缩容、中间产物能复用、失败后能恢复、消息队列负载降下来、模型上下文成本降下来。</p>
 <p>最后一条常被忽略：几百万条日志如果进了上下文，光重发一次就是钱。走引用之后，模型只看到聚合后的结论。</p>
 
-<h3 id="sd-82-11-4-动态重规划">11.4 动态重规划</h3>
+<h3 id="sd-08-11-4-动态重规划">11.4 动态重规划</h3>
 
 <figure class="sd-figure"><img src="/images/system-design/agent-os-durable-replan.svg" alt="动态重规划：计划版本演进、已完成结果的复用与新增任务的重新校验" loading="lazy"><figcaption>动态重规划：计划版本演进、已完成结果的复用与新增任务的重新校验</figcaption></figure>
 <p>静态工作流是预先定义的 DAG，但 Agent 常常在执行中发现原计划不对——查完日志才知道该先看指标。这时要支持重新规划。</p>
@@ -1178,9 +1189,9 @@ Plan V2
 <p>第六条是安全边界。规划是模型生成的，模型可能提出一个原本没被授权的操作——比如去查一个更敏感的数据源。重新规划的产物要过一遍权限校验才能进调度队列，不能因为「是 Agent 自己提的」就放行。</p>
 <p>同理，不能让模型直接改底层任务状态。它提交的是一份新计划，由计划校验与状态机按规则处理。</p>
 
-<h2 id="sd-82-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</h2>
+<h2 id="sd-08-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</h2>
 
-<h3 id="sd-82-12-1-十五张表">12.1 十五张表</h3>
+<h3 id="sd-08-12-1-十五张表">12.1 十五张表</h3>
 
 <table>
   <thead>
@@ -1206,7 +1217,7 @@ Plan V2
 </table>
 <p><code>activity_executions</code> 与 <code>activity_attempts</code> 分开：前者是一个逻辑操作（幂等键在这张表上），后者是这个操作的第几次尝试。分开的意义是，幂等约束作用在逻辑操作上，重试记录作用在尝试上，两者的生命周期不同。</p>
 
-<h3 id="sd-82-12-2-接口">12.2 接口</h3>
+<h3 id="sd-08-12-2-接口">12.2 接口</h3>
 
 <table>
   <thead>
@@ -1252,7 +1263,7 @@ Plan V2
 }</code></pre>
 <p>进度不要用固定百分比。动态规划下总任务数会变——原来 5 个任务，重规划后变成 7 个，百分比会先到 100% 又掉回去。给完成的计数与当前步骤，比给一个会骗人的比例有用。</p>
 
-<h3 id="sd-82-12-3-指标与执行预算">12.3 指标与执行预算</h3>
+<h3 id="sd-08-12-3-指标与执行预算">12.3 指标与执行预算</h3>
 
 <table>
   <thead>
@@ -1271,10 +1282,11 @@ Plan V2
       <tr><td>队列深度</td><td>待执行任务数</td></tr>
       <tr><td>Token 消耗</td><td>每次执行的 token</td></tr>
       <tr><td>单任务成本</td><td>一次工作流的总花费</td></tr>
-      <tr><td>重复执行率</td><td>幂等命中与围栏拦截的比例</td></tr>
+      <tr><td>重复发生率</td><td>同一逻辑操作进入执行层两次以上的比例</td></tr>
+      <tr><td>防线拦截率</td><td>幂等命中与围栏拒绝的次数占重复尝试的比例</td></tr>
   </tbody>
 </table>
-<p>重复执行率是个容易被当成「好事」的指标——它低说明系统健康，高说明经常发生重复，需要查围栏与幂等是不是失效了。</p>
+<p>这两个指标要一起看。重复发生率高，说明抢占、故障接管或消息重投让同一个逻辑操作反复进入执行层，要查的是重复从哪来；防线拦截率低，说明防线没挡住——幂等键没生成对、围栏令牌没带上、下游不认键——重复就真的落到业务系统里了。拦截率高而重复发生率也高，副作用没有重复，但算力在空转。只看其中一个都会得出错的结论：只看拦截率，会把「防线在工作」当成「系统健康」；只看重复发生率，会把「防线在工作」当成「有 bug」。</p>
 <p>长任务不能无限制烧钱：</p>
 <pre><code class="language-python">class ExecutionBudget(BaseModel):
     max_duration_seconds: int
@@ -1286,7 +1298,7 @@ Plan V2
     max_subtasks: int</code></pre>
 <p>预算耗尽时的处置有五种：暂停任务、请求人工授权、降级模型、返回部分结果、终止任务。选哪种取决于任务性质——分析类任务返回部分结果往往比直接失败有用，写操作类任务则宁可停也不要降级执行。</p>
 
-<h3 id="sd-82-12-4-技术选型">12.4 技术选型</h3>
+<h3 id="sd-08-12-4-技术选型">12.4 技术选型</h3>
 
 <table>
   <thead>
@@ -1322,7 +1334,7 @@ Plan V2
 <p>常见组合是：<strong>Temporal 管外层业务任务生命周期，LangGraph 或自研运行时管内层 Agent 推理流程。</strong></p>
 <p>组合的最大风险是双重重试与双重调度——两层各有各的重试机制，一个失败在两层各重试三次，实际就是九次；两层各有各的定时器，任务会被调度两次。所以组合时必须明确两件事：状态归属哪一层、恢复边界划在哪一层。</p>
 
-<h3 id="sd-82-12-5-六个阶段">12.5 六个阶段</h3>
+<h3 id="sd-08-12-5-六个阶段">12.5 六个阶段</h3>
 
 <table>
   <thead>
@@ -1340,11 +1352,23 @@ Plan V2
 <p>Phase 1 和 Phase 2 之间有一道必须过的坎：状态落盘。状态存在 Worker 内存里的系统，加了检查点也白搭——检查点得从某个持久的地方读出来才有意义。</p>
 <p>Phase 4 里的三件事是一组：幂等、补偿、审批分别对付「重试重复」「失败留痕」「等待占资源」，缺一件都会在真实业务里出事。</p>
 
-<h2 id="sd-82-13-小结">小结</h2>
+<h2 id="sd-08-13-小结">小结</h2>
 
-<p>在设计评审中走一遍跨天审批场景。提交审批后释放 Worker，重启后能通过审批事件唤醒同一个 run，审批动作与持久化参数绑定。批准后如果创建工单的响应丢失，接管者先用业务键核对，补记已发生的结果。旧 Worker 恢复联网时，已过期的执行权无法覆盖当前状态。</p>
+<p>这一篇的主线是三句话：进程可以死，状态不能丢；重放不是重试；已经发出去的外部操作，事后查不清就是重复。</p>
+<p>拿跨天审批场景走一遍：提交审批后释放 Worker，重启后能通过审批事件唤醒同一个 run，审批动作与持久化参数绑定。批准后如果创建工单的响应丢失，接管者先用业务键核对，补记已发生的结果。旧 Worker 恢复联网时，已过期的执行权无法覆盖当前状态。</p>
+<p>设计评审时对着下面几条自查，任何一条答不上来，方案都还没落地：</p>
+<ul>
+<li>进程在任意一步被杀，重启后能不能接着跑？接得上的是检查点还是重放？</li>
+<li>重启之后，已经发出去的外部操作会被再做一遍吗？靠什么挡住——幂等键、下游围栏，还是两者都有？</li>
+<li>任务等审批、等子任务、等定时器时，有没有占着 Worker、线程、连接和沙箱？</li>
+<li>定时点存在哪儿？进程重启之后，那个时间点还会不会被人想起来？</li>
+<li>重试同一个逻辑操作时，用的还是原来那个幂等键吗？这个键能从确定性的输入重新算出来吗？</li>
+<li>围栏令牌有没有一路传到下游？它挡得住状态提交，挡不住已经发出的请求。</li>
+<li>超时、失败、取消是三件不同的事吗？任务被取消之后，已经创建的那张工单谁来撤销？</li>
+<li>追踪一次执行的花费，靠的是事件里记的用量，还是靠事后猜？</li>
+</ul>
 <p>这条链路把三种持久事实串在一起：检查点记录执行位置，事件历史记录状态如何推进，外部执行记录标明业务操作是否已有确定结果。分别保存它们，任务才有足够的信息在中断后继续做决定。</p>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-82-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</a><a class="reading-toc-link level-3" href="#sd-82-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-82-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-82-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-82-1-4-一次长任务的链路">1.4 一次长任务的链路</a><a class="reading-toc-link level-3" href="#sd-82-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-82-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</a><a class="reading-toc-link level-3" href="#sd-82-2-1-六个层级">2.1 六个层级</a><a class="reading-toc-link level-3" href="#sd-82-2-2-task-数据结构">2.2 Task 数据结构</a><a class="reading-toc-link level-3" href="#sd-82-2-3-不要越级调用">2.3 不要越级调用</a><a class="reading-toc-link level-2" href="#sd-82-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</a><a class="reading-toc-link level-3" href="#sd-82-3-1-十个状态">3.1 十个状态</a><a class="reading-toc-link level-3" href="#sd-82-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</a><a class="reading-toc-link level-3" href="#sd-82-3-3-转换表与原子性">3.3 转换表与原子性</a><a class="reading-toc-link level-3" href="#sd-82-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</a><a class="reading-toc-link level-2" href="#sd-82-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</a><a class="reading-toc-link level-3" href="#sd-82-4-1-两种模式">4.1 两种模式</a><a class="reading-toc-link level-3" href="#sd-82-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</a><a class="reading-toc-link level-3" href="#sd-82-4-3-确定性的边界">4.3 确定性的边界</a><a class="reading-toc-link level-2" href="#sd-82-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</a><a class="reading-toc-link level-3" href="#sd-82-5-1-为什么需要检查点">5.1 为什么需要检查点</a><a class="reading-toc-link level-3" href="#sd-82-5-2-检查点存什么">5.2 检查点存什么</a><a class="reading-toc-link level-3" href="#sd-82-5-3-什么时候写">5.3 什么时候写</a><a class="reading-toc-link level-3" href="#sd-82-5-4-四种检查点方案">5.4 四种检查点方案</a><a class="reading-toc-link level-3" href="#sd-82-5-5-恢复的五步">5.5 恢复的五步</a><a class="reading-toc-link level-2" href="#sd-82-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</a><a class="reading-toc-link level-3" href="#sd-82-6-1-事件模型">6.1 事件模型</a><a class="reading-toc-link level-3" href="#sd-82-6-2-事件日志的六种用途">6.2 事件日志的六种用途</a><a class="reading-toc-link level-3" href="#sd-82-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</a><a class="reading-toc-link level-3" href="#sd-82-6-4-事务性发件箱">6.4 事务性发件箱</a><a class="reading-toc-link level-2" href="#sd-82-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</a><a class="reading-toc-link level-3" href="#sd-82-7-1-恢复链路">7.1 恢复链路</a><a class="reading-toc-link level-3" href="#sd-82-7-2-心跳与租约">7.2 心跳与租约</a><a class="reading-toc-link level-3" href="#sd-82-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</a><a class="reading-toc-link level-3" href="#sd-82-7-4-重复执行窗口">7.4 重复执行窗口</a><a class="reading-toc-link level-2" href="#sd-82-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</a><a class="reading-toc-link level-3" href="#sd-82-8-1-退避与抖动">8.1 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-82-8-2-错误分类">8.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-82-8-3-幂等键与执行记录">8.3 幂等键与执行记录</a><a class="reading-toc-link level-3" href="#sd-82-8-4-三种执行语义">8.4 三种执行语义</a><a class="reading-toc-link level-3" href="#sd-82-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</a><a class="reading-toc-link level-2" href="#sd-82-9-九-人工审批与长等待">九、人工审批与长等待</a><a class="reading-toc-link level-3" href="#sd-82-9-1-等待的八步">9.1 等待的八步</a><a class="reading-toc-link level-3" href="#sd-82-9-2-审批模型">9.2 审批模型</a><a class="reading-toc-link level-3" href="#sd-82-9-3-挂起与唤醒">9.3 挂起与唤醒</a><a class="reading-toc-link level-3" href="#sd-82-9-4-审批事件的四道校验">9.4 审批事件的四道校验</a><a class="reading-toc-link level-2" href="#sd-82-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</a><a class="reading-toc-link level-3" href="#sd-82-10-1-七级超时">10.1 七级超时</a><a class="reading-toc-link level-3" href="#sd-82-10-2-取消传播">10.2 取消传播</a><a class="reading-toc-link level-3" href="#sd-82-10-3-三种取消">10.3 三种取消</a><a class="reading-toc-link level-3" href="#sd-82-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</a><a class="reading-toc-link level-3" href="#sd-82-10-5-优先级与老化">10.5 优先级与老化</a><a class="reading-toc-link level-3" href="#sd-82-10-6-背压">10.6 背压</a><a class="reading-toc-link level-3" href="#sd-82-10-7-并发的八个维度">10.7 并发的八个维度</a><a class="reading-toc-link level-3" href="#sd-82-10-8-saga-补偿">10.8 Saga 补偿</a><a class="reading-toc-link level-2" href="#sd-82-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</a><a class="reading-toc-link level-3" href="#sd-82-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</a><a class="reading-toc-link level-3" href="#sd-82-11-2-上下文快照与重建">11.2 上下文快照与重建</a><a class="reading-toc-link level-3" href="#sd-82-11-3-数据引用-数算分离">11.3 数据引用：数算分离</a><a class="reading-toc-link level-3" href="#sd-82-11-4-动态重规划">11.4 动态重规划</a><a class="reading-toc-link level-2" href="#sd-82-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</a><a class="reading-toc-link level-3" href="#sd-82-12-1-十五张表">12.1 十五张表</a><a class="reading-toc-link level-3" href="#sd-82-12-2-接口">12.2 接口</a><a class="reading-toc-link level-3" href="#sd-82-12-3-指标与执行预算">12.3 指标与执行预算</a><a class="reading-toc-link level-3" href="#sd-82-12-4-技术选型">12.4 技术选型</a><a class="reading-toc-link level-3" href="#sd-82-12-5-六个阶段">12.5 六个阶段</a><a class="reading-toc-link level-2" href="#sd-82-13-小结">小结</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#sd-08-1-一-长任务与持久化执行的全景">一、长任务与持久化执行的全景</a><a class="reading-toc-link level-3" href="#sd-08-1-1-它管什么-不管什么">1.1 它管什么，不管什么</a><a class="reading-toc-link level-3" href="#sd-08-1-2-十二项设计目标">1.2 十二项设计目标</a><a class="reading-toc-link level-3" href="#sd-08-1-3-分层结构">1.3 分层结构</a><a class="reading-toc-link level-3" href="#sd-08-1-4-一次长任务的链路">1.4 一次长任务的链路</a><a class="reading-toc-link level-3" href="#sd-08-1-5-五条原则">1.5 五条原则</a><a class="reading-toc-link level-2" href="#sd-08-2-二-任务模型-把一次调用拆成六层">二、任务模型：把一次调用拆成六层</a><a class="reading-toc-link level-3" href="#sd-08-2-1-六个层级">2.1 六个层级</a><a class="reading-toc-link level-3" href="#sd-08-2-2-task-数据结构">2.2 Task 数据结构</a><a class="reading-toc-link level-3" href="#sd-08-2-3-不要越级调用">2.3 不要越级调用</a><a class="reading-toc-link level-2" href="#sd-08-3-三-状态机-任务在十种状态之间走">三、状态机：任务在十种状态之间走</a><a class="reading-toc-link level-3" href="#sd-08-3-1-十个状态">3.1 十个状态</a><a class="reading-toc-link level-3" href="#sd-08-3-2-waiting-与-paused-与-retrying">3.2 WAITING 与 PAUSED 与 RETRYING</a><a class="reading-toc-link level-3" href="#sd-08-3-3-转换表与原子性">3.3 转换表与原子性</a><a class="reading-toc-link level-3" href="#sd-08-3-4-超时与重试耗尽是两种终态">3.4 超时与重试耗尽是两种终态</a><a class="reading-toc-link level-2" href="#sd-08-4-四-持久化执行引擎-执行不依赖进程">四、持久化执行引擎：执行不依赖进程</a><a class="reading-toc-link level-3" href="#sd-08-4-1-两种模式">4.1 两种模式</a><a class="reading-toc-link level-3" href="#sd-08-4-2-workflow-与-activity-分离">4.2 Workflow 与 Activity 分离</a><a class="reading-toc-link level-3" href="#sd-08-4-3-确定性的边界">4.3 确定性的边界</a><a class="reading-toc-link level-2" href="#sd-08-5-五-检查点-把执行位置钉进存储">五、检查点：把执行位置钉进存储</a><a class="reading-toc-link level-3" href="#sd-08-5-1-为什么需要检查点">5.1 为什么需要检查点</a><a class="reading-toc-link level-3" href="#sd-08-5-2-检查点存什么">5.2 检查点存什么</a><a class="reading-toc-link level-3" href="#sd-08-5-3-什么时候写">5.3 什么时候写</a><a class="reading-toc-link level-3" href="#sd-08-5-4-四种检查点方案">5.4 四种检查点方案</a><a class="reading-toc-link level-3" href="#sd-08-5-5-恢复的五步">5.5 恢复的五步</a><a class="reading-toc-link level-3" href="#sd-08-5-6-两条恢复路径">5.6 两条恢复路径</a><a class="reading-toc-link level-2" href="#sd-08-6-六-事件溯源-事件是执行事实的权威">六、事件溯源：事件是执行事实的权威</a><a class="reading-toc-link level-3" href="#sd-08-6-1-事件模型">6.1 事件模型</a><a class="reading-toc-link level-3" href="#sd-08-6-2-事件日志的六种用途">6.2 事件日志的六种用途</a><a class="reading-toc-link level-3" href="#sd-08-6-3-事件存储与可观测的边界">6.3 事件存储与可观测的边界</a><a class="reading-toc-link level-3" href="#sd-08-6-4-事务性发件箱">6.4 事务性发件箱</a><a class="reading-toc-link level-2" href="#sd-08-7-七-故障接管-worker-死了谁来接手">七、故障接管：Worker 死了谁来接手</a><a class="reading-toc-link level-3" href="#sd-08-7-1-恢复链路">7.1 恢复链路</a><a class="reading-toc-link level-3" href="#sd-08-7-2-心跳与租约">7.2 心跳与租约</a><a class="reading-toc-link level-3" href="#sd-08-7-3-网络分区与围栏令牌">7.3 网络分区与围栏令牌</a><a class="reading-toc-link level-3" href="#sd-08-7-4-重复执行窗口">7.4 重复执行窗口</a><a class="reading-toc-link level-2" href="#sd-08-8-八-重试与幂等-重试不能变成重复下单">八、重试与幂等：重试不能变成重复下单</a><a class="reading-toc-link level-3" href="#sd-08-8-1-退避与抖动">8.1 退避与抖动</a><a class="reading-toc-link level-3" href="#sd-08-8-2-错误分类">8.2 错误分类</a><a class="reading-toc-link level-3" href="#sd-08-8-3-幂等键与执行记录">8.3 幂等键与执行记录</a><a class="reading-toc-link level-3" href="#sd-08-8-4-三种执行语义">8.4 三种执行语义</a><a class="reading-toc-link level-3" href="#sd-08-8-5-结果核对-unknown-状态">8.5 结果核对：UNKNOWN 状态</a><a class="reading-toc-link level-2" href="#sd-08-9-九-人工审批与长等待">九、人工审批与长等待</a><a class="reading-toc-link level-3" href="#sd-08-9-1-等待的八步">9.1 等待的八步</a><a class="reading-toc-link level-3" href="#sd-08-9-2-审批模型">9.2 审批模型</a><a class="reading-toc-link level-3" href="#sd-08-9-3-挂起与唤醒">9.3 挂起与唤醒</a><a class="reading-toc-link level-3" href="#sd-08-9-4-审批事件的四道校验">9.4 审批事件的四道校验</a><a class="reading-toc-link level-2" href="#sd-08-10-十-运行时的约束-超时-取消-调度与背压">十、运行时的约束：超时、取消、调度与背压</a><a class="reading-toc-link level-3" href="#sd-08-10-1-七级超时">10.1 七级超时</a><a class="reading-toc-link level-3" href="#sd-08-10-2-取消传播">10.2 取消传播</a><a class="reading-toc-link level-3" href="#sd-08-10-3-三种取消">10.3 三种取消</a><a class="reading-toc-link level-3" href="#sd-08-10-4-队列划分与独立-worker-pool">10.4 队列划分与独立 Worker Pool</a><a class="reading-toc-link level-3" href="#sd-08-10-5-优先级与老化">10.5 优先级与老化</a><a class="reading-toc-link level-3" href="#sd-08-10-6-背压">10.6 背压</a><a class="reading-toc-link level-3" href="#sd-08-10-7-并发的八个维度">10.7 并发的八个维度</a><a class="reading-toc-link level-3" href="#sd-08-10-8-saga-补偿">10.8 Saga 补偿</a><a class="reading-toc-link level-2" href="#sd-08-11-十一-上下文-产物与动态规划">十一、上下文、产物与动态规划</a><a class="reading-toc-link level-3" href="#sd-08-11-1-执行状态与上下文分开">11.1 执行状态与上下文分开</a><a class="reading-toc-link level-3" href="#sd-08-11-2-上下文快照与重建">11.2 上下文快照与重建</a><a class="reading-toc-link level-3" href="#sd-08-11-3-数据引用-数算分离">11.3 数据引用：数算分离</a><a class="reading-toc-link level-3" href="#sd-08-11-4-动态重规划">11.4 动态重规划</a><a class="reading-toc-link level-2" href="#sd-08-12-十二-数据模型-接口-治理与选型">十二、数据模型、接口、治理与选型</a><a class="reading-toc-link level-3" href="#sd-08-12-1-十五张表">12.1 十五张表</a><a class="reading-toc-link level-3" href="#sd-08-12-2-接口">12.2 接口</a><a class="reading-toc-link level-3" href="#sd-08-12-3-指标与执行预算">12.3 指标与执行预算</a><a class="reading-toc-link level-3" href="#sd-08-12-4-技术选型">12.4 技术选型</a><a class="reading-toc-link level-3" href="#sd-08-12-5-六个阶段">12.5 六个阶段</a><a class="reading-toc-link level-2" href="#sd-08-13-小结">小结</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div><a href="/2026/12/30/agent-os-07-agent-sandbox/"><small>← 上一篇</small><span>沙箱运行时：执行隔离、配额与产物</span></a></div><div><a href="/2026/12/30/agent-os-09-agent-distributed-scheduler/"><small>下一篇 →</small><span>分布式调度：队列、资源匹配与故障接管</span></a></div><a class="article-series-return" href="/categories/agent-os/">返回 Agent OS 设计手记 ↗</a></nav>
   </article>

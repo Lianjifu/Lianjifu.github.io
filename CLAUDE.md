@@ -116,6 +116,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-figures.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/about/verify-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/system-design/verify-agent-os-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-portal-gate.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
@@ -130,6 +131,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `system-design/lint-source.cjs` | 输出「源稿体检：N 篇，格式、插图与独立成篇全部通过」；正文不得出现跨章节引用或同系列篇目链接；front matter 里 slug / section 与篇目表不一致只提醒 |
 | `system-design/check.cjs` | 输出「软件系统设计手记 53 篇、Agent OS 设计手记 33 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
+| `system-design/verify-agent-os-browser.js` | `pages` 16，`failures` 与 `errors` 均为空：Agent OS 设计手记 00–15 十六页的 SVG 插图全部加载，1440px 与 390px 无横向溢出 |
 | `system-design-practice/check.cjs` | 输出「25 篇，两类文体与独立成篇检查全部通过」：方法论与独立系统设计各守六段结构，图示、篇幅、锚点、目录与页面外壳完整，不允许跨篇引用或同系列篇目链接；图示不设固定数量 |
 | `system-design-practice/audit-prose.cjs` | AI 味、同篇重复、跨篇重复、段首同构全为 0 |
 | `system-design-practice/check-svg.cjs` | 输出「插图体检：N 张，文本都在画布与方框之内，全部通过」 |
@@ -186,3 +188,14 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/hub-platform-source-notes/`：「企智搭 · 管理中枢产品设计手记」的事实底稿——架构事实、「文档与代码不一致」清单与四个业务域的细节；事实以代码为准。
 - `docs/deepseek-harness-series.md`：「DeepSeek Harness 源码手记」二十三篇的篇目结构、交互台组件与生成流水线；另有[路线图](docs/deepseek-harness-roadmap.md)与[术语表](docs/deepseek-harness-glossary.md)。
 - `docs/observable-ops-series.md`：「智能系统运维产品设计手记」二十七篇的篇目结构、术语口径与生成流水线；写作规范见 [observable-ops-writing-spec.md](docs/observable-ops-writing-spec.md)，源稿在 `docs/observable-ops-source/`，插图清单在 `scripts/observable-ops/figs/`、生成的 SVG 在 `images/observable-ops/`，全系列插图一览见 [observable-ops-figures.md](docs/observable-ops-figures.md)。
+
+# Brain
+
+`brain/` 目录是一个 Obsidian vault —— 跨会话的持久记忆。
+
+- **先读。** 动手前先读与任务相关的 brain 文件。
+- **写。** 出现失误、纠正或值得记住的仓库知识时写回 brain。
+- **结构：** 一个主题一个文件。目录用 `[[wikilink]]` 索引 —— 不内联正文。
+- **维护：** 删除过时笔记与陈旧产物。
+
+配套技能位于 `.agents/skills/`：`brain`、`reflect`、`ruminate`、`meditate`、`plan`、`review`。会话启动时 `.claude/hooks/inject-brain.sh` 会注入 brain 索引，`brain/` 下的文件变动时 `auto-index-brain.sh` 自动重建 `brain/index.md`。

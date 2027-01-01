@@ -4,6 +4,7 @@
  * 用法：
  *   node scripts/system-design/lint-source.cjs          全部源稿
  *   node scripts/system-design/lint-source.cjs 41 42    只查这几篇（全站编号）
+ *   node scripts/system-design/lint-source.cjs agent-os-00   Agent OS 设计手记按显示号写键
  *
  * 查七件事：
  *   1. 源稿在，front matter 的 title 与篇目表一致，desc 不为空；slug / section / date 不一致只提醒

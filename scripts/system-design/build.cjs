@@ -4,9 +4,10 @@
  * 用法：
  *   node scripts/system-design/build.cjs          两个专题的全部文章
  *   node scripts/system-design/build.cjs 12       只生成第 12 篇
+ *   node scripts/system-design/build.cjs agent-os-00   只生成 Agent OS 设计手记的第 00 篇
  *
  * 输入：
- *   docs/system-design-source/<NN>-<slug>.md   源稿
+ *   docs/system-design-source/<NN>-<slug>.md   源稿（Agent OS 设计手记是 agent-os-<NN>-<slug>.md）
  *   scripts/system-design/series.cjs            篇号 ↔ 标题 ↔ URL ↔ 日期
  *
  * 输出：
@@ -263,7 +264,7 @@ targets.forEach((chapter) => {
     if (!fs.existsSync(srcFile)) throw new Error('缺源稿：' + path.relative(ROOT, srcFile));
     const { meta, body: text } = parseFrontMatter(fs.readFileSync(srcFile, 'utf8'));
     const src = parseSource(text);
-    const { body, toc } = buildBody(src, chapter.no);
+    const { body, toc } = buildBody(src, chapter.anchor);
     const i = series.CHAPTERS.findIndex((c) => c.no === chapter.no);
     const prevChapter = series.CHAPTERS[i - 1];
     const nextChapter = series.CHAPTERS[i + 1];

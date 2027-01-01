@@ -31,7 +31,7 @@ Agent OS 里的四个部件分工要划干净。划不干净的典型症状是�
 
 ### 1.2 分层结构
 
-![任务执行层的分层：接入层、执行运行时层、运行时设施层、执行对象层四段结构，以及横切全层的治理与可观测](figs/agent-os-execution-layers.svg)
+![任务执行层的分层：接入层、运行时层、设施层与执行对象层四段结构](figs/agent-os-execution-layers.svg)
 
 自上而下四段。接入层是 Agent Gateway 与 Reasoning Engine，它们把一次请求变成一个任务，把决策变成执行计划。
 
@@ -39,15 +39,15 @@ Agent OS 里的四个部件分工要划干净。划不干净的典型症状是�
 
 运行时设施层是底下那一段基础设施：任务队列、状态存储、事件总线。再往下是被执行的对象：工具框架、子 Agent、沙箱、外部服务。
 
-右边那条竖带是治理与可观测，横切所有层：任务配额、租户隔离、执行审计、链路追踪。
+右边那条竖带是治理与可观测，横切所有层：任务配额、租户隔离、执行审计、幂等与去重、链路追踪与各项指标，图上列的是这一带的全部条目。
 
 ### 1.3 一次任务执行的完整链路
 
-![任务从接入到收口的九步链路，以及失败重试与取消信号两条旁路](figs/agent-os-execution-pipeline.svg)
+![任务从接入到收口的九步链路，以及失败与取消两条旁路](figs/agent-os-execution-pipeline.svg)
 
 链路是九步：接入鉴权、创建任务、入队、调度分配、装载执行计划、节点执行、状态与检查点落库、回传结果、汇总收口。
 
-每一步都有各自的失败形态，链路图上画了两条旁路。一条是失败旁路：节点执行失败先分类，可重试的进重试队列，超过上限进死信队列。另一条是取消旁路：取消信号从任务管理一路传到正在执行的 Worker，Worker 终止当前动作后释放资源再落状态。
+每一步都有各自的失败形态，链路图上画了两条旁路。一条是失败旁路：节点执行失败先分类，可重试的进重试队列，重试耗尽后进死信队列。另一条是取消旁路：取消信号从任务管理一路传到正在执行的 Worker，Worker 终止当前动作后释放资源再落状态。
 
 ### 1.4 这一层要解决的六类麻烦
 
@@ -69,25 +69,30 @@ Agent OS 里的四个部件分工要划干净。划不干净的典型症状是�
 
 任务状态是这一层最基础的东西。状态没有定义清楚，后面的排队、恢复、重试全是补丁。
 
+先说清视角：下面这套状态名是任务执行层看到的任务状态。同一次请求在网关层是一次接入，在推理层是一串推理动作，落到这一层才被折成一个任务，状态记在这个任务上。节点级另有自己的一套取值，4.3 会单独讲，两套不要混用。
+
 | 状态 | 含义 | 能否再迁移 |
 | --- | --- | --- |
-| PENDING | 已创建，还没进队列 | 能 |
+| CREATED | 已创建，还没进队列 | 能 |
 | QUEUED | 进了待执行队列，等 Worker | 能 |
 | RUNNING | 正在执行 | 能 |
+| WAITING | 任务本身没问题，在等外部事件或人工审批，Worker 已释放 | 能 |
 | PAUSED | 已暂停，等恢复 | 能 |
-| RETRY_WAIT | 等重试 | 能 |
+| RETRYING | 刚失败过，等退避时间到了重排 | 能 |
 | COMPLETED | 执行成功 | 终态 |
 | FAILED | 执行失败 | 终态 |
 | CANCELLED | 执行权已撤销，平台侧取消完成。外部操作的结果另行记录 | 终态 |
 | TIMED_OUT | 超过任务截止时间 | 终态 |
 
+WAITING、PAUSED、RETRYING 都停在执行链上，但唤醒来源完全不同，恢复逻辑不能互换。WAITING 由外部事件唤醒：等审批结果、等子任务完成、等定时器到期，条件命中并通过校验，任务才能回到队列，它的允许去向只有 QUEUED、CANCELLED、TIMED_OUT 三条。PAUSED 由人唤醒：有人按下暂停，就得有人显式发起恢复，平台不自己把它拉起来。RETRYING 由退避计时器唤醒：退避时间到了自动重排，不需要人参与。把这三个状态并成一个，任务卡在哪一步就说不清，恢复路径也只能写成一大坨分支。
+
 PAUSED 要和 CANCELLED 分开。把暂停做成取消的别名，暂停就变成了不可恢复；两者混在一起，「等人工确认」这类场景就没法实现。
 
 TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行器报的，两者的排查路径不一样：超时先看超时预算配得合不合适，失败先看错误栈。
 
-![任务状态机：五个非终态、四个终态，主链路与两条回边](figs/agent-os-execution-state.svg)
+![任务状态机：六个非终态、四个终态，主链路与三条回边](figs/agent-os-execution-state.svg)
 
-图里中间一列是主链路：创建、入队、执行；终态挂在执行的两侧。重试与暂停是两条回边——重试回到队列，暂停恢复后的示意终点是执行中，按 2.3 的转换表，恢复指令先将任务重新入队，再领取执行权。图上的取消和超时分支以执行中为例，其他允许的起点见转换表。
+这张图是主链路示意，只画主干和三条回边，完整的允许迁移见下一节的转换表。图里中间一列是主链路：创建、入队、执行；非终态里的 WAITING、PAUSED 与 RETRYING 分列两侧，四个终态挂在下方与右侧。三条回边都回到队列：等待条件命中后重新入队，重试等退避时间到重新入队，暂停等人工，恢复指令同样先把任务放回队列再领执行权。图上的取消与超时分支只画了从执行中发起的那一条，从 CREATED、QUEUED、WAITING、PAUSED、RETRYING 发起取消与超时同样合法，允许起点见转换表。
 
 ### 2.2 Task 与 Execution 的双层模型
 
@@ -98,7 +103,9 @@ TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行
 | 层 | 记录什么 | 生命周期 |
 | --- | --- | --- |
 | Task | 任务身份、输入、最终状态、结果引用 | 一个任务一条 |
-| Execution | 某一次逻辑执行：节点、幂等键、执行器、Worker、开始结束时间、错误 | 一个逻辑节点实例一条，迭代或扇出可产生多个实例，每次重试追加尝试记录 |
+| Execution | 一个工作项实例的当前结论：节点实例、幂等键、执行器、状态、结果引用 | 一个工作项实例一条，重试沿用同一条 |
+
+两层的基数链要说死，否则建模时一定会混：**一个 Task 对应一份执行计划（Workflow），一份计划拆出若干工作项（节点实例），每个工作项实例对应一条 Execution 记录**。迭代与扇出会让工作项实例数多于计划里的节点数；重试不新增 Execution，只在它下面追加尝试记录。
 
 ```json
 {
@@ -115,9 +122,21 @@ TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行
   "execution_id": "exec_004",
   "task_id": "task_001",
   "node_id": "node_2",
-  "idempotency_key": "tenantA_task001_node2_wf3",
+  "idempotency_key": "tenantA_task001_node2_op1",
   "status": "FAILED",
+  "result_ref": null
+}
+```
+
+Worker、开始结束时间、错误这类字段属于尝试而不是工作项实例，它们落在尝试表上：
+
+```json
+{
+  "attempt_id": "att_007",
+  "execution_id": "exec_004",
+  "attempt": 1,
   "worker_id": "worker-7",
+  "status": "FAILED",
   "started_at": "2026-12-30T10:02:11Z",
   "finished_at": "2026-12-30T10:03:02Z",
   "error": { "type": "TimeoutError", "message": "日志查询超过 60 秒" }
@@ -126,7 +145,9 @@ TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行
 
 分开之后有三个好处：任务的最终状态和过程细节互不干扰；重试次数、每次的 Worker 与耗时可以直接聚合出来；「这个任务慢，是因为试了三次」这类问题一眼能看出来。
 
-一次逻辑执行对应一条 Execution 记录，重试在它上面追加 `attempt=2`、`attempt=3` 的尝试记录，不新建 Execution——这正是幂等键能跨尝试保持稳定的前提。
+一个工作项实例对应一条 Execution 记录，重试在它下面追加 `attempt=2`、`attempt=3` 的尝试记录，不新建 Execution——这正是幂等键能跨尝试保持稳定的前提。
+
+这里的 Execution 是「工作项实例的执行结论」，与 5.1 里那类 Workflow Executor 不是一回事：后者是一种执行器类型，负责跑子工作流；前者是一条数据库记录。两处同名的概念不要在代码里共用字段名。
 
 ### 2.3 状态迁移的约束
 
@@ -134,12 +155,13 @@ TIMED_OUT 也别并进 FAILED。超时是外部时钟判定的，失败是执行
 
 ```python
 ALLOWED = {
-    "PENDING": {"QUEUED", "CANCELLED", "TIMED_OUT"},
+    "CREATED": {"QUEUED", "CANCELLED", "TIMED_OUT"},
     "QUEUED": {"RUNNING", "CANCELLED", "TIMED_OUT"},
-    "RUNNING": {"COMPLETED", "FAILED", "PAUSED", "RETRY_WAIT",
+    "RUNNING": {"COMPLETED", "FAILED", "WAITING", "PAUSED", "RETRYING",
                 "CANCELLED", "TIMED_OUT"},
+    "WAITING": {"QUEUED", "CANCELLED", "TIMED_OUT"},
     "PAUSED": {"QUEUED", "CANCELLED", "TIMED_OUT"},
-    "RETRY_WAIT": {"QUEUED", "FAILED", "TIMED_OUT", "CANCELLED"},
+    "RETRYING": {"QUEUED", "FAILED", "TIMED_OUT", "CANCELLED"},
 }
 
 async def transition(task_id: str, target: str, expected_version: int):
@@ -157,6 +179,14 @@ async def transition(task_id: str, target: str, expected_version: int):
 状态校验和写回处在同一个事务中。行锁可串行化读改写，版本条件可拒绝依据旧状态发出的命令。Worker 命令还要在同一事务里校验租约持有者、围栏令牌和到期时间，否则失去执行权的 Worker 仍可能提交结果。需要一起发布的状态事件和结果引用也应随事务提交。
 
 这张表约束任务级状态。工作流根据必需节点是否完成、失败是否允许跳过等规则决定任务终态。取消和超时从所有非终态发起，节点执行权的撤销与资源回收由执行器完成，具体见 7.2。
+
+状态所有权也是单一的：**任务状态归任务引擎改，执行记录归执行器改，模型与事件消费者都不能直接改状态，只能发命令**。命令进的是同一个 transition 接口，由它校验并落库。模型想「重试一次」，发的是一条 retry 命令，不是自己去写 status 字段。
+
+![任务状态机的全部允许迁移：六个非终态与四个终态之间的二十三条边](figs/agent-os-execution-state-full.svg)
+
+这张图把转换表逐条画了出来，共二十三条边：CREATED 三条（入队、取消、超时），QUEUED 三条（执行、取消、超时），RUNNING 七条（完成、失败、进入等待、暂停、进入重试、取消、超时），WAITING 三条（回到队列、取消、超时），PAUSED 三条（回到队列、取消、超时），RETRYING 四条（回到队列、失败、超时、取消）。左半区画的是十一条业务边，右半区把取消与超时的十二条边按来源列成六行：每个非终态一行，向上是取消，向下是超时。四个终态都没有出边。
+
+对照这张图能看出几条容易忽略的约束：WAITING 与 PAUSED 都只能回到队列，不能直接跳回执行中——恢复动作先入队再被领取，这样恢复和其他排队任务享受同一套并发配额，不会因为「我被挂起了所以优先插队」绕开限流；RETRYING 除了回到队列，还能直接落到 FAILED（重试预算耗尽）与两个取消超时终态，不能从那里再回到执行中，重试次数、截止时间这类预算状态必须和等待状态一起持久化，否则恢复时会丢失「还剩几次机会」。
 
 ## 三、调度：谁先跑，跑多少
 
@@ -196,14 +226,19 @@ Worker 从队列领到任务，不是直接开跑，而是先拿一个租约。
 
 ```python
 async def run(self, task):
-    lease = await lease_manager.acquire(task.id, ttl=180)
+    # 租约管理器按 heartbeat_interval=15 独立续约
+    lease = await lease_manager.acquire(task.id, ttl=90)
     try:
         await self.state.mark_running(task.id, lease.token)
         result = await self.executor.execute(task.payload, lease.token)
         await self.state.mark_completed(task.id, result, lease.token)
     except RetryableError as exc:
-        await self.state.mark_retry_wait(task.id, exc, lease.token)
+        await self.state.mark_retrying(task.id, exc, lease.token)
         await self.retry.schedule(task, exc)
+    except TimeoutError as exc:
+        await self.state.mark_timed_out(task.id, exc, lease.token)
+    except CancelledError:
+        await self.state.mark_cancelled(task.id, lease.token)
     except Exception as exc:
         await self.state.mark_failed(task.id, str(exc), lease.token)
     finally:
@@ -212,7 +247,13 @@ async def run(self, task):
 
 租约把任务的提交权授予一个 Worker，并为接管设定最早时刻。旧 Worker 可能在网络分区时继续执行，因此状态提交必须同时检查令牌和租约是否有效，外部写操作还要靠第八章的幂等与对账保护。
 
-心跳独立于节点执行。续约失败后停止领取新节点，并尽力取消当前动作。租约有效期按心跳间隔、调度或数据库延迟、允许的接管时间来定；只要心跳能独立续约，有效期可以短于节点超时。示例中 15 秒是续约间隔，180 秒是未能续约时的到期窗口。重试到期时间应与 `RETRY_WAIT` 一起持久化，或者通过同事务发件箱投递，以便在两步之间崩溃后继续调度。
+心跳独立于节点执行。续约失败后停止领取新节点，并尽力取消当前动作。
+
+租约 TTL 的判据是两条：**租约 TTL 要覆盖若干次续约，并留出接管等待的时间；续约失败即失去执行权**。心跳间隔 15 秒，租约 TTL 90 秒，一个 TTL 窗口里能续约六次，任何一次续约失败都还有余量；恢复管理每 10 秒扫一次到期租约，Worker 失联到被接管最多等 90 秒加一个扫描周期。TTL 相对节点超时的取值也要说清：节点超时 60 秒短于租约 TTL 90 秒，所以一次节点执行超时会在租约到期前先被节点自己的超时机制终止，租约过期接管的只是那些连节点超时都没能收敛的僵死执行。TTL 若短于节点超时，Worker 还在正常跑就被接管，两个 Worker 会同时对同一个节点实例发指令。
+
+重试到期时间应与 `RETRYING` 一起持久化，或者通过同事务发件箱投递，以便在两步之间崩溃后继续调度。
+
+状态机里没有「取消中」这个中间态，是有意的：取消是一条链路，不是一次瞬时跳转——取消请求落到任务管理，再沿链传到执行 Worker，Worker 终止当前动作、释放资源，最后才落终态。在这条链路走完之前，任务的状态仍然是 RUNNING，因为它的执行权还没有被收回，状态改成 CANCELLED 就等于向所有人宣称执行权已撤，而实际动作还在跑。此时外部操作的结果按 7.2 的三种情形分别记录，不把「结果未知」直接记成失败——那等于丢掉了后续对账的线索。
 
 ## 四、工作流引擎：把复杂任务拆成依赖图
 
@@ -249,27 +290,38 @@ async def run(self, task):
 }
 ```
 
-节点类型对应后面执行器章节的六类执行器。`dependencies` 只表达静态依赖；运行时的跳过与终止语义放在节点的 `on_failure` 字段上，取值 `SKIP` 或 `ABORT`。上游产物作为下游输入时，计划还要保存参数到结果引用的绑定。条件分支需要单独记录选择结果，汇聚节点按已选分支的完成情况判断就绪。下一节的简化算法仅覆盖全依赖成功的汇聚。
+节点类型对应后面执行器章节的六类执行器。`dependencies` 只表达静态依赖；运行时的跳过与终止语义放在节点的 `on_failure` 字段上，取值 `SKIP` 或 `ABORT`。上游产物作为下游输入时，计划还要保存参数到结果引用的绑定。条件分支需要单独记录选择结果，汇聚节点按已选分支的完成情况判断就绪。
 
 ### 4.3 就绪队列调度
 
-DAG 的调度是动态的，不是拓扑序一次排完。下面伪代码里的状态是节点级状态，取值 RUNNING / COMPLETED / FAILED / SKIPPED；任务级状态见 2.1，两者不要混用。
+DAG 的调度是动态的，不是拓扑序一次排完。下面伪代码里的状态是节点级状态，取值 RUNNING / COMPLETED / FAILED / SKIPPED_BY_BRANCH / SKIPPED_BY_FAILURE；任务级状态见 2.1，两者不要混用。
+
+两种跳过必须分开记，它们对下游的含义相反：
+
+| 节点级状态 | 含义 | 下游怎么处理 |
+| --- | --- | --- |
+| SKIPPED_BY_BRANCH | 条件分支没选中这条路径 | 不算失败，从该节点的依赖集合里剔除 |
+| SKIPPED_BY_FAILURE | 上游失败，按 `on_failure: SKIP` 跳过 | 算失败，按下游自己的 `on_failure` 决定跳过还是终止 |
+
+把它们合并成一个 SKIPPED，条件分支的汇聚点就会被误判成失败——分支没走的那条路不是出错，是设计上就不该走。
 
 ```python
 async def tick(self, workflow):
     ready, skipped = [], []
     for n in workflow.pending_nodes():
         deps = [workflow.state_of(d) for d in n.dependencies]
-        if all(s == "COMPLETED" for s in deps):
+        # 未选中分支的依赖直接剔除，不参与就绪判定
+        active = [s for s in deps if s != "SKIPPED_BY_BRANCH"]
+        if all(s == "COMPLETED" for s in active):
             ready.append(n)
-        elif any(s in ("FAILED", "SKIPPED") for s in deps):
+        elif any(s in ("FAILED", "SKIPPED_BY_FAILURE") for s in active):
             if workflow.on_failure(n) == "SKIP":
                 skipped.append(n)
             else:
                 await self.abort(workflow, reason="upstream_failed")
                 return
     for n in skipped:
-        await self.mark_skipped(workflow, n)
+        await self.mark_skipped(workflow, n, reason="SKIPPED_BY_FAILURE")
     slots = await self.quota.reserve(workflow.tenant_id, len(ready))
     for node in ready[:slots]:
         await self.dispatch(node)
@@ -278,6 +330,12 @@ async def tick(self, workflow):
 每轮做三件事：算就绪节点、按配额取名额、把取到的节点分发出去。
 
 节点完成之后回到循环，下一轮就绪集合就变了。这种「按完成事件推进」的调度，比一次算好顺序要灵活——条件分支的走向、失败节点的跳过，都要在运行时才能确定。
+
+![DAG 的就绪推进：未选中分支被剔除，失败分支触发跳过](figs/agent-os-execution-dag-ready.svg)
+
+图上是同一个汇聚节点的两条路径：左边那条路径里分支 C 没被选中，节点标成 SKIPPED_BY_BRANCH，它不进依赖判定，汇聚节点 E 照常就绪；右边那条路径里分支 G 执行失败，下游 H 标成 SKIPPED_BY_FAILURE，汇聚节点 J 按自己的 on_failure 决定跳过还是终止。两种跳过在图上用不同底色分开，因为它们在调度器里的处理路径完全不同。
+
+这个算法覆盖了全依赖成功的汇聚与两种跳过。条件分支的选择结果要先落库，下一轮才读得到，所以分支节点完成后的一轮里，下游可能还看不到分支结论——调度循环必须以分支选择落库为界：同一个 tick 里不能一边判定分支，一边判定它的下游。
 
 ### 4.4 拓扑序的用途与局限
 
@@ -380,7 +438,7 @@ Agent Executor 调起另一个 Agent 时，是新任务还是当前任务的子�
 
 ### 6.3 恢复流程
 
-![从 Worker 失联到任务续跑的恢复链路，包含租约过期、读取检查点、幂等比对与跳过已完成节点](figs/agent-os-execution-recovery.svg)
+![从 Worker 失联到任务续跑的七步恢复链路](figs/agent-os-execution-recovery.svg)
 
 恢复链路七步：Worker 失联、租约过期、恢复管理扫描到期租约、读取最近检查点、校验工作流版本、比对幂等记录、从未完成节点续跑。
 
@@ -437,6 +495,8 @@ Agent Executor 调起另一个 Agent 时，是新任务还是当前任务的子�
 | 依赖失败 | 跳过、补偿或终止 | 视情况 |
 | 业务规则不满足 | 按业务处理 | 否 |
 
+依赖失败这一行里的「补偿」和「重试」不是一回事：重试重复原动作，补偿发起一个语义相反的新动作，两者的前提条件、执行顺序和失败处理都不同，展开在 8.5。
+
 退避用指数加抖动，n 从第 1 次重试算起：
 
 ```
@@ -473,16 +533,30 @@ idempotency_key = encode(tenant_id, task_id, node_instance_id, operation_id)
 
 这里有个容易搞错的地方：键里不能带尝试序号。带 attempt 序号的话，第二次尝试算出一个新键，外部系统认为是两次不同的业务请求，去重就失效了。同理，键里也不能带随机数或时间戳。
 
-对字段使用无歧义编码，节点实例 ID 区分同一节点的循环与扇出，操作 ID 区分节点内的多次逻辑写入。工作流版本用于恢复兼容性检查。同一个业务动作跨运行或跨版本续作时，应继续使用原有业务键，避免发布新版本后绕过下游去重。
+对字段使用无歧义编码，节点实例 ID 区分同一节点的循环与扇出，操作 ID 区分节点内的多次逻辑写入。同一个业务动作跨运行或跨版本续作时，应继续使用原有业务键，避免发布新版本后绕过下游去重。
 
-### 8.3 执行记录与唯一约束
+工作流版本不参与键计算。`workflow_version` 存在 executions 的独立列里，只用于恢复时的兼容性校验——恢复时发现检查点记录的版本和当前计划不一致，走人工介入那条路，而不是拿新版本去算一个键。版本进了键，新版本续跑就会算出一个新键，外部系统把它当成一次全新的业务请求，下游的去重正好被绕开。
+
+### 8.3 去重窗口：键要留多久
+
+下游保存幂等键是有成本的，记录要有 TTL，TTL 就是去重窗口。窗口必须不小于任务的最大重试预算加上恢复接管窗口：重试预算耗尽、租约到期、被接管、再重试，这一整串最坏情况有多长，窗口就要有多长。窗口短了会怎样？一次迟到重试在窗口外到达，外部系统查不到旧键，把它当成新请求，于是产生第二张订单。
+
+窗口取值要拿重复率和成本一起权衡。窗口开得足够大，覆盖任务可能的全部生命周期，是最省心的做法；窗口按业务的可接受重复率收紧，则要在超窗之后补一层对账或业务侧兜底——因为超窗那一刻，平台已经没有任何技术手段能证明这次请求和上一次是同一件事了。
+
+去重窗口这个概念只适用于外部系统的幂等记录。平台自己 executions 表上的唯一索引没有窗口，键一直有效。
+
+![幂等与去重的时间轴：三次尝试、租约到期接管，以及下游幂等记录的 TTL 窗口](figs/agent-os-execution-idempotency-timeline.svg)
+
+图上横轴是时间。一次执行在租约到期后被接管，接管方重放同一个幂等键；只要重放发生在下游幂等记录的 TTL 窗口之内，下游就识别出这是同一次业务动作，返回上一次的结果而不是新建一条。窗口之外的重放不再有任何技术手段能识别，下游会当成新请求——所以窗口的长度必须覆盖重试预算与接管等待的全过程。
+
+### 8.4 执行记录与唯一约束
 
 ```json
 {
   "execution_id": "exec_001",
   "task_id": "task_001",
   "node_id": "node_2",
-  "idempotency_key": "tenantA_task001_node2_wf3",
+  "idempotency_key": "tenantA_task001_node2_op1",
   "status": "COMPLETED",
   "result_ref": "artifact_001"
 }
@@ -494,7 +568,27 @@ idempotency_key = encode(tenant_id, task_id, node_instance_id, operation_id)
 
 第二次尝试不新建 Execution 行，只在尝试表上追加一条 `attempt=2`；Execution 那行从「进行中」改写为「已完成」，`idempotency_key` 保持不变。
 
-### 8.4 一致性组合
+### 8.5 重试与补偿不是一回事
+
+两者都在「出事了之后怎么办」这一栏，但机制完全不同，混用会出事。
+
+重试是重复同一个动作，前提是这个动作幂等。重试不产生新的业务语义，只是再问一次外部系统「成了没有」。所以重试的前提条件是幂等键有效，失败可以重放。
+
+补偿是一次语义相反的新动作，它不重复原动作，而是发起一个反向操作：撤销预留、退款、释放锁。补偿本身不幂等——执行一次补偿是一次真实的业务变更，再执行一次就是重复退款。所以补偿需要自己的幂等键、自己的执行记录，不能和原动作共用一条。
+
+补偿按逆序执行。一个订单流程先创建了订单再扣了库存，出问题要退：先退库存再撤订单，顺序反过来会在撤单后留下一笔没有对应订单的库存退款。
+
+有些动作不可逆，已经发生的外部副作用要单独确认：邮件已经发出去了，钱已经扣了，通知已经推给用户了。这类动作没有补偿动作可做，只能记一条待人工处理，等人判断。运行时发现这类动作产生了副作用，就不该把它当成一次可重试的失败。
+
+| | 重试 | 补偿 |
+| --- | --- | --- |
+| 做什么 | 重复原动作 | 发起语义相反的新动作 |
+| 前提 | 原动作幂等 | 有对应的反向操作可用 |
+| 是否幂等 | 是 | 否，需要自己的幂等键 |
+| 顺序 | 无所谓 | 逆序 |
+| 不可能时 | 转失败或死信 | 记待人工处理 |
+
+### 8.6 一致性组合
 
 | 手段 | 解决什么 |
 | --- | --- |
@@ -575,13 +669,15 @@ Outbox 值得多说一句：把「改状态」和「发消息」放进同一个�
 | 表 | 关键字段 |
 | --- | --- |
 | tasks | id、tenant_id、agent_id、status、priority、input、result_ref、deadline_at、version |
-| executions | id、task_id、node_id、workflow_version、idempotency_key、executor_type、status、worker_id、started_at、finished_at、result_ref、error |
+| executions | id、task_id、node_id、workflow_version、idempotency_key、executor_type、status、result_ref |
 | execution_attempts | id、execution_id、attempt、worker_id、status、started_at、finished_at、error |
 | checkpoints | id、task_id、version、state、created_at |
 | task_leases | task_id、worker_id、token、expires_at、renewed_at |
 | task_events | event_id、task_id、sequence、event_type、payload、created_at |
 
-`tasks.version` 是乐观锁字段。`executions.idempotency_key` 上建唯一索引，约束作用在一个逻辑操作上；`execution_attempts` 只记第几次尝试，不带幂等键，两者分开是为了让重试记录与幂等约束各有各的生命周期。`task_events` 上建 `(task_id, sequence)` 唯一索引，防止同一个序号写入两次。
+`tasks.version` 是乐观锁字段。`executions` 记的是工作项实例的当前结论，Worker、起止时间、错误都在 `execution_attempts` 上——一个 Execution 可以挂多次尝试，把尝试级字段堆在 Execution 行上，重试一次就覆盖掉上一次是谁跑的、跑了多久。
+
+`executions.idempotency_key` 上建唯一索引，约束作用在一个逻辑操作上。`workflow_version` 是独立列，不参与键计算，只用于恢复时的兼容性校验。`execution_attempts` 只记第几次尝试，不带幂等键，两者分开是为了让重试记录与幂等约束各有各的生命周期。`task_events` 上建 `(task_id, sequence)` 唯一索引，防止同一个序号写入两次。
 
 死信任务不另设表：`tasks.status` 取 `FAILED` 且 `task_events` 里存在 `TaskDeadLettered` 事件的记录就是死信任务，失败上下文写在 `task_events` 的 `TaskFailed` 事件载荷里；发件箱复用 `task_events` 表——事件本身就是事务内写入的「消息」，投递进程读它再发，不需要第二张表。
 
@@ -697,6 +793,16 @@ execution_runtime/
 
 ## 小结
 
-任务执行层的完整链路是：接入 → 任务创建 → 入队 → 调度 → 装载计划 → 节点执行 → 状态与检查点落库 → 结果回传 → 汇总收口。
+任务执行层的完整链路是：接入 → 任务创建 → 入队 → 调度 → 装载计划 → 节点执行 → 状态与检查点落库 → 结果回传 → 汇总收口。这条链路上有三件事必须一次做对：状态有定义、动作有约束、失败有出口。
+
+三个问题值得逐条自问。
+
+**任务卡住了，现在它是什么状态？** 答不上来说明状态机没落地。十个状态、二十三条允许迁移：十二条是取消与超时边，从六个非终态各自能发起，不能只在执行中生效；剩下十一条是业务边，其中三条回边（等待条件命中回队列、重试回队列、暂停回队列）决定了恢复要走同一条排队路径，不许插队。状态所有权单一：任务状态归任务引擎改，执行记录归执行器改，模型和事件消费者只发命令。
+
+**这次重试会不会变成第二张订单？** 判断依据有两条，缺一不可：幂等键在多次尝试之间保持稳定，且下游的去重窗口覆盖得住重试预算与接管等待。键带上了尝试序号或工作流版本，去重就形同虚设；窗口短了，一次迟到的重试照样重复下单。检查点解决不了这个问题，它只知道自己以为做完了什么。
+
+**补偿和重试是一回事吗？** 不是。重试重复原动作，前提是原动作幂等；补偿发起语义相反的新动作，本身不幂等，需要自己的幂等键，按逆序执行，不可逆的动作只能记待人工。把两者混在同一个重试策略里，故障时说不清到底重复了什么。
 
 验收时把故障打在四个时点：提交响应发出前、节点完成落库后、外部写操作成功但结果未落库时，以及旧 Worker 失去租约后尝试提交时。用同一张工单串起这几次实验：任务可按原标识查回，已提交的节点结果可复用，未知结果经过下游对账，过期 Worker 的写入被拒绝。
+
+最后一件事：以上每一条都要能被一个具体的数字或一条具体的查询验证。租约 TTL 90 秒、心跳 15 秒、恢复扫描 10 秒、去重窗口覆盖重试预算——数字定不下来，设计就还是纸面上的。

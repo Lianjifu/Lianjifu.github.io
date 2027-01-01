@@ -12,9 +12,13 @@
  *   领域驱动设计     51–57   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
  *   AI 时代的架构设计 58–65  推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
  *   AI 时代的分布式系统 66–74 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
- *   Agent OS 设计手记 75–90  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
+ *   Agent OS 设计手记 00–15  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
  *
- * 01–90 是源稿与 URL 的稳定编号。Agent OS 设计手记在站内独立显示为 00–32，00 为导读。
+ * 01–76 是「软件系统设计手记」源稿与 URL 的稳定编号；「AI 时代的架构设计」58–65 与
+ * 「AI 时代的分布式系统」66–74 同属 Agent OS 专题，沿用这一套编号。
+ * Agent OS 设计手记的十六篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–15，
+ * 键写成 `agent-os-<显示号>`（如 `agent-os-00`），与软件系统设计手记的 01–15 不冲突。
+ * Agent OS 专题在站内整体显示为 00–32，00 为导读。
  * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  *
  * 重排前的旧 URL 由 RAW_TABLE 第五列与 ANCIENT 记录，用于生成 _redirects。
@@ -85,7 +89,7 @@ const GROUPS = [
     key: 'agent-os',
     category: AGENT_OS_CAT,
     name: 'Agent OS 设计手记',
-    no: '88',
+    no: 'agent-os-00',
     date: '2026-12-30',
     desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
   },
@@ -109,6 +113,8 @@ const GROUPS = [
 
 /* [稳定编号, 组 key, 标题, slug, 重排前的旧编号，可选展示编号；'新' 表示新增篇目]
  * 行顺序决定各组的阅读顺序，稳定编号继续用于源稿、URL 和锚点。
+ * Agent OS 设计手记的十六篇不用稳定编号：第一列直接写 `agent-os-<显示号>`，
+ * 源稿文件名就是 `agent-os-<显示号>-<slug>.md`，与 URL 里的目录名一致。
  */
 const RAW_TABLE = [
   [1, 'arch', '架构的本质——定义、特征与边界', 'what-is-architecture', 1],
@@ -169,22 +175,22 @@ const RAW_TABLE = [
   [57, 'ddd', '分层、六边形与依赖倒置', 'ddd-architecture', 56],
   [58, 'ddd', '领域模型落到代码', 'ddd-model-in-code', 57],
   [59, 'ddd', '上下文映射与模型演进', 'ddd-context-map', 58],
-  [92, 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview', 91],
-  [77, 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning', 76],
-  [78, 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools', 77],
-  [79, 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge', 78],
-  [80, 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering', 79],
-  [85, 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt', 84],
-  [81, 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution', 80],
-  [84, 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox', 83],
-  [82, 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution', 81],
-  [83, 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler', 82],
-  [86, 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway', 85],
-  [87, 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway', 86],
-  [88, 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security', 87],
-  [89, 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability', 88],
-  [90, 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration', 89],
-  [91, 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus', 90],
+  ['agent-os-00', 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview'],
+  ['agent-os-01', 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning'],
+  ['agent-os-02', 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools'],
+  ['agent-os-03', 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge'],
+  ['agent-os-04', 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering'],
+  ['agent-os-05', 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt'],
+  ['agent-os-06', 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution'],
+  ['agent-os-07', 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox'],
+  ['agent-os-08', 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution'],
+  ['agent-os-09', 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler'],
+  ['agent-os-10', 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway'],
+  ['agent-os-11', 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway'],
+  ['agent-os-12', 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security'],
+  ['agent-os-13', 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
+  ['agent-os-14', 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
+  ['agent-os-15', 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
   [60, 'ai-arch', 'AI 时代的架构：变量变了', 'ai-arch-shift', 59],
   [61, 'ai-arch', 'AI 系统的目标与度量', 'ai-arch-goals', 60],
   [62, 'ai-arch', 'AI 系统的分层', 'ai-arch-layers', 61],
@@ -247,6 +253,12 @@ const agentOsNumbers = new Map(
     .map((chapter, index) => [chapter.no, String(index).padStart(2, '0')])
 );
 const readingNumber = (chapter) => agentOsNumbers.get(chapter.no) ?? chapter.no;
+
+/* 正文锚点前缀（`sd-<前缀>-<章>-<节>-<标题>`）：Agent OS 设计手记的十六篇用显示号
+ * 00–15，与源稿文件名和页面上看到的号一致；其余篇目用稳定编号。 */
+CHAPTERS.forEach((c) => {
+  c.anchor = c.group === 'agent-os' ? agentOsNumbers.get(c.no) : c.no;
+});
 
 /* URL 里的目录名：软件系统设计手记用 system-design-<篇号>-<slug>，
  * Agent OS 专题用 agent-os-<站内显示号>-<slug>，显示号是 00–32，与页面上看到的一致。 */
@@ -827,8 +839,8 @@ const flatAfter = (flat) => (flat >= 8 ? flat + 5 : flat >= 7 ? flat + 1 : flat)
 
 /* [旧号, 旧 slug, 新号] */
 const LEGACY_MAP = (() => {
-  /* 一、这一版发布过的编号：RAW_TABLE 第五列 */
-  const rows = RAW_TABLE.filter((r) => r[4] !== '新').map(([no, , , slug, from]) => [Number(from), slug, no]);
+  /* 一、这一版发布过的编号：RAW_TABLE 第五列（Agent OS 设计手记的十六篇没有这一列） */
+  const rows = RAW_TABLE.filter((r) => r[4] !== undefined && r[4] !== '新').map(([no, , , slug, from]) => [Number(from), slug, no]);
   /* 二、更早轮次里发布过的编号 */
   ANCIENT.forEach(([oldNo, slug, flat]) => rows.push([oldNo, slug, flatAfter(flat)]));
   /* 《架构师学架构》已并入《架构师的能力》与《架构师的成长》，旧链接一律指向成长篇。 */
@@ -860,8 +872,11 @@ const LEGACY_MAP = (() => {
     [82, 'agent-collaboration', flatAfter(85)]
   );
   /* Agent OS 专题的 URL 整套换过（system-design-NN-* 改成 agent-os-00…32-*），
-   * 它的旧路径不留跳转页，直接清掉；只有软件系统设计手记的旧编号要留住。 */
-  const kept = rows.filter(([, , newNo]) => categoryOf(byNo[String(newNo).padStart(2, '0')]) !== AGENT_OS_CAT);
+   * 它的旧路径不留跳转页，直接清掉；只有软件系统设计手记的旧编号要留住。
+   * 按 slug 认，不按新号认：Agent OS 设计手记的十六篇已经不再用数字编号，上面这些行
+   * 的新号一栏还是数字，按新号查会落到软件系统设计手记的同号篇目上，凭空多出跳转页。 */
+  const agentOsSlugs = new Set(CHAPTERS.filter((c) => categoryOf(c) === AGENT_OS_CAT).map((c) => c.slug));
+  const kept = rows.filter(([, slug]) => !agentOsSlugs.has(slug));
   return kept.sort((a, b) => a[0] - b[0]);
 })();
 

@@ -4,6 +4,7 @@
  * 用法：
  *   node scripts/system-design/audit-prose.cjs            全系列汇总
  *   node scripts/system-design/audit-prose.cjs 41 42      指定篇目，打印细节
+ *   node scripts/system-design/audit-prose.cjs agent-os-00  Agent OS 设计手记按显示号写键
  *   node scripts/system-design/audit-prose.cjs --all      全系列逐篇打印细节
  *
  * 判据与「企智搭」两个专题的 audit-prose.cjs 同一套：
@@ -70,7 +71,12 @@ function sentences(text) {
         /* 编号条目是标题：平行结构的两篇（如老八谬误与新八谬误）逐条同名是设计 */
         !/^\d+[.、]\s*/.test(s) &&
         /* 纯交叉引用不是散文 */
-        !/^见\s*[^，。]{0,30}篇/.test(s)
+        !/^见\s*[^，。]{0,30}篇/.test(s) &&
+        /* 图注末尾的句号会把 markdown 的链接尾巴切成一句，
+         * 于是任意两张图的「](figs/x.svg)」被判成同一句话。
+         * 链接尾巴不是散文，排除掉；图注正文仍参与比对。 */
+        !/^\]\([^)]*\)$/.test(s) &&
+        !/^!?\[[^\]]*\]\([^)]*\)$/.test(s)
     );
 }
 
