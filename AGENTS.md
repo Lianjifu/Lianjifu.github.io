@@ -13,7 +13,7 @@
 - `2026/`：284 篇文章，文章清单和正文基准在 `docs/article-manifest.json`。
 - `css/`、`js/`：公共页面、专题页和文章阅读层；`css/openclaw.css` 是 OpenClaw 专题正文专用样式，`css/agent-design.css` 是 AI 智能体系统设计手记专题正文专用样式，`css/partner-series.css` 是「企智搭 · 数字伙伴产品设计手记」专题正文专用样式，`css/hub-platform-series.css` 是「企智搭 · 管理中枢产品设计手记」专题正文专用样式，`css/hub-platform-index.css` 是它的专题入口页样式，`css/agent-platform-series.css` 是「企智搭 · 智能中台产品设计手记」专题正文专用样式，`css/system-design-series.css` 由「软件系统设计手记」与「Agent OS 设计手记」正文共用，`css/system-design-practice-series.css` 是「系统设计实战手记」专题正文专用样式，`css/deepseek-harness-series.css` 是「DeepSeek Harness 源码手记」专题正文与交互台专用样式，`css/system-design-practice-index.css` 是它的专题入口页样式；`images/`、`uploads/`、`lib/`：站点资源。
 - `docs/`：页面及系列维护文档、专题源稿；「企智搭 · 管理中枢产品设计手记」另有[大纲与术语口径](docs/hub-platform-series.md)，源稿在 `docs/hub-platform-source/`，事实底稿在 `docs/hub-platform-source-notes/`（架构事实与「文档与代码不一致」清单，写新篇目前先查这里）；「DeepSeek Harness 源码手记」另有[路线图](docs/deepseek-harness-roadmap.md)（四辑的递进与每篇的入口）与[术语表](docs/deepseek-harness-glossary.md)（跨篇反复出现的词，每个词只在那里定义一次，页面在 `/categories/deepseek-harness/glossary/`）。`scripts/`：专题生成器、全站接线、专题顺序同步、正文基准重算、正文校验和浏览器检查脚本。`scripts/series-catalog.cjs` 是十三个专题名称与顺序的唯一事实源。
-- `search.xml`：332 条搜索索引；`atom.xml`：350 条 Atom 订阅；`CNAME`：自定义域名；`_redirects`：专题重排前的旧 URL 跳转表（各旧路径下另有静态跳转页兜底）。
+- `search.xml`：332 条搜索索引；`atom.xml`：350 条 Atom 订阅；`CNAME`：自定义域名。
 
 首页与主要页面共享 `css/portal.css`、`js/portal.js`。首页的 Three.js 场景在 `js/thought-space.js` 中按需加载，并提供静态图、暂停和减少动态效果降级。文章页使用 `css/article.css`、`js/article-reader.js` 和 `js/article-diagrams.js`，支持目录高亮、移动端折叠、代码复制和 Mermaid 图示；OpenClaw 专题的图示按自然宽度绘制，容器可横向滚动。
 

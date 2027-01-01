@@ -587,16 +587,9 @@ const isDesignEntry = (entry) => /<tag>(?:system-design|agent-os)<\/tag>|<catego
 {
   const manifestPath = path.join(ROOT, 'docs/article-manifest.json');
   const rows = JSON.parse(read('docs/article-manifest.json'));
-  /* 按文件路径认领，不按编号认领：编号在重排里变了，按编号认第二遍就会把行写到别的篇目上。
-   * 一行的 file 要么已经是新路径，要么是同一篇文章的旧路径（slug 没变，只是编号挪了位）。 */
+  /* 按文件路径认领，不按编号认领：编号在重排里变了，按编号认第二遍就会把行写到别的篇目上。 */
   const chapterByFile = new Map();
   series.CHAPTERS.forEach((c) => chapterByFile.set(series.fileOf(c.no), c));
-  const legacyByFile = new Map();
-  series.LEGACY_MAP.forEach(([oldNo, slug, newNo]) => {
-    const c = series.byNo[String(newNo).padStart(2, '0')];
-    if (!c || c.slug !== slug) return; /* 退役的旧篇目不认领，它的内容在别的新篇目里 */
-    legacyByFile.set(series.legacyUrlOf(oldNo, slug, newNo).replace(/^\//, '') + 'index.html', c);
-  });
 
   const kept = [];
   let dropped = 0;
@@ -606,7 +599,7 @@ const isDesignEntry = (entry) => /<tag>(?:system-design|agent-os)<\/tag>|<catego
       kept.push(r);
       return;
     }
-    const c = chapterByFile.get(r.file) || legacyByFile.get(r.file);
+    const c = chapterByFile.get(r.file);
     if (!c) {
       dropped += 1;
       return;

@@ -164,7 +164,6 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── search.xml                    # 旧搜索页面使用的搜索索引（332 条）
 ├── atom.xml                      # Atom 订阅文件（350 条）
 ├── tags/                         # 旧标签页
-├── _redirects                    # 专题重排前的旧 URL 跳转表（各旧路径下另有静态跳转页兜底）
 ├── CNAME                         # GitHub Pages 自定义域名
 └── README.md
 ~~~

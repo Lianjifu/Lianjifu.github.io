@@ -9,7 +9,7 @@
 - [system-design-outline.md](system-design-outline.md)：总纲、十一组九十一篇逐篇大纲、合并账目、执行顺序、验收规范。
 - [system-design-ai-parallel.md](system-design-ai-parallel.md)：传统轴与 AI 轴的约束变更对照表。
 
-重排把六十四篇的编号整体挪了位，slug 与日期目录不变。仍保留兼容的旧 URL 采用静态跳转页（`meta refresh` + canonical），并同步到仓库根目录的 `_redirects`。「架构基础与方法论」01–12 已退役旧路径与旧章节别名，只使用现行文章地址和目录锚点。生成脚本是 `node scripts/system-design/gen-redirects.cjs`。
+重排把六十四篇的编号整体挪了位，slug 与日期目录不变。「架构基础与方法论」01–12 已退役旧路径与旧章节别名，只使用现行文章地址和目录锚点。旧 URL 的静态跳转页与 `_redirects` 已在 2027-01-01 清理，旧编号的网址不再跳转。
 
 ## 这个系列是什么
 
@@ -83,7 +83,6 @@ node scripts/system-design/lint-source.cjs    # 源稿体检：front matter、�
 node scripts/system-design/check-svg.cjs      # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 node scripts/system-design/check.cjs          # 结构体检：锚点、链接、图、独立成篇
 node scripts/system-design/integrate.cjs       # 将两个专题接进首页、归档、博客面板、搜索、订阅与正文基准
-node scripts/system-design/gen-redirects.cjs  # 旧 URL 的跳转页与 _redirects
 node scripts/update-manifest.cjs --write       # 改正文后重算基准
 ```
 
