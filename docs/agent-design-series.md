@@ -63,7 +63,7 @@
 
 - **标题原样输出**：`## 一、Agent 系统设计的本质`、`### 3.1 从业务问题出发，而不是从技术出发` 都按源稿文字渲染，不补「篇.段.节」编号。`series.cjs` 里用 `numbering: 'source'` 标记，`check.cjs` 按 `segments: 17` 校验段数。
 - **开篇总述**：引言引用块之后、第一个 `##` 之前的普通内容渲染成正文，两张总图放在这里。
-- **表格、图示与篇幅不设场景篇的配额**：21 张表、18 张 SVG 插图（`images/agent-design/21-*.svg`）与 3 张 Mermaid 图（任务状态机、工作流与 Agent 的选择、退款超时的处理时序），正文约 1.9 万字。
+- **表格、图示与篇幅不设场景篇的配额**：22 张表、19 张 SVG 插图（`images/agent-design/21-*.svg`）与 4 张 Mermaid 图（任务状态机、工作流与 Agent 的选择、退款超时的处理时序、架构模式选型判定树），正文约 1.9 万字。
 - 无序列表仍然至多 2 组，条目多的地方改用表格、段落或有序列表。
 
 ### 第 02 篇：通用架构与核心机制总纲
@@ -121,7 +121,7 @@ node scripts/verify-articles.cjs
 node scripts/verify-links.cjs
 ```
 
-浏览器检查（第 01–06 篇）：起预览服务后跑 `scripts/agent-design/verify-articles-browser.js`，`failures` 与 `errors` 均为空即通过——第 01 篇 18 张插图与 3 张 Mermaid、第 02 篇 10 张插图与 4 张 Mermaid、第 03 篇 16 张、第 04 篇 11 张、第 05 篇 12 张、第 06 篇 11 张插图全部加载，Mermaid 全部绘出，目录条数与正文标题一致，1440px 与 390px 无横向溢出。
+浏览器检查（第 01–06 篇）：起预览服务后跑 `scripts/agent-design/verify-articles-browser.js`，`failures` 与 `errors` 均为空即通过——第 01 篇 19 张插图与 4 张 Mermaid、第 02 篇 10 张插图与 4 张 Mermaid、第 03 篇 16 张、第 04 篇 11 张、第 05 篇 12 张、第 06 篇 11 张插图全部加载，Mermaid 全部绘出，目录条数与正文标题一致，1440px 与 390px 无横向溢出。
 
 ## 术语与语言口径
 
