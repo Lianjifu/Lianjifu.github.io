@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-340-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-341-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-13-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 340 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 341 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -55,7 +55,7 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 340 篇文章、13 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 341 篇文章、13 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
@@ -68,7 +68,7 @@
 | 企智搭 · 数字伙伴产品设计手记 | 35 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
 | 企智搭 · 智能中台产品设计手记 | 41 | 企业级智能体中台：十五个能力域的设计意图与实现机制、模块化单体的工程门禁 | [章节目录](https://lianjifu.cn/categories/agent-platform/) |
 | AI 编程工程实践手记 | 5 | AI 编程、Agent 原理、Agent 产品、数字员工与 AI 办公工作台 | [五阶段阅读路径](https://lianjifu.cn/categories/ai-agent/) |
-| AI 智能体系统设计手记 | 19 | 方法论总纲一篇，加问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
+| AI 智能体系统设计手记 | 20 | 方法论与通用架构两篇总纲，加问数、问答、客服、营销、电商、文旅、运维、安全运营、合同审查、办公写作、供应链与七类岗位数字人 | [章节目录](https://lianjifu.cn/categories/agent-design/) |
 | 软件系统设计手记 | 58 | 八组，从架构基础、高可用、安全与案例，读到分布式、微服务和领域驱动设计 | [专题目录](https://lianjifu.cn/categories/system-design/) |
 | Agent OS 设计手记 | 16 | Agent OS 的推理、执行、接入、治理与协作 | [专题目录](https://lianjifu.cn/categories/agent-os/) |
 | 系统设计实战手记 | 25 | 一道系统设计题从需求走到兜底：三篇方法论打底（作战循环、工具箱、CAP 与 BASE），八道业务系统题、存储与计算底座、实时与多媒体，最后迁移到 AI 平台；正文按事故现场开篇，沿排查顺序展开 | [层次目录](https://lianjifu.cn/categories/system-design-practice/) |
@@ -146,7 +146,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
 │   ├── 08/06–08/10/              # AI 编程工程实践手记（5 篇）
 │   ├── 11/07/                    # OpenClaw 源码手记（10 篇）
-│   ├── 11/26–12/01/              # AI 智能体系统设计手记（18 篇）
+│   ├── 11/26–01/01/              # AI 智能体系统设计手记（20 篇）
 │   ├── 12/02–12/09/              # 企智搭 · 数字伙伴产品设计手记（35 篇）
 │   ├── 12/10–12/22/              # 企智搭 · 智能中台产品设计手记（41 篇）
 │   ├── 12/10–2027/01/01/        # DeepSeek Harness 源码手记（23 篇）
@@ -176,7 +176,7 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 | [docs/article-pages.md](./docs/article-pages.md) | 文章页迁移、正文基准、目录和专题导航 |
 | [docs/ai-agent-series.md](./docs/ai-agent-series.md) | AI 编程工程实践手记五篇系列的顺序、定位和写作约束 |
 | [docs/openclaw-series.md](./docs/openclaw-series.md) | OpenClaw 源码手记十篇系列的顺序、图示和写作约束 |
-| [docs/agent-design-series.md](./docs/agent-design-series.md) | AI 智能体系统设计手记十九篇系列（方法论总纲加十八篇场景）的骨架、生成流水线与写作约束 |
+| [docs/agent-design-series.md](./docs/agent-design-series.md) | AI 智能体系统设计手记二十篇系列（方法论总纲、通用架构总纲加十八篇场景）的骨架、生成流水线与写作约束 |
 | [docs/digital-partner-series.md](./docs/digital-partner-series.md) | 企智搭 · 数字伙伴产品设计手记三十五篇系列的定位、篇目结构与术语口径 |
 | [docs/agent-platform-series.md](./docs/agent-platform-series.md) | 企智搭 · 智能中台产品设计手记四十一篇系列的两层视角划分与写作约束 |
 | [docs/hub-platform-series.md](./docs/hub-platform-series.md) | 企智搭 · 管理中枢产品设计手记二十二篇系列的业务段与模块段划分、术语口径与生成流水线 |

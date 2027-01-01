@@ -2,10 +2,11 @@ async(page)=>{
  const base='http://127.0.0.1:4000';
  const targets=[
    {no:'01', slug:'/2027/01/01/agent-design-01-methodology/'},
-   {no:'02', slug:'/2026/11/26/agent-design-02-text2sql/'},
-   {no:'03', slug:'/2026/11/26/agent-design-03-rag/'},
-   {no:'04', slug:'/2026/11/26/agent-design-04-customer-service/'},
-   {no:'05', slug:'/2026/11/26/agent-design-05-marketing/'},
+   {no:'02', slug:'/2027/01/01/agent-design-02-agent-architecture/'},
+   {no:'03', slug:'/2026/11/26/agent-design-03-text2sql/'},
+   {no:'04', slug:'/2026/11/26/agent-design-04-rag/'},
+   {no:'05', slug:'/2026/11/26/agent-design-05-customer-service/'},
+   {no:'06', slug:'/2026/11/26/agent-design-06-marketing/'},
  ];
  const failures=[],errors=[];
  page.on('pageerror',e=>errors.push({url:page.url(),message:e.message}));
