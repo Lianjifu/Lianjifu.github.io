@@ -18,100 +18,126 @@ const dirOf = (no) => series.dateOf(no).replace(/-/g, '/');
 /* 分篇：按博客篇号 */
 const PARTS = [
   {
+    id: 'chapter-0',
+    eyebrow: 'PART / 00',
+    title: '设计方法与通用架构',
+    desc: '从业务场景到生产级智能系统的七阶段设计方法：分层架构、主链路与设计交付物。',
+    nos: ['01'],
+  },
+  {
     id: 'chapter-1',
     eyebrow: 'PART / 01',
     title: '数据与知识',
     desc: '两类「读 → 推理 → 答」的 Agent：一个读结构化数仓，一个读非结构化知识库。',
-    nos: ['01', '02'],
+    nos: ['02', '03'],
   },
   {
     id: 'chapter-2',
     eyebrow: 'PART / 02',
     title: '业务与触达',
     desc: '面向用户的四类 Agent：客服、营销、电商、文旅——难点都在「动作会被执行」。',
-    nos: ['03', '04', '05', '06'],
+    nos: ['04', '05', '06', '07'],
   },
   {
     id: 'chapter-3',
     eyebrow: 'PART / 03',
     title: '生产与合规',
     desc: '面向真实生产环境与法务场景：运维、安全运营、合同审查、办公写作——防线要落在执行层。',
-    nos: ['07', '08', '09', '10'],
+    nos: ['08', '09', '10', '11'],
   },
   {
     id: 'chapter-4',
     eyebrow: 'PART / 04',
     title: '供给与决策',
     desc: '供应链：把自然语言经营目标变成受约束的补货与履约决策。',
-    nos: ['11'],
+    nos: ['12'],
   },
   {
     id: 'chapter-5',
     eyebrow: 'PART / 05',
     title: '虚拟数字人',
     desc: '七个岗位的数字员工：律师、医生、导购、导游、教师、HR、财务——难点都在「结论要由人签字」。',
-    nos: ['12', '13', '14', '15', '16', '17', '18'],
+    nos: ['13', '14', '15', '16', '17', '18', '19'],
   },
 ];
 
+/* 页面文案里的篇数用中文数字，与专题页原有写法一致 */
+const cn = (num) => {
+  const d = '零一二三四五六七八九';
+  if (num < 10) return d[num];
+  if (num < 20) return '十' + (num % 10 ? d[num % 10] : '');
+  return d[Math.floor(num / 10)] + '十' + (num % 10 ? d[num % 10] : '');
+};
+
+/* 业务领域数：方法论总纲不算业务领域 */
+const DOMAINS = PARTS.filter((p) => p.id !== 'chapter-0').reduce((n, p) => n + p.nos.length, 0);
+
 /* 归档页上每篇的一句话 */
 const ARCHIVE_DESC = {
-  '01': '八步受控管线：意图路由、按需澄清、语义检索、查询计划、安全校验与反馈沉淀。',
-  '02': '六步受控循环：查询改写、混合检索、重排收敛、充分性判断、提示构建与引用输出。',
-  '03': '六步受控代办：风险预判、自主处理、边界判断、完整上下文转人工与人机协作。',
-  '04': '六步受控营销：目标解析、人群预算预检、离线内容、原子频控、归因与复盘回流。',
-  '05': '权限逐级收紧的动作链：导购读操作自主、交易写操作受控、售后查询自动与资金人工。',
-  '06': '六步行程闭环：约束提取、宏观剪枝、微观校验、执行监测、局部重排与版本管理。',
-  '07': '七步受控止血：风暴降解、收敛降噪、代码取数、交叉验证、分级预案与回滚复盘。',
-  '08': '七步取证与最小遏制：证据独立性闸门、爆炸半径分级、幂等 TTL 与审计前置。',
-  '09': '六步逐条判定：条款切分、规则取数、结构化比对项、闭集收敛、升级与律师复核。',
-  '10': '六步把素材编译成可核验文档：交付分级、证据绑定、确定性渲染与人工终审。',
-  '11': '四步约束决策：约束感知预测、安全库存、可行解求解与履约动态重排。',
-  '12': '六步受控法律服务：冲突检查、双时点检索、结构化草稿、合规校验与律师签字。',
-  '13': '五步受控分流：红线拦截、风险分层、用药信号、标准化服务与医生签字。',
-  '14': '六步跨品牌导购：软硬约束分离、多源拉平、归一校验、可核验评分与偏好重排。',
-  '15': '六步数字导游：场景感知、游客分型、RAG grounding、多模态输出与轨迹迭代。',
-  '16': '六步教学：认知诊断、策略选择、单问引导、状态更新、掌握度验证与画像沉淀。',
-  '17': '五步数字 HR：多 Agent 处理事务查询，重大劳动决定过代码级人工复核硬闸门。',
-  '18': '六步财务审核：影像提取、规则校验、异常归因、分级授权、对账定位与审计留痕。',
+  '01': '七阶段设计方法：业务建模、边界定义、任务建模、架构设计、机制设计、生产治理与评估演进。',
+  '02': '八步受控管线：意图路由、按需澄清、语义检索、查询计划、安全校验与反馈沉淀。',
+  '03': '六步受控循环：查询改写、混合检索、重排收敛、充分性判断、提示构建与引用输出。',
+  '04': '六步受控代办：风险预判、自主处理、边界判断、完整上下文转人工与人机协作。',
+  '05': '六步受控营销：目标解析、人群预算预检、离线内容、原子频控、归因与复盘回流。',
+  '06': '权限逐级收紧的动作链：导购读操作自主、交易写操作受控、售后查询自动与资金人工。',
+  '07': '六步行程闭环：约束提取、宏观剪枝、微观校验、执行监测、局部重排与版本管理。',
+  '08': '七步受控止血：风暴降解、收敛降噪、代码取数、交叉验证、分级预案与回滚复盘。',
+  '09': '七步取证与最小遏制：证据独立性闸门、爆炸半径分级、幂等 TTL 与审计前置。',
+  '10': '六步逐条判定：条款切分、规则取数、结构化比对项、闭集收敛、升级与律师复核。',
+  '11': '六步把素材编译成可核验文档：交付分级、证据绑定、确定性渲染与人工终审。',
+  '12': '四步约束决策：约束感知预测、安全库存、可行解求解与履约动态重排。',
+  '13': '六步受控法律服务：冲突检查、双时点检索、结构化草稿、合规校验与律师签字。',
+  '14': '五步受控分流：红线拦截、风险分层、用药信号、标准化服务与医生签字。',
+  '15': '六步跨品牌导购：软硬约束分离、多源拉平、归一校验、可核验评分与偏好重排。',
+  '16': '六步数字导游：场景感知、游客分型、RAG grounding、多模态输出与轨迹迭代。',
+  '17': '六步教学：认知诊断、策略选择、单问引导、状态更新、掌握度验证与画像沉淀。',
+  '18': '五步数字 HR：多 Agent 处理事务查询，重大劳动决定过代码级人工复核硬闸门。',
+  '19': '六步财务审核：影像提取、规则校验、异常归因、分级授权、对账定位与审计留痕。',
 };
 
 /* 归档页的分篇卡：类名 / 中英标题 / 一句话 */
 const ARCHIVE_PARTS = [
   {
+    id: 'part-agent-method',
+    title: 'Part 0 · 设计方法与通用架构',
+    sub: 'Method & Architecture',
+    desc: '从业务场景到生产级智能系统的七阶段设计方法',
+    nos: ['01'],
+  },
+  {
     id: 'part-agent-model',
     title: 'Part 1 · 数据与知识',
     sub: 'Data & Knowledge',
     desc: '两类「读 → 推理 → 答」的 Agent：一个读结构化数仓，一个读非结构化知识库',
-    nos: ['01', '02'],
+    nos: ['02', '03'],
   },
   {
     id: 'part-agent-business',
     title: 'Part 2 · 业务与触达',
     sub: 'Business & Outreach',
     desc: '面向用户的四类 Agent：客服、营销、电商、文旅',
-    nos: ['03', '04', '05', '06'],
+    nos: ['04', '05', '06', '07'],
   },
   {
     id: 'part-agent-production',
     title: 'Part 3 · 生产与合规',
     sub: 'Production & Compliance',
     desc: '面向真实生产环境与法务场景：运维、安全运营、合同审查、办公写作',
-    nos: ['07', '08', '09', '10'],
+    nos: ['08', '09', '10', '11'],
   },
   {
     id: 'part-agent-supply',
     title: 'Part 4 · 供给与决策',
     sub: 'Supply & Decision',
     desc: '供应链：把经营目标变成受约束的补货与履约决策',
-    nos: ['11'],
+    nos: ['12'],
   },
   {
     id: 'part-agent-human',
     title: 'Part 5 · 虚拟数字人',
     sub: 'Digital Workers',
     desc: '七个岗位的数字员工：律师、医生、导购、导游、教师、HR、财务',
-    nos: ['12', '13', '14', '15', '16', '17', '18'],
+    nos: ['13', '14', '15', '16', '17', '18', '19'],
   },
 ];
 
@@ -194,7 +220,7 @@ ${items}
           </section>`;
   }).join('\n');
 
-  const start = s.indexOf('          <section class="code-chapter" id="chapter-1"');
+  const start = s.search(/          <section class="code-chapter" id="chapter-\d+"/);
   const end = s.indexOf('        </div>\n      </div>\n      <section class="agent-related');
   if (start < 0 || end < 0) throw new Error('专题页找不到章节区');
   s = s.slice(0, start) + chapters + '\n' + s.slice(end);
@@ -203,8 +229,27 @@ ${items}
     /\d+ <span>篇已发布<\/span><b>·<\/b>\d+ <span>个业务领域<\/span>/,
     String(built.length).padStart(2, '0') +
       ' <span>篇已发布</span><b>·</b>' +
-      built.length +
+      DOMAINS +
       ' <span>个业务领域</span>'
+  );
+  s = s.replace(/<span>AGENT \/ \d+<\/span>/, '<span>AGENT / ' + built.length + '</span>');
+  s = s.replace(
+    /<meta name="description" content="[^"]*"\s*\/>/,
+    '<meta name="description" content="' +
+      cn(built.length) +
+      '篇：一篇方法论总纲加十八类 Agent 场景与七类岗位数字人。方法论讲从业务场景到生产级系统的七阶段设计；其余各篇从业务现场出发，拆核心机制，再落到工程护栏与代价。" />'
+  );
+  s = s.replace(
+    /<p class="agent-intro">[\s\S]*?<\/p>/,
+    '<p class="agent-intro">\n            一套方法论总纲，加十一类 Agent 场景与七类岗位数字人，共' +
+      cn(built.length) +
+      '篇。第一篇讲从业务场景到生产级系统的七阶段设计方法；其后' +
+      cn(DOMAINS) +
+      '篇每篇从业务现场出发，拆核心机制，再落到工程护栏与代价：业务痛点 → 核心机制 → 工程落地反思 → 设计哲学。\n          </p>'
+  );
+  s = s.replace(
+    /(<a class="button button-primary" href=")\/[^"]*("[\s\S]{0,40}?>)[^<]*(<span aria-hidden="true">↗<\/span><\/a>)/,
+    '$1' + series.urlOf('01') + '$2从方法论开始 $3'
   );
   write(file, injectGate(s, series.CAT));
 }
@@ -245,12 +290,21 @@ ${items}
   }).join('\n');
 
   /* 整段分篇卡：连同原来那张 Part 1 卡一起换掉，重复执行不会重复插入 */
-  const partStart = s.indexOf('          <div class="archive-card archive-card--part-agent-model">');
+  const partStart = s.search(/          <div class="archive-card archive-card--part-agent-/);
   /* 段尾要按本段自己的 id 定位：后面还接着别的专题段，按「下一段是谁」来猜会切错段 */
   const sectionStart = s.indexOf('          id="series-agent-design"');
   const sectionEnd = sectionStart < 0 ? -1 : s.indexOf('        </section>\n', sectionStart);
   if (partStart < 0 || sectionEnd < 0 || sectionEnd < partStart) throw new Error('归档页找不到分篇卡区');
   s = s.slice(0, partStart) + cards + '\n' + s.slice(sectionEnd);
+
+  /* 「从这里开始」只改本专题小节里的那一个：别的专题也用同样的链接文案 */
+  const ownAt = s.indexOf('          id="series-agent-design"');
+  if (ownAt < 0) throw new Error('归档页找不到本专题小节');
+  s =
+    s.slice(0, ownAt) +
+    s
+      .slice(ownAt)
+      .replace(/(<a class="text-link" href=")\/[^"]*("[\s\S]{0,40}?>从这里开始)/, '$1' + series.urlOf('01') + '$2');
 
   const total = rows.length + todo.length;
   s = s.replace(
@@ -268,20 +322,24 @@ ${items}
   write(file, injectArchivesGate(s));
 }
 
-/* ---------- 3. 首页篇数 ---------- */
+/* ---------- 3. 首页专题卡 ---------- */
 {
   const file = 'index.html';
   let s = read(file);
   const total = rows.length + todo.length;
   s = s.replace(/>全部 \d+ 篇文章/, '>全部 ' + total + ' 篇文章');
-  s = s.replace(
-    /(href="\/categories\/agent-design\/"[\s\S]{0,600}?>)\d+ 篇 <span aria-hidden="true">↗<\/span>/,
-    '$1' + String(built.length).padStart(2, '0') + ' 篇 <span aria-hidden="true">↗</span>'
-  );
-  s = s.replace(
-    /<p>[^<]*类业务场景的 Agent 系统设计<\/p>/,
-    '<p>十一类业务场景与七个岗位数字员工的 Agent 系统设计</p>'
-  );
+  /* 卡片里内联了两段 SVG，按「本专题卡片的起止」定位，不按字符距离猜 */
+  const cardAt = s.indexOf('class="series-card" href="/categories/agent-design/"');
+  const cardEnd = s.indexOf('</a', cardAt);
+  if (cardAt < 0 || cardEnd < 0) throw new Error('首页找不到本专题的专题卡');
+  const card = s
+    .slice(cardAt, cardEnd)
+    .replace(/<p>[^<]*<\/p>/, '<p>' + catalog.byCat[series.CAT].short + '</p>')
+    .replace(
+      />\d+ 篇 <span aria-hidden="true">↗<\/span>/,
+      '>' + String(built.length).padStart(2, '0') + ' 篇 <span aria-hidden="true">↗</span>'
+    );
+  s = s.slice(0, cardAt) + card + s.slice(cardEnd);
   write(file, s);
 }
 
@@ -289,7 +347,8 @@ ${items}
 {
   const file = 'search.xml';
   let s = read(file);
-  const anchor = '  <entry>\n    <title>OpenClaw 是什么——概览与心智模型</title>';
+  /* 插入点用 URL 定位：别的专题改标题就会让写死的标题锚点失效 */
+  const anchorUrl = '/2026/11/07/openclaw-01-overview/';
   let added = 0;
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   built.forEach((c) => {
@@ -306,11 +365,14 @@ ${items}
     <url>${m.url}</url>
     <content><![CDATA[${m.desc}]]></content>
     <categories><category>${series.SERIES}</category></categories>
-    <tags><tag>agent-design</tag><tag>system-design</tag></tags>
+    <tags><tag>agent-design</tag></tags>
   </entry>
 `;
-      if (!s.includes(anchor)) throw new Error('search.xml 找不到锚点');
-      s = s.replace(anchor, entry + anchor);
+      const at = s.indexOf(anchorUrl);
+      if (at < 0) throw new Error('search.xml 找不到锚点');
+      const start = s.lastIndexOf('  <entry>', at);
+      if (start < 0) throw new Error('search.xml 锚点不是条目的开头');
+      s = s.slice(0, start) + entry + s.slice(start);
       added += 1;
     }
   });
@@ -322,7 +384,8 @@ ${items}
 {
   const file = 'atom.xml';
   let s = read(file);
-  const anchor = '<entry><title>OpenClaw 是什么——概览与心智模型</title>';
+  /* 插入点用 URL 定位：别的专题改标题就会让写死的标题锚点失效 */
+  const anchorUrl = 'http://lianjifu.cn/2026/11/07/openclaw-01-overview/';
   let added = 0;
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   built.forEach((c) => {
@@ -335,8 +398,11 @@ ${items}
       s = s.replace(re, (_, a, b, d) => a + m.title + b + m.desc.replace(/&/g, '&amp;') + d);
     } else {
       const entry = `<entry><title>${m.title}</title><link href="http://lianjifu.cn${m.url}"/><id>http://lianjifu.cn${m.url}</id><published>${series.dateOf(m.no)}T10:00:00.000Z</published><updated>${series.dateOf(m.no)}T12:00:00.000Z</updated><summary type="html">${m.desc.replace(/&/g, '&amp;')}</summary><category term="${series.SERIES}"/><category term="agent-design"/></entry>\n`;
-      if (!s.includes(anchor)) throw new Error('atom.xml 找不到锚点');
-      s = s.replace(anchor, entry + anchor);
+      const at = s.indexOf(anchorUrl);
+      if (at < 0) throw new Error('atom.xml 找不到锚点');
+      const start = s.lastIndexOf('<entry>', at);
+      if (start < 0) throw new Error('atom.xml 锚点不是条目的开头');
+      s = s.slice(0, start) + entry + s.slice(start);
       added += 1;
     }
   });
@@ -346,7 +412,7 @@ ${items}
 
 /* ---------- 6. 正文基准：插入新条目的占位 ---------- */
 if (todo.length) {
-  const at = rows.findIndex((r) => r.series === series.CAT && r.order === 2) + 1;
+  const at = rows.findIndex((r) => r.series === series.CAT && r.order > Number(todo[0]));
   const newRows = todo.map((no) => ({
     url: meta[no].url,
     file: meta[no].file,

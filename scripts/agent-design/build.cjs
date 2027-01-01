@@ -8,7 +8,7 @@
  *   docs/agent-design-source/<source>.md   源稿（front matter 的 desc + 引言引用块 + ## / ### / #### 标题）
  *
  * 输出：
- *   2026/11/26/agent-design-<篇号>-<slug>/index.html
+ *   <发布日期>/agent-design-<篇号>-<slug>/index.html
  *
  * 源稿写法：
  *   ---
@@ -23,7 +23,9 @@
  *   ### 小节标题（不带编号，生成时补 篇号.段号.节号）
  *   #### 子小节（不进目录）
  *
- * 一篇固定四段：业务痛点/场景 → 核心机制拆解 → 工程落地反思 → 总结。
+ * 场景篇固定四段：业务痛点/场景 → 核心机制拆解 → 工程落地反思 → 总结。
+ * 方法论篇（series.cjs 里 numbering: 'source'）保留源稿自己的章节编号，
+ * 标题原样输出；引言引用块之后、第一个 ## 之前的普通内容渲染成开篇总述。
  * 篇号、标题、slug、发布日期由 series.cjs 提供。
  */
 const fs = require('fs');
@@ -67,16 +69,29 @@ function parseLead(lines) {
   return paras;
 }
 
+const imgHref = (src) => (src.startsWith('figs/') ? '/images/agent-design/' + src.slice(5) : src);
+
 function buildBody(srcText, chapter, desc) {
   const lines = srcText.split('\n');
   const out = [];
   const toc = [];
 
-  /* 引言：第一个 ## 之前的引用块 */
+  /* 引言：第一个 ## 之前的引用块；引用块之后、第一个 ## 之前的普通内容是开篇总述 */
   let i = 0;
+  let inLead = true;
   const leadLines = [];
+  const introLines = [];
   while (i < lines.length && !/^##\s+/.test(lines[i])) {
-    leadLines.push(lines[i]);
+    const raw = lines[i];
+    if (/^\s*>/.test(raw)) {
+      if (!inLead) throw new Error('引言引用块必须连续出现在开篇总述之前');
+      leadLines.push(raw);
+    } else if (raw.trim()) {
+      inLead = false;
+      introLines.push(raw);
+    } else if (inLead) {
+      leadLines.push(raw);
+    }
     i++;
   }
   const leadParas = parseLead(leadLines);
@@ -88,6 +103,10 @@ function buildBody(srcText, chapter, desc) {
         .join('\n') +
       '\n</div>'
   );
+  if (introLines.length) {
+    const intro = mdToHtml(introLines, { imgHref });
+    if (intro.trim()) out.push(intro);
+  }
 
   let segNo = 0;
   let secNo = 0;
@@ -95,12 +114,15 @@ function buildBody(srcText, chapter, desc) {
   let inFence = false;
   let buf = [];
   const chapterNo = String(parseInt(chapter.no, 10));
+  const verbatim = chapter.numbering === 'source';
+  const headingText = (raw, prefix) => {
+    if (verbatim) return raw;
+    return prefix + ' ' + raw.replace(/^\d+(?:\.\d+)*\s+/, '');
+  };
 
   const flush = () => {
     if (!buf.length) return;
-    const html = mdToHtml(buf, {
-      imgHref: (src) => (src.startsWith('figs/') ? '/images/agent-design/' + src.slice(5) : src),
-    });
+    const html = mdToHtml(buf, { imgHref });
     if (html.trim()) out.push(html);
     buf = [];
   };
@@ -118,8 +140,7 @@ function buildBody(srcText, chapter, desc) {
       segNo += 1;
       secNo = 0;
       subNo = 0;
-      const title = m[1].replace(/^\d+(?:\.\d+)*\s+/, '');
-      const text = chapterNo + '.' + segNo + ' ' + title;
+      const text = headingText(m[1], chapterNo + '.' + segNo);
       const id = 'seg-' + segNo;
       out.push('<h2 id="' + id + '">' + text + '</h2>');
       toc.push({ level: 2, id, text });
@@ -130,8 +151,7 @@ function buildBody(srcText, chapter, desc) {
       flush();
       secNo += 1;
       subNo = 0;
-      const title = m[1].replace(/^\d+(?:\.\d+)*\s+/, '');
-      const text = chapterNo + '.' + segNo + '.' + secNo + ' ' + title;
+      const text = headingText(m[1], chapterNo + '.' + segNo + '.' + secNo);
       const id = 'sec-' + segNo + '.' + secNo;
       out.push('<h3 id="' + id + '">' + text + '</h3>');
       toc.push({ level: 3, id, text });
@@ -141,9 +161,8 @@ function buildBody(srcText, chapter, desc) {
       if (!segNo || !secNo) throw new Error('#### 出现在 ## / ### 之前：' + m[1]);
       flush();
       subNo += 1;
-      const title = m[1].replace(/^\d+(?:\.\d+)*\s+/, '');
       out.push(
-        '<h4 id="sec-' + segNo + '.' + secNo + '.' + subNo + '" data-toc-skip>' + title + '</h4>'
+        '<h4 id="sec-' + segNo + '.' + secNo + '.' + subNo + '" data-toc-skip>' + headingText(m[1], '') + '</h4>'
       );
       continue;
     }

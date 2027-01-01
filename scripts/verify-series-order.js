@@ -101,7 +101,7 @@ async (page) => {
   /* 7. 文章页的面包屑、分类归属与「返回专题」 */
   for (const [url, name] of [
     ['/2026/08/06/ai-programming-engineering/', 'AI 编程工程实践手记'],
-    ['/2026/11/26/agent-design-01-text2sql/', 'AI 智能体系统设计手记'],
+    ['/2027/01/01/agent-design-01-methodology/', 'AI 智能体系统设计手记'],
     ['/2026/11/07/openclaw-01-overview/', 'OpenClaw 源码手记'],
     ['/2026/05/21/claude-code-01-overview/', 'Claude Code 源码手记'],
     ['/2026/06/10/observable-security-01-00-intro-brief/', '智能安全运营产品设计手记'],

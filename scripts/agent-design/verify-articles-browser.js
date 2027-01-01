@@ -1,16 +1,17 @@
 async(page)=>{
- const base='http://127.0.0.1:4000/2026/11/26/';
+ const base='http://127.0.0.1:4000';
  const targets=[
-   {no:'01', slug:'agent-design-01-text2sql'},
-   {no:'02', slug:'agent-design-02-rag'},
-   {no:'03', slug:'agent-design-03-customer-service'},
-   {no:'04', slug:'agent-design-04-marketing'},
+   {no:'01', slug:'/2027/01/01/agent-design-01-methodology/'},
+   {no:'02', slug:'/2026/11/26/agent-design-02-text2sql/'},
+   {no:'03', slug:'/2026/11/26/agent-design-03-rag/'},
+   {no:'04', slug:'/2026/11/26/agent-design-04-customer-service/'},
+   {no:'05', slug:'/2026/11/26/agent-design-05-marketing/'},
  ];
  const failures=[],errors=[];
  page.on('pageerror',e=>errors.push({url:page.url(),message:e.message}));
  const summary=[];
  for(const t of targets){
-   const url=base+t.slug+'/';
+   const url=base+t.slug;
    await page.goto(url,{waitUntil:'load'});
    await page.waitForTimeout(1500);
    const height=await page.evaluate(()=>document.body.scrollHeight);

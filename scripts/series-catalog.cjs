@@ -21,7 +21,7 @@ const SERIES = [
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
   { cat: 'agent-platform',      name: '企智搭 · 智能中台产品设计手记', short: '企业级智能体中台的工程化实现', dot: 'moss' },
   { cat: 'ai-agent',            name: 'AI 编程工程实践手记',         short: '从个人交付到数字员工平台',   dot: 'violet' },
-  { cat: 'agent-design',        name: 'AI 智能体系统设计手记',       short: '十八类 Agent 的系统设计',    dot: 'slate' },
+  { cat: 'agent-design',        name: 'AI 智能体系统设计手记',       short: '方法论与十八类 Agent 的系统设计',    dot: 'slate' },
   { cat: 'system-design',       name: '软件系统设计手记',             short: '架构基础、DDD、AI 时代与微服务', dot: 'indigo' },
   { cat: 'agent-os',            name: 'Agent OS 设计手记',      short: '从推理内核到运行时与治理',     dot: 'blue' },
   { cat: 'system-design-practice', name: '系统设计实战手记',           short: '二十五道系统设计题，从需求走到兜底', dot: 'cyan' },
