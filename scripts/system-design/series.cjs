@@ -10,15 +10,12 @@
  *   分布式系统       31–43   单机假设失效之后多出来的那批问题
  *   微服务系统       44–50   拆完之后：耦合、契约、南北向入口与异步出口
  *   领域驱动设计     51–57   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
- *   AI 时代的架构设计 58–65  推理成为一等公民之后，架构的目标、分层、模型层、上下文层、工具层、可用与安全
- *   AI 时代的分布式系统 66–74 推理、向量索引、Agent 状态、长任务、工具副作用、缓存、追踪与新八谬误
  *   Agent OS 设计手记 00–15  六层底座：内核与能力（推理、工具、记忆与知识、上下文）、执行与运行时（任务执行、长任务与持久化执行、分布式任务调度、沙箱）、平台资产（提示词）、接入（接入网关、模型网关）、治理（安全、观测与评估）、协作与进化
  *
- * 01–76 是「软件系统设计手记」源稿与 URL 的稳定编号；「AI 时代的架构设计」58–65 与
- * 「AI 时代的分布式系统」66–74 同属 Agent OS 专题，沿用这一套编号。
+ * 01–59 是「软件系统设计手记」源稿与 URL 的稳定编号（13 号退役）。
  * Agent OS 设计手记的十六篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–15，
  * 键写成 `agent-os-<显示号>`（如 `agent-os-00`），与软件系统设计手记的 01–15 不冲突。
- * Agent OS 专题在站内整体显示为 00–32，00 为导读。
+ * 00 为导读。
  * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  */
 
@@ -90,22 +87,6 @@ const GROUPS = [
     no: 'agent-os-00',
     date: '2026-12-30',
     desc: '从推理和工具调用，读到任务调度、网关、安全治理与多 Agent 协作。',
-  },
-  {
-    key: 'ai-arch',
-    category: AGENT_OS_CAT,
-    name: 'AI 时代的架构设计',
-    no: '56',
-    date: '2026-12-28',
-    desc: '推理成为系统里的一等公民之后：质量属性与设计权衡多了哪几维、系统怎么分层、模型层与上下文层怎么放、工具层怎么划权限边界，以及高可用与安全各自换成了什么问题。',
-  },
-  {
-    key: 'ai-dist',
-    category: AGENT_OS_CAT,
-    name: 'AI 时代的分布式系统',
-    no: '64',
-    date: '2026-12-29',
-    desc: '推理、向量索引与 Agent 状态把哪些分布式假设改掉了：GPU 调度与弹性、向量索引分片、会话与检查点、长任务与可恢复工作流、工具调用的幂等与副作用、三类缓存、链路追踪与评测信号，最后收在新八谬误上。',
   },
 ];
 
@@ -189,23 +170,6 @@ const RAW_TABLE = [
   ['agent-os-13', 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
   ['agent-os-14', 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
   ['agent-os-15', 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
-  [60, 'ai-arch', 'AI 时代的架构：变量变了', 'ai-arch-shift'],
-  [61, 'ai-arch', 'AI 系统的目标与度量', 'ai-arch-goals'],
-  [62, 'ai-arch', 'AI 系统的分层', 'ai-arch-layers'],
-  [63, 'ai-arch', '模型层：推理服务怎么放', 'ai-arch-model'],
-  [64, 'ai-arch', '上下文层：Prompt、记忆与知识', 'ai-arch-context'],
-  [65, 'ai-arch', '工具层：Agent 的手脚与权限边界', 'ai-arch-tools'],
-  [66, 'ai-arch', 'AI 系统的高可用与降级', 'ai-arch-availability'],
-  [67, 'ai-arch', 'AI 系统的安全架构', 'ai-arch-security'],
-  [68, 'ai-dist', 'AI 时代的分布式系统概览', 'ai-dist-overview'],
-  [69, 'ai-dist', '推理服务的分布式', 'ai-dist-inference'],
-  [70, 'ai-dist', '向量索引的分布式', 'ai-dist-vector'],
-  [71, 'ai-dist', 'Agent 的分布式状态', 'ai-dist-state'],
-  [72, 'ai-dist', '长任务与可恢复的工作流', 'ai-dist-workflow'],
-  [73, 'ai-dist', '工具调用的幂等与副作用', 'ai-dist-tools'],
-  [74, 'ai-dist', '语义缓存、Prompt 缓存与 KV 缓存', 'ai-dist-cache'],
-  [75, 'ai-dist', '链路追踪与评测信号', 'ai-dist-trace'],
-  [76, 'ai-dist', 'AI 时代的八谬误', 'ai-dist-fallacies'],
 ];
 
 const groupByKey = {};
@@ -258,7 +222,7 @@ CHAPTERS.forEach((c) => {
 });
 
 /* URL 里的目录名：软件系统设计手记用 system-design-<篇号>-<slug>，
- * Agent OS 专题用 agent-os-<站内显示号>-<slug>，显示号是 00–32，与页面上看到的一致。 */
+ * Agent OS 设计手记用 agent-os-<显示号>-<slug>，显示号是 00–15，与页面上看到的一致。 */
 const slugOf = (no) => {
   const c = byNo[no];
   return categoryOf(c) === AGENT_OS_CAT

@@ -33,7 +33,7 @@ const HERO = {
   [series.AGENT_OS_CAT]: {
     title1: 'Agent OS',
     title2: '设计手记',
-    intro: '从 Agent OS 的推理、执行与治理出发，延伸到 AI 系统架构与分布式设计。',
+    intro: '从推理内核与工具系统，读到任务执行、网关、安全治理与多 Agent 协作。',
     start: '从「Agent OS 总览」开始',
   },
 };
@@ -48,8 +48,6 @@ const GROUP_EN = {
   dist: 'Distributed Systems',
   ms: 'Microservices',
   ddd: 'Domain-Driven Design',
-  'ai-arch': 'Architecture for AI',
-  'ai-dist': 'Distributed AI Systems',
   'agent-os': 'Agent OS Design',
 };
 
