@@ -2,11 +2,11 @@ async(page)=>{
  const base='http://127.0.0.1:4000';
  const manifest=await (await page.request.get(base+'/docs/article-manifest.json')).json();
  const urls=manifest
-  .filter(r=>r.series==='agent-os'&&/agent-os-(?:0\d|1[0-6])-/.test(r.url))
+  .filter(r=>r.series==='agent-os'&&/agent-os-(?:0\d|1[0-9])-/.test(r.url))
   .sort((a,b)=>a.order-b.order)
   .map(r=>r.url);
  const failures=[],errors=[],rows=[];
- if(urls.length!==17)failures.push({url:'manifest',issue:'count',count:urls.length});
+ if(urls.length!==20)failures.push({url:'manifest',issue:'count',count:urls.length});
  /* 浏览器会把加载失败的图缓存下来：修好文件后不关缓存，重跑仍然报「没加载」。 */
  try{const cdp=await page.context().newCDPSession(page);await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});}catch(e){}
  page.on('pageerror',e=>errors.push({url:page.url(),message:e.message}));
