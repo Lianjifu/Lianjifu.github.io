@@ -1,17 +1,19 @@
 'use strict';
-/* 「软件系统设计手记」插图体检：手写 SVG 最容易出的三类问题。
+/* 「软件系统设计手记」插图体检：手写 SVG 最容易出的几类问题。
  *
  * 用法：
  *   node scripts/system-design/check-svg.cjs                  全部插图
  *   node scripts/system-design/check-svg.cjs a.svg b.svg      指定插图
  *
- * 查五件事：
+ * 查六件事：
  *   1. 文本超出画布（viewBox）
  *   2. 文本超出它所在的方框（按文本中心点落在哪个 rect 里判断）
  *   3. 同一行上的两段文本互相重叠
  *   4. 方框或线段跑出画布
  *   5. XML 合法性：正文里写了 <Foo> 或 < 这样的裸尖括号而没转义时，
  *      浏览器会整个拒绝渲染这张图，几何检查看不出这个问题
+ *   6. 文字被后画的不透明方框盖住：说明框的 <rect> 写在 <text> 之后时，
+ *      图上只剩一块空色块，几何检查看不出来
  *
  * 只做几何估算：汉字按字号等宽，英文字母与数字按 0.56 倍字号，够抓出
  * 「字比框长」这类问题，不追求像素级精确。
@@ -73,6 +75,7 @@ function check(file) {
       h: num(t, 'height', 0),
       fill: attr(t, 'fill') || '',
       full: num(t, 'width', 0) >= vw - 1 && num(t, 'height', 0) >= vh - 1,
+      at: m.index,
     };
   });
   const lines = [...body.matchAll(/<line\b[^>]*\/?>/g)].map((m) => ({
@@ -95,6 +98,7 @@ function check(file) {
       size,
       x0: anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x,
       x1: anchor === 'middle' ? x + w / 2 : anchor === 'end' ? x : x + w,
+      at: m.index,
     };
   });
 
@@ -114,13 +118,31 @@ function check(file) {
   });
 
   texts.forEach((t) => {
+    const cx = (t.x0 + t.x1) / 2;
+    /* 后画的不透明方框会把先画的文字盖住：图看着有底色块，文字却不见了 */
+    const cover = rects.find(
+      (r) =>
+        !r.full &&
+        r.at > t.at &&
+        r.fill !== 'none' &&
+        !/transparent/i.test(r.fill) &&
+        cx > r.x &&
+        cx < r.x + r.w &&
+        t.y > r.y &&
+        t.y < r.y + r.h
+    );
+    if (cover) {
+      problems.push(
+        '文字被后画的方框盖住：「' + t.s + '」y ' + t.y +
+          '，rect x=' + cover.x + ' y=' + cover.y + ' w=' + cover.w + ' h=' + cover.h
+      );
+    }
     if (t.x0 < vx + 2 || t.x1 > vx + vw - 2 || t.y < vy + t.size || t.y > vy + vh - 2) {
       problems.push('文本超出画布：「' + t.s + '」x ' + t.x0.toFixed(0) + '–' + t.x1.toFixed(0) + ' y ' + t.y);
       return;
     }
     /* 文本所在的方框：中心点严格落在 rect 里、且字身整段在框的纵向范围内，
      * 取最内层（面积最小）的那个；框下方的图注不算框内文字 */
-    const cx = (t.x0 + t.x1) / 2;
     const inside = rects
       .filter(
         (r) =>
