@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成《Agent OS 安全治理与运行保障》一篇的十四张插图。
+"""生成《Agent OS 安全治理与运行保障》一篇的十六张插图。
 
 用法：python3 scripts/system-design/make-security-figs.py
 
 排版口径与站内其它 agent-os 插图一致：900 宽、靛蓝主色、标题在顶。
 框宽按实测文字宽度算，保证文字不出框；生成后用
-node scripts/system-design/check-svg.cjs images/system-design/agent-os-security-*.svg 体检。
+node scripts/system-design/check-svg.cjs images/system-design/agent-os-assurance-*.svg 体检。
 """
 import os
 
@@ -744,6 +744,86 @@ def fig_arch():
     return f
 
 
+# ---------------------------------------------------------------- 16 权限三层
+def fig_permission():
+    f = Fig(430, '权限模型的三层收紧：RBAC、ABAC 与 Capability')
+    layers = [
+        ('RBAC · 基于角色授权', '客服 Agent 这个角色默认能用哪些工具',
+         '只有 RBAC：粒度过粗，出了事只能靠人盯', '#f1f2fb', C_LINE),
+        ('ABAC · 基于属性与策略', '当前租户、目标资源、当前风险等级',
+         '只有 ABAC：每次都要现算属性，策略复杂到难维护', '#eef2fb', C_LINE),
+        ('Capability · 一次性授权', '这一次调用、这一笔订单、这一段时间内有效',
+         '只有 Capability：每次授权都要人批，系统转不动', '#e6ebfa', C_LINE),
+    ]
+    y = 56
+    for name, what, alone, fill, stroke in layers:
+        f.rect(36, y, 828, 74, fill=fill, stroke=stroke, sw=1.4, rx=6)
+        f.text(56, y + 26, name, size=12, anchor='start', weight='600')
+        f.text(300, y + 26, '回答：' + what, size=10.5, anchor='start', fill=C_MAIN)
+        f.text(56, y + 50, alone, size=10, anchor='start', fill=C_WARN)
+        if y > 56:
+            f.line(450, y - 14, 450, y - 2, color=C_LINE)
+        y += 84
+    f.rect(36, 312, 828, 76, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(56, 336, '三层是层层收紧的关系，不是替代关系', size=11, anchor='start', weight='600')
+    f.note(56, 358, [
+        'RBAC 给出粗粒度的默认范围，ABAC 在这个范围上按属性收窄，Capability 最后做一次性授权。',
+        '判定顺序不能倒过来：先问角色允不允许，再问当前条件下允不允许，最后问这一次要不要单独批。',
+    ], size=10)
+    f.text(36, 412, '委托链上的权限也是收敛的：子 Agent 的权限只能是上游权限的子集，委派不能放大权限。', size=10, fill=C_SUB)
+    return f
+
+
+# ---------------------------------------------------------------- 17 风险分级
+def fig_risk():
+    f = Fig(470, 'Tool 风险分级：基线等级与本次调用的实测等级取高')
+    levels = [
+        ('L0', '纯计算、格式转换', '基础参数校验'),
+        ('L1', '只读查询', '数据权限校验'),
+        ('L2', '外部服务调用', '服务身份认证与限额'),
+        ('L3', '修改业务数据', '操作授权、幂等控制'),
+        ('L4', '资金、权限、关键数据变更', '强审批、二次验证、审计'),
+    ]
+    x = 36
+    for lv, kind, ctrl in levels:
+        fill = '#f1f2fb' if lv in ('L0', 'L1', 'L2') else '#fff6f2'
+        stroke = C_LINE if lv in ('L0', 'L1', 'L2') else C_WARN
+        f.rect(x, 56, 156, 104, fill=fill, stroke=stroke, sw=1.4, rx=6)
+        f.text(x + 78, 82, lv, size=13, anchor='middle', weight='600')
+        f.text(x + 78, 104, kind, size=9.5, anchor='middle', fill=C_SUB)
+        f.text(x + 78, 128, ctrl, size=9.5, anchor='middle', fill=C_MAIN)
+        f.text(x + 78, 148, '静态基线', size=9, anchor='middle', fill=C_SUB)
+        x += 170
+    f.rect(36, 180, 190, 120, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
+    f.text(131, 206, '同一个数据库 Tool', size=11, anchor='middle', weight='600')
+    f.text(131, 228, '注册时按工具类型定基线：', size=9.5, anchor='middle', fill=C_SUB)
+    f.text(131, 250, '基线等级 L1（只读查询）', size=10.5, anchor='middle', fill=C_MAIN)
+    f.text(131, 274, '只登记工具类型是不够的', size=10, anchor='middle', fill=C_WARN)
+    calls = [
+        ('查公开产品信息', 'L1', '按 L1 放行：数据权限校验'),
+        ('查客户隐私字段', 'L3', '取高按 L3：授权、幂等、审计'),
+        ('批量删除生产数据', 'L4', '取高按 L4：强审批、二次验证'),
+    ]
+    y = 190
+    for param, real, final in calls:
+        f.rect(252, y, 288, 34, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=4)
+        f.text(264, y + 22, '参数：' + param, size=10, anchor='start', fill=C_MAIN)
+        f.rect(552, y, 122, 34, fill=C_BOX, stroke=C_LINE, sw=1.2, rx=4)
+        f.text(613, y + 22, '实测 ' + real, size=10, anchor='middle', fill=C_MAIN)
+        f.rect(686, y, 190, 34, fill=C_BOX, stroke=C_LINE, sw=1.2, rx=4)
+        f.text(698, y + 22, final, size=9.5, anchor='start', fill=C_MAIN)
+        y += 42
+    f.line(226, 240, 248, 240, color=C_LINE)
+    f.rect(36, 330, 840, 74, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(56, 354, '最终等级 = max（声明的基线等级，本次调用的实测等级）', size=11.5, anchor='start', weight='600')
+    f.note(56, 376, [
+        '只按工具类型分级，会把这个 Tool 登记成 L1 只读查询，然后某次调用带了一个 DELETE，系统按只读放行。',
+        '实测等级由参数、目标资源、执行环境与业务影响共同决定，不能在注册时写死一个等级就完事。',
+    ], size=10)
+    f.text(36, 434, '风险等级与审批等级是两套口径：前者决定调用要过哪些控制，后者决定要不要人点头。', size=10, fill=C_SUB)
+    return f
+
+
 def main():
     save(fig_layers(), 'agent-os-assurance-layers.svg')
     save(fig_chain(), 'agent-os-assurance-control-chain.svg')
@@ -759,6 +839,8 @@ def main():
     save(fig_backpressure(), 'agent-os-assurance-backpressure.svg')
     save(fig_degrade(), 'agent-os-assurance-degrade.svg')
     save(fig_arch(), 'agent-os-assurance-architecture.svg')
+    save(fig_permission(), 'agent-os-assurance-permission-layers.svg')
+    save(fig_risk(), 'agent-os-assurance-risk-grading.svg')
 
 
 if __name__ == '__main__':

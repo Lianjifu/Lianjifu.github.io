@@ -80,6 +80,10 @@ node scripts/system-design/lint-source.cjs # 源稿体检：front matter、标�
 node scripts/system-design/check.cjs       # 专题结构体检：锚点、链接、插图与独立成篇
 node scripts/system-design/check-svg.cjs    # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 python3 scripts/system-design/make-lifecycle-figs.py   # 重生成「任务执行与生命周期管理」一篇的十二张插图
+python3 scripts/system-design/make-boundary-figs.py  # 重生成「系统边界与核心职责」一篇的插图
+node scripts/system-design/make-capability-figs.cjs     # 重生成「能力组织与架构设计」一篇的插图
+python3 scripts/system-design/make-security-figs.py     # 重生成「安全治理与运行保障」一篇的插图
+python3 scripts/system-design/make-evolution-figs.py    # 重生成「能力进化与持续优化」一篇的插图
 node scripts/system-design-practice/check.cjs   # 「系统设计实战手记」结构体检：两类文体、图表、锚点与独立成篇
 node scripts/system-design-practice/audit-prose.cjs # 正文体检：AI 味、同篇与跨篇重复、段首同构
 node scripts/system-design-practice/check-svg.cjs   # SVG 插图几何体检

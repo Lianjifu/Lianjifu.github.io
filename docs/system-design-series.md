@@ -83,6 +83,10 @@ node scripts/system-design/build.cjs agent-os-00   # 只重生成 Agent OS 设�
 node scripts/system-design/lint-source.cjs    # 源稿体检：front matter、标题层级、插图、独立成篇
 node scripts/system-design/check-svg.cjs      # 插图几何体检：文本是否超出画布或方框、同一行是否重叠
 python3 scripts/system-design/make-lifecycle-figs.py   # 重生成「任务执行与生命周期管理」一篇的十二张插图
+python3 scripts/system-design/make-boundary-figs.py  # 重生成「系统边界与核心职责」一篇的插图
+node scripts/system-design/make-capability-figs.cjs     # 重生成「能力组织与架构设计」一篇的插图
+python3 scripts/system-design/make-security-figs.py     # 重生成「安全治理与运行保障」一篇的插图
+python3 scripts/system-design/make-evolution-figs.py    # 重生成「能力进化与持续优化」一篇的插图
 node scripts/system-design/check.cjs          # 结构体检：锚点、链接、图、独立成篇
 node scripts/system-design/integrate.cjs       # 将两个专题接进首页、归档、博客面板、搜索、订阅与正文基准
 node scripts/update-manifest.cjs --write       # 改正文后重算基准

@@ -589,6 +589,77 @@ def fig_validation():
     return f
 
 
+# ---------------------------------------------------------------- 13 重试的判定
+def fig_retry():
+    f = Fig(470, '重试的判定：先分流，再退避，最后有预算')
+    f.rect(280, 56, 340, 58, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
+    f.text(450, 80, '一次异常', size=11, weight='600')
+    f.text(450, 100, '可能来自模型服务、工具接口、数据、网络或业务系统', size=10, fill=C_SUB)
+    kinds = [
+        ('瞬时故障', '网络抖动、限流、暂时性超时', '可重试：退避后重发', '#f2f8f4', '#5f8a6f'),
+        ('确定性失败', '参数错误、权限拒绝、明确的业务拒绝', '不重试：重试一万次结果一样', '#fff6f2', C_WARN),
+        ('状态不确定', '外部接口超时，操作可能已经生效', '先回查再决定，不盲目重试', C_SOFT, C_EDGE),
+    ]
+    x = 36
+    for name, ex, act, fill, stroke in kinds:
+        f.rect(x, 142, 272, 88, fill=fill, stroke=stroke, sw=1.4, rx=6)
+        f.text(x + 136, 166, name, size=11.5, weight='600')
+        f.text(x + 136, 186, ex, size=9.5, fill=C_SUB)
+        f.text(x + 136, 208, act, size=10, fill=C_MAIN)
+        f.line(450, 116, x + 136, 138, color=C_LINE)
+        x += 288
+    f.rect(36, 254, 410, 152, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(52, 278, '退避公式与四项约束', size=11, anchor='start', weight='600')
+    f.text(52, 302, 'Delay_n = min(Delay_max, Delay_0 × 2^n) + Jitter', size=11, anchor='start', fill=C_MAIN)
+    f.note(52, 326, [
+        '最大重试次数：单步的上限。',
+        '指数退避：越等越久，别把刚恢复的下游再压垮。',
+        '随机抖动：一批任务不在同一时刻一起重试。',
+        '任务级重试预算：二十步每步重试三次，',
+        '总代价是原来的六十倍。',
+    ], size=10)
+    f.rect(470, 254, 394, 152, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(486, 278, '两类异常不要混着重试', size=11, anchor='start', weight='600')
+    f.note(486, 302, [
+        '确定性失败：参数错误、权限拒绝、业务拒绝，',
+        '重试一万次结果一样，只会拖长任务并放大成本。',
+        '状态不确定：外部接口超时不能直接判失败——请求',
+        '可能已经成功，只是响应丢了。先按幂等键回查一次。',
+    ], size=10)
+    f.note(36, 434, ['重试只对「再发一次可能就不一样」的场景有意义；其余场景正确的动作是改路径或交给人。'], size=10)
+    return f
+
+
+# ---------------------------------------------------------------- 14 四层结果验证
+def fig_verification():
+    f = Fig(500, '结果验证的四个层次：各自管得住什么')
+    cols = [(142, 200, '验证内容'), (356, 180, '验证方式'), (550, 326, '这一层管不住什么')]
+    for x, w, name in cols:
+        f.text(x + 8, 54, name, size=10.5, anchor='start', fill=C_SUB)
+    rows = [
+        ('结构验证', '输出格式、字段与 Schema', '程序校验', '内容对不对'),
+        ('过程验证', '必要步骤是否执行', 'Workflow 状态检查', '步骤跑得对不对'),
+        ('业务验证', '是否满足业务规则', '规则引擎', '结论有没有依据'),
+        ('质量验证', '准确性、完整性与可用性', '评估器或人工审核', '结构、步骤与规则'),
+    ]
+    y = 68
+    for name, what, how, miss in rows:
+        f.rect(24, y, 110, 72, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
+        f.text(79, y + 30, name, size=11.5, weight='600')
+        f.text(150, y + 30, what, size=10.5, anchor='start', fill=C_MAIN)
+        f.text(364, y + 30, how, size=10.5, anchor='start', fill=C_MAIN)
+        f.text(558, y + 30, miss, size=10.5, anchor='start', fill=C_WARN)
+        y += 80
+    f.rect(24, y + 4, 852, 90, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(40, y + 26, '四个层次不能互相替代', size=11, anchor='start', weight='600')
+    f.note(40, y + 48, [
+        '程序校验能保证结构对，保证不了内容对；Workflow 状态检查能保证步骤跑完了，保证不了步骤跑得对——',
+        '一个被跳过的数据质量检查步骤，状态机同样显示完成。',
+        '不同任务类型要用不同的验收标准：问答验依据，操作验外部系统里是否真的发生，生成验格式与内容，研究验结论有没有来源。',
+    ], size=10)
+    return f
+
+
 FIGURES = [
     ('agent-os-lifecycle-layers.svg', fig_layers),
     ('agent-os-lifecycle-chain.svg', fig_chain),
@@ -602,6 +673,8 @@ FIGURES = [
     ('agent-os-lifecycle-approval.svg', fig_approval),
     ('agent-os-lifecycle-control.svg', fig_control),
     ('agent-os-lifecycle-validation.svg', fig_validation),
+    ('agent-os-lifecycle-retry.svg', fig_retry),
+    ('agent-os-lifecycle-verification-layers.svg', fig_verification),
 ]
 
 warnings = []

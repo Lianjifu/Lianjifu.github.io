@@ -358,12 +358,144 @@ function architecture() {
   return s.render();
 }
 
+/* ---------- 6. 四种协作模式 ---------- */
+function collabModes() {
+  const s = new Svg(900, 600);
+  title(s, '四种协作模式：协作结构是已知的，还是需要现场生成的');
+  const panels = [
+    { name: '主从式', en: 'Supervisor', mode: 'supervisor',
+      use: '目标明确，但该拆成几块、每块交给谁，要主 Agent 看完需求才知道',
+      cost: '主 Agent 的判断成为单点：它判错，整棵子树都跟着错' },
+    { name: '流水线', en: 'Pipeline', mode: 'pipeline',
+      use: '每个阶段的输入输出确定，流程可以事先用工作流固化',
+      cost: '灵活性低：定义之外的情况只能失败或绕开' },
+    { name: '并行协作', en: 'Parallel', mode: 'parallel',
+      use: '子任务彼此独立，串行只是浪费时间',
+      cost: '合流语义必须写进定义：全成功、任一成功还是收齐再判' },
+    { name: '群组协作', en: 'Group', mode: 'group',
+      use: '结构无法预先确定，需要多轮讨论才能收敛',
+      cost: '必须显式约束轮次、预算与终止条件，否则讨论不会自己结束' },
+  ];
+  const pw = 414;
+  const ph = 246;
+  panels.forEach((p, i) => {
+    const px = 24 + (i % 2) * 438;
+    const py = 52 + Math.floor(i / 2) * 262;
+    s.rect(px, py, pw, ph, { fill: '#ffffff', stroke: LINE, sw: 1.4, rx: 6 });
+    s.text(px + 16, py + 24, p.name, { size: 12.5, fill: INK, weight: 600 });
+    s.text(px + 16, py + 42, p.en, { size: 10, fill: MUTED });
+    const top = py + 56;
+    if (p.mode === 'supervisor') {
+      s.box(px + 162, top, 90, 32, ['主 Agent'], { size: 10, weight: 600, color: ACC_DEEP, fill: SOFT, stroke: ACC, pad: 8 });
+      const kids = ['研究', '分析', '汇总'];
+      kids.forEach((k, j) => {
+        const kx = px + 22 + j * 136;
+        s.box(kx, top + 86, 96, 30, [k], { size: 10, weight: 400, color: BODY, fill: '#ffffff', stroke: LINE, pad: 8 });
+        s.line(px + 207, top + 34, kx + 48, top + 84, { color: ACC });
+      });
+      s.line(px + 22 + 2 * 136 + 48, top + 84, px + 207, top + 34, { color: MUTED, dash: '4 3' });
+    } else if (p.mode === 'pipeline') {
+      const names = ['研究', '分析', '评审', '成稿'];
+      names.forEach((n, j) => {
+        const nx = px + 14 + j * 99;
+        s.box(nx, top + 22, 88, 32, [n], { size: 10, weight: 400, color: BODY, fill: '#ffffff', stroke: LINE, pad: 8 });
+        if (j < names.length - 1) s.line(nx + 90, top + 38, nx + 97, top + 38, { color: ACC });
+      });
+    } else if (p.mode === 'parallel') {
+      const names = ['维度 A', '维度 B', '维度 C'];
+      names.forEach((n, j) => {
+        const nx = px + 22 + j * 128;
+        s.box(nx, top, 104, 30, [n], { size: 10, weight: 400, color: BODY, fill: '#ffffff', stroke: LINE, pad: 8 });
+        s.line(nx + 52, top + 32, px + 207, top + 82, { color: ACC });
+      });
+      s.box(px + 152, top + 84, 110, 32, ['汇总'], { size: 10, weight: 600, color: ACC_DEEP, fill: SOFT, stroke: ACC, pad: 8 });
+    } else {
+      const top1 = { x: px + 164, y: top, w: 86, h: 32, t: '主持' };
+      const bl = { x: px + 26, y: top + 88, w: 96, h: 32, t: '专家甲' };
+      const br = { x: px + 292, y: top + 88, w: 96, h: 32, t: '专家乙' };
+      [top1, bl, br].forEach((b) => s.box(b.x, b.y, b.w, b.h, [b.t], { size: 10, weight: 400, color: BODY, fill: '#ffffff', stroke: LINE, pad: 8 }));
+      s.line(top1.x + 43, top1.y + 32, bl.x + 48, bl.y, { color: ACC });
+      s.line(top1.x + 43, top1.y + 32, br.x + 48, br.y, { color: ACC });
+      s.line(bl.x + 96, bl.y + 16, br.x, br.y + 16, { color: MUTED, dash: '4 3', marker: '' });
+    }
+    s.text(px + 16, py + ph - 44, '适用', { size: 9.5, fill: MUTED });
+    s.text(px + 52, py + ph - 44, p.use, { size: 10, fill: BODY });
+    s.text(px + 16, py + ph - 24, '代价', { size: 9.5, fill: MUTED });
+    s.text(px + 52, py + ph - 24, p.cost, { size: 10, fill: WARN });
+  });
+  s.rect(24, 566, 852, 34, { fill: GREY, stroke: '#d5d8e2', rx: 4 });
+  s.text(40, 588, '两种典型误用：拿流水线去做主从式该做的事（条件判断被固化成必做），或拿主从式去做流水线该做的事（每次都重新决策固定步骤）。', {
+    size: 10.5, fill: BODY,
+  });
+  return s.render();
+}
+
+/* ---------- 7. 能力复用的四种粒度 ---------- */
+function reuse() {
+  const s = new Svg(900, 500);
+  title(s, '能力复用的四种粒度：粒度越粗，省事越多，也越难改');
+  const cols = [
+    { x: 142, w: 130, name: '承载的东西' },
+    { x: 280, w: 168, name: '复用方式' },
+    { x: 456, w: 196, name: '代价' },
+    { x: 660, w: 216, name: '最常见的误用' },
+  ];
+  cols.forEach((c) => s.text(c.x + 8, 54, c.name, { size: 10.5, fill: MUTED }));
+  const rows = [
+    { grain: '工具复用', cells: [
+      ['一件事'],
+      ['注册一条定义，', '别处引用标识'],
+      ['只覆盖单步；', '三步流程要注册三个工具'],
+      ['用它承载三步流程，', '顺序逻辑散落各处']] },
+    { grain: '工作流复用', cells: [
+      ['一整段确定步骤'],
+      ['封装成可调用的', '子工作流'],
+      ['灵活性低，定义外的', '情况只能失败或绕开'],
+      ['用它承载一次性的', '单步动作']] },
+    { grain: 'Agent 复用', cells: [
+      ['一段专业判断'],
+      ['注册到平台，', '按任务协议委派'],
+      ['能力边界模糊，', '委派方理解偏了就反复试错'],
+      ['用它承载一个纯查询动作，', '每次都付一次推理成本']] },
+    { grain: '基础服务复用', cells: [
+      ['机制本身'],
+      ['独立服务，', '调用方不感知实现'],
+      ['契约变更要动', '所有调用方'],
+      ['把实现细节泄进调用方，', '替换就变成一次迁移']] },
+  ];
+  let y = 68;
+  const rowH = 78;
+  rows.forEach((r, i) => {
+    s.box(24, y, 110, rowH, [r.grain], {
+      size: 12, weight: 600, color: ACC_DEEP, fill: SOFT, stroke: ACC, anchor: 'middle', pad: 30,
+    });
+    cols.forEach((c, ci) => {
+      const lines = r.cells[ci];
+      const color = ci === 3 ? WARN : ci === 0 ? INK : BODY;
+      const weight = ci === 0 ? 600 : 400;
+      lines.forEach((ln, li) => {
+        s.text(c.x + 8, y + 28 + li * 21, ln, { size: 10.5, fill: color, weight: weight });
+      });
+    });
+    if (i < rows.length - 1) s.line(140, y + rowH, 876, y + rowH, { color: '#e8eaef', marker: '', sw: 1 });
+    y += rowH + 8;
+  });
+  s.rect(24, y + 4, 852, 62, { fill: GREY, stroke: '#d5d8e2', rx: 4 });
+  s.text(40, y + 26, '粒度选错的两种形态：用细粒度承载粗粒度的工作（顺序逻辑散落各处），用粗粒度承载细粒度的工作（每次都付一次推理与调度成本）。', {
+    size: 11, fill: INK, weight: 600,
+  });
+  s.text(40, y + 46, '四种不是替代关系，一套成熟的平台四种都有；真正要判的是「新能力该落在哪一档」。', { size: 10.5, fill: BODY });
+  return s.render();
+}
+
 const figs = {
   'agent-os-cap-layers.svg': layers(),
   'agent-os-cap-chain.svg': chain(),
   'agent-os-cap-principles.svg': principles(),
   'agent-os-cap-lifecycle.svg': lifecycle(),
   'agent-os-cap-architecture.svg': architecture(),
+  'agent-os-cap-collab-modes.svg': collabModes(),
+  'agent-os-cap-reuse.svg': reuse(),
 };
 
 Object.keys(figs).forEach((name) => {
