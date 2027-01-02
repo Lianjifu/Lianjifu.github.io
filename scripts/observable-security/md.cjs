@@ -184,8 +184,9 @@ function mdToHtml(lines, ctx) {
     if (isLoneImage(line)) {
       const m = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
       const href = ctx && ctx.imgHref ? ctx.imgHref(m[2]) : m[2];
+      const cls = ctx && ctx.imgClass ? ctx.imgClass(m[2]) : '';
       out.push(
-        '<figure class="oc-figure"><img src="' + href + '" alt="' + esc(m[1]) + '" loading="lazy">' +
+        '<figure class="oc-figure' + cls + '"><img src="' + href + '" alt="' + esc(m[1]) + '" loading="lazy">' +
           '<figcaption>' + esc(m[1]) + '</figcaption></figure>'
       );
       i++;

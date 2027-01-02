@@ -75,6 +75,20 @@ function parseLead(lines) {
 /* 源稿里的图片路径是 figs/<id>.svg，页面里换成 /images/observable-security/<id>.svg */
 const CTX = { imgHref: (src) => '/images/observable-security/' + path.basename(src) };
 
+/* 画布窄的图铺满栏宽；画布宽的密图按自然宽度画，容器横向滚动，字才看得清。
+   阈值取 900：手写插图画布 880 铺满栏宽，archify 出的密图从 986 起按原宽滚动。 */
+CTX.imgClass = (src) => {
+  const file = path.join(ROOT, 'images/observable-security', path.basename(src));
+  try {
+    const head = fs.readFileSync(file, 'utf8').slice(0, 400);
+    const m = head.match(/viewBox="0\s+0\s+([\d.]+)/);
+    const w = m ? Number(m[1]) : 0;
+    return w && w <= 900 ? ' oc-figure--fit' : ' oc-figure--wide';
+  } catch (e) {
+    return ' oc-figure--wide';
+  }
+};
+
 function buildBody(srcText, chapter) {
   const isModule = /^02-/.test(chapter.source);
   const isReference = /^03-/.test(chapter.source);
@@ -220,7 +234,7 @@ function buildPage(chapter, desc, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/observable-security-series.css?v=2">
+  <link rel="stylesheet" href="/css/observable-security-series.css?v=3">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>
