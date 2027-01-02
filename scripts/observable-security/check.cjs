@@ -8,7 +8,7 @@
  *   4. 开头的引言块存在
  *   5. 业务流程固定四段且最后一段是总结；功能逻辑与参考资料各自固定五段结构
  *   6. 正文末尾有 CTA 提问；列表数量受控（无序列表至多 2 组）
- *   7. 每篇有 4–5 张 Mermaid 图示
+ *   7. 每篇有 4–8 张图示（Mermaid 或 SVG 插图）
  */
 const fs = require('fs');
 const path = require('path');
@@ -79,8 +79,10 @@ targets.forEach((no) => {
   if (ulCount > 2) problems.push('无序列表 ' + ulCount + ' 组，超过 2 组（改用段落或表格）');
 
   const mermaidCount = (body.match(/<div class="mermaid">/g) || []).length;
-  if (mermaidCount < 4) problems.push('Mermaid 图示 ' + mermaidCount + ' 张，少于 4 张（每篇需 4–5 张核心图）');
-  if (mermaidCount > 5) problems.push('Mermaid 图示 ' + mermaidCount + ' 张，超过 5 张');
+  const svgCount = (body.match(/<figure class="oc-figure">/g) || []).length;
+  const figCount = mermaidCount + svgCount;
+  if (figCount < 4) problems.push('图示 ' + figCount + ' 张，少于 4 张（每篇需 4–8 张核心图）');
+  if (figCount > 8) problems.push('图示 ' + figCount + ' 张，超过 8 张');
 
   if (problems.length) {
     bad++;
@@ -89,7 +91,7 @@ targets.forEach((no) => {
   } else {
     console.log(
       '✓ ' + no + ' ' + chapter.title + ' · 目录 ' + tocCount + ' 条 · 段落 ' + h2s.length +
-        ' · 正文 ' + body.length + ' 字符 · 图示 ' + mermaidCount + ' 张 · 列表组 ' + ulCount
+        ' · 正文 ' + body.length + ' 字符 · 图示 ' + figCount + ' 张 · 列表组 ' + ulCount
     );
   }
 });

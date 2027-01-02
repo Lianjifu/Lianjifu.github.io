@@ -1,12 +1,15 @@
 'use strict';
 /* Markdown → HTML。
-   源稿是干净的 Markdown：无链接、无图片、无内联 HTML，
-   只有段落、表格、代码块、引用、列表、粗体与行内代码。 */
+   源稿是干净的 Markdown：无链接、无内联 HTML，
+   只有段落、表格、代码块、引用、列表、粗体与行内代码，
+   外加一种自造块：![图注](figs/x.svg) 独立成段的插图，附图注。
+   图片路径写在源稿里是 figs/<id>.svg，生成页面时由 build.cjs 换成
+   /images/observable-security/<id>.svg。 */
 
 const esc = (s) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-function inline(text) {
+function inline(text, ctx) {
   // 先摘出行内代码，换成占位符，避免代码里的 * 和 _ 被当成强调
   const codes = [];
   let s = text.replace(/`([^`\n]+)`/g, (_, c) => {
@@ -19,15 +22,24 @@ function inline(text) {
     tags.push(t);
     return '\u0000T' + (tags.length - 1) + '\u0000';
   });
+  // 图片：行内的图渲染成 <img>，独立成段的图由下面的块级分支渲染成 <figure>
+  const imgs = [];
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => {
+    const href = ctx && ctx.imgHref ? ctx.imgHref(src) : src;
+    imgs.push('<img src="' + href + '" alt="' + esc(alt) + '" loading="lazy">');
+    return '\u0000I' + (imgs.length - 1) + '\u0000';
+  });
   s = esc(s);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\u0000C(\d+)\u0000/g, (_, i) => '<code>' + esc(codes[+i]) + '</code>');
   s = s.replace(/\u0000T(\d+)\u0000/g, (_, i) => tags[+i]);
+  s = s.replace(/\u0000I(\d+)\u0000/g, (_, i) => imgs[+i]);
   return s;
 }
 
 const isTableSep = (l) => /^\|[\s:|-]+\|$/.test(l.trim());
 const isTableRow = (l) => l.trim().startsWith('|') && l.trim().endsWith('|') && l.includes('|');
+const isLoneImage = (l) => /^!\[[^\]]*\]\([^)\s]+\)\s*$/.test(l.trim());
 
 function splitRow(line) {
   const t = line.trim();
@@ -38,11 +50,11 @@ function splitRow(line) {
     .map((c) => c.trim());
 }
 
-function renderTable(header, rows) {
-  const th = header.map((c) => '<th scope="col">' + inline(c) + '</th>').join('');
+function renderTable(header, rows, ctx) {
+  const th = header.map((c) => '<th scope="col">' + inline(c, ctx) + '</th>').join('');
   const body = rows
     .map((r) => {
-      const cells = r.map((c) => '<td>' + inline(c) + '</td>').join('');
+      const cells = r.map((c) => '<td>' + inline(c, ctx) + '</td>').join('');
       return '      <tr>' + cells + '</tr>';
     })
     .join('\n');
@@ -69,7 +81,7 @@ function isBlockStart(l) {
   );
 }
 
-function parseList(lines, i) {
+function parseList(lines, i, ctx) {
   const ordered = /^\s*\d+\.\s+/.test(lines[i]);
   const re = ordered ? /^\s*(\d+)\.\s+(.*)$/ : /^\s*[-*]\s+(.*)$/;
   const items = [];
@@ -94,13 +106,13 @@ function parseList(lines, i) {
       nested +=
         '\n<ul>\n' + sub.map((x) => '  <li>' + inline(x) + '</li>').join('\n') + '\n</ul>';
     }
-    items.push('<li>' + inline(buf.join(' ')) + nested + '</li>');
+    items.push('<li>' + inline(buf.join(' '), ctx) + nested + '</li>');
   }
   const tag = ordered ? 'ol' : 'ul';
   return { html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>', next: i };
 }
 
-function mdToHtml(lines) {
+function mdToHtml(lines, ctx) {
   const out = [];
   let i = 0;
   while (i < lines.length) {
@@ -136,7 +148,7 @@ function mdToHtml(lines) {
         rows.push(splitRow(lines[i]));
         i++;
       }
-      out.push(renderTable(header, rows));
+      out.push(renderTable(header, rows, ctx));
       continue;
     }
     // 引用
@@ -146,7 +158,7 @@ function mdToHtml(lines) {
         buf.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      out.push('<blockquote>\n' + mdToHtml(buf).replace(/^/gm, '  ') + '\n</blockquote>');
+      out.push('<blockquote>\n' + mdToHtml(buf, ctx).replace(/^/gm, '  ') + '\n</blockquote>');
       continue;
     }
     // 标题（分段处理时已剥离，此处兜底）
@@ -157,7 +169,7 @@ function mdToHtml(lines) {
     }
     // 列表
     if (/^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)) {
-      const r = parseList(lines, i);
+      const r = parseList(lines, i, ctx);
       out.push(r.html);
       i = r.next;
       continue;
@@ -168,13 +180,24 @@ function mdToHtml(lines) {
       i++;
       continue;
     }
+    // 独立成段的插图 → 带图注的 figure
+    if (isLoneImage(line)) {
+      const m = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+      const href = ctx && ctx.imgHref ? ctx.imgHref(m[2]) : m[2];
+      out.push(
+        '<figure class="oc-figure"><img src="' + href + '" alt="' + esc(m[1]) + '" loading="lazy">' +
+          '<figcaption>' + esc(m[1]) + '</figcaption></figure>'
+      );
+      i++;
+      continue;
+    }
     // 段落
     const buf = [];
     while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
       buf.push(lines[i]);
       i++;
     }
-    out.push('<p>' + inline(buf.join(' ')) + '</p>');
+    out.push('<p>' + inline(buf.join(' '), ctx) + '</p>');
   }
   return out.join('\n');
 }

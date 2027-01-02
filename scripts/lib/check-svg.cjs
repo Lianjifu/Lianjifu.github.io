@@ -27,7 +27,7 @@ const charWidth = (ch, size) => {
   if (c >= 0x2e80) return size; // 汉字与全角标点
   if (ch === ' ') return size * 0.3;
   if (/[A-Z]/.test(ch)) return size * 0.66;
-  if (/[iljt.,:;'|!()\[\]]/.test(ch)) return size * 0.3;
+  if (/[iljt.,:;'|!()\[\]·•]/.test(ch)) return size * 0.3;
   if (/[mwMW]/.test(ch)) return size * 0.86;
   return size * 0.56;
 };
@@ -55,17 +55,21 @@ function check(file) {
     .replace(/<style[\s\S]*?<\/style>/g, '')
     .replace(/<defs[\s\S]*?<\/defs>/g, '');
 
-  const rects = [...body.matchAll(/<rect\b[^>]*\/?>/g)].map((m) => {
-    const t = m[0];
-    return {
-      x: num(t, 'x', 0),
-      y: num(t, 'y', 0),
-      w: num(t, 'width', 0),
-      h: num(t, 'height', 0),
-      fill: attr(t, 'fill') || '',
-      full: num(t, 'width', 0) >= vw - 1 && num(t, 'height', 0) >= vh - 1,
-    };
-  });
+  const rects = [...body.matchAll(/<rect\b[^>]*\/?>/g)]
+    .map((m) => {
+      const t = m[0];
+      return {
+        x: num(t, 'x', 0),
+        y: num(t, 'y', 0),
+        w: num(t, 'width', 0),
+        h: num(t, 'height', 0),
+        fill: attr(t, 'fill') || '',
+        full: num(t, 'width', 0) >= vw - 1 && num(t, 'height', 0) >= vh - 1,
+      };
+    })
+    /* archify 的语义图标把徽标画在带 transform 的分组里，用的是局部坐标
+       （x、y 为负），那是图标底板不是画布上的方框，放行 */
+    .filter((r) => r.x >= 0 && r.y >= 0);
   const lines = [...body.matchAll(/<line\b[^>]*\/?>/g)].map((m) => ({
     x1: num(m[0], 'x1', 0),
     y1: num(m[0], 'y1', 0),
@@ -78,11 +82,15 @@ function check(file) {
     const size = num(t, 'font-size', 12);
     const anchor = attr(t, 'text-anchor') || 'start';
     const w = textWidth(unescape(inner), size);
-    const x = num(t, 'x', 0);
+    /* 坐标优先取 <tspan>：archify 出的图把 x/y 写在 tspan 上，
+       只看 <text> 会把整段文字当成 y=0 的一行，误判成重叠。 */
+    const span = m[2].match(/<tspan\b([^>]*)>/);
+    const pos = span ? '<tspan ' + span[1] + '>' : t;
+    const x = num(pos, 'x', num(t, 'x', 0));
     return {
       s: unescape(inner).trim(),
       x,
-      y: num(t, 'y', 0),
+      y: num(pos, 'y', num(t, 'y', 0)),
       size,
       x0: anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x,
       x1: anchor === 'middle' ? x + w / 2 : anchor === 'end' ? x : x + w,
@@ -124,11 +132,17 @@ function check(file) {
     if (t.x0 < inside.x + pad || t.x1 > inside.x + inside.w - pad) {
       problems.push(
         '文本超出方框：「' + t.s + '」宽 ' + (t.x1 - t.x0).toFixed(0) +
-          '，框宽 ' + inside.w + '（x ' + inside.x + '–' + inside.x + inside.w + '）'
+          '，框宽 ' + inside.w + '（x ' + inside.x + '–' + (inside.x + inside.w) + '）'
       );
     }
-    if (t.y - t.size * 0.85 < inside.y + 2 || t.y + t.size * 0.2 > inside.y + inside.h - 2) {
-      problems.push('文本超出方框（纵向）：「' + t.s + '」y ' + t.y + '，框 y ' + inside.y + '–' + inside.y + inside.h);
+    /* 纵向留半个像素的余量：生成器算出来的坐标常有零点几像素的抖动，
+       卡得死会把没问题的图判成越界。 */
+    const EPS = 0.5;
+    if (
+      t.y - t.size * 0.85 < inside.y + 2 - EPS ||
+      t.y + t.size * 0.2 > inside.y + inside.h - 2 + EPS
+    ) {
+      problems.push('文本超出方框（纵向）：「' + t.s + '」y ' + t.y + '，框 y ' + inside.y + '–' + (inside.y + inside.h));
     }
   });
 

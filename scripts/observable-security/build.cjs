@@ -72,6 +72,9 @@ function parseLead(lines) {
   return paras;
 }
 
+/* 源稿里的图片路径是 figs/<id>.svg，页面里换成 /images/observable-security/<id>.svg */
+const CTX = { imgHref: (src) => '/images/observable-security/' + path.basename(src) };
+
 function buildBody(srcText, chapter) {
   const isModule = /^02-/.test(chapter.source);
   const isReference = /^03-/.test(chapter.source);
@@ -92,7 +95,7 @@ function buildBody(srcText, chapter) {
   out.push(
     '<div class="oc-lead">\n' +
       leadParas
-        .map((p, n) => '  <p>' + (n === 0 ? '<strong>' + leadLabel + '</strong>：' : '') + inline(p) + '</p>')
+        .map((p, n) => '  <p>' + (n === 0 ? '<strong>' + leadLabel + '</strong>：' : '') + inline(p, CTX) + '</p>')
         .join('\n') +
       '\n</div>'
   );
@@ -104,7 +107,7 @@ function buildBody(srcText, chapter) {
   let buf = [];
   const flush = () => {
     if (!buf.length) return;
-    const html = mdToHtml(buf);
+    const html = mdToHtml(buf, CTX);
     if (html.trim()) out.push(html);
     buf = [];
   };
@@ -217,7 +220,7 @@ function buildPage(chapter, desc, body, toc, prev, next) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/observable-security-series.css?v=1">
+  <link rel="stylesheet" href="/css/observable-security-series.css?v=2">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>

@@ -14,7 +14,8 @@
  *   timeline  时间预算轴：若干时刻，各带一句说明
  *   quad      四象限：四个领域各带若干条目
  *
- * 配色由 setPalette 切换：ops 是智能系统运维专题的青绿，about 是关于我页的紫。
+ * 配色由 setPalette 切换：ops 是智能系统运维专题的青绿，security 是智能安全运营
+ * 专题的赭黄，about 是关于我页的紫。
  */
 
 const fs = require('fs');
@@ -32,6 +33,20 @@ const PALETTES = {
     accentDeep: '#286e69',
     accentSoft: '#eaf4f2',
     accentLine: '#c7deda',
+    warn: '#b45309',
+    warnSoft: '#fdf6ec',
+    warnLine: '#e8d5b0',
+    paper: '#ffffff',
+  },
+  security: {
+    ink: '#1f2328',
+    body: '#3d4450',
+    muted: '#6b7280',
+    line: '#cfd2d6',
+    accent: '#97743c',
+    accentDeep: '#7a5c2b',
+    accentSoft: '#faf4e8',
+    accentLine: '#e6d5b3',
     warn: '#b45309',
     warnSoft: '#fdf6ec',
     warnLine: '#e8d5b0',
