@@ -6,14 +6,14 @@
  * 输入：
  *   scripts/about/shell.html   页面外壳（head、导航、页脚），中间留 <!--MAIN--> 标记
  *   scripts/about/data.cjs     页面文案与结构
- *   scripts/series-catalog.cjs 十三个专题的名称与顺序（唯一事实源）
+ *   scripts/series-catalog.cjs 十二个专题的名称与顺序（唯一事实源）
  *   docs/article-manifest.json 各专题的篇数（正文基准）
  *
  * 输出：
  *   about/index.html
  *
  * 版式沿用原来的编辑式结构：hero、问题演进、五个关注方向、做事方式、工具箱、
- * 实践清单与联系。十三个专题按五类问题收在卡片里，不逐条展开。
+ * 实践清单与联系。十二个专题按五类问题收在卡片里，不逐条展开。
  */
 
 const fs = require('fs');
@@ -365,6 +365,17 @@ const gateAssets =
 
 let page = shell.replace('<!--MAIN-->', '<main id="main">\n      ' + main + '\n    </main>');
 page = page.replace('</head>', gateAssets + '</head>');
+
+/* 博客面板的专题入口直接由专题清单生成：外壳里那一份只是占位，
+ * 改专题名或顺序时不必再手工改 shell.html。 */
+{
+  const open = '<div class="blog-panel-grid">';
+  const from = page.indexOf(open);
+  if (from < 0) throw new Error('外壳里找不到博客面板');
+  const to = page.indexOf('</div>', from + open.length);
+  if (to < 0) throw new Error('博客面板没有闭合');
+  page = page.slice(0, from + open.length) + '\n' + catalog.panelGrid() + '\n              ' + page.slice(to);
+}
 
 fs.writeFileSync(OUT, page);
 console.log(

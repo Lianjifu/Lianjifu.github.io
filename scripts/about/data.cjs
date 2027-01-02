@@ -2,7 +2,7 @@
 /* 「关于我」页面的内容数据。
  *
  * 版式沿用原来的编辑式结构：hero、问题演进、五个关注方向、做事方式、工具箱、
- * 实践清单与联系。专题不逐条展开——十三个专题按五类问题收在卡片里，名称与
+ * 实践清单与联系。专题不逐条展开——十二个专题按五类问题收在卡片里，名称与
  * 顺序由 scripts/series-catalog.cjs 提供。
  *
  * 项目的标题与描述必须与首页项目卡逐字一致，scripts/verify-projects.cjs 会核对。
@@ -17,7 +17,7 @@ module.exports = {
     description: [
       '从企业级全栈开发做起，现在把大部分时间花在 Agent 与数字员工上：',
       '让它们在真实系统里把事做完，并对做完的事负责。',
-      '这个博客是过程记录——十三个专题，三百多篇，多在讲「为什么这样设计」。',
+      '这个博客是过程记录——十二个专题，三百多篇，多在讲「为什么这样设计」。',
     ],
     primaryCta: { label: '了解我的经历', href: '#journey' },
     secondaryCta: { label: '我的工作方式', href: '#method-title' },
@@ -43,7 +43,7 @@ module.exports = {
     link: { label: '沿着文章了解我的探索', href: '/archives/' },
   },
 
-  /* 02 我持续关注的问题：五个方向，十三个专题收在这里 */
+  /* 02 我持续关注的问题：五个方向，十二个专题收在这里 */
   interests: {
     index: '02 / QUESTIONS I EXPLORE',
     title: '我持续关注的问题。',
@@ -58,8 +58,8 @@ module.exports = {
       {
         eyebrow: 'SYSTEMS & SOURCE CODE',
         title: '在源码中，找到设计的理由。',
-        text: '大型代码库里最值得读的不是 API，是那些「当初为什么这么写」的痕迹。OpenClaw、Claude Code、DeepSeek Harness 三套运行时，我逐段拆过，也画了地图。',
-        series: ['openclaw', 'claude-code', 'deepseek-harness'],
+        text: '大型代码库里最值得读的不是 API，是那些「当初为什么这么写」的痕迹。OpenClaw 与 DeepSeek Harness 两套运行时，我逐段拆过，也画了地图。',
+        series: ['openclaw', 'deepseek-harness'],
       },
       {
         eyebrow: 'DIGITAL WORKERS & PLATFORM',

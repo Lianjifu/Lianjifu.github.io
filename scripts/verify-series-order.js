@@ -10,7 +10,7 @@ async (page) => {
   const base = 'http://127.0.0.1:4000';
   const catalog = await (await page.request.get(base + '/scripts/series-catalog.cjs')).text();
   const EXPECT = [...catalog.matchAll(/name: '([^']+)'/g)].map((m) => m[1]);
-  if (EXPECT.length !== 13) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，预期 13 条');
+  if (EXPECT.length !== 12) throw new Error('专题清单读出来是 ' + EXPECT.length + ' 条，预期 12 条');
   /* 专题的一句话：清单里的 short 是唯一事实源，首页卡片与博客面板都要用它 */
   const SHORT = [...catalog.matchAll(/name: '([^']+)'[^\n]*short: '([^']+)'/g)].map((m) => m[2]);
   if (SHORT.length !== EXPECT.length) throw new Error('专题清单的名称和副标题数量不一致');
@@ -103,7 +103,6 @@ async (page) => {
     ['/2026/08/06/ai-programming-engineering/', 'AI 编程工程实践手记'],
     ['/2027/01/01/agent-design-01-methodology/', 'AI 智能体系统设计手记'],
     ['/2026/11/07/openclaw-01-overview/', 'OpenClaw 源码手记'],
-    ['/2026/05/21/claude-code-01-overview/', 'Claude Code 源码手记'],
     ['/2026/06/10/observable-security-01-00-intro-brief/', '智能安全运营产品设计手记'],
     ['/2026/06/13/observable-ops-01-01-product-overview/', '智能系统运维产品设计手记'],
     ['/2026/12/02/partner-01-product-positioning/', '企智搭 · 数字伙伴产品设计手记'],

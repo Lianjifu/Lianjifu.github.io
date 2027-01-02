@@ -143,7 +143,7 @@ flowchart TD
 - 页面加载 `css/2026.css`（思考笔记、Mermaid 层）、`css/portal.css`、`css/article.css`、`css/openclaw.css`，顺序与其它文章页一致。
 - 专用样式：`css/openclaw.css` 只承载本系列特有的部分（导语、卡片、步骤、指标行、代码高亮），正文排版交给 `css/article.css`。
 - 正文容器类名 `.openclaw-body`，规则以 `body.personal-article .openclaw-body` 为前缀，避免与 `body.personal-article .post-body` 的规则冲突。
-- 页面壳与 Claude Code 系列一致：`post-body` / `article-toc-aside` / `reading-toc` / `article-pager` / `article-series-return`。
+- 页面壳与其它源码系列一致：`post-body` / `article-toc-aside` / `reading-toc` / `article-pager` / `article-series-return`。
 
 ## 目录与正文基准
 
@@ -220,7 +220,9 @@ node scripts/verify-links.cjs     # OpenClaw 相关链接与锚点全部有效
 node scripts/update-manifest.cjs  # OpenClaw 十篇不再出现在变更列表里
 ```
 
-十篇 OpenClaw 的正文哈希单独核对全部通过。整站 `verify-links.cjs` 与 `verify-articles.cjs` 当前会被并行进行的 Claude Code / DeepSeek Harness 改写挡住（例如首页指向 `claude-code-25-philosophy` 的旧锚点），不属于本次范围。
+十篇 OpenClaw 的正文哈希单独核对全部通过。当时整站 `verify-links.cjs` 与 `verify-articles.cjs` 被并行进行的 Claude Code / DeepSeek Harness 改写挡住（例如首页指向 `claude-code-25-philosophy` 的旧锚点），不属于本次范围。
+
+附记：Claude Code 源码手记已于 2027-01-02 下架，专题页与 28 篇文章一并移除，全站入口与索引已同步。
 
 ## 去掉开篇「本篇全景」（2026-12-13）
 

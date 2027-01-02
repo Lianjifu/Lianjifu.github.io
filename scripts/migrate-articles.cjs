@@ -2,7 +2,7 @@ const fs=require('fs'),path=require('path'),crypto=require('crypto'),os=require(
 const root=path.resolve(__dirname,'..'),read=p=>fs.readFileSync(path.join(root,p),'utf8');
 const shell=read('categories/ai-agent/index.html');
 const header=shell.match(/<header class="portal-header"[\s\S]*?<\/header>/)[0],footer=shell.match(/<footer class="portal-footer"[\s\S]*?<\/footer>/)[0],icons=shell.match(/<svg\s+class="icon-definitions"[\s\S]*?<\/svg>/)[0];
-const sets=[['ai-agent','AI Agent 工程实践'],['claude-code','Claude Code 源码分析'],['observable-security','安全运营可观测性'],['observable-ops','系统运维可观测性']];
+const sets=[['ai-agent','AI Agent 工程实践'],['observable-security','安全运营可观测性'],['observable-ops','系统运维可观测性']];
 const records=[],changes=[];
 if(read('2026/08/08/llm-agent-principles/index.html').includes('article-reading-layout')) { console.log('Already migrated; no files changed.'); process.exit(0); }
 for(const [slug,label] of sets){

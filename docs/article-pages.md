@@ -34,14 +34,13 @@ node scripts/sync-series-order.cjs
 
 即可把全站页面的面板、首页专题卡、归档目录与专题页「探索其他专题」一起对齐。新增专题时，先跑该专题的 integrate 脚本接进全站，再跑同步脚本把顺序拉齐。
 
-当前十三个专题（顺序即展示顺序）：
+当前十二个专题（顺序即展示顺序）：
 
 | 分类 | 名称 | 面板副标题 |
 | --- | --- | --- |
 | `observable-security` | 智能安全运营产品设计手记 | 感知、研判与响应 |
 | `observable-ops` | 智能系统运维产品设计手记 | 故障诊断与自动化执行 |
 | `openclaw` | OpenClaw 源码手记 | 个人 AI 网关的完整链路 |
-| `claude-code` | Claude Code 源码手记 | Agent 源码与运行机制 |
 | `deepseek-harness` | DeepSeek Harness 源码手记 | 从插件内核拆到跨进程契约 |
 | `hub-platform` | 企智搭 · 管理中枢产品设计手记 | 企业级 AI 网关的治理控制面 |
 | `digital-partner` | 企智搭 · 数字伙伴产品设计手记 | 企业级数字员工平台的岗位化设计 |
@@ -56,9 +55,9 @@ node scripts/sync-series-order.cjs
 
 ## 正文排版口径
 
-全站正文首行统一空两字符（`text-indent: 2em`）。规则只作用于 `.post-body` 的直接子段落：引用块、列表项、思考笔记等嵌套段落不参与缩进。十三个专题的写法不同，但口径一致：
+全站正文首行统一空两字符（`text-indent: 2em`）。规则只作用于 `.post-body` 的直接子段落：引用块、列表项、思考笔记等嵌套段落不参与缩进。十二个专题的写法不同，但口径一致：
 
-- Claude Code 源码手记、智能安全运营产品设计手记、智能系统运维产品设计手记：由 `css/article.css` 按 `data-series` 统一覆盖；智能系统运维产品设计手记的引言面板 `.oc-lead` 样式在 `css/ops-series.css` 里定义。
+- 智能安全运营产品设计手记、智能系统运维产品设计手记：由 `css/article.css` 按 `data-series` 统一覆盖；智能系统运维产品设计手记的引言面板 `.oc-lead` 样式在 `css/ops-series.css` 里定义。
 - AI 编程工程实践手记五篇：在页面内联样式里定义，01–03 用 `.post-body > p`，04、05 用 `.post-body .content-block > p`。
 - OpenClaw 十篇：在 `css/openclaw.css` 里定义。
 - AI 智能体系统设计手记二十一篇：在 `css/agent-design.css` 里定义。

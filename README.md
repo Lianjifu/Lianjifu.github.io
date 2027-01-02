@@ -9,7 +9,7 @@
 从问题出发，写清原理、实现路径和验证方法。
 
 [![在线阅读](https://img.shields.io/badge/在线阅读-lianjifu.cn-6366f1?style=flat-square)](https://lianjifu.cn/)
-[![文章](https://img.shields.io/badge/文章-348-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
+[![文章](https://img.shields.io/badge/文章-320-0ea5e9?style=flat-square)](https://lianjifu.cn/archives/)
 [![专题](https://img.shields.io/badge/专题-13-f97316?style=flat-square)](https://lianjifu.cn/archives/)
 [![部署](https://img.shields.io/badge/部署-GitHub%20Pages-111827?style=flat-square)](https://github.com/Lianjifu/Lianjifu.github.io)
 [![静态站点](https://img.shields.io/badge/类型-Static%20Site-10b981?style=flat-square)](#-技术实现)
@@ -22,7 +22,7 @@
 
 ## ✦ 项目介绍
 
-这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 348 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 Claude Code 与 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
+这是 [lianjifu.cn](https://lianjifu.cn/) 的 GitHub Pages 静态发布仓库，保存全站 320 篇文章页与首页、关于页、目录、专题页的 HTML、CSS、JavaScript 和站点资源。博客关注 AI 编程与 Agent 产品工程，也记录 OpenClaw 源码、安全运营与系统运维可观测性、系统设计的原理与实战，以及企智搭数字伙伴、智能中台与管理中枢三套产品的长期研究，还有 DeepSeek Harness 运行时的源码手记。
 
 博客文章尽量把一个主题拆成可以复查的工程问题：
 
@@ -55,14 +55,13 @@
 
 ## ✦ 内容专题
 
-当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 348 篇文章、13 个专题。
+当前文章清单以 [docs/article-manifest.json](./docs/article-manifest.json) 为准，共 320 篇文章、12 个专题。
 
 | 专题 | 篇数 | 主要内容 | 在线入口 |
 | --- | ---: | --- | --- |
 | 智能安全运营产品设计手记 | 31 | 安全感知、事件研判、攻击溯源、影响评估与 SOC 运营 | [安全运营专题](https://lianjifu.cn/categories/observable-security/) |
 | 智能系统运维产品设计手记 | 27 | 拓扑感知、故障诊断、根因分析、决策、自动执行与 SRE Agent | [系统运维专题](https://lianjifu.cn/categories/observable-ops/) |
 | OpenClaw 源码手记 | 10 | 网关而非模型、启动与九级路由、通道插件、四层身份与候选链、会话键与上下文、工具调用与钩子、一条消息的九个阶段、九段耗时、五类失败与源码目录 | [模块目录](https://lianjifu.cn/categories/openclaw/) |
-| Claude Code 源码手记 | 28 | 启动、类型系统、工具、MCP、Agent 运行时、权限与工程实践 | [章节目录](https://lianjifu.cn/categories/claude-code/) |
 | DeepSeek Harness 源码手记 | 23 | DeepSeek 开源 Agent 运行时 dsh，四辑二十三篇：骨架（01–06）→ 一次请求的一生（07–13）→ 请求之外（14–18）→ 类型（19–23），一条从「有哪些东西」到「一次调用怎么走」再到「类型怎么保证」的学习线 | [专题目录](https://lianjifu.cn/categories/deepseek-harness/) |
 | 企智搭 · 管理中枢产品设计手记 | 22 | 企业级 AI 网关控制面 DaHub：定位、失控形态、使用者、租户与权限、接入到出账的五个阶段十一个业务篇，总体架构与十个业务域逐域拆解十一个功能篇 | [章节目录](https://lianjifu.cn/categories/hub-platform/) |
 | 企智搭 · 数字伙伴产品设计手记 | 35 | 岗位数字员工的产品设计：定位、岗位、能力供给、受控协同、信任治理与运营度量 | [章节目录](https://lianjifu.cn/categories/digital-partner/) |
@@ -79,7 +78,7 @@
 - [关于我](https://lianjifu.cn/about/)：技术方向、项目经历和公开资料。
 - [博客目录](https://lianjifu.cn/archives/)：按专题和阅读顺序查看全部文章。
 
-十三个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序；卡片与面板上那句副标题也取自同一份清单。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再跑 `node scripts/sync-series-order.cjs` 即可四处同步，`node scripts/verify-series-order.js` 可以核对；新增专题时先跑该专题的 integrate 脚本。
+十二个专题的名称与展示顺序是全站一致的：首页专题卡、每页右上角的博客面板、归档页的品类链接与阅读路径、专题页的「探索其他专题」都按上表顺序；卡片与面板上那句副标题也取自同一份清单。这份清单的唯一事实源是 [scripts/series-catalog.cjs](./scripts/series-catalog.cjs)，改那里再跑 `node scripts/sync-series-order.cjs` 即可四处同步，`node scripts/verify-series-order.js` 可以核对；新增专题时先跑该专题的 integrate 脚本。
 
 ## ✦ 页面能力
 
@@ -139,9 +138,8 @@ hexo clean、hexo generate、hexo server 和 hexo deploy 只应在源仓库执�
 ├── index.html                    # 首页
 ├── about/index.html              # 关于页
 ├── archives/                     # 完整目录、年度与月份归档
-├── categories/                   # 十三个专题入口
-├── 2026/                         # 338 篇文章页面
-│   ├── 05/21/                    # Claude Code 源码手记（28 篇）
+├── categories/                   # 十二个专题入口
+├── 2026/                         # 310 篇文章页面
 │   ├── 06/10/                    # 智能安全运营产品设计手记（31 篇）
 │   ├── 06/13/                    # 智能系统运维产品设计手记（27 篇）
 │   ├── 08/06–08/10/              # AI 编程工程实践手记（5 篇）

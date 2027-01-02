@@ -6,12 +6,6 @@
 
   var SERIES_FILTERS = {
     all: { label: '全部', match: function () { return true; } },
-    agent: {
-      label: 'Claude Code',
-      match: function (url) {
-        return /\/claude-code/i.test(url) || /\/2026\/05\/21\/claude-code/i.test(url);
-      }
-    },
     security: {
       label: 'Security',
       match: function (url) {
@@ -27,16 +21,15 @@
   };
 
   var SERIES_COLORS = {
-    agent: '#2563eb',
     security: '#ea580c',
     ops: '#059669',
     legacy: '#64748b'
   };
 
   var QUICK_LINKS = [
-    { label: 'Claude Code 第 1 章', href: '/2026/05/21/claude-code-01-overview/', icon: 'fa-code' },
-    { label: 'MCP 协议实现', href: '/2026/05/21/claude-code-15-mcp-protocol/', icon: 'fa-plug' },
-    { label: 'Agent 模型', href: '/2026/05/21/claude-code-10-agent-model/', icon: 'fa-robot' },
+    { label: 'OpenClaw 概览', href: '/2026/11/07/openclaw-01-overview/', icon: 'fa-code' },
+    { label: 'Harness 内核', href: '/2026/12/10/deepseek-harness-01-cordis-kernel/', icon: 'fa-plug' },
+    { label: '智能中台总览', href: '/2026/12/10/platform-01-module-map/', icon: 'fa-robot' },
     { label: '安全架构总览', href: '/2026/06/10/observable-security-01-00-intro-brief/', icon: 'fa-shield-alt' },
     { label: '运维产品概述', href: '/2026/06/13/observable-ops-01-01-product-overview/', icon: 'fa-cogs' },
     { label: '文章目录', href: '/archives/', icon: 'fa-list' }
@@ -57,7 +50,6 @@
   }
 
   function detectSeries(url) {
-    if (SERIES_FILTERS.agent.match(url)) return 'agent';
     if (SERIES_FILTERS.security.match(url)) return 'security';
     if (SERIES_FILTERS.ops.match(url)) return 'ops';
     return 'legacy';
@@ -65,7 +57,6 @@
 
   function seriesBadge(series) {
     var labels = {
-      agent: 'Claude Code',
       security: 'Security',
       ops: 'Ops',
       legacy: 'Archive'
@@ -74,7 +65,7 @@
   }
 
   function countByFilter(datas) {
-    var counts = { all: 0, agent: 0, security: 0, ops: 0, legacy: 0 };
+    var counts = { all: 0, security: 0, ops: 0, legacy: 0 };
     datas.forEach(function (d) {
       var s = detectSeries(d.url);
       counts[s] = (counts[s] || 0) + 1;
@@ -167,7 +158,7 @@
       '<div id="no-result">' +
       '<i class="fa fa-search fa-3x"></i>' +
       '<p class="search-empty-title">搜索 ' + TOTAL_ARTICLES + ' 篇深度长文</p>' +
-      '<p class="search-empty-desc">支持标题与正文关键词，可按系列筛选 Claude Code、Security、Ops。</p>' +
+      '<p class="search-empty-desc">支持标题与正文关键词，可按系列筛选 Security、Ops。</p>' +
       '<div class="search-suggestions">' +
       QUICK_LINKS.map(function (item) {
         return '<a class="search-suggestion" href="' + item.href + '"><i class="fa ' + item.icon + '"></i> ' + item.label + '</a>';

@@ -15,7 +15,6 @@ const SERIES = [
   { cat: 'observable-security', name: '智能安全运营产品设计手记',     short: '感知、研判与响应',            dot: 'amber' },
   { cat: 'observable-ops',      name: '智能系统运维产品设计手记',     short: '故障诊断与自动化执行',        dot: 'teal' },
   { cat: 'openclaw',            name: 'OpenClaw 源码手记',           short: '个人 AI 网关的完整链路',      dot: 'rose' },
-  { cat: 'claude-code',         name: 'Claude Code 源码手记',        short: 'Agent 源码与运行机制',        dot: 'blue' },
   { cat: 'deepseek-harness',    name: 'DeepSeek Harness 源码手记',   short: '从插件内核拆到跨进程契约',    dot: 'rust' },
   { cat: 'hub-platform',       name: '企智搭 · 管理中枢产品设计手记', short: '企业级 AI 网关的治理控制面',  dot: 'gold' },
   { cat: 'digital-partner',     name: '企智搭 · 数字伙伴产品设计手记', short: '企业级数字员工平台的岗位化设计', dot: 'clay' },
