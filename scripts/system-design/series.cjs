@@ -10,11 +10,12 @@
  *   分布式系统       31–43   单机假设失效之后多出来的那批问题
  *   微服务系统       44–50   拆完之后：耦合、契约、南北向入口与异步出口
  *   领域驱动设计     51–57   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
- *   Agent OS 设计手记 00–20  五组：设计方法论（00–04）、总览与内核能力（05–09）、
- *                                   平台资产与执行运行时（10–14）、接入与治理（15–18）、协作与事件（19–20）
+ *   Agent OS 设计手记 00–21  六组：设计方法论（00–04）、总览与内核能力（05–09）、
+ *                                   平台资产与执行运行时（10–14）、接入与治理（15–18）、协作与事件（19–20）、
+ *                                   能力演进与自我优化（21）
  *
  * 01–59 是「软件系统设计手记」源稿与 URL 的稳定编号（13 号退役）。
- * Agent OS 设计手记的二十一篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–20，
+ * Agent OS 设计手记的二十二篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–21，
  * 键写成 `agent-os-<显示号>`（如 `agent-os-00`），与软件系统设计手记的 01–15 不冲突。
  * 00 是「设计方法论」组的第一篇《Agent OS 系统边界与核心职责》，05 是总览。
  * 分组序号从 01 起：组自带 serial，侧栏按 serial 排，不按组内首篇的篇号。
@@ -127,11 +128,20 @@ const GROUPS = [
     date: '2026-12-30',
     desc: '多 Agent 的任务分解与结果聚合，以及事件总线的可靠投递、幂等消费与重放——重放能力是演进闭环的原料。',
   },
+  {
+    key: 'agent-os-evolution',
+    category: AGENT_OS_CAT,
+    name: '能力演进与自我优化',
+    no: 'agent-os-21',
+    serial: '06',
+    date: '2027-01-02',
+    desc: '把「改进」当成一条要交付的工程链路：运行数据、效果评估、问题归因、候选方案、隔离实验、受控发布，以及受治理的自我迭代。',
+  },
 ];
 
 /* [稳定编号, 组 key, 标题, slug]
  * 行顺序决定各组的阅读顺序，稳定编号继续用于源稿、URL 和锚点。
- * Agent OS 设计手记的二十一篇不用稳定编号：第一列直接写 `agent-os-<显示号>`，
+ * Agent OS 设计手记的二十二篇不用稳定编号：第一列直接写 `agent-os-<显示号>`，
  * 源稿文件名就是 `agent-os-<显示号>-<slug>.md`，与 URL 里的目录名一致。
  */
 const RAW_TABLE = [
@@ -214,6 +224,7 @@ const RAW_TABLE = [
   ['agent-os-18', 'agent-os-access', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
   ['agent-os-19', 'agent-os-collab', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
   ['agent-os-20', 'agent-os-collab', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
+  ['agent-os-21', 'agent-os-evolution', 'Agent 能力演进与自我优化', 'agent-capability-evolution-self-optimization', '2027-01-02'],
 ];
 
 const groupByKey = {};
@@ -266,7 +277,7 @@ CHAPTERS.forEach((c) => {
 });
 
 /* URL 里的目录名：软件系统设计手记用 system-design-<篇号>-<slug>，
- * Agent OS 设计手记用 agent-os-<显示号>-<slug>，显示号是 00–20，与页面上看到的一致。 */
+ * Agent OS 设计手记用 agent-os-<显示号>-<slug>，显示号是 00–21，与页面上看到的一致。 */
 const slugOf = (no) => {
   const c = byNo[no];
   return categoryOf(c) === AGENT_OS_CAT

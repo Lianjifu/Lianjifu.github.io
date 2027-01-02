@@ -6,7 +6,7 @@ async(page)=>{
   .sort((a,b)=>a.order-b.order)
   .map(r=>r.url);
  const failures=[],errors=[],rows=[];
- if(urls.length!==21)failures.push({url:'manifest',issue:'count',count:urls.length});
+ if(urls.length!==22)failures.push({url:'manifest',issue:'count',count:urls.length});
  /* 浏览器会把加载失败的图缓存下来：修好文件后不关缓存，重跑仍然报「没加载」。 */
  try{const cdp=await page.context().newCDPSession(page);await cdp.send('Network.setCacheDisabled',{cacheDisabled:true});}catch(e){}
  page.on('pageerror',e=>errors.push({url:page.url(),message:e.message}));

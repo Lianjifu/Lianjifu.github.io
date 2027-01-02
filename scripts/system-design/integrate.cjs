@@ -53,6 +53,7 @@ const GROUP_EN = {
   'agent-os-runtime': 'Platform Assets & Runtime',
   'agent-os-access': 'Access & Governance',
   'agent-os-collab': 'Collaboration & Events',
+  'agent-os-evolution': 'Capability Evolution & Self-Optimization',
 };
 
 /* ---------- 工具 ---------- */

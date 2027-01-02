@@ -1,8 +1,8 @@
 async (page) => {
   /* Agent OS 设计手记的分组导航体检：
-   *   1. 专题页是不是五组，组 id、组名、组序号（01–05）与组内篇号是否对得上
+   *   1. 专题页是不是六组，组 id、组名、组序号（01–06）与组内篇号是否对得上
    *   2. 侧栏分组导航点下去，滚动位置是不是落到对应那一组
-   *   3. 归档页的分篇卡是不是同样五张、名称与顺序一致
+   *   3. 归档页的分篇卡是不是同样六张、名称与顺序一致
    *   4. 每篇文章页的 kicker 与所属分组是否一致
    *   5. 1440px 与 390px 下有没有横向溢出
    *
@@ -16,6 +16,7 @@ async (page) => {
     { key: 'agent-os-runtime', name: '平台资产与执行运行时', serial: '03', first: '10', last: '14' },
     { key: 'agent-os-access', name: '接入与治理', serial: '04', first: '15', last: '18' },
     { key: 'agent-os-collab', name: '协作与事件', serial: '05', first: '19', last: '20' },
+    { key: 'agent-os-evolution', name: '能力演进与自我优化', serial: '06', first: '21', last: '21' },
   ];
   const failures = [];
   const errors = [];
@@ -86,7 +87,7 @@ async (page) => {
   }, target.key);
   if (!landed.ok) failures.push({ issue: 'nav anchor does not land', key: target.key, detail: landed });
 
-  /* 3. 归档页的五张分篇卡 */
+  /* 3. 归档页的六张分篇卡 */
   await page.goto(base + '/archives/', { waitUntil: 'load' });
   const cards = await page.evaluate(() => {
     const sec = document.getElementById('series-agent-os');
@@ -108,7 +109,7 @@ async (page) => {
     });
   }
 
-  /* 4–5. 21 篇文章页：kicker 与分组一致，且没有横向溢出 */
+  /* 4–5. 22 篇文章页：kicker 与分组一致，且没有横向溢出 */
   const manifest = await (await page.request.get(base + '/docs/article-manifest.json')).json();
   const urls = manifest
     .filter((r) => r.series === 'agent-os' && /agent-os-(?:0\d|[12]\d)-/.test(r.url))
@@ -119,6 +120,7 @@ async (page) => {
   ['10', '11', '12', '13', '14'].forEach((n) => (kickerOf[n] = groups[2]));
   ['15', '16', '17', '18'].forEach((n) => (kickerOf[n] = groups[3]));
   ['19', '20'].forEach((n) => (kickerOf[n] = groups[4]));
+  ['21'].forEach((n) => (kickerOf[n] = groups[5]));
   const rows = [];
   for (const url of urls) {
     const num = (url.match(/agent-os-(\d\d)-/) || [])[1];
