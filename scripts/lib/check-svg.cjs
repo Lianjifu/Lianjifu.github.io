@@ -76,25 +76,42 @@ function check(file) {
     x2: num(m[0], 'x2', 0),
     y2: num(m[0], 'y2', 0),
   }));
-  const texts = [...body.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].map((m) => {
+  const texts = [];
+  [...body.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)].forEach((m) => {
     const t = '<text ' + m[1] + '>';
-    const inner = m[2].replace(/<[^>]+>/g, '');
-    const size = num(t, 'font-size', 12);
-    const anchor = attr(t, 'text-anchor') || 'start';
-    const w = textWidth(unescape(inner), size);
-    /* 坐标优先取 <tspan>：archify 出的图把 x/y 写在 tspan 上，
-       只看 <text> 会把整段文字当成 y=0 的一行，误判成重叠。 */
-    const span = m[2].match(/<tspan\b([^>]*)>/);
-    const pos = span ? '<tspan ' + span[1] + '>' : t;
-    const x = num(pos, 'x', num(t, 'x', 0));
-    return {
-      s: unescape(inner).trim(),
-      x,
-      y: num(pos, 'y', num(t, 'y', 0)),
-      size,
-      x0: anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x,
-      x1: anchor === 'middle' ? x + w / 2 : anchor === 'end' ? x : x + w,
+    const baseSize = num(t, 'font-size', 12);
+    const baseAnchor = attr(t, 'text-anchor') || 'start';
+    const inner = m[2];
+    const spans = [...inner.matchAll(/<tspan\b([^>]*)>([\s\S]*?)<\/tspan>/g)];
+    /* 一行一条：archify 把副标题排成多个 tspan，每行一个 dy，
+       合并算成一段会把宽度与基线都算错。 */
+    const push = (s, attrs, size, anchor, x, y) => {
+      if (!s) return;
+      const w = textWidth(s, size);
+      texts.push({
+        s,
+        x,
+        y,
+        size,
+        w,
+        x0: anchor === 'middle' ? x - w / 2 : anchor === 'end' ? x - w : x,
+        x1: anchor === 'middle' ? x + w / 2 : anchor === 'end' ? x : x + w,
+      });
     };
+    if (!spans.length) {
+      push(unescape(inner.replace(/<[^>]+>/g, '')).trim(), m[1], baseSize, baseAnchor, num(t, 'x', 0), num(t, 'y', 0));
+      return;
+    }
+    let dy = 0;
+    spans.forEach((sp) => {
+      const attrs = sp[1];
+      const size = num(attrs, 'font-size', baseSize);
+      const anchor = attr(attrs, 'text-anchor') || baseAnchor;
+      const x = num(attrs, 'x', num(t, 'x', 0));
+      if (/dy=/.test(attrs)) dy += num(attrs, 'dy', 0);
+      const y = num(attrs, 'y', num(t, 'y', 0) + dy);
+      push(unescape(sp[2].replace(/<[^>]+>/g, '')).trim(), attrs, size, anchor, x, y);
+    });
   });
 
   rects.forEach((r) => {
@@ -117,30 +134,43 @@ function check(file) {
       return;
     }
     const cx = (t.x0 + t.x1) / 2;
+    /* 文本基线要落在方框的竖直范围内：早先的条件允许匹配到文字下方的那一行，
+       会把上一行的文字判到下一行的框里。 */
     const inside = rects
       .filter(
         (r) =>
           !r.full &&
           cx > r.x + 2 &&
           cx < r.x + r.w - 2 &&
-          t.y - r.h * 0 + t.size * 0.7 >= r.y &&
-          t.y + 1 <= r.y + r.h
+          t.y >= r.y - 1 &&
+          t.y <= r.y + r.h + 1
       )
       .sort((a, b) => a.w * a.h - b.w * b.h)[0];
     if (!inside) return;
     const pad = 4;
-    if (t.x0 < inside.x + pad || t.x1 > inside.x + inside.w - pad) {
-      problems.push(
-        '文本超出方框：「' + t.s + '」宽 ' + (t.x1 - t.x0).toFixed(0) +
-          '，框宽 ' + inside.w + '（x ' + inside.x + '–' + (inside.x + inside.w) + '）'
-      );
+    /* 有些图把文字按坐标居中，却不写 text-anchor。写死的对齐方式判成越界时，
+       再按居中、左对齐、右对齐各试一遍：只要有一种排法落在框里就算过关。 */
+    const fits = (a, b) => a >= inside.x + pad && b <= inside.x + inside.w - pad;
+    if (!fits(t.x0, t.x1)) {
+      const w = t.w;
+      const ok = [
+        [t.x - w / 2, t.x + w / 2], // 居中
+        [t.x - w, t.x], // 右对齐
+      ].some((p) => fits(p[0], p[1]));
+      if (!ok) {
+        problems.push(
+          '文本超出方框：「' + t.s + '」宽 ' + (t.x1 - t.x0).toFixed(0) +
+            '，框宽 ' + inside.w + '（x ' + inside.x + '–' + (inside.x + inside.w) + '）'
+        );
+      }
     }
     /* 纵向留半个像素的余量：生成器算出来的坐标常有零点几像素的抖动，
-       卡得死会把没问题的图判成越界。 */
+       卡得死会把没问题的图判成越界。小方框的余量按比例收，别把徽标判成越界。 */
     const EPS = 0.5;
+    const inset = Math.min(2, inside.h * 0.12);
     if (
-      t.y - t.size * 0.85 < inside.y + 2 - EPS ||
-      t.y + t.size * 0.2 > inside.y + inside.h - 2 + EPS
+      t.y - t.size * 0.85 < inside.y + inset - EPS ||
+      t.y + t.size * 0.2 > inside.y + inside.h - inset + EPS
     ) {
       problems.push('文本超出方框（纵向）：「' + t.s + '」y ' + t.y + '，框 y ' + inside.y + '–' + (inside.y + inside.h));
     }
