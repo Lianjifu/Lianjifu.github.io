@@ -117,6 +117,8 @@ function writeFig(src, name) {
   svg = svg.replace(/font-family:[^;{}]*Excalifont[^;{}]*/g, 'font-family: ' + FONT_STACK);
   svg = svg.replace(/font-family="[^"]*"/g, 'font-family="' + FONT_STACK.replace(/"/g, '') + '"');
   svg = svg.replace(/\/\*\s*JetBrains Mono variable WOFF2[\s\S]*?\*\//g, '');
+  /* 5. 去掉行尾空白：git diff --check 会把它报成 trailing whitespace */
+  svg = svg.replace(/[ \t]+$/gm, '');
 
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const out = path.join(OUT_DIR, name + '.svg');

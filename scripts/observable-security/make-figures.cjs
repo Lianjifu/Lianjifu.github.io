@@ -25,12 +25,18 @@ function main() {
   setPalette('security');
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const all = readManifest(FIGS_DIR);
-  const targets = only.length ? all.filter((x) => only.includes(x.fig.id)) : all;
+  /* generator 为 archify 的图由 make-archify-figs.cjs 加工导出，这里不覆盖 */
+  const targets = only.length
+    ? all.filter((x) => only.includes(x.fig.id))
+    : all.filter((x) => x.fig.generator !== 'archify');
   if (!targets.length) {
     console.log('没有要生成的图示');
     return;
   }
   const seen = new Set();
+  all
+    .filter((x) => x.fig.generator === 'archify')
+    .forEach((x) => console.log('跳过 archify 图：' + x.fig.id + '（用 make-archify-figs.cjs 重新导出）'));
   targets.forEach(({ fig, file }) => {
     if (seen.has(fig.id)) throw new Error('图 id 重复：' + fig.id + '（' + file + '）');
     seen.add(fig.id);
