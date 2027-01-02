@@ -348,7 +348,7 @@ def fig_registry():
 
 # ------------------------------------------------ 8 权限梯度
 def fig_govern():
-    f = Fig(560, '自我迭代的权限梯度：允许、受限、禁止三档')
+    f = Fig(582, '自我迭代的权限梯度：允许、受限、禁止自主执行三档')
     f.rect(20, 56, 620, 96, fill=C_BOX, stroke=C_LINE, sw=1.4)
     f.text(34, 78, '允许 · 可以直接做', size=11, anchor='start', weight='600')
     allowed = [('生成优化建议', '不改任何资产'), ('分析授权运行数据', '只读'), ('创建候选 Prompt', '只进实验区')]
@@ -367,10 +367,11 @@ def fig_govern():
     f.poly([(660, 90), (660, 340)], color=C_HOT, sw=1.4)
     for i, t in enumerate(['自', '主', '权', '限', '递', '减']):
         f.text(700, 200 + i * 18, t, size=10, fill=C_HOT)
-    f.rect(20, 396, 620, 84, fill='#f2f2ef', stroke='#8b93a1', sw=1)
+    f.rect(20, 396, 620, 106, fill='#f2f2ef', stroke='#8b93a1', sw=1)
     f.text(34, 418, '底部三条是红线，它们有一个共同特征：改完之后用来管住它们的机制也跟着变了', size=10.5, anchor='start')
     f.text(34, 440, '所以这三条要靠实现上做不到来保证，而不是靠一条策略判断去拦', size=10.5, anchor='start', fill=C_HOT)
     f.text(34, 462, '评估准入标准的写权限根本不在优化服务的凭据范围内', size=10, anchor='start', fill=C_BODY)
+    f.text(34, 484, '「修改评估准入标准」不是永远禁止：它只能走优化流程之外的独立审批通道', size=10, anchor='start', fill=C_BODY)
     save(f, 'agent-os-selfopt-govern.svg')
 
 
