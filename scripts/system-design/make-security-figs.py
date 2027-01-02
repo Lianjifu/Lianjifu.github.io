@@ -116,6 +116,8 @@ class Fig:
 
     def note(self, x, y, lines, size=10, color=C_SUB):
         for i, ln in enumerate(lines):
+            if not ln:
+                continue
             self.text(x, y + i * 17, ln, size=size, anchor='start', fill=color)
 
     def render(self):
@@ -150,14 +152,14 @@ def need(text, size, limit, where):
 
 # ---------------------------------------------------------------- 1 分层结构
 def fig_layers():
-    f = Fig(700, 'Agent OS 安全治理与运行保障的分层结构')
+    f = Fig(690, 'Agent OS 安全治理与运行保障的分层结构')
     LX, MX, RX = 28, 178, 638
     MW, RW = 440, 238
 
     # 左侧：Agent OS 之外
     f.rect(LX, 96, 132, 552, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
     f.text(LX + 66, 120, 'Agent OS 之外', size=11, anchor='middle', weight='600')
-    f.note(LX + 16, 150, ['模型服务', '企业业务系统', '基础设施', '', '这三类不在治理', '范围内，但每一次', '调用都要经过它', '们的边界'], 10)
+    f.note(LX + 16, 150, ['模型服务', '企业业务系统', '基础设施', '', '这三类不在', '治理范围内，', '但每一次调用', '都要经过它们的', '边界'], 10)
 
     # 右侧：横向约束
     f.rect(RX, 96, RW, 552, fill=C_FILL, stroke=C_LINE, sw=1.2, dash='6 4', rx=6)
@@ -202,7 +204,7 @@ def fig_layers():
 
 # ---------------------------------------------------------------- 2 主链流程
 def fig_chain():
-    f = Fig(620, 'Agent OS 一次受控执行的主链流程')
+    f = Fig(600, 'Agent OS 一次受控执行的主链流程')
 
     # 上排六站
     top = [
@@ -281,7 +283,7 @@ def fig_chain():
 
 # ---------------------------------------------------------------- 3 六个层次
 def fig_six():
-    f = Fig(520, '安全治理的六个层次与各自的控制点')
+    f = Fig(500, '安全治理的六个层次与各自的控制点')
     rows = [
         ('身份与信任层', '用户认证、Agent 身份、工具身份、服务身份', '认证结果', '决定后续判定的起点'),
         ('权限与策略层', '授权决策、策略匹配、最小权限', '身份与任务范围', '动作能不能做，由策略而非模型决定'),
@@ -305,7 +307,7 @@ def fig_six():
 
 # ---------------------------------------------------------------- 4 身份与委托链
 def fig_identity():
-    f = Fig(660, '身份与委托链：每一跳都要重新判定')
+    f = Fig(650, '身份与委托链：每一跳都要重新判定')
     left = ['角色与组织', '令牌校验', '任务级授权', '委托范围校验']
     right = ['继承', '派生租户', '继承', '重新判定']
 
@@ -346,7 +348,7 @@ def fig_identity():
 
 # ---------------------------------------------------------------- 5 多租户隔离
 def fig_tenant():
-    f = Fig(470, '多租户隔离的四层约束')
+    f = Fig(460, '多租户隔离的四层约束')
     rows = [
         ('接入层', '令牌校验与租户派生、请求级配额', '租户标识可被伪造'),
         ('服务层', '租户上下文强制传播、授权范围校验', '租户上下文在中途丢失'),
@@ -372,7 +374,7 @@ def fig_tenant():
 
 # ---------------------------------------------------------------- 6 Tool 调用链
 def fig_tool():
-    f = Fig(660, 'Tool 调用的七步管控链与三条旁路')
+    f = Fig(650, 'Tool 调用的七步管控链与三条旁路')
     steps = [
         ('工具注册与发现', 'Tool Gateway'),
         ('身份认证', '校验调用方'),
@@ -414,7 +416,7 @@ def fig_tool():
 
 # ---------------------------------------------------------------- 7 沙箱
 def fig_sandbox():
-    f = Fig(490, '沙箱服务的分层结构与隔离面')
+    f = Fig(480, '沙箱服务的分层结构与隔离面')
     f.rect(40, 70, 600, 122, fill=C_BOX, stroke=C_LINE, sw=1.6, rx=6)
     f.text(56, 94, '沙箱服务', size=12, weight='600')
     f.text(56 + tw('沙箱服务', 12) + 12, 94, '独立部署，与 Agent Runtime 分开', size=9, fill=C_SUB)
@@ -433,7 +435,7 @@ def fig_sandbox():
     f.text(56 + tw('宿主机与基础设施', 12) + 12, 366, '被保护的对象', size=9, fill=C_SUB)
     f.chips(56, 380, ['内核', '存储', '容器运行时', '网络', 'GPU'], size=10, maxw=568)
 
-    f.rect(660, 70, 216, 344, fill=C_FILL, stroke=C_LINE, sw=1.2, dash='6 4', rx=6)
+    f.rect(660, 70, 216, 344, fill=C_FILL, stroke=C_LINE, sw=1.2, dash='6 4', rx=6, bg=True)
     f.text(768, 96, '五个目标', size=11, anchor='middle', weight='600')
     goals = ['不碰宿主机', '不碰未授权文件', '不任意出网', '不耗尽资源', '不跨租户泄漏']
     y = 126
@@ -449,7 +451,7 @@ def fig_sandbox():
 
 # ---------------------------------------------------------------- 8 上下文闸门
 def fig_context():
-    f = Fig(600, '上下文的五道安全闸门')
+    f = Fig(640, '上下文的五道安全闸门')
     gates = [
         ('知识检索', '取回候选内容', '越权读到不该读的数据'),
         ('文档 ACL 校验', '按主体与租户过滤', '检索命中了别人的文档'),
@@ -486,13 +488,13 @@ def fig_context():
 
     f.path('M640 205 L620 205', color=C_LINE, dash='4 3')
     f.path('M640 405 L620 405', color=C_LINE, dash='4 3')
-    f.text(24, 566, 'Context Lineage 是五道闸门里最关键的一道：没有来源标记，装配环节就分不清哪部分能当事实参考、哪部分必须原样隔离。', size=10, fill=C_MAIN)
+    f.text(24, 612, 'Context Lineage 是五道闸门里最关键的一道：没有来源标记，装配环节就分不清哪部分能当事实参考、哪部分必须原样隔离。', size=10, fill=C_MAIN)
     return f
 
 
 # ---------------------------------------------------------------- 9 HITL
 def fig_hitl():
-    f = Fig(580, 'HITL 的审批与恢复流程')
+    f = Fig(590, 'HITL 的审批与恢复流程')
     left = [
         ('生成动作', '规划器提出下一步'),
         ('风险评估', '策略引擎定级 R0–R3'),
@@ -509,45 +511,45 @@ def fig_hitl():
             f.line(206, y - 26, 206, y - 2, color=C_LINE)
         y += 80
 
-    f.rect(452, 140, 424, 200, fill='#fbf3ef', stroke=C_WARN, sw=1.4, rx=6, bg=True)
-    f.text(470, 166, '审批支路', size=12, weight='600', fill=C_MAIN)
-    f.chip(470, 180, 110, 26, '审批请求', size=10, fill=C_BOX, stroke=C_EDGE)
-    f.chip(616, 180, 110, 26, '人工复核', size=10, fill=C_BOX, stroke=C_EDGE)
-    f.line(580, 193, 612, 193, color=C_WARN)
+    # 审批支路面板：画成背景板，走线压在它上面
+    f.rect(452, 132, 424, 196, fill='#fbf3ef', stroke=C_WARN, sw=1.4, rx=6, bg=True)
+    f.text(470, 158, '审批支路', size=12, weight='600', fill=C_MAIN)
+    f.chip(470, 172, 110, 26, '审批请求', size=10, fill=C_BOX, stroke=C_EDGE)
+    f.chip(616, 172, 110, 26, '人工复核', size=10, fill=C_BOX, stroke=C_EDGE)
+    f.line(580, 185, 612, 185, color=C_WARN)
     outs = [('通过', '恢复任务'), ('拒绝', '取消该动作'), ('超时', '按策略处理')]
     for i, (a, b) in enumerate(outs):
         x = 470 + i * 134
-        f.rect(x, 226, 118, 70, fill=C_BOX, stroke=C_EDGE, sw=1.2, rx=6)
-        f.text(x + 59, 250, a, size=11, anchor='middle', weight='600')
-        f.text(x + 59, 270, b, size=9, anchor='middle', fill=C_SUB)
-    f.line(581, 206, 529, 224, color=C_WARN)
-    f.text(470, 316, '审批通过不代表永久授权，也不能被其他任务复用。', size=9, fill=C_SUB)
+        f.rect(x, 214, 118, 66, fill=C_BOX, stroke=C_EDGE, sw=1.2, rx=6)
+        f.text(x + 59, 238, a, size=11, anchor='middle', weight='600')
+        f.text(x + 59, 258, b, size=9, anchor='middle', fill=C_SUB)
 
-    f.path('M356 200 L450 200', color=C_WARN, dash='5 4')
-    # 通过：回到隔离执行
-    f.path('M529 296 L529 316 L206 316 L206 312', color=C_WARN, dash='5 4')
-    # 拒绝与超时：落到同一个出口
-    f.path('M663 296 L663 322 L572 322 L572 338', color=C_WARN, dash='5 4')
-    f.path('M797 296 L797 322 L572 322', color=C_WARN, dash='5 4')
+    # 走线：风险评估 → 审批支路；通过 → 回到隔离执行；拒绝与超时 → 同一出口
+    f.path('M356 200 L448 200', color=C_WARN, dash='5 4')
+    f.path('M470 240 L360 240', color=C_WARN, dash='5 4')
+    f.path('M663 280 L663 300 L552 300 L552 332', color=C_WARN, dash='5 4')
+    f.path('M797 280 L797 300 L552 300', color=C_WARN, dash='5 4', arrow=False)
 
-    f.rect(452, 340, 200, 64, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
-    f.text(462, 364, '取消动作 / 超时策略', size=10, weight='600')
-    f.text(462, 386, '落到同一个出口', size=9, fill=C_SUB)
-    f.rect(686, 340, 190, 64, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
-    f.text(696, 364, '回到任务流程', size=10, weight='600')
-    f.text(696, 386, '任务不因此终止', size=9, fill=C_SUB)
-    f.line(652, 372, 682, 372, color=C_LINE)
+    f.rect(452, 336, 200, 62, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
+    f.text(462, 360, '取消动作 / 超时策略', size=10, weight='600')
+    f.text(462, 382, '落到同一个出口', size=9, fill=C_SUB)
+    f.rect(686, 336, 190, 62, fill=C_BOX, stroke=C_LINE, sw=1.4, rx=6)
+    f.text(696, 360, '回到任务流程', size=10, weight='600')
+    f.text(696, 382, '任务不因此终止', size=9, fill=C_SUB)
+    f.line(652, 367, 682, 367, color=C_LINE)
 
-    f.rect(452, 440, 424, 76, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
-    f.text(470, 464, '挂起期间必须做到三件事', size=11, weight='600')
-    f.chips(470, 476, ['任务状态持久化', '租约与超时计时', '外部事件可唤醒'], size=9, maxw=390)
-    f.text(24, 556, '把审批做成一次同步的 HTTP 请求，长任务上会丢状态：挂起必须是一次真正的状态转移，恢复时要能从检查点接上。', size=10, fill=C_MAIN)
+    f.text(452, 424, '审批通过不代表永久授权，也不能被其他任务复用。', size=9, fill=C_SUB)
+
+    f.rect(452, 448, 424, 76, fill=C_SOFT, stroke=C_EDGE, sw=1.2, rx=6)
+    f.text(470, 472, '挂起期间必须做到三件事', size=11, weight='600')
+    f.chips(470, 484, ['任务状态持久化', '租约与超时计时', '外部事件可唤醒'], size=9, maxw=390)
+    f.text(24, 566, '把审批做成一次同步的 HTTP 请求，长任务上会丢状态：挂起必须是一次真正的状态转移，恢复时要能从检查点接上。', size=10, fill=C_MAIN)
     return f
 
 
 # ---------------------------------------------------------------- 10 可观测
 def fig_observability():
-    f = Fig(520, 'Agent 可观测性的四类指标与诊断方向')
+    f = Fig(490, 'Agent 可观测性的四类指标与诊断方向')
     blocks = [
         ('任务指标', '任务完成率、失败率、完成时长、超时率、重试率'),
         ('模型指标', '推理时延、Token 消耗、错误率、上下文长度、单任务成本'),
@@ -587,7 +589,7 @@ def fig_observability():
 
 # ---------------------------------------------------------------- 11 质量门禁
 def fig_gate():
-    f = Fig(560, 'Agent 质量门禁的七段流程与每段的判定')
+    f = Fig(545, 'Agent 质量门禁的七段流程与每段的判定')
     steps = [
         ('开发完成', '实现与用例齐备', '阻断'),
         ('离线评估', '准确率、成功率、成本', '阻断'),
@@ -652,7 +654,7 @@ def fig_backpressure():
 
 # ---------------------------------------------------------------- 13 降级
 def fig_degrade():
-    f = Fig(560, '降级决策的优先级分层')
+    f = Fig(540, '降级决策的优先级分层')
     tiers = [
         ('安全层', '不可降级', ['权限校验', '审批校验', '审计落账', '数据权限校验'],
          '服务不可用时拒绝执行，而不是放行'),
@@ -694,7 +696,7 @@ def fig_degrade():
 
 # ---------------------------------------------------------------- 14 总体架构
 def fig_arch():
-    f = Fig(760, '安全治理与运行保障的九层总体架构')
+    f = Fig(740, '安全治理与运行保障的九层总体架构')
     layers = [
         ('身份层', 'Identity Service', '用户、Agent、Tool 身份认证'),
         ('策略层', 'Authorization · Policy Engine', '权限判断、风险评估、策略执行'),
