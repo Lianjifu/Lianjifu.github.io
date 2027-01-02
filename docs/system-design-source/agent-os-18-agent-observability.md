@@ -2,7 +2,7 @@
 title: 可观测性与评估：追踪、归因与发布门禁
 desc: 质量与运行分析体系怎么搭：Trace 与事件采集、五类指标、高基数与采样、延迟与成本分析、分层评估、评估引擎、数据集与实验、在线评估闭环，每一节给出验收口径。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 接入与治理
 slug: agent-observability
 ---
 

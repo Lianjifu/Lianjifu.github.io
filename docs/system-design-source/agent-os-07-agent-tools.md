@@ -2,7 +2,7 @@
 title: 工具系统：能力发现、授权与调用
 desc: 从工具定义、发现和 MCP 适配，走到参数校验、执行授权、结果标准化与写操作恢复。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 总览与内核能力
 slug: agent-tools
 ---
 

@@ -2,7 +2,7 @@
 title: 推理内核：任务建模、动作验证与终止
 desc: 从任务建模到动作验证，说明何时直接回答、何时规划执行，以及如何依据证据、预算和状态结束推理。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 总览与内核能力
 slug: agent-reasoning
 ---
 

@@ -2,7 +2,7 @@
 title: 接入网关：身份、租户与流式接入
 desc: 接入网关怎么搭：身份与租户上下文、访问控制、分层限流与 Token 预算、Agent 动态路由、多租户隔离、会话与流式接入、容错与成本归因，每一节给出数据结构、阈值与验收口径。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 接入与治理
 slug: agent-gateway
 ---
 

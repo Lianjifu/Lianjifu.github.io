@@ -2,7 +2,7 @@
 title: 上下文工程：输入组装、预算与隔离
 desc: 在访问控制和模型窗口内装配一次调用，区分相关性与来源权威，并定义快照、缓存和降级契约。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 总览与内核能力
 slug: agent-context-engineering
 ---
 

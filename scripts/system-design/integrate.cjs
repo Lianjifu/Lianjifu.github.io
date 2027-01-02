@@ -48,8 +48,11 @@ const GROUP_EN = {
   dist: 'Distributed Systems',
   ms: 'Microservices',
   ddd: 'Domain-Driven Design',
-  'agent-os': 'Agent OS Design',
   'agent-os-method': 'Design Method',
+  'agent-os-core': 'Overview & Core Capabilities',
+  'agent-os-runtime': 'Platform Assets & Runtime',
+  'agent-os-access': 'Access & Governance',
+  'agent-os-collab': 'Collaboration & Events',
 };
 
 /* ---------- 工具 ---------- */
@@ -107,11 +110,12 @@ function buildCategoryPage({ cat, name, chapters: entries, groups, hero }) {
   );
   const footer = shell.slice(shell.indexOf('<footer class="portal-footer">'));
 
+  /* 组序号从 01 起：组自带 serial 就用 serial，没带的（软件系统设计手记）仍用组内首篇的篇号 */
   const navItems = groups.map(
     (g) =>
-      `<a class="chapter-link" href="#${g.key}"><span>${series.readingNumber(series.byNo[g.no])}</span>${g.name}<small>${String(
-        series.listOf(g.key).length
-      ).padStart(2, '0')}</small></a>`
+      `<a class="chapter-link" href="#${g.key}"><span>${
+        g.serial || series.readingNumber(series.byNo[g.no])
+      }</span>${g.name}<small>${String(series.listOf(g.key).length).padStart(2, '0')}</small></a>`
   ).join('\n            ');
 
   const chapters = groups.map((g, gi) => {

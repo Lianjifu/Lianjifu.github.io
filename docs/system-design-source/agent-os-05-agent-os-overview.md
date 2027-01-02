@@ -2,7 +2,7 @@
 title: Agent OS 总览：架构分层与任务全链路
 desc: 以一笔退款工单为主线，讲清 Agent OS 的六层结构、四条主链路与端到端任务推进。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 总览与内核能力
 slug: agent-os-overview
 ---
 

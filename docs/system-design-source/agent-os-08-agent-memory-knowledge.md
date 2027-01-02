@@ -2,7 +2,7 @@
 title: 记忆与知识：写入、召回与事实校验
 desc: 区分用户偏好、运行经验和权威事实，设计带来源、有效期和访问控制的记忆写入、召回与删除流程。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 总览与内核能力
 slug: agent-memory-knowledge
 ---
 

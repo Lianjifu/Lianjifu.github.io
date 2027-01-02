@@ -10,12 +10,14 @@
  *   分布式系统       31–43   单机假设失效之后多出来的那批问题
  *   微服务系统       44–50   拆完之后：耦合、契约、南北向入口与异步出口
  *   领域驱动设计     51–57   拆之前：通用语言、限界上下文、聚合、领域事件、分层落地与上下文映射
- *   Agent OS 设计手记 00–20  两组：设计方法论（系统边界与核心职责）+ 六层底座（内核与能力、执行与运行时、平台资产、接入、治理、协作与进化）
+ *   Agent OS 设计手记 00–20  五组：设计方法论（00–04）、总览与内核能力（05–09）、
+ *                                   平台资产与执行运行时（10–14）、接入与治理（15–18）、协作与事件（19–20）
  *
  * 01–59 是「软件系统设计手记」源稿与 URL 的稳定编号（13 号退役）。
  * Agent OS 设计手记的二十一篇单独编号：源稿文件名、锚点前缀与站内显示号都是 00–20，
  * 键写成 `agent-os-<显示号>`（如 `agent-os-00`），与软件系统设计手记的 01–15 不冲突。
  * 00 是「设计方法论」组的第一篇《Agent OS 系统边界与核心职责》，05 是总览。
+ * 分组序号从 01 起：组自带 serial，侧栏按 serial 排，不按组内首篇的篇号。
  * 每一篇独立成篇，正文不写跨章节引用，也不用同系列篇目链接。
  */
 
@@ -85,16 +87,45 @@ const GROUPS = [
     category: AGENT_OS_CAT,
     name: '设计方法论',
     no: 'agent-os-00',
+    serial: '01',
     date: '2027-01-01',
     desc: '五篇总纲：先立边界与职责，再讲能力怎么组织、任务怎么跑完一轮、执行怎么安全可靠地保障、能力怎么持续进化。',
   },
   {
-    key: 'agent-os',
+    key: 'agent-os-core',
     category: AGENT_OS_CAT,
-    name: 'Agent OS 设计手记',
+    name: '总览与内核能力',
     no: 'agent-os-05',
+    serial: '02',
     date: '2026-12-30',
-    desc: '从总览与任务全链路，读到推理内核、工具系统、任务调度、网关、安全治理与多 Agent 协作。',
+    desc: '先给一张六层分层的全景与四条主链路，再逐层展开推理内核、工具系统、记忆与知识、上下文工程。',
+  },
+  {
+    key: 'agent-os-runtime',
+    category: AGENT_OS_CAT,
+    name: '平台资产与执行运行时',
+    no: 'agent-os-10',
+    serial: '03',
+    date: '2026-12-30',
+    desc: '提示词平台、任务执行、沙箱运行时、持久化执行与分布式调度：把一次推理变成一次能持久、能恢复、能并发推进的任务。',
+  },
+  {
+    key: 'agent-os-access',
+    category: AGENT_OS_CAT,
+    name: '接入与治理',
+    no: 'agent-os-15',
+    serial: '04',
+    date: '2026-12-30',
+    desc: '接入网关与模型网关管「怎么进来、用哪个模型」，安全治理与可观测评估管「做得对不对、出事查不查得到」。',
+  },
+  {
+    key: 'agent-os-collab',
+    category: AGENT_OS_CAT,
+    name: '协作与事件',
+    no: 'agent-os-19',
+    serial: '05',
+    date: '2026-12-30',
+    desc: '多 Agent 的任务分解与结果聚合，以及事件总线的可靠投递、幂等消费与重放——重放能力是演进闭环的原料。',
   },
 ];
 
@@ -167,22 +198,22 @@ const RAW_TABLE = [
   ['agent-os-02', 'agent-os-method', 'Agent OS 任务执行与生命周期管理', 'agent-os-task-lifecycle', '2027-01-02'],
   ['agent-os-03', 'agent-os-method', 'Agent OS 安全治理与运行保障', 'agent-os-security-assurance', '2027-01-02'],
   ['agent-os-04', 'agent-os-method', 'Agent OS 能力进化与持续优化', 'agent-os-capability-evolution', '2027-01-02'],
-  ['agent-os-05', 'agent-os', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview'],
-  ['agent-os-06', 'agent-os', '推理内核：任务建模、动作验证与终止', 'agent-reasoning'],
-  ['agent-os-07', 'agent-os', '工具系统：能力发现、授权与调用', 'agent-tools'],
-  ['agent-os-08', 'agent-os', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge'],
-  ['agent-os-09', 'agent-os', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering'],
-  ['agent-os-10', 'agent-os', '提示词平台：模板、评估与版本发布', 'agent-prompt'],
-  ['agent-os-11', 'agent-os', '任务执行：状态机、依赖与幂等', 'agent-execution'],
-  ['agent-os-12', 'agent-os', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox'],
-  ['agent-os-13', 'agent-os', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution'],
-  ['agent-os-14', 'agent-os', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler'],
-  ['agent-os-15', 'agent-os', '接入网关：身份、租户与流式接入', 'agent-gateway'],
-  ['agent-os-16', 'agent-os', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway'],
-  ['agent-os-17', 'agent-os', '安全治理：委托授权、审批与审计', 'agent-security'],
-  ['agent-os-18', 'agent-os', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
-  ['agent-os-19', 'agent-os', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
-  ['agent-os-20', 'agent-os', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
+  ['agent-os-05', 'agent-os-core', 'Agent OS 总览：架构分层与任务全链路', 'agent-os-overview'],
+  ['agent-os-06', 'agent-os-core', '推理内核：任务建模、动作验证与终止', 'agent-reasoning'],
+  ['agent-os-07', 'agent-os-core', '工具系统：能力发现、授权与调用', 'agent-tools'],
+  ['agent-os-08', 'agent-os-core', '记忆与知识：写入、召回与事实校验', 'agent-memory-knowledge'],
+  ['agent-os-09', 'agent-os-core', '上下文工程：输入组装、预算与隔离', 'agent-context-engineering'],
+  ['agent-os-10', 'agent-os-runtime', '提示词平台：模板、评估与版本发布', 'agent-prompt'],
+  ['agent-os-11', 'agent-os-runtime', '任务执行：状态机、依赖与幂等', 'agent-execution'],
+  ['agent-os-12', 'agent-os-runtime', '沙箱运行时：执行隔离、配额与产物', 'agent-sandbox'],
+  ['agent-os-13', 'agent-os-runtime', '持久化执行：长任务恢复、等待与补偿', 'agent-durable-execution'],
+  ['agent-os-14', 'agent-os-runtime', '分布式调度：队列、资源匹配与故障接管', 'agent-distributed-scheduler'],
+  ['agent-os-15', 'agent-os-access', '接入网关：身份、租户与流式接入', 'agent-gateway'],
+  ['agent-os-16', 'agent-os-access', '模型网关：能力路由、故障转移与用量结算', 'agent-llm-gateway'],
+  ['agent-os-17', 'agent-os-access', '安全治理：委托授权、审批与审计', 'agent-security'],
+  ['agent-os-18', 'agent-os-access', '可观测性与评估：追踪、归因与发布门禁', 'agent-observability'],
+  ['agent-os-19', 'agent-os-collab', '多 Agent 协作：任务分解、结果聚合与能力演进', 'agent-collaboration'],
+  ['agent-os-20', 'agent-os-collab', '事件总线：可靠投递、幂等消费与重放', 'agent-event-bus'],
 ];
 
 const groupByKey = {};

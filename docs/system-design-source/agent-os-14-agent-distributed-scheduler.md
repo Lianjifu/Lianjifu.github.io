@@ -2,7 +2,7 @@
 title: 分布式调度：队列、资源匹配与故障接管
 desc: 任务该分给谁执行：统一调度协议与任务状态、Worker 注册与心跳、队列分区、优先级与老化、多租户公平、资源匹配与负载均衡、依赖调度、重试与死信、租约与接管、弹性扩缩容与抢占。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 平台资产与执行运行时
 slug: agent-distributed-scheduler
 ---
 

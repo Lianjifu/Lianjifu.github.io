@@ -2,7 +2,7 @@
 title: 多 Agent 协作：任务分解、结果聚合与能力演进
 desc: 多 Agent 协作与能力演进怎么搭：注册与发现、任务分解与依赖图、协作调度与并发、通信协议、分层上下文共享、结果聚合与冲突解决、经验沉淀、版本快照与发布回滚，每节给出验收口径。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 协作与事件
 slug: agent-collaboration
 ---
 

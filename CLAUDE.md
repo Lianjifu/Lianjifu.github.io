@@ -121,6 +121,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --file
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/observable-ops/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/about/verify-browser.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/system-design/verify-agent-os-browser.js
+npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/system-design/verify-agent-os-groups.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check run-code --filename=scripts/verify-portal-gate.js
 npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 ```
@@ -136,6 +137,7 @@ npx --yes --package @playwright/cli playwright-cli -s=blog-check close
 | `system-design/check.cjs` | 输出「软件系统设计手记 58 篇、Agent OS 设计手记 21 篇，目录锚点 …，全部通过」：锚点、站内链接、插图与独立成篇全部有效 |
 | `system-design/check-svg.cjs` | 新增插图必须通过；不带参数时全量查，存量里有几张旧图的标注文字略超出方框，未改动 |
 | `system-design/verify-agent-os-browser.js` | `pages` 21，`failures` 与 `errors` 均为空：Agent OS 设计手记 00–20 二十一页的 SVG 插图全部加载，1440px 与 390px 无横向溢出 |
+| `system-design/verify-agent-os-groups.js` | `groups` 5、`pages` 21，`failures` 与 `errors` 均为空：Agent OS 专题页五组（组序号 01–05）、侧栏分组导航与锚点落位、归档页五张分篇卡、21 篇 kicker 与所属分组一致，1440px 与 390px 无横向溢出 |
 | `system-design-practice/check.cjs` | 输出「25 篇，两类文体与独立成篇检查全部通过」：方法论与独立系统设计各守六段结构，图示、篇幅、锚点、目录与页面外壳完整，不允许跨篇引用或同系列篇目链接；图示不设固定数量 |
 | `system-design-practice/audit-prose.cjs` | AI 味、同篇重复、跨篇重复、段首同构全为 0 |
 | `system-design-practice/check-svg.cjs` | 输出「插图体检：N 张，文本都在画布与方框之内，全部通过」 |
@@ -185,7 +187,7 @@ Mermaid 使用 CDN 优先、本地资源回退（`/lib/mermaid.min.js`）。本�
 - `docs/observable-security-series.md`：智能安全运营产品设计手记三十一篇的篇目结构、四段推演链、生成流水线与去 AI 味规范。
 - `docs/agent-design-series.md`：AI 智能体系统设计手记二十篇系列（方法论总纲、通用架构总纲加十八篇场景）的分篇与四段推演链、生成流水线与术语口径；去 AI 味词汇表与格式规范见 `docs/agent-design-writing-spec.md`。
 - `docs/digital-partner-series.md`：「企智搭 · 数字伙伴产品设计手记」三十三篇系列的定位、篇目结构、生成流水线与术语口径。
-- `docs/system-design-series.md`：「软件系统设计手记」五十八篇八组与「Agent OS 设计手记」二十一篇（设计方法论 + 主线两组）的分组结构、编号与生成流水线；另有 [总纲](docs/system-design-outline.md)。
+- `docs/system-design-series.md`：「软件系统设计手记」五十八篇八组与「Agent OS 设计手记」二十一篇五组（设计方法论 00–04、总览与内核能力 05–09、平台资产与执行运行时 10–14、接入与治理 15–18、协作与事件 19–20）的分组结构、编号与生成流水线；另有 [总纲](docs/system-design-outline.md)。
 - `docs/system-design-practice-series.md`：「系统设计实战手记」二十五篇的两类文体（三篇方法论 + 二十二篇独立系统设计）、五个主题分组与生成流水线；写作规范见 `docs/system-design-practice-writing-spec.md`。
 - `docs/agent-platform-series.md`：「企智搭 · 智能中台产品设计手记」四十一篇系列的两层视角划分、篇目结构、生成流水线与术语口径。
 - `docs/hub-platform-series.md`：「企智搭 · 管理中枢产品设计手记」二十二篇系列的业务段与模块段划分、篇目结构、术语口径与生成流水线。

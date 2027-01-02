@@ -2,7 +2,7 @@
 title: 安全治理：委托授权、审批与审计
 desc: Agent OS 的安全控制面怎么搭：身份与委托、策略引擎、工具调用检查、风险分级与审批、数据安全与运行时防护、审计与故障降级，每一节给出数据结构与验收口径。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 接入与治理
 slug: agent-security
 ---
 

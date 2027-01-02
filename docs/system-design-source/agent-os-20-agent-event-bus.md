@@ -2,7 +2,7 @@
 title: 事件总线：可靠投递、幂等消费与重放
 desc: 以客服 Agent 的任务完成事件为主线，拆解事件契约、事务发布、分区订阅、幂等消费与受控重放。
 date: 2026-12-30
-section: Agent OS 设计手记
+section: 协作与事件
 slug: agent-event-bus
 ---
 
