@@ -266,6 +266,7 @@
 <p>很多 Agent 项目的起点是「我们需要一个多 Agent 系统」「我们需要引入 RAG」「我们需要让模型自动调用工具」「我们需要一个数字员工」。这些描述的是技术方案，而不是业务问题。</p>
 <p>真正需要明确的是：当前业务存在什么问题，哪些工作依赖人工判断，哪些环节存在效率瓶颈，哪些任务适合引入智能化能力，系统上线后能够产生什么业务价值。</p>
 <p>例如，设计客服 Agent，目标不应只是让模型能够回答客户问题，而应是降低重复咨询成本、提高问题解决率，并在授权范围内完成业务办理。</p>
+<p>目标要写成能被检验的句子，而不是一个方向。「提升客服效率」没法检验，「重复咨询的人工处理时长下降一半，其中三成会话由系统直接办结」可以：前半句约束的是答案质量，后半句约束的是自主层级；后半句定不下来，方案里那条「在授权范围内完成业务办理」的边界也就无从谈起。目标里出现「引入 RAG」「上多 Agent」这类词，说明它还停在方案层面，没有翻译成业务语言。</p>
 <p>一个可用的业务目标要经得起三问：现状的基线是多少，期望改善到多少，这个差值由谁负责。答不出基线，上线后就说不清有没有改善；没有负责人，跨部门的数据与流程配合会停在原地。目标里带着「在授权范围内完成业务办理」这样的限定同样重要，它把能力诉求和边界诉求写在了一起。</p>
 
 <h3 id="sec-3.2">3.2 建立业务场景模型</h3>
@@ -348,7 +349,8 @@
 <h3 id="sec-4.2">4.2 权限边界</h3>
 
 <p>Agent 的权限不能等同于系统管理员权限。建议按照用户身份、租户与组织、数据访问范围、工具调用权限、业务操作权限、操作额度与限制、审批权限这七个维度建立权限模型。权限必须由服务端执行，而不能仅依靠提示词约束。</p>
-<p>七个维度回答四个不同的问题：谁在用，数据能看什么，操作能做什么，操作能做多少。很多实现只回答了前两个，于是 Agent 拿到一个高权限服务账号，替所有用户访问数据；或者权限只在工具层判断能不能调用，不判断调用参数指向谁。身份必须来自会话上下文，不能由模型在参数里指定；额度要覆盖金额、次数与频率，超过就转审批或拒绝。</p>
+<p>七个维度回答五个不同的问题：谁在用（用户身份、租户与组织），数据能看什么（数据访问范围），操作能做什么（工具调用权限与业务操作权限），操作能做多少（额度与限制），以及谁来拍板（审批权限）。很多实现只回答了前两个，于是 Agent 拿到一个高权限服务账号，替所有用户访问数据；或者权限只在工具层判断能不能调用，不判断调用参数指向谁。身份必须来自会话上下文，不能由模型在参数里指定；额度要覆盖金额、次数与频率，超过就转审批或拒绝。</p>
+<p>审批权限这一维最容易被漏掉，它回答的不是「这个动作归谁管」，而是「规则触发之后由谁裁决」：金额到线由哪一级批，批量操作由谁放行，例外情况由谁豁免，夜间无人值守时按什么默认策略处理。这一维没定义，规则一旦触发，任务就只能停在队列里等人，或者干脆绕过去——两样都不是设计要的。</p>
 
 <h3 id="sec-4.3">4.3 自主执行边界</h3>
 
@@ -429,7 +431,7 @@
   "input": {
     "order_id": "ORDER_001"
   },
-  "idempotency_key": "refund:ORDER_001",
+  "idempotency_key": "refund:ORDER_001:RF20270315-01",
   "available_resources": [
     "order_service",
     "refund_service",
@@ -458,6 +460,7 @@
 }</code></pre>
 <p>任务契约应当明确任务目标、输入参数、执行约束、可用资源、输出结构、验收标准与终止条件。没有明确任务契约的 Agent，难以进行可靠的执行与评估。</p>
 <p>契约同时服务三方：编排层按它执行与限流，验证层按它判定结果，评估体系按它构造测试用例。验收标准要写成能判定的句子，「订单状态符合退款条件」可以交给规则引擎核对，「处理得体」不行。幂等键、截止时间与预算属于执行约束的一部分：幂等键由业务对象与操作构造，截止时间决定超时后的处理，预算决定降级点。契约需要版本化，改验收标准等于改业务规则，要走变更评审，并让旧版本的任务按原契约跑完。</p>
+<p>幂等键要同时满足两个相反的要求：同一次逻辑操作的所有重试用同一个键，不同的逻辑操作用不同的键。只拿业务对象构造键会误伤合法的重复操作——同一订单的第二笔部分退款与第一笔在业务上是两件事，键若只由订单号拼成，第二笔会被服务端当成重复请求挡掉；所以键里还要带上本次操作的业务标识，上面的 <code>refund:ORDER_001:RF20270315-01</code> 里三段分别是操作类型、业务对象与本次退款申请号。另外两条要求常被漏掉：服务端保存操作结果的时间要覆盖整个重试窗口与审批等待期，否则键过期之后同一个请求会被当成新请求重新执行；键由编排层在发起调用前生成，不能由模型生成——模型每次给出的键都不一样，重复副作用照样会发生。</p>
 
 <h2 id="seg-6">六、第四阶段：架构设计</h2>
 
@@ -527,6 +530,8 @@
 </table>
 </div>
 <p>运行特征是第三个拆分维度。同步低延迟的推理与检索、异步长任务的调度、有状态的会话与任务、依赖外部系统的集成，扩容方式与故障处理都不同，放在一个服务里会互相拖累：一个外部系统变慢，整条链路一起超时，也无法只给热点模块扩容。拆分之后，模块之间只通过契约通信，共享数据库表等于没拆。</p>
+<p>拆分与否有两条判据：扩容触发因素是否不同，模块 A 的瓶颈是模型并发额度而模块 B 的瓶颈是 CPU 时，它们就该分开，因为拆开才能分别扩容；故障影响面是否不同，一个模块变慢会让另一个模块的请求排队，它们就该分开，因为拆开才能各自降级。两条都不成立的模块，合成一个部署单元反而更好——每多一次跨进程调用，就多一次序列化开销与一次超时的来源。</p>
+<p>拆分之后还要把事务边界讲清楚。跨模块的写操作要么落在一个事务里，要么由补偿流程兜住；如果两边都不做，拆分只是把一致性问题从数据库挪到了代码里，而且挪到了更难排查的地方。</p>
 
 <h2 id="seg-7">七、第五阶段：核心机制设计</h2>
 
@@ -620,6 +625,7 @@
 <p>Agent 完成任务后，不能仅凭模型声明任务完成就结束执行。应建立多层验证机制。</p>
 <figure class="ad-figure"><img src="/images/agent-design/21-verification.svg" alt="图 10｜五层结果验证：结构验证、规则验证、事实验证、任务验证、人工验证，各自检查什么、由谁执行、不通过时去哪里" loading="lazy"><figcaption>图 10｜五层结果验证：结构验证、规则验证、事实验证、任务验证、人工验证，各自检查什么、由谁执行、不通过时去哪里</figcaption></figure>
 <p>对于能够通过程序验证的结果，应优先使用确定性验证，而不是依赖另一个模型判断。</p>
+<p>五层验证查的不是同一件事：结构验证查输出的格式、字段与类型，规则验证查业务规则与前置条件，事实验证查结论有没有检索到的证据支撑，任务验证查结果满不满足任务契约里的验收标准，人工验证兜住需要专业判断与高风险决策的部分。前两层可以完全自动完成，应当进 CI；事实与任务两层靠程序比对加抽样人工；人工层放在最后收口，它审的是判断本身，不是格式。次序也有讲究：便宜的、能确定判定的放前面，结构与规则不通过时，后面的验证根本不必做。</p>
 <p>验证不通过要有出口：结构与规则不通过，退回执行环节重试或转人工；事实验证不通过，标注不确定或拒答；任务验证不通过，回到规划重新拆；人工验证被拒，记录原因并回到等待补充信息或终止。验证结论随结果一起交付，通过、有条件通过、未通过三种状态让下游知道该不该直接使用。</p>
 
 <h2 id="seg-8">八、第六阶段：生产治理</h2>
@@ -729,6 +735,8 @@
 
 <p>评估数据集应覆盖正常业务场景、边界场景、模糊意图场景、数据缺失场景、工具异常场景、权限不足场景、多轮对话场景、复杂任务场景与历史失败案例。每个测试案例应包含输入、环境条件、预期结果、约束条件和评价标准。</p>
 <p>数据集有三个来源：线上 trace 脱敏后沉淀、领域专家构造、对抗构造。三类样本要分层并标注来源，线上失败案例必须转成回归用例，否则同一个问题会反复上线。数据集本身要版本化，与模型、提示词、知识库、工具的版本一起构成评估基线；任何一项变了，都要在同一套数据上重跑。</p>
+<p>数据集要分层使用：日常改动跑的是几十条的冒烟集，保证提交不引入明显退化；每次发布前跑的是全量回归集；对抗集单独跑，因为它检验的是安全边界而不是平均质量。一次只报一个总体通过率意义不大，要看失败分布——哪一类场景在退化、退化的比例是多少、是不是集中在某类输入上，比「92% 通过」有用得多。</p>
+<p>每条用例还要钉住环境条件，否则复现不了：指标口径的版本、检索用到的知识库快照、工具的行为桩，这些都得写进用例里。线上 trace 沉淀的样本要过两道处理，一道是脱敏与授权，trace 里有用户身份和业务数据；另一道是去重，同一段对话被反复采集十次，会让某个场景在数据集里的权重虚高。</p>
 
 <h3 id="sec-9.3">9.3 评估方法</h3>
 
@@ -746,10 +754,12 @@
 <h3 id="sec-10.1">10.1 单 Agent 架构</h3>
 
 <p>适用于职责相对集中、任务规模有限、工具数量可控的场景。用户任务交给一个 Agent，由它完成理解、决策与执行，直接使用知识库、业务工具并维护任务状态。优点是架构简单、调用链短、调试成本低。</p>
+<p>单 Agent 要站得住，四个条件得同时成立：职责能用一段话说明白，工具集合在十几件以内，任务状态放得进一个上下文窗口或一份会话状态里，出错时能靠一次重跑恢复。有一条不成立，就该考虑拆分职责或者把流程交给工作流，而不是继续往提示词里塞规则。</p>
 
 <h3 id="sec-10.2">10.2 多 Agent 架构</h3>
 
 <p>适用于任务能够明确拆分为不同专业角色，且存在独立上下文、并行执行或交叉验证需求的场景。用户任务先到协调 Agent 或编排引擎，再分给研究、分析、验证等专业角色，最后汇总结果交付。</p>
+<p>拆分有两条常见的切法，区别在于按什么切。按能力域切是研究、分析、执行各管一段专业判断，切开之后每段可以用不同的模型和工具；按流程阶段切是取数、推理、校验各管一段，上下文相近的步骤留在同一个 Agent 里，因为交接的主要成本来自上下文重述——两个 Agent 交接时要把任务背景、已知结论和已排除的方向重新讲一遍，这段重述常常比重新算一遍还贵。选哪种切法，先看上下文会不会互相污染，再看专业能力有没有差异。</p>
 <figure class="ad-figure"><img src="/images/agent-design/21-single-multi.svg" alt="图 14｜单 Agent 与多 Agent 的结构对比，以及多 Agent 协作成本的四个来源" loading="lazy"><figcaption>图 14｜单 Agent 与多 Agent 的结构对比，以及多 Agent 协作成本的四个来源</figcaption></figure>
 
 <h3 id="sec-10.3">10.3 选型对比</h3>
@@ -779,6 +789,7 @@
 <p>五种典型架构模式的主链路各不相同，差别在于哪一环需要模型判断、哪一环必须由程序裁决。</p>
 <figure class="ad-figure"><img src="/images/agent-design/21-patterns.svg" alt="图 15｜五种典型架构模式的主链路：问答型、问数型、操作型、研究型与长任务 Agent" loading="lazy"><figcaption>图 15｜五种典型架构模式的主链路：问答型、问数型、操作型、研究型与长任务 Agent</figcaption></figure>
 <p>这五种模式是按任务的形状分的，不是按业务领域分的。同一个业务里往往并存几种模式：客服场景里的「查一下我的订单在哪」是问数型，「帮我把这次退货办了」是操作型，「帮我看看这个月退货多的原因」是研究型。把模式当成业务标签来用，架构就会跟着业务需求一起长成一团。</p>
+<p>任务形状只是其中一个坐标。另一个坐标问的是路径由谁裁决：事先写死的流程、由模型临场决定的循环、先出计划再逐步执行的分离式，以及把任务分给多个角色分工的协作式。两个坐标不互相替代，任务形状决定这套系统需要哪些能力，执行方式决定这些能力由什么机制兑现。同一类任务形状通常落在某一种执行方式上——问数型的链路里鉴权必须排在查询前面，它的形态更接近一条固定的流程配几个智能节点，而不是一个自由循环的 Agent。</p>
 <p>读上面这张图时，橙色环节是模型判断，蓝色环节是程序或人工裁决。问答型里模型只占两环，问数型多了一个必须由程序守住的鉴权，操作型多了一道人工闸门和一个结果确认，研究型把模型比重提到最高，长任务型则在链路之外加了一条时间轴。五种模式不是一条难度阶梯：状态与幂等这些工程负担，集中在会改业务系统的操作型和要跨会话的长任务型，问答型、问数型与研究型在这一项上反而轻。</p>
 
 <h3 id="sec-11.1">11.1 问答型 Agent</h3>
@@ -971,6 +982,14 @@
   </tbody>
 </table>
 </div>
+
+<h3 id="sec-13.6">13.6 这个案例里最容易翻车的三处</h3>
+
+<p>这套设计在真实业务里最先出问题的，往往不是能力不够，而是三处细节。</p>
+<p>第一处在意图分流。场景清单把政策咨询、订单查询、售后办理分成三类，可用户的话经常把两类混在一句里——「上次退货怎么还没到」既是一个查询，也可能是一句抱怨。分流只按关键词判，这类句子会被送进错误的那条链路，后面每一步都在正确地做错事。分流要判的是主诉：用户要的是状态还是要处置。</p>
+<p>第二处在知识召回。退换期限这类问题，召回结果里会混进营销页面，模型据此回答了期限，而这个期限在制度文件里写的是另一个值。引用看上去有出处，出处却不对。修法有两层：检索侧按文档类型过滤，制度类问题只在制度域内召回；引用侧要检查被引条目是不是权威来源，而不是只检查它存不存在。</p>
+<p>第三处在参数追问。售后申请缺要素时，系统反复问「订单号是多少」，用户答完之后又被问「为什么要订单号」。追问要一次问全——把缺的要素列出来连同已知信息一起回显，让用户一次答完；缺口少的场景干脆给默认值加一个「用默认」的选项，把追问变成一次确认。</p>
+<p>三处的共同点是：它们都不在模型能力这一层，全靠链路上的路由规则、检索过滤和参数策略修。</p>
 <p>通过这一案例可以看到，客服 Agent 并不是一个聊天机器人，而是由知识、流程、工具、规则和治理机制共同构成的业务系统。</p>
 <p>这个案例把七个阶段走了一遍：业务目标与场景清单给出起点，允许与限制划出边界，业务链路与状态机定义任务，模块表给出架构，知识、工具、规则与审批是机制，降级、转人工与审计是治理，验收标准是评估的起点。换成别的领域，填的内容不同，顺序与结构是一样的。</p>
 
@@ -1086,7 +1105,7 @@
 <blockquote>
   <p>你们正在做的 Agent 卡在七个阶段里的哪一环？如果要把一个已经在跑的 Agent 补成生产级，最先补上的是权限、状态还是评估？带着具体的场景来聊。</p>
 </blockquote>
-</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">一、Agent 系统设计的本质</a><a class="reading-toc-link level-2" href="#seg-2">二、Agent 系统设计的总体方法</a><a class="reading-toc-link level-2" href="#seg-3">三、第一阶段：业务建模</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 从业务问题出发，而不是从技术出发</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 建立业务场景模型</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 建立场景清单</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 业务价值与成功标准</a><a class="reading-toc-link level-2" href="#seg-4">四、第二阶段：边界定义</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 能力边界</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 权限边界</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 自主执行边界</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4 责任边界</a><a class="reading-toc-link level-2" href="#seg-5">五、第三阶段：任务建模</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 识别任务类型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 定义任务生命周期</a><a class="reading-toc-link level-3" href="#sec-5.3">5.3 定义任务契约</a><a class="reading-toc-link level-2" href="#seg-6">六、第四阶段：架构设计</a><a class="reading-toc-link level-3" href="#sec-6.1">6.1 Agent 系统通用架构</a><a class="reading-toc-link level-3" href="#sec-6.2">6.2 业务 Agent 与 Agent OS 的关系</a><a class="reading-toc-link level-3" href="#sec-6.3">6.3 模块拆分原则</a><a class="reading-toc-link level-2" href="#seg-7">七、第五阶段：核心机制设计</a><a class="reading-toc-link level-3" href="#sec-7.1">7.1 推理与决策机制</a><a class="reading-toc-link level-3" href="#sec-7.2">7.2 工作流与 Agent 的选择</a><a class="reading-toc-link level-3" href="#sec-7.3">7.3 上下文工程</a><a class="reading-toc-link level-3" href="#sec-7.4">7.4 知识与记忆机制</a><a class="reading-toc-link level-3" href="#sec-7.5">7.5 工具调用机制</a><a class="reading-toc-link level-3" href="#sec-7.6">7.6 结果验证机制</a><a class="reading-toc-link level-2" href="#seg-8">八、第六阶段：生产治理</a><a class="reading-toc-link level-3" href="#sec-8.1">8.1 可靠性设计</a><a class="reading-toc-link level-3" href="#sec-8.2">8.2 人机协作机制</a><a class="reading-toc-link level-3" href="#sec-8.3">8.3 权限与治理</a><a class="reading-toc-link level-3" href="#sec-8.4">8.4 可观测性设计</a><a class="reading-toc-link level-3" href="#sec-8.5">8.5 成本与性能设计</a><a class="reading-toc-link level-2" href="#seg-9">九、第七阶段：评估与持续演进</a><a class="reading-toc-link level-3" href="#sec-9.1">9.1 建立多维评估体系</a><a class="reading-toc-link level-3" href="#sec-9.2">9.2 建立评估数据集</a><a class="reading-toc-link level-3" href="#sec-9.3">9.3 评估方法</a><a class="reading-toc-link level-3" href="#sec-9.4">9.4 上线与持续改进</a><a class="reading-toc-link level-2" href="#seg-10">十、单 Agent 与多 Agent 的设计选择</a><a class="reading-toc-link level-3" href="#sec-10.1">10.1 单 Agent 架构</a><a class="reading-toc-link level-3" href="#sec-10.2">10.2 多 Agent 架构</a><a class="reading-toc-link level-3" href="#sec-10.3">10.3 选型对比</a><a class="reading-toc-link level-2" href="#seg-11">十一、Agent 系统的典型架构模式</a><a class="reading-toc-link level-3" href="#sec-11.1">11.1 问答型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.2">11.2 问数型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.3">11.3 操作型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.4">11.4 研究型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.5">11.5 长任务 Agent</a><a class="reading-toc-link level-3" href="#sec-11.6">11.6 五种模式怎么选</a><a class="reading-toc-link level-3" href="#sec-11.7">11.7 模式的边界与升级</a><a class="reading-toc-link level-2" href="#seg-12">十二、Agent 系统的质量属性</a><a class="reading-toc-link level-2" href="#seg-13">十三、完整案例：设计企业客服 Agent</a><a class="reading-toc-link level-3" href="#sec-13.1">13.1 业务目标</a><a class="reading-toc-link level-3" href="#sec-13.2">13.2 系统边界</a><a class="reading-toc-link level-3" href="#sec-13.3">13.3 核心业务链路</a><a class="reading-toc-link level-3" href="#sec-13.4">13.4 核心模块</a><a class="reading-toc-link level-3" href="#sec-13.5">13.5 验收标准</a><a class="reading-toc-link level-2" href="#seg-14">十四、Agent 系统设计交付物</a><a class="reading-toc-link level-3" href="#sec-14.1">14.1 MVP 实施原则</a><a class="reading-toc-link level-2" href="#seg-15">十五、Agent 系统设计的常见误区</a><a class="reading-toc-link level-2" href="#seg-16">十六、Agent 系统设计原则</a><a class="reading-toc-link level-2" href="#seg-17">十七、总结：从模型能力到系统能力</a></nav></details></aside>
+</div><aside class="article-toc-aside"><details class="reading-toc"><summary>本文目录</summary><nav aria-label="本文目录"><a class="reading-toc-link level-2" href="#seg-1">一、Agent 系统设计的本质</a><a class="reading-toc-link level-2" href="#seg-2">二、Agent 系统设计的总体方法</a><a class="reading-toc-link level-2" href="#seg-3">三、第一阶段：业务建模</a><a class="reading-toc-link level-3" href="#sec-3.1">3.1 从业务问题出发，而不是从技术出发</a><a class="reading-toc-link level-3" href="#sec-3.2">3.2 建立业务场景模型</a><a class="reading-toc-link level-3" href="#sec-3.3">3.3 建立场景清单</a><a class="reading-toc-link level-3" href="#sec-3.4">3.4 业务价值与成功标准</a><a class="reading-toc-link level-2" href="#seg-4">四、第二阶段：边界定义</a><a class="reading-toc-link level-3" href="#sec-4.1">4.1 能力边界</a><a class="reading-toc-link level-3" href="#sec-4.2">4.2 权限边界</a><a class="reading-toc-link level-3" href="#sec-4.3">4.3 自主执行边界</a><a class="reading-toc-link level-3" href="#sec-4.4">4.4 责任边界</a><a class="reading-toc-link level-2" href="#seg-5">五、第三阶段：任务建模</a><a class="reading-toc-link level-3" href="#sec-5.1">5.1 识别任务类型</a><a class="reading-toc-link level-3" href="#sec-5.2">5.2 定义任务生命周期</a><a class="reading-toc-link level-3" href="#sec-5.3">5.3 定义任务契约</a><a class="reading-toc-link level-2" href="#seg-6">六、第四阶段：架构设计</a><a class="reading-toc-link level-3" href="#sec-6.1">6.1 Agent 系统通用架构</a><a class="reading-toc-link level-3" href="#sec-6.2">6.2 业务 Agent 与 Agent OS 的关系</a><a class="reading-toc-link level-3" href="#sec-6.3">6.3 模块拆分原则</a><a class="reading-toc-link level-2" href="#seg-7">七、第五阶段：核心机制设计</a><a class="reading-toc-link level-3" href="#sec-7.1">7.1 推理与决策机制</a><a class="reading-toc-link level-3" href="#sec-7.2">7.2 工作流与 Agent 的选择</a><a class="reading-toc-link level-3" href="#sec-7.3">7.3 上下文工程</a><a class="reading-toc-link level-3" href="#sec-7.4">7.4 知识与记忆机制</a><a class="reading-toc-link level-3" href="#sec-7.5">7.5 工具调用机制</a><a class="reading-toc-link level-3" href="#sec-7.6">7.6 结果验证机制</a><a class="reading-toc-link level-2" href="#seg-8">八、第六阶段：生产治理</a><a class="reading-toc-link level-3" href="#sec-8.1">8.1 可靠性设计</a><a class="reading-toc-link level-3" href="#sec-8.2">8.2 人机协作机制</a><a class="reading-toc-link level-3" href="#sec-8.3">8.3 权限与治理</a><a class="reading-toc-link level-3" href="#sec-8.4">8.4 可观测性设计</a><a class="reading-toc-link level-3" href="#sec-8.5">8.5 成本与性能设计</a><a class="reading-toc-link level-2" href="#seg-9">九、第七阶段：评估与持续演进</a><a class="reading-toc-link level-3" href="#sec-9.1">9.1 建立多维评估体系</a><a class="reading-toc-link level-3" href="#sec-9.2">9.2 建立评估数据集</a><a class="reading-toc-link level-3" href="#sec-9.3">9.3 评估方法</a><a class="reading-toc-link level-3" href="#sec-9.4">9.4 上线与持续改进</a><a class="reading-toc-link level-2" href="#seg-10">十、单 Agent 与多 Agent 的设计选择</a><a class="reading-toc-link level-3" href="#sec-10.1">10.1 单 Agent 架构</a><a class="reading-toc-link level-3" href="#sec-10.2">10.2 多 Agent 架构</a><a class="reading-toc-link level-3" href="#sec-10.3">10.3 选型对比</a><a class="reading-toc-link level-2" href="#seg-11">十一、Agent 系统的典型架构模式</a><a class="reading-toc-link level-3" href="#sec-11.1">11.1 问答型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.2">11.2 问数型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.3">11.3 操作型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.4">11.4 研究型 Agent</a><a class="reading-toc-link level-3" href="#sec-11.5">11.5 长任务 Agent</a><a class="reading-toc-link level-3" href="#sec-11.6">11.6 五种模式怎么选</a><a class="reading-toc-link level-3" href="#sec-11.7">11.7 模式的边界与升级</a><a class="reading-toc-link level-2" href="#seg-12">十二、Agent 系统的质量属性</a><a class="reading-toc-link level-2" href="#seg-13">十三、完整案例：设计企业客服 Agent</a><a class="reading-toc-link level-3" href="#sec-13.1">13.1 业务目标</a><a class="reading-toc-link level-3" href="#sec-13.2">13.2 系统边界</a><a class="reading-toc-link level-3" href="#sec-13.3">13.3 核心业务链路</a><a class="reading-toc-link level-3" href="#sec-13.4">13.4 核心模块</a><a class="reading-toc-link level-3" href="#sec-13.5">13.5 验收标准</a><a class="reading-toc-link level-3" href="#sec-13.6">13.6 这个案例里最容易翻车的三处</a><a class="reading-toc-link level-2" href="#seg-14">十四、Agent 系统设计交付物</a><a class="reading-toc-link level-3" href="#sec-14.1">14.1 MVP 实施原则</a><a class="reading-toc-link level-2" href="#seg-15">十五、Agent 系统设计的常见误区</a><a class="reading-toc-link level-2" href="#seg-16">十六、Agent 系统设计原则</a><a class="reading-toc-link level-2" href="#seg-17">十七、总结：从模型能力到系统能力</a></nav></details></aside>
     </div>
     <nav class="article-pager" aria-label="专题阅读导航"><div></div><div><a href="/2027/01/01/agent-design-02-agent-architecture/"><small>下一篇 →</small><span>Agent 系统通用架构与核心机制——从智能决策到受控执行</span></a></div><a class="article-series-return" href="/categories/agent-design/">返回AI 智能体系统设计手记 ↗</a></nav>
   </article>

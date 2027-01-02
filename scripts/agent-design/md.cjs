@@ -158,6 +158,12 @@ function mdToHtml(lines, opts) {
       out.push(renderTable(header, rows));
       continue;
     }
+    // 表格行但后面没有分隔行：按普通文本处理，否则下面的段落分支会原地打转
+    if (isTableRow(line)) {
+      out.push('<p>' + inline(line.trim()) + '</p>');
+      i++;
+      continue;
+    }
     // 引用
     if (/^>\s?/.test(line)) {
       const buf = [];
@@ -192,6 +198,11 @@ function mdToHtml(lines, opts) {
     while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
       buf.push(lines[i]);
       i++;
+    }
+    if (!buf.length) {
+      // 这一行是块起始但没有被任何分支消费：跳过它，避免原地打转
+      i++;
+      continue;
     }
     out.push('<p>' + inline(buf.join(' ')) + '</p>');
   }
