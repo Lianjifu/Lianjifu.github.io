@@ -19,11 +19,16 @@ node scripts/partner/integrate.cjs      # 全站接线（专题页、面板、�
 | 文件 | 作用 |
 | --- | --- |
 | `series.cjs` | 专题总表：篇号 ↔ 标题 ↔ URL ↔ 发布日期 ↔ 源稿文件名 |
-| `md.cjs` | Markdown → HTML（段落、表格、代码块、mermaid、引用、列表、粗体、链接） |
-| `build.cjs` | 生成器：源稿 → 整页（页面壳 + 目录 + 锚点） |
+| `md.cjs` | Markdown → HTML（段落、表格、代码块、mermaid、插图、引用、列表、粗体、链接） |
+| `build.cjs` | 生成器：源稿 → 整页（页面壳 + 目录 + 锚点；支持 h4 与插图） |
 | `check.cjs` | 结构自检 |
 | `audit-links.cjs` | 锚点体检 |
 | `integrate.cjs` | 全站接线 |
+| `make-figs.py` | 生成手写 SVG 插图（`images/partner/partner-*.svg`） |
+| `make-archify-figs.cjs` | 把 archify 导出的 SVG 加工成可嵌页的插图（剥字体、换配色、加流动动画） |
+| `make-figs.sh` | 批量重出《业务 01 · 产品定位》的八张 archify 密图（`figs/*.json` → `images/partner/0*.svg`） |
+| `check-svg.cjs` | 插图几何体检：文字不出画布与方框、XML 合法 |
+| `verify-figures.js` | 浏览器体检：插图加载、无横向溢出、密图有动画 |
 
 ## 一、源稿格式
 
@@ -48,6 +53,8 @@ flowchart LR
     A[开始] --> B[结束]
 ```
 
+![图注：这张图在讲什么](figs/partner-example.svg)
+
 ### 1.2 下一节
 
 ...
@@ -58,6 +65,9 @@ flowchart LR
 - 一级标题是本篇题名，生成器会去掉编号、只留正文；写 `业务 01 · 产品定位` 这种形式。
 - 二级标题是**章**：`## 1. 标题`，编号从 1 开始连续。
 - 三级标题是**节**：`### 1.1 标题`，编号跟随所属章。
+- 四级标题是**节下的分层**：`#### 1.1.1 标题`，渲染成 `h4`，也进页面目录。
+- 独立成段的插图写 `![图注](figs/x.svg)`：生成器映射到 `/images/partner/x.svg`，
+  并按画布宽度给 `figure` 加 class——窄图铺满栏宽，宽画布的密图按自然宽度画、容器横向滚动。
 - 首个引用块（`> `）是本篇的一句话导语，**同时**用作搜索索引与订阅文件的摘要。
 - 章节之间不需要写 `---`，生成器自己分段。
 - 正文里不要出现 `§编号` 形式的残留引用，`check.cjs` 会报出来。
@@ -129,13 +139,18 @@ flowchart LR
 ### 4.4 其他
 
 - **正文用中文全角标点**，代码、指标名、路径、接口名用半角。
-- **图一律用 mermaid**，不引用外部图片资源。概念关系用 `flowchart`，时序用
-  `sequenceDiagram`。图里的节点文字用 `\n` 换行，不要用 `<br>`。
+- **图分两种**：概念关系与时序用 mermaid（`flowchart` / `sequenceDiagram`），分层结构、
+  部署拓扑、生命周期这类需要精确排版的图用 SVG 插图（`![图注](figs/x.svg)`）。
+  mermaid 图里的节点文字用 `\n` 换行，不要用 `<br>`。
+- **SVG 插图怎么来**：手写图由 `scripts/partner/make-figs.py` 生成，改图先改脚本再重跑，
+  不要直接编辑 `images/partner/` 里的成品；需要复杂版式的密图（如总体逻辑架构、
+  业务运行主链路）用 archify 技能出图，再用 `scripts/partner/make-archify-figs.cjs`
+  加工：剥掉内嵌字体、把主题色换成陶土色、给连线补一层流动动画。
 - **每个概念第一次出现要落地**：讲清楚它是什么、在哪一层、谁调用它。
 - **表格是这一篇的主要载体**：模型、角色、能力、护栏、指标都用表格列。
 - **不要编造数字**。项目里没有的指标就别写；能推出来的比例要标明依据。
 - **术语全系列统一**，见 `docs/digital-partner-series.md` 的口径表。
-- 每篇正文 15–38 KB（Markdown），图 1–4 张，表格 4–40 张。表格是这一专题的主要载体，不要为了控制篇幅砍表。
+- 每篇正文 15–75 KB（Markdown）：常规篇目 15–38 KB，专题总览篇（模块 01 总体架构这类把整条链路一次讲全的）可以到 70 KB 上下。图 1–18 张（mermaid 与 SVG 合计），表格 4–60 张。表格是这一专题的主要载体，不要为了控制篇幅砍表。
 
 ## 五、验证
 
@@ -144,10 +159,12 @@ node scripts/partner/build.cjs 01
 node scripts/partner/check.cjs 01
 node scripts/partner/audit-links.cjs 01
 node scripts/partner/audit-prose.cjs 01     # 文字体检：AI 味、同篇重复、跨篇重复、开头同构
+node scripts/partner/check-svg.cjs         # 插图体检：文字不出画布与方框、XML 合法
 ```
 
-四个都过才算这一篇做完。`check.cjs` 管结构（目录条数、章节编号连续、每章有小节、
-图不为空、无残留编号），`audit-links.cjs` 管锚点，`audit-prose.cjs` 管文字。
+五个都过才算这一篇做完。`check.cjs` 管结构（目录条数、章节编号连续、每章有小节、
+图不为空、无残留编号），`audit-links.cjs` 管锚点，`audit-prose.cjs` 管文字，
+`check-svg.cjs` 管插图。
 
 `audit-prose.cjs` 的三项输出都要看：
 
@@ -165,6 +182,17 @@ node scripts/partner/audit-prose.cjs 01     # 文字体检：AI 味、同篇重�
 - 1440px 与 390px 都无横向溢出。
 - 章首导语、目录、图、表格都渲染正常。
 - 侧栏目录点得动，条目数与正文标题数一致。
+
+带插图的篇目再跑一次浏览器体检（Playwright CLI 的函数表达式，不能用 node 直接执行）：
+
+```bash
+npx --yes --package @playwright/cli playwright-cli -s=partner-fig open http://127.0.0.1:4000/2026/12/05/partner-14-overall-architecture/ --headed
+npx --yes --package @playwright/cli playwright-cli -s=partner-fig run-code --filename=scripts/partner/verify-figures.js
+npx --yes --package @playwright/cli playwright-cli -s=partner-fig close
+```
+
+它检查插图是否全部加载、有没有图注、宽窄分类对不对、宽画布的密图两次截图是否不同
+（即动画在跑），以及 1440px 与 390px 有没有横向溢出。
 
 ## 六、不要动的东西
 

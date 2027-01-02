@@ -2,7 +2,10 @@
 /* Markdown → HTML（「企智搭 · 数字伙伴」专题）。
  *
  * 源稿是干净的 Markdown：段落、表格、代码块、mermaid 图、引用、列表、
- * 粗体、行内代码与 Markdown 链接。标题由 build.cjs 单独处理（要生成锚点 id）。
+ * 粗体、行内代码与 Markdown 链接，外加独立成段的插图：
+ *   ![图注](figs/x.svg)   渲染成带图注的 figure
+ *
+ * 标题由 build.cjs 单独处理（要生成锚点 id）。
  */
 
 const esc = (s) =>
@@ -17,6 +20,8 @@ function inline(text) {
   });
   /* 再摘出行内链接，避免链接里的括号与下划线被误处理 */
   const links = [];
+  /* 图片语法只允许独立成段；行内遇到时退化成文字，不留半个尖括号 */
+  s = s.replace(/!\[([^\]\n]*)\]\(([^)\s]+)\)/g, (_, alt) => alt);
   s = s.replace(/\[([^\]\n]+)\]\(([^)\s]+)\)/g, (_, t, href) => {
     links.push('<a href="' + href + '">' + t + '</a>');
     return '\u0000L' + (links.length - 1) + '\u0000';
@@ -76,7 +81,8 @@ function isBlockStart(l) {
     /^#{1,6}\s/.test(l) ||
     isTableRow(l) ||
     /^\s*[-*]\s+/.test(l) ||
-    /^\s*\d+\.\s+/.test(l)
+    /^\s*\d+\.\s+/.test(l) ||
+    /^!\[[^\]]*\]\([^)\s]+\)$/.test(l.trim())
   );
 }
 
@@ -108,7 +114,7 @@ function parseList(lines, i) {
   return { html: '<' + tag + '>\n' + items.join('\n') + '\n</' + tag + '>', next: i };
 }
 
-function mdToHtml(lines) {
+function mdToHtml(lines, ctx = {}) {
   const out = [];
   let i = 0;
   while (i < lines.length) {
@@ -135,6 +141,18 @@ function mdToHtml(lines) {
       }
       continue;
     }
+    /* 独立成段的插图 → 带图注的 figure */
+    const lone = line.trim().match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (lone) {
+      const href = ctx.imgHref ? ctx.imgHref(lone[2]) : lone[2];
+      const cls = ctx.imgClass ? ctx.imgClass(lone[2]) : '';
+      out.push(
+        '<figure class="partner-figure' + cls + '"><img src="' + esc(href) + '" alt="' + esc(lone[1]) + '" loading="lazy">' +
+          '<figcaption>' + esc(lone[1]) + '</figcaption></figure>'
+      );
+      i++;
+      continue;
+    }
     /* 表格 */
     if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
       const header = splitRow(line);
@@ -154,7 +172,7 @@ function mdToHtml(lines) {
         buf.push(lines[i].replace(/^>\s?/, ''));
         i++;
       }
-      out.push('<blockquote>\n' + mdToHtml(buf).replace(/^/gm, '  ') + '\n</blockquote>');
+      out.push('<blockquote>\n' + mdToHtml(buf, ctx).replace(/^/gm, '  ') + '\n</blockquote>');
       continue;
     }
     /* 标题：源稿里的标题由 build.cjs 单独处理，这里出现说明结构写错了 */

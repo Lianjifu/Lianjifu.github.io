@@ -44,6 +44,8 @@ function parseSource(text) {
   let title = '';
   let cur = null;
   let sec = null;
+  /* 小节正文按块存：普通文本块与 h4 小标题块交替，保证正文顺序不变 */
+  let part = null;
 
   /* 首行的一级标题是本篇的题名 */
   const first = lines.findIndex((l) => l.trim());
@@ -52,9 +54,13 @@ function parseSource(text) {
     lines[first] = '';
   }
 
+  const flushPart = () => {
+    part = null;
+  };
   const flushSec = () => {
     if (cur && sec) cur.sections.push(sec);
     sec = null;
+    flushPart();
   };
   const flushChapter = () => {
     flushSec();
@@ -84,13 +90,32 @@ function parseSource(text) {
         no: h3[1] + '.' + h3[2],
         title: h3[3].trim(),
         id: 'partner-' + h3[1] + '-' + h3[2] + '-' + slugify(h3[3]),
-        body: [],
+        parts: [],
       };
+      part = { kind: 'text', lines: [] };
+      sec.parts.push(part);
       continue;
     }
-    if (/^####\s+/.test(l)) continue; // h4 在源稿里不用
-    if (cur && sec) sec.body.push(l);
-    else if (cur) cur.pre.push(l);
+    const h4 = l.match(/^####\s+(\d+)\.(\d+)\.(\d+)\s+(.+)$/);
+    if (h4) {
+      if (!sec) throw new Error('h4 出现在小节之前：' + l);
+      part = {
+        kind: 'h4',
+        no: h4[1] + '.' + h4[2] + '.' + h4[3],
+        title: h4[4].trim(),
+        id: 'partner-' + h4[1] + '-' + h4[2] + '-' + h4[3] + '-' + slugify(h4[4]),
+        lines: [],
+      };
+      sec.parts.push(part);
+      continue;
+    }
+    if (cur && sec) {
+      if (!part) {
+        part = { kind: 'text', lines: [] };
+        sec.parts.push(part);
+      }
+      part.lines.push(l);
+    } else if (cur) cur.pre.push(l);
     else lead.push(l);
   }
   flushChapter();
@@ -105,21 +130,44 @@ function parseSource(text) {
 function buildBody(src) {
   const out = [];
   const toc = [];
+  /* 源稿里的插图写在 figs/ 下，发布时映射到 /images/partner/ */
+  const ctx = { imgHref: (src) => '/images/partner/' + String(src).replace(/^figs\//, '') };
+  /* 画布窄的图铺满栏宽；画布宽的密图按自然宽度画，容器横向滚动，字才看得清 */
+  ctx.imgClass = (src) => {
+    const file = path.join(ROOT, 'images/partner', String(src).replace(/^figs\//, ''));
+    try {
+      const head = fs.readFileSync(file, 'utf8').slice(0, 400);
+      const m = head.match(/viewBox="0\s+0\s+([\d.]+)/);
+      const w = m ? Number(m[1]) : 0;
+      return w && w <= 1000 ? ' partner-figure--fit' : ' partner-figure--wide';
+    } catch (e) {
+      return ' partner-figure--wide';
+    }
+  };
 
   /* 题名与导语：题名由页面壳的 kicker + post-title 承担，正文不再重复一个 h1 */
-  const leadHtml = mdToHtml(src.lead);
+  const leadHtml = mdToHtml(src.lead, ctx);
   if (leadHtml.trim()) out.push(leadHtml);
 
   src.chapters.forEach((ch) => {
     out.push('<h2 id="' + ch.id + '">' + ch.no + '. ' + ch.title + '</h2>');
     toc.push({ level: 2, id: ch.id, text: ch.no + '. ' + ch.title });
-    const pre = mdToHtml(ch.pre);
+    const pre = mdToHtml(ch.pre, ctx);
     if (pre.trim()) out.push(pre);
     ch.sections.forEach((sec) => {
       out.push('<h3 id="' + sec.id + '">' + sec.no + ' ' + sec.title + '</h3>');
       toc.push({ level: 3, id: sec.id, text: sec.no + ' ' + sec.title });
-      const body = mdToHtml(sec.body);
-      if (body.trim()) out.push(body);
+      sec.parts.forEach((part) => {
+        if (part.kind === 'h4') {
+          out.push('<h4 id="' + part.id + '">' + part.no + ' ' + part.title + '</h4>');
+          toc.push({ level: 4, id: part.id, text: part.no + ' ' + part.title });
+          const sub = mdToHtml(part.lines, ctx);
+          if (sub.trim()) out.push(sub);
+          return;
+        }
+        const body = mdToHtml(part.lines, ctx);
+        if (body.trim()) out.push(body);
+      });
     });
   });
 
@@ -184,7 +232,7 @@ function buildPage(chapter, body, toc, prev, next, desc) {
   <link rel="stylesheet" href="/css/2026.css?v=2">
   <link rel="stylesheet" href="/css/portal.css?v=${PORTAL_CSS_V}">
   <link rel="stylesheet" href="/css/article.css?v=8">
-  <link rel="stylesheet" href="/css/partner-series.css?v=2">
+  <link rel="stylesheet" href="/css/partner-series.css?v=6">
   <script src="/js/portal.js?v=7" defer></script>
   <script src="/js/article-reader.js?v=3" defer></script>
   <script src="/js/article-diagrams.js?v=13" defer></script>

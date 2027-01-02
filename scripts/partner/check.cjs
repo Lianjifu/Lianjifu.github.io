@@ -27,8 +27,8 @@ list.forEach((no) => {
   const aside = s.indexOf('<aside class="article-toc-aside">');
   const body = s.slice(begin, aside);
 
-  /* 目录里的链接 vs 正文里的标题 */
-  const heads = [...body.matchAll(/<h([23])\b([^>]*)>([\s\S]*?)<\/h\1>/g)].filter((m) => /\bid="([^"]+)"/.test(m[2]));
+  /* 目录里的链接 vs 正文里的标题（h4 也进目录） */
+  const heads = [...body.matchAll(/<h([234])\b([^>]*)>([\s\S]*?)<\/h\1>/g)].filter((m) => /\bid="([^"]+)"/.test(m[2]));
   const toc = [...s.matchAll(/<a class="reading-toc-link level-\d" href="#([^"]+)"/g)].map((m) => m[1]);
   if (toc.length !== heads.length)
     problems.push('目录 ' + toc.length + ' 条 ≠ 正文标题 ' + heads.length + ' 个');
